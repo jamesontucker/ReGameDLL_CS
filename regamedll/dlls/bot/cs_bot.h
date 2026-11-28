@@ -1881,6 +1881,45 @@ private:
 	bool LsDrJumpGap(int i);						// the floor ahead is gone: jump to the next one, if it's in reach
 	bool LsDrFloorGone(int i, const CNavArea *B);	// waited long enough for it: another way, or (none) a jump / keep waiting
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)
+
+public:
+	// Loner-Strike Zombie Plague (cs_bot_ls_zombie.cpp, ls_mode zp): the kit plugin (gm_zpbots) says
+	// who is a zombie; zombies hunt as a pack from several sides, humans hold a spot together and back
+	// off while shooting. Nothing unless the kit turned it on
+	void LsZpTick();								// each think after the mode's (cs_bot_update.cpp)
+	bool LsZpZombie() const;						// on the zombie side now
+	bool LsZpChase(CBasePlayer *pEnemy);			// attack state, a zombie: the run at them (true: done here)
+	float LsZpKeep(CBasePlayer *pEnemy);			// attack state, a human: the distance it keeps from that zombie (0 none)
+	bool LsZpBackOff(CBasePlayer *pEnemy);			// ...backing off to keep it (true: it moved)
+	bool LsZpLetsBe(CBasePlayer *pPlayer);			// someone in sight left be (flanking, running to hide)
+private:
+	void LsZpZombieTick();
+	void LsZpHumanTick();
+	bool LsZpCorridorCheck(CBasePlayer *pEnemy);	// under fire down a corridor: off round the side
+	bool LsZpLeapReady() const;
+	void LsZpLeapWatch();
+	bool LsZpHideTick();							// the last human: running and hiding
+	int m_lsZpTarget = 0;							// the human it's after (0 none)
+	Vector m_lsZpBelief;							// ...where it thinks they are (roughly)
+	float m_lsZpBeliefAt = -100.0f;					// ...as of then
+	float m_lsZpThinkAt = 0.0f;						// next pick of whom to go for
+	Vector m_lsZpGoTo;								// where it last went for them (its side of them)
+	bool m_lsZpGoOn = false;
+	float m_lsZpFlankUntil = 0.0f;					// going round the side till then...
+	Vector m_lsZpFlankTo;							// ...to there
+	int m_lsZpFlankFrom = 0;						// ...out of that shooter's line
+	float m_lsZpCorridorAt = 0.0f;					// next corridor decision
+	float m_lsZpHurtMark = 0.0f;					// health a moment ago...
+	float m_lsZpHurtMarkAt = -100.0f;				// ...then
+	float m_lsZpHurtRate = 0.0f;					// share of its max health lost per second lately
+	float m_lsZpNextLeap = 0.0f;					// its leap is back then
+	bool m_lsZpGrounded = true;						// on the ground last think (the leap watch)
+	float m_lsZpRepathAt = 0.0f;					// next repath of the chase
+	float m_lsZpBaseFor = -1.0f;					// the base its defend goal is for (that base's pick time)
+	float m_lsZpHideAt = 0.0f;						// next hide decision (the last human)
+	float m_lsZpHuntAt = 0.0f;						// next hunt move (survivor, sniper)
+	float m_lsZpSideStepUntil = 0.0f;				// a sidestep while backing off till then...
+	bool m_lsZpSideLeft = false;					// ...that way
 };
 
 // Loner-Strike: how far a person could see from one point toward another, 1 all the way: doors,
@@ -2023,6 +2062,16 @@ void LsTraceMark();						// ls_mark [note]: a moment flagged in lstrace.csv
 void Bot_LsServerCommand();
 void Bot_LsModeCommand();				// ls_mode (cs_bot_ls_modes.cpp)
 void LsModeMapStart();					// a new map: every mode fact forgotten
+const char *LsModeRole(int index);		// the role a mode gave a player ("" none)
+// Loner-Strike Zombie Plague (cs_bot_ls_zombie.cpp): who is on which side by the kit's roles
+enum { LS_ZP_HUMAN, LS_ZP_ZOMBIE };
+enum { LS_ZP_PATH_HUMAN = 4, LS_ZP_PATH_ZOMBIE = 8 };	// the side bits beside the team in a path's avoid check
+bool LsZpOn();
+int LsZpSide(int index);				// LS_ZP_HUMAN or LS_ZP_ZOMBIE
+int LsZpTie(int i, int j);				// 0 the same side, 1 the other, -1 no say (zombie play off)
+int LsZpPathBits(const CBasePlayer *pPlayer);	// LS_ZP_PATH_* for that player (0 off)
+void LsZpCommand();						// ls_mode zp ...
+void LsZpReset();						// a new map, ls_mode reset all
 void LsModePlayerGone(int index);		// a player left: their role and ties forgotten (client.cpp)
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
@@ -2605,7 +2654,7 @@ public:
 		// Loner-Strike deathrun: never through a deadly pit, the long way round where people fell
 		m_lsDr = lsTaste && LsDrCosts();
 		m_lsModeInside = 0;
-		m_lsModeTeam = pBot->m_iTeam;
+		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
 			pBot->LsModeInside(&m_lsModeInside);
 	}

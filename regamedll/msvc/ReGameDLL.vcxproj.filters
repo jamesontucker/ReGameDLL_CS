@@ -387,6 +387,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_surf.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_zombie.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_deathrun.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>

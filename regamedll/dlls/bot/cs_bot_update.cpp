@@ -256,6 +256,7 @@ void CCSBot::Update()
 	LsTeamTick();	// Loner-Strike: team play
 	LsOrderTick();	// Loner-Strike: a person's order
 	LsModeTick();	// Loner-Strike: a game mode's goals and zones (nothing unless a mode set some)
+	LsZpTick();	// Loner-Strike: Zombie Plague's packs and holdouts (nothing unless the kit turned it on)
 	LsDrTick();	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
 	LsFlankCheck();	// Loner-Strike: shot from the side
 	// (Loner-Strike: a retake against the clock, or the Ts' push into a site, is run, not walked)

@@ -887,6 +887,9 @@ static bool LsWeaponMode()
 		s_weapons = CVAR_GET_POINTER("gm_weapons");
 	if (s_weapons && s_weapons->value != 0.0f)
 		return true;
+	// (Zombie Plague: its menus hand out the guns, and a zombie picks none up)
+	if (LsZpOn())
+		return true;
 	return cv_bot_allow_rifles.value == 0.0f || (cv_bot_allow_snipers.value == 0.0f && cv_bot_allow_pistols.value == 0.0f);
 }
 

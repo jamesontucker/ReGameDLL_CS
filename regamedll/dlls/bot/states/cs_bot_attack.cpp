@@ -253,7 +253,8 @@ void AttackState::OnUpdate(CCSBot *me)
 
 	// Retreat check
 	// Do not retreat if the enemy is too close
-	if (m_retreatTimer.IsElapsed())
+	// (Loner-Strike: nor a zombie - it goes round instead, LsZpCorridorCheck)
+	if (m_retreatTimer.IsElapsed() && !(LsFight() && me->LsZpZombie()))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
@@ -329,6 +330,10 @@ void AttackState::OnUpdate(CCSBot *me)
 		// can't crouch and hold with a knife
 		m_crouchAndHold = false;
 		me->StandUp();
+
+		// Loner-Strike: a zombie's run at them - where they're running to, not where they were
+		if (LsFight() && me->LsZpChase(pEnemy))
+			return;
 
 		// if we are using a knife and our prey is looking towards us, run at him
 		// (Loner-Strike: in deathmatch-type modes nobody creeps up with the knife: they run
@@ -689,8 +694,17 @@ void AttackState::OnUpdate(CCSBot *me)
 		me->LsTraceNote(lsStops[me->LsStopStyle()]);
 	}
 
+	// (Loner-Strike: a zombie closer than it likes - by its gun, its ammo, how many - it backs off
+	// shooting, no stopping to shoot)
+	bool lsKite = LsFight() && lsRange < me->LsZpKeep(pEnemy);
+	if (lsKite)
+		lsHoldFire = false;
+
 	if (gpGlobals->time > m_reacquireTimestamp && !lsHoldFire)
 		me->FireWeaponAtEnemy();
+
+	if (lsKite && me->LsZpBackOff(pEnemy))
+		return;
 
 	// Loner-Strike: a crouch while shooting, a jump to look round a corner (some bots)
 	if (LsFight())
