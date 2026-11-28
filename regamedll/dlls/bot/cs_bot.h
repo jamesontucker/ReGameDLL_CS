@@ -1895,6 +1895,9 @@ public:
 	bool LsZpBackOff(CBasePlayer *pEnemy);			// ...backing off to keep it (true: it moved)
 	bool LsZpLetsBe(CBasePlayer *pPlayer);			// someone in sight left be (flanking, running to hide)
 	bool LsZpHolds() const { return m_lsZpHolding; }	// a human holding its holdout: no chasing out of it, no pushing
+	bool LsZpIsHero();								// a survivor or sniper (they hunt)
+	bool LsZpZombieClose(float range);				// a zombie in sight within that
+	bool LsZpCamps() const;							// a human with a holdout (holding it or on its way): no trading, peeking, noise-hunting
 	bool LsZpFacing(CBasePlayer *pEnemy);			// a human with that zombie close: it never turns its back on it
 	bool LsZpReload();								// ReloadCheck, a human: staggered with its partners (true: decided here)
 	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
@@ -1936,6 +1939,8 @@ private:
 	int m_lsZpLeaper = 0;							// a zombie seen leaping at it...
 	float m_lsZpLeaperAt = -100.0f;					// ...then
 	float m_lsZpSpreadAt = 0.0f;					// next spacing check in the infection delay
+	float m_lsZpDbgAt = 0.0f;						// bot_ls_trace: next holdout snapshot
+	void LsZpTraceHuman(const LsZpSpot *spot);		// bot_ls_trace: where it faces vs where the zombies are
 };
 
 // Loner-Strike: how far a person could see from one point toward another, 1 all the way: doors,

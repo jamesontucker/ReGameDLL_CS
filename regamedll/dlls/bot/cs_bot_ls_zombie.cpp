@@ -426,10 +426,12 @@ static int LsZpPickSpot(const Vector &mid, int group)
 			continue;
 		bool taken = false;
 		for (int g = 0; g < s_zpGroups && !taken; g++)
-			taken = g != group && s_zpGroup[g].base >= 0 && LsZpDist2D(s_zpSpot[s_zpGroup[g].base].at, s.at) < 800.0f;
+			taken = g != group && s_zpGroup[g].base >= 0 && LsZpDist2D(s_zpSpot[s_zpGroup[g].base].at, s.at) < 600.0f;
 		if (taken)
 			continue;
-		float score = s.score - LsZpDist2D(s.at, mid) / 2000.0f - Q_fabs(s.at.z - mid.z) / 1000.0f;
+		// (near counts for a lot: the run there is where a group gets caught - people camp
+		// the good spot close by, not the best one across the map)
+		float score = s.score - LsZpDist2D(s.at, mid) / 700.0f - Q_fabs(s.at.z - mid.z) / 500.0f;
 		bool overrun = false;
 		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
 			float d = (pZombie->pev->origin - s.at).Length();
@@ -460,7 +462,22 @@ static void LsZpSetBase(int g, int base)
 	grp.pickedAt = gpGlobals->time;
 	grp.serial = (s_zpSerial += 1.0f);
 	if (base >= 0)
+	{
 		grp.r = s_zpSpot[base].r;
+		if (cv_bot_ls_trace.value > 0.0f)
+		{
+			// (bot_ls_trace: the holdout, its ways in and out - a zpdbg spot line in the console log)
+			const LsZpSpot &s = s_zpSpot[base];
+			char buf[512];
+			int n = Q_snprintf(buf, sizeof(buf), "zpdbg spot %.1f g%d b%d %.0f %.0f %.0f r%.0f |", gpGlobals->time, g, base, s.at.x, s.at.y, s.at.z, s.r);
+			for (int l = 0; l < s.lanes; l++)
+				n += Q_snprintf(buf + n, sizeof(buf) - n, " %.0f,%.0f,%.0f", s.lane[l].x, s.lane[l].y, s.laneW[l]);
+			n += Q_snprintf(buf + n, sizeof(buf) - n, " |");
+			for (int l = 0; l < s.outs; l++)
+				n += Q_snprintf(buf + n, sizeof(buf) - n, " %.0f,%.0f", s.out[l].x, s.out[l].y);
+			CONSOLE_ECHO("%s\n", buf);
+		}
+	}
 }
 
 // The humans holding (not a survivor or sniper: they hunt)
@@ -493,26 +510,31 @@ static void LsZpPlanGroups()
 	if (!n)
 		return;
 	mid = mid / float(n);
-	int want = n <= 4 ? 1 : Q_min(LS_ZP_GROUPS, (n + 3) / 4);
-	for (int g = 0; g < want; g++)
+	// (three to five a group: a camp of four or five guns holds; two at a spot are picked off)
+	int want = n <= 5 ? 1 : Q_min(LS_ZP_GROUPS, (n + 4) / 5);
+	// who goes together: by where they are now (the spawns are far apart on most maps, and the
+	// middle of everyone is the middle of the map) - the one furthest from the others' picks
+	// starts each group, and each human goes with the nearest start that has room
+	int seed[LS_ZP_GROUPS];
+	seed[0] = 0;
+	for (int g = 1; g < want; g++)
 	{
-		s_zpGroup[g] = LsZpGroup();
-		s_zpGroups = g + 1;
-		int base = LsZpPickSpot(mid, g);
-		if (base < 0)
+		int far = -1;
+		float farD = -1.0f;
+		for (int k = 0; k < n; k++)
 		{
-			s_zpGroups = g;
-			break;
+			float d = 1.0e9f;
+			for (int j = 0; j < g; j++)
+				d = Q_min(d, (UTIL_PlayerByIndex(ids[k])->pev->origin - UTIL_PlayerByIndex(ids[seed[j]])->pev->origin).Length());
+			if (d > farD)
+			{
+				farD = d;
+				far = k;
+			}
 		}
-		LsZpSetBase(g, base);
+		seed[g] = far;
 	}
-	if (!s_zpGroups)
-	{
-		// (no holdout to be had: one group, its spot picked again in a moment)
-		s_zpGroups = 1;
-		s_zpGroup[0] = LsZpGroup();
-	}
-	int room = (n + s_zpGroups - 1) / s_zpGroups;
+	int room = (n + want - 1) / want + 1;
 	int count[LS_ZP_GROUPS] = {};
 	for (int left = n; left > 0; left--)
 	{
@@ -523,11 +545,11 @@ static void LsZpPlanGroups()
 			if (s_zpGroupOf[ids[k]] >= 0)
 				continue;
 			CBasePlayer *pHuman = UTIL_PlayerByIndex(ids[k]);
-			for (int g = 0; g < s_zpGroups; g++)
+			for (int g = 0; g < want; g++)
 			{
 				if (count[g] >= room)
 					continue;
-				float d = s_zpGroup[g].base >= 0 ? (pHuman->pev->origin - s_zpSpot[s_zpGroup[g].base].at).Length() : 0.0f;
+				float d = (pHuman->pev->origin - UTIL_PlayerByIndex(ids[seed[g]])->pev->origin).Length();
 				if (who < 0 || d < best)
 				{
 					who = k;
@@ -540,6 +562,23 @@ static void LsZpPlanGroups()
 			break;
 		s_zpGroupOf[ids[who]] = to;
 		count[to]++;
+	}
+	// each group's holdout near where it is
+	for (int g = 0; g < want; g++)
+	{
+		s_zpGroup[g] = LsZpGroup();
+		s_zpGroups = g + 1;
+		Vector at(0, 0, 0);
+		int m = 0;
+		for (int k = 0; k < n; k++)
+			if (s_zpGroupOf[ids[k]] == g)
+			{
+				at = at + UTIL_PlayerByIndex(ids[k])->pev->origin;
+				m++;
+			}
+		int base = LsZpPickSpot(m ? at / float(m) : mid, g);
+		if (base >= 0)
+			LsZpSetBase(g, base);
 	}
 }
 
@@ -1159,7 +1198,8 @@ void CCSBot::LsZpHumanTick()
 	if (spot && m_lsZpBaseFor != grp->serial)
 	{
 		m_lsZpBaseFor = grp->serial;
-		LsModeSetGoal(LS_GOAL_DEFEND, spot->at, grp->r, 0, 80, 0.0f);
+		// (a tight camp, guns close together on the way in - not spread round a room)
+		LsModeSetGoal(LS_GOAL_DEFEND, spot->at, Q_max(150.0f, Q_min(0.6f * grp->r, 220.0f)), 0, 80, 0.0f);
 		LsWhy("zp: to the holdout");
 	}
 	else if (!spot && m_lsZpBaseFor >= 0.0f)
@@ -1173,6 +1213,9 @@ void CCSBot::LsZpHumanTick()
 	m_lsZpHolding = dist < 1.6f * grp->r && Q_fabs(pev->origin.z - spot->at.z) < 150.0f && !IsOnLadder();
 	m_lsZpLane = s_zpLaneOf[me];
 
+	// (on its way there with zombies about: running - nobody walks across a zombie map)
+	if (anyZombie && !m_lsZpHolding && dist > grp->r && !IsAttacking())
+		ForceRun(1.0f);
 	// the infection delay (nobody's turned yet): straight there, and not on top of each other -
 	// any one of them could be the first zombie
 	if (!anyZombie)
@@ -1201,6 +1244,59 @@ void CCSBot::LsZpHumanTick()
 	}
 	if (m_lsZpHolding)
 		LsZpWatchLane(spot, LsZpGroupOf(me));
+	if (anyZombie)
+		LsZpTraceHuman(spot);
+}
+
+// bot_ls_trace: twice a second, a human's view against the zombies near it - "zpdbg h" then its
+// yaw, holding, lane (and where), look, enemy (seen), weapon, clip, reloading; per zombie within
+// 1500: id:dist:angle off its view:line of sight:in its view:which way in (lane, i inside, - none)
+void CCSBot::LsZpTraceHuman(const LsZpSpot *spot)
+{
+	float now = gpGlobals->time;
+	if (cv_bot_ls_trace.value <= 0.0f || now < m_lsZpDbgAt)
+		return;
+	m_lsZpDbgAt = now + 0.5f;
+	char buf[1024];
+	float yaw = pev->v_angle.y;
+	const char *look = (m_lookAtSpotState != NOT_LOOKING_AT_SPOT && m_lookAtDesc) ? m_lookAtDesc : "-";
+	Vector lane = (spot && m_lsZpLane >= 0 && m_lsZpLane < spot->lanes) ? spot->lane[m_lsZpLane] : Vector(0, 0, 0);
+	CBasePlayer *pEnemy = GetEnemy();
+	int n = Q_snprintf(buf, sizeof(buf), "zpdbg h %.0f %d %d %.0f %.0f %s %d %d %d %d %.2f %d %s %.0f %.0f %d |", yaw, m_lsZpHolding ? 1 : 0, m_lsZpLane,
+		lane.x, lane.y, look, pEnemy ? pEnemy->entindex() : 0, IsEnemyVisible() ? 1 : 0, IsAttacking() ? 1 : 0,
+		GetActiveWeapon() ? GetActiveWeapon()->m_iId : 0, GetActiveWeapon() ? GetActiveWeaponAmmoRatio() : 0.0f,
+		IsActiveWeaponReloading() ? 1 : 0, m_state ? m_state->GetName() : "-", spot ? spot->at.x : 0.0f, spot ? spot->at.y : 0.0f,
+		LsZpGroupOf(entindex()));
+	// (the trigger, and how far its view is off the zombie it's fighting)
+	float aimErr = -1.0f;
+	if (pEnemy)
+	{
+		Vector to = (pEnemy->pev->origin - EyePosition()).Normalize();
+		UTIL_MakeVectors(pev->v_angle);
+		aimErr = acosf(Q_max(-1.0f, Q_min(1.0f, float(DotProduct(gpGlobals->v_forward, to))))) * 180.0f / float(M_PI);
+	}
+	n += Q_snprintf(buf + n, sizeof(buf) - n, " fire %d aim %.0f ed %.0f |", (pev->button & IN_ATTACK) ? 1 : 0, aimErr,
+		pEnemy ? (pEnemy->pev->origin - pev->origin).Length() : 0.0f);
+	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+		float d = (pZombie->pev->origin - pev->origin).Length();
+		if (d > 1500.0f || n > int(sizeof(buf)) - 64)
+			return;
+		float off = NormalizeAngle(UTIL_VecToYaw(pZombie->pev->origin - pev->origin) - yaw);
+		char way = '-';
+		if (spot)
+		{
+			if (LsZpDist2D(pZombie->pev->origin, spot->at) < 0.8f * spot->r)
+				way = 'i';
+			else
+				for (int l = 0; l < spot->lanes && way == '-'; l++)
+					if (LsZpDist2D(pZombie->pev->origin, spot->lane[l]) < 250.0f
+						|| (DotProduct(LsZpDir2D(spot->at, spot->lane[l]), LsZpDir2D(spot->at, pZombie->pev->origin)) > 0.9f))
+						way = char('0' + l);
+		}
+		n += Q_snprintf(buf + n, sizeof(buf) - n, " %d:%.0f:%.0f:%d:%d:%c:%.0f", pZombie->entindex(), d, off, IsVisible(pZombie, false) ? 1 : 0,
+			IsVisible(pZombie, true) ? 1 : 0, way, pZombie->pev->health);
+	});
+	LsTraceNote(buf);
 }
 
 // Is a spot on that way into a holdout: in line with it from the middle, or right at it (one in the
@@ -1303,6 +1399,28 @@ void CCSBot::LsZpWatchLane(const LsZpSpot *spot, int group)
 	SetLookAt("zp: my way in", &laneEye, PRIORITY_MEDIUM, 0.8f, false, 10.0f);
 }
 
+bool CCSBot::LsZpIsHero()
+{
+	return s_zpOn && ::LsZpHero(entindex());
+}
+
+bool CCSBot::LsZpZombieClose(float range)
+{
+	bool close = false;
+	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+		if (!close && (pZombie->pev->origin - pev->origin).IsLengthLessThan(range) && IsVisible(pZombie, true))
+			close = true;
+	});
+	return close;
+}
+
+// A human with a holdout of its group (not a survivor or sniper, not the last one hiding): no
+// trading, peeking out, noise-hunting or door buttons - campers stay with the camp
+bool CCSBot::LsZpCamps() const
+{
+	return s_zpOn && !LsZpZombie() && m_lsZpBaseFor >= 0.0f;
+}
+
 bool CCSBot::LsZpFacing(CBasePlayer *pEnemy)
 {
 	return s_zpOn && pEnemy && !LsZpZombie() && LsZpSide(pEnemy->entindex()) == LS_ZP_ZOMBIE
@@ -1385,11 +1503,13 @@ bool CCSBot::LsZpReload()
 		LsWhy("zp: dry, nobody covering: the pistol");
 		return true;
 	}
-	// (a reload in a gap, while a partner keeps them busy)
-	if (covered && !mateReloading && ratio < 0.5f && near > 450.0f && (!IsEnemyVisible() || near > 700.0f))
+	// (a reload in a gap, while a partner keeps them busy - or none close at all: topped up
+	// before the next one comes, not run dry with it on top)
+	if ((covered && !mateReloading && ratio < 0.5f && near > 450.0f && (!IsEnemyVisible() || near > 700.0f))
+		|| (ratio < 0.6f && near > 800.0f && !IsEnemyVisible()))
 	{
 		Reload();
-		LsWhy("zp: reloading while covered");
+		LsWhy(covered ? "zp: reloading while covered" : "zp: reloading in a gap");
 		return true;
 	}
 	// (the gun stays up: no reload while a partner's dry, nor alone with them coming)
@@ -1443,12 +1563,17 @@ bool CCSBot::LsZpNades()
 			CBasePlayer *pZombie = seen[k];
 			float d = (pZombie->pev->origin - pev->origin).Length();
 			bool leapt = pZombie->entindex() == m_lsZpLeaper && now - m_lsZpLeaperAt < 1.5f;
-			if (d < (leapt ? 200.0f : 260.0f) || d > 900.0f)
+			// (a throw takes over a second with the gun down: not at one that'll be on it first)
+			if (d < (leapt ? 300.0f : 450.0f) || d > 950.0f)
 				continue;
 			bool atWay = LsZpDist2D(pZombie->pev->origin, spot->at) < grp->r;
 			for (int l = 0; l < spot->lanes && !atWay; l++)
 				atWay = LsZpDist2D(pZombie->pev->origin, spot->lane[l]) < 220.0f;
-			if ((atWay || leapt) && d < first)
+			// (or just running in at the camp, whichever way it comes: a frost isn't saved for
+			// the doorway - most of the humans who were bitten still had theirs)
+			Vector vel = pZombie->pev->velocity;
+			bool coming = DotProduct(Vector(vel.x, vel.y, 0.0f), LsZpDir2D(pZombie->pev->origin, pev->origin)) > 120.0f;
+			if ((atWay || leapt || coming) && d < first)
 			{
 				first = d;
 				pFirst = pZombie;
@@ -1467,7 +1592,7 @@ bool CCSBot::LsZpNades()
 			{
 				grp->frostAt = now;
 				m_lsNadeBurst = burst;
-				LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(1.0f, 2.0f));
+				LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(1.5f, 2.5f));
 				LsWhy("zp: frost at the way in");
 				return true;
 			}
@@ -1476,7 +1601,24 @@ bool CCSBot::LsZpNades()
 		}
 	}
 
-	// a fire grenade: two or more bunched up (frozen ones stay put for it)
+	// a fire grenade: two or more bunched up (frozen ones stay put for it) - or the first one
+	// running in when there's no frost to hand (it burns and slows them)
+	if (fire && nSeen == 1 && (!frost || now - grp->frostAt < 3.0f) && now - grp->fireAt > 6.0f)
+	{
+		CBasePlayer *pZombie = seen[0];
+		float d = (pZombie->pev->origin - pev->origin).Length();
+		Vector vel = pZombie->pev->velocity;
+		bool coming = DotProduct(Vector(vel.x, vel.y, 0.0f), LsZpDir2D(pZombie->pev->origin, pev->origin)) > 120.0f;
+		Vector aim, burst;
+		if (coming && d > 480.0f && d < 900.0f && LsPlanThrow(WEAPON_HEGRENADE, pZombie->pev->origin + Vector(vel.x, vel.y, 0.0f) * 0.6f, 220.0f, &aim, &burst))
+		{
+			grp->fireAt = now;
+			m_lsNadeBurst = burst;
+			LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(1.0f, 2.0f));
+			LsWhy("zp: fire at the one running in");
+			return true;
+		}
+	}
 	if (fire && nSeen >= 2 && now - grp->fireAt > 4.0f)
 	{
 		for (int k = 0; k < nSeen; k++)
@@ -1493,7 +1635,7 @@ bool CCSBot::LsZpNades()
 				continue;
 			mid = mid / float(bunch);
 			float d = (mid - pev->origin).Length();
-			if (d < 280.0f || d > 1000.0f)
+			if (d < 480.0f || d > 1000.0f)
 				continue;
 			Vector aim, burst;
 			if (LsPlanThrow(WEAPON_HEGRENADE, mid, 220.0f, &aim, &burst))

@@ -247,7 +247,7 @@ void AttackState::OnUpdate(CCSBot *me)
 	// the gun's useless (decided once a reload) - the good ones nearly always, newer ones often
 	// just stand there reloading
 	// (not a human holding a Zombie Plague holdout: its partners cover the reload)
-	if (LsFight() && !LsSolo() && me->IsActiveWeaponReloading() && me->IsEnemyVisible() && !me->LsZpHolds()
+	if (LsFight() && !LsSolo() && me->IsActiveWeaponReloading() && me->IsEnemyVisible() && !me->LsZpCamps()
 		&& (pEnemy->pev->origin - me->pev->origin).IsLengthGreaterThan(400.0f) && gpGlobals->time - me->m_lsReloadRollAt > 5.0f)
 	{
 		me->m_lsReloadRollAt = gpGlobals->time;
@@ -608,7 +608,7 @@ void AttackState::OnUpdate(CCSBot *me)
 	{
 		// (Loner-Strike: a human holding a Zombie Plague holdout doesn't chase out of it: it
 		// holds, eyes on its way in)
-		if (LsFight() && me->LsZpHolds())
+		if (LsFight() && LsZpOn() && !me->LsZpZombie() && !me->LsZpIsHero())
 		{
 			StopAttacking(me);
 			return;
@@ -684,7 +684,7 @@ void AttackState::OnUpdate(CCSBot *me)
 	// (Loner-Strike: the wrong gun for the distance and it isn't being shot at: no spraying from
 	// out of range - in closer first)
 	bool lsClosing = false;
-	if (LsFight() && !me->LsZpHolds() && me->LsOutOfRange(pEnemy, lsRange))
+	if (LsFight() && !(LsZpOn() && !me->LsZpZombie()) && me->LsOutOfRange(pEnemy, lsRange))
 	{
 		lsHoldFire = true;
 		if (gpGlobals->time > me->m_lsPushUntil && !me->IsUsingSniperRifle())
@@ -820,7 +820,7 @@ void AttackState::OnUpdate(CCSBot *me)
 			m_nextDodgeStateTimestamp = gpGlobals->time + (LsFight() ? me->LsDodgeDuration(next == STEADY_ON) : RANDOM_FLOAT(0.3f, 1.0f));
 
 			// Loner-Strike: or just run at them for a moment (close-range guns, W-key players)
-			if (LsFight() && !lsHoldFire && !me->LsZpHolds() && me->LsPushes(range))
+			if (LsFight() && !lsHoldFire && !(LsZpOn() && !me->LsZpZombie()) && me->LsPushes(range))
 				me->m_lsPushUntil = gpGlobals->time + RANDOM_FLOAT(0.4f, 1.1f);
 			m_firstDodge = false;
 		}

@@ -5270,7 +5270,7 @@ static float s_breakTriedAt[MAX_EDICTS];
 void CCSBot::LsDoorButton()
 {
 	LS_PROF("LsDoorButton");
-	if (!LsFight() || !IsAlive() || IsAttacking() || IsUsingLadder() || LsPuppetActive())
+	if (!LsFight() || !IsAlive() || IsAttacking() || IsUsingLadder() || LsPuppetActive() || LsZpHolds())
 		return;
 	float now = gpGlobals->time;
 	auto giveUp = [&]() {
@@ -7366,6 +7366,9 @@ bool CCSBot::LsStepOutCheck()
 	float now = gpGlobals->time;
 	if (!LsFight() || now < m_lsExposeNext || !HasPath() || !m_lastKnownArea || IsOnLadder() || IsUsingLadder() || IsSafe() || !LsSightReady()
 		|| m_pathIndex <= 0 || m_pathIndex >= m_pathLength || IsLookingAtSpot(PRIORITY_MEDIUM))
+		return false;
+	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
+	if (LsZpOn() && !LsZpZombie())
 		return false;
 	m_lsExposeNext = now + 0.25f;
 	float skill = LsSkill();

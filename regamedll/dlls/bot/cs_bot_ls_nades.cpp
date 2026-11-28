@@ -503,8 +503,16 @@ void CCSBot::LsNadeUpdate()
 				m_lsNadePhase = 0;
 			return;
 		}
-		// (walking while it gets it out, as people slow to throw)
-		Walk();
+		// (Zombie Plague, a human: one nearly on it before the throw's away - the gun again)
+		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && LsZpZombieClose(280.0f))
+		{
+			LsNadeStop();
+			LsWhy("zp: too close for the throw: the gun");
+			return;
+		}
+		// (walking while it gets it out, as people slow to throw - not backing off from zombies)
+		if (!(LsZpOn() && !LsZpZombie()))
+			Walk();
 		if (!m_isWaitingToTossGrenade && (pWeapon->m_flStartThrow <= 0.0f || now - pWeapon->m_flStartThrow < 0.55f))
 			return;
 		// walked on too far since it planned this (the flight, and who'd be facing a flash,
