@@ -208,6 +208,14 @@ void AttackState::OnUpdate(CCSBot *me)
 		StopAttacking(me);
 		return;
 	}
+	// (Loner-Strike: Zombie Plague - the one it's fighting changed sides, bitten or cured: the fight's
+	// over; without this a zombie stood knifing the human it had just turned, for the rest of the round)
+	if (LsZpOn() && me->BotRelationship(pEnemy) == CCSBot::BOT_TEAMMATE)
+	{
+		StopAttacking(me);
+		me->SetEnemy(nullptr);
+		return;
+	}
 
 	// keep track of whether we have seen our enemy at least once yet
 	if (!m_haveSeenEnemy)
