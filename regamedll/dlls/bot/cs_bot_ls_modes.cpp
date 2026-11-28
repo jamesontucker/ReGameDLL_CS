@@ -107,8 +107,9 @@ static bool LsModeIsDown(CBaseEntity *pPlayer)
 	// held to a crawl: crouching keeps its speed)
 	if (!pPlayer)
 		return false;
-	// (the mode's red glow on the downed - gm_components' go_down: a glow shell 255 40 40)
-	if (pPlayer->pev->renderfx == kRenderFxGlowShell && pPlayer->pev->rendercolor.x > 200.0f && pPlayer->pev->rendercolor.y < 80.0f
+	// (the mode's red glow on the downed - gm_components' go_down: a glow shell 255 40 40; not in
+	// Zombie Plague, where the nemesis glows red - it took itself for downed and crawled off to cover)
+	if (!LsZpOn() && pPlayer->pev->renderfx == kRenderFxGlowShell && pPlayer->pev->rendercolor.x > 200.0f && pPlayer->pev->rendercolor.y < 80.0f
 		&& pPlayer->pev->rendercolor.z < 80.0f && pPlayer->IsAlive())
 		return true;
 	return pPlayer->pev->view_ofs.z < 20.0f
