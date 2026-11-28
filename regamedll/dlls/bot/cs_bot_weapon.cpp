@@ -175,10 +175,10 @@ void CCSBot::FireWeaponAtEnemy()
 				// not using a pistol
 				else
 				{
-					// (Loner-Strike: a Zombie Plague human holds the trigger down on a zombie coming
-					// in - it's a big slow target with thousands of health, and the burst's pause
-					// is what lets it reach the camp; bursts only a long way off)
-					const float sprayRange = (LsFight() && LsZpOn() && !LsZpZombie()) ? 650.0f : 400.0f;
+					// (Loner-Strike: a Zombie Plague human holds the trigger down on a zombie at any
+					// normal range - a damage sponge with thousands of health, and the burst's pause
+					// is what lets it reach the camp; bursts only a really long way off)
+					const float sprayRange = (LsFight() && LsZpOn() && !LsZpZombie()) ? 1100.0f : 400.0f;
 					if (GetProfile()->GetSkill() < 0.5f || rangeToEnemy < sprayRange || IsUsingMachinegun())
 					{
 						// spray 'n pray if enemy is close, or we're not that good, or we're using the big machinegun
