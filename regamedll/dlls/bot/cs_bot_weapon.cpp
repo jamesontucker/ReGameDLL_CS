@@ -739,6 +739,11 @@ void CCSBot::ReloadCheck()
 	if (IsDefusingBomb() || IsActiveWeaponReloading())
 		return;
 
+	// (Loner-Strike: Zombie Plague, a human - reloads staggered with its holdout, the pistol with
+	// one close)
+	if (LsFight() && LsZpReload())
+		return;
+
 	if (IsActiveWeaponClipEmpty())
 	{
 		// high-skill players switch to pistol instead of reloading during combat

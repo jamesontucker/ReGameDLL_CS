@@ -535,7 +535,8 @@ void CCSBot::LsNadeUpdate()
 
 			// a flash: a look away while it goes off (the careless don't bother)
 			bool turns = LsSkill() >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
-			if (m_lsNadeId == WEAPON_FLASHBANG && turns)
+			// (not Zombie Plague's frost: it freezes, it doesn't blind)
+			if (m_lsNadeId == WEAPON_FLASHBANG && turns && !LsZpOn())
 			{
 				Vector away = GetEyePosition() - (m_lsNadeBurst - GetEyePosition()).Normalize() * 300.0f;
 				away.z = GetEyePosition().z - 40.0f;
@@ -567,6 +568,10 @@ void CCSBot::LsNadeUpdate()
 	if (now < m_lsNadeNextThink)
 		return;
 	m_lsNadeNextThink = now + RANDOM_FLOAT(0.35f, 0.6f);
+
+	// (Zombie Plague, a human: frost, fire and flares at the holdout - cs_bot_ls_zombie.cpp)
+	if (LsZpOn() && LsZpNades())
+		return;
 
 	float elapsed = TheCSBots()->GetElapsedRoundTime();
 	bool dumper = LsNadeDumper();

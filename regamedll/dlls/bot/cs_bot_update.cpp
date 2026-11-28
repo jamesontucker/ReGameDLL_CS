@@ -74,7 +74,9 @@ void CCSBot::Upkeep()
 				// player who listens to callouts)
 				float lsHurtHp = 100.0f;
 				bool lsFinish = LsFight() && LsSkill() > 0.4f && LsKnownHurt(static_cast<CBasePlayer *>(m_enemy), m_iTeam, &lsHurtHp) && lsHurtHp < 30.0f;
-				if (IsUsingAWP() || IsUsingShotgun() || IsUsingMachinegun() || lsFinish
+				// (a Zombie Plague human bursts at the head with a machine gun too)
+				bool lsMg = IsUsingMachinegun() && !(LsZpOn() && !LsZpZombie());
+				if (IsUsingAWP() || IsUsingShotgun() || lsMg || lsFinish
 					|| (!LsFight() && (GetProfile()->GetSkill() < sharpshooter || (IsActiveWeaponRecoilHigh() && !IsUsingPistol() && !IsUsingSniperRifle()))))
 				{
 					if (IsEnemyPartVisible(CHEST))
@@ -656,7 +658,8 @@ void CCSBot::Update()
 
 	// if we have seen an enemy recently, keep an eye on him if we can
 	const float seenRecentTime = 3.0f;
-	if (m_enemy.IsValid() && GetTimeSinceLastSawEnemy() < seenRecentTime)
+	// (Loner-Strike: not while a Zombie Plague frost or fire is being thrown - the throw's own aim)
+	if (m_enemy.IsValid() && GetTimeSinceLastSawEnemy() < seenRecentTime && !(LsFight() && LsZpOn() && LsNadeBusy() && m_lsNadePhase <= 2))
 	{
 		AimAtEnemy();
 	}

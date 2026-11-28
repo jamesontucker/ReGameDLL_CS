@@ -302,6 +302,8 @@ private:
 };
 
 // The Counter-strike Bot
+struct LsZpSpot;	// (cs_bot_ls_zombie.cpp: a Zombie Plague holdout)
+
 class CCSBot: public CBot
 {
 public:
@@ -1892,6 +1894,10 @@ public:
 	float LsZpKeep(CBasePlayer *pEnemy);			// attack state, a human: the distance it keeps from that zombie (0 none)
 	bool LsZpBackOff(CBasePlayer *pEnemy);			// ...backing off to keep it (true: it moved)
 	bool LsZpLetsBe(CBasePlayer *pPlayer);			// someone in sight left be (flanking, running to hide)
+	bool LsZpHolds() const { return m_lsZpHolding; }	// a human holding its holdout: no chasing out of it, no pushing
+	bool LsZpFacing(CBasePlayer *pEnemy);			// a human with that zombie close: it never turns its back on it
+	bool LsZpReload();								// ReloadCheck, a human: staggered with its partners (true: decided here)
+	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
 private:
 	void LsZpZombieTick();
 	void LsZpHumanTick();
@@ -1899,6 +1905,7 @@ private:
 	bool LsZpLeapReady() const;
 	void LsZpLeapWatch();
 	bool LsZpHideTick();							// the last human: running and hiding
+	void LsZpWatchLane(const LsZpSpot *spot, int group);	// at the holdout: eyes on its own way in
 	int m_lsZpTarget = 0;							// the human it's after (0 none)
 	Vector m_lsZpBelief;							// ...where it thinks they are (roughly)
 	float m_lsZpBeliefAt = -100.0f;					// ...as of then
@@ -1920,6 +1927,15 @@ private:
 	float m_lsZpHuntAt = 0.0f;						// next hunt move (survivor, sniper)
 	float m_lsZpSideStepUntil = 0.0f;				// a sidestep while backing off till then...
 	bool m_lsZpSideLeft = false;					// ...that way
+	bool m_lsZpHolding = false;						// a human at its holdout, as of the last think
+	int m_lsZpLane = -1;							// the way in it watches there (the spot's lane, -1 none)
+	float m_lsZpLaneCheckAt = 0.0f;					// next look back at its lane mid-fight
+	float m_lsZpGlanceUntil = 0.0f;					// looking at its lane till then (a zombie there is fought)
+	float m_lsZpWanderUntil = 0.0f;					// eyes off its lane a moment till then (people look round)
+	float m_lsZpWanderAt = 0.0f;
+	int m_lsZpLeaper = 0;							// a zombie seen leaping at it...
+	float m_lsZpLeaperAt = -100.0f;					// ...then
+	float m_lsZpSpreadAt = 0.0f;					// next spacing check in the infection delay
 };
 
 // Loner-Strike: how far a person could see from one point toward another, 1 all the way: doors,

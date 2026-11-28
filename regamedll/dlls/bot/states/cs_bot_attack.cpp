@@ -193,6 +193,8 @@ void AttackState::OnUpdate(CCSBot *me)
 			// (nor while a throw is on its way out)
 			bool keep = LsFight() && pWeapon->m_iId == WEAPON_HEGRENADE && me->LsNadeOnly()
 				&& ((pFoe && (pFoe->pev->origin - me->pev->origin).IsLengthGreaterThan(250.0f)) || me->LsTossing());
+			// (nor Zombie Plague's frost or fire on its way out at the holdout)
+			keep = keep || (LsFight() && LsZpOn() && me->LsNadeBusy());
 			if (!keep)
 			{
 				if (LsFight() && me->LsNadeOnly())
@@ -244,7 +246,8 @@ void AttackState::OnUpdate(CCSBot *me)
 	// Loner-Strike: reloading with them in view and not right on top of it: out of sight while
 	// the gun's useless (decided once a reload) - the good ones nearly always, newer ones often
 	// just stand there reloading
-	if (LsFight() && !LsSolo() && me->IsActiveWeaponReloading() && me->IsEnemyVisible()
+	// (not a human holding a Zombie Plague holdout: its partners cover the reload)
+	if (LsFight() && !LsSolo() && me->IsActiveWeaponReloading() && me->IsEnemyVisible() && !me->LsZpHolds()
 		&& (pEnemy->pev->origin - me->pev->origin).IsLengthGreaterThan(400.0f) && gpGlobals->time - me->m_lsReloadRollAt > 5.0f)
 	{
 		me->m_lsReloadRollAt = gpGlobals->time;
@@ -261,8 +264,9 @@ void AttackState::OnUpdate(CCSBot *me)
 
 	// Retreat check
 	// Do not retreat if the enemy is too close
-	// (Loner-Strike: nor a zombie - it goes round instead, LsZpCorridorCheck)
-	if (m_retreatTimer.IsElapsed() && !(LsFight() && me->LsZpZombie()))
+	// (Loner-Strike: nor a zombie - it goes round instead, LsZpCorridorCheck - nor a human with a
+	// zombie close: it backs off facing it, LsZpBackOff, never turning its back to run)
+	if (m_retreatTimer.IsElapsed() && !(LsFight() && (me->LsZpZombie() || me->LsZpFacing(pEnemy))))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
@@ -602,6 +606,14 @@ void AttackState::OnUpdate(CCSBot *me)
 	// or haven't yet seen him, chase after him (unless we are a sniper)
 	if (!me->IsEnemyVisible() && (notSeenEnemyTime > chaseTime || !m_haveSeenEnemy))
 	{
+		// (Loner-Strike: a human holding a Zombie Plague holdout doesn't chase out of it: it
+		// holds, eyes on its way in)
+		if (LsFight() && me->LsZpHolds())
+		{
+			StopAttacking(me);
+			return;
+		}
+
 		// (Loner-Strike: guarding the planted bomb, most hold rather than chase)
 		if (me->LsHoldsPlant())
 		{
@@ -672,7 +684,7 @@ void AttackState::OnUpdate(CCSBot *me)
 	// (Loner-Strike: the wrong gun for the distance and it isn't being shot at: no spraying from
 	// out of range - in closer first)
 	bool lsClosing = false;
-	if (LsFight() && me->LsOutOfRange(pEnemy, lsRange))
+	if (LsFight() && !me->LsZpHolds() && me->LsOutOfRange(pEnemy, lsRange))
 	{
 		lsHoldFire = true;
 		if (gpGlobals->time > me->m_lsPushUntil && !me->IsUsingSniperRifle())
@@ -808,7 +820,7 @@ void AttackState::OnUpdate(CCSBot *me)
 			m_nextDodgeStateTimestamp = gpGlobals->time + (LsFight() ? me->LsDodgeDuration(next == STEADY_ON) : RANDOM_FLOAT(0.3f, 1.0f));
 
 			// Loner-Strike: or just run at them for a moment (close-range guns, W-key players)
-			if (LsFight() && !lsHoldFire && me->LsPushes(range))
+			if (LsFight() && !lsHoldFire && !me->LsZpHolds() && me->LsPushes(range))
 				me->m_lsPushUntil = gpGlobals->time + RANDOM_FLOAT(0.4f, 1.1f);
 			m_firstDodge = false;
 		}
