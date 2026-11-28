@@ -256,7 +256,8 @@ void AttackState::OnUpdate(CCSBot *me)
 
 	// Retreat check
 	// Do not retreat if the enemy is too close
-	if (m_retreatTimer.IsElapsed())
+	// (Loner-Strike: nor off a post it holds exactly - Base Builder's door)
+	if (m_retreatTimer.IsElapsed() && !(LsFight() && me->LsHoldsPost()))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
@@ -663,7 +664,7 @@ void AttackState::OnUpdate(CCSBot *me)
 	// (Loner-Strike: the wrong gun for the distance and it isn't being shot at: no spraying from
 	// out of range - in closer first)
 	bool lsClosing = false;
-	if (LsFight() && me->LsOutOfRange(pEnemy, lsRange))
+	if (LsFight() && !me->LsHoldsPost() && me->LsOutOfRange(pEnemy, lsRange))
 	{
 		lsHoldFire = true;
 		if (gpGlobals->time > me->m_lsPushUntil && !me->IsUsingSniperRifle())
@@ -713,9 +714,18 @@ void AttackState::OnUpdate(CCSBot *me)
 	if (LsFight() && !m_crouchAndHold && !lsDucked && !(lsHoldFire && !lsClosing) && !me->IsUsingSniperRifle() && me->LsSpaceOut())
 		return;
 
+	// (Loner-Strike: a post held exactly - Base Builder's door - is fought from: back onto it when
+	// the fight moved it off, no walking at them, no dodging off it - the door holders walked
+	// out after the zombies, 400-1500 units, and the door stood empty)
+	const Vector *lsPost = LsFight() ? me->LsPostSpot() : nullptr;
+	if (lsPost)
+	{
+		if ((*lsPost - me->pev->origin).Length2D() > 40.0f)
+			me->MoveTowardsPosition(lsPost);
+	}
 	// do dodge behavior
 	// If sniping or crouching, stand still.
-	if (m_dodge && !me->IsUsingSniperRifle() && !m_crouchAndHold && !lsDucked)
+	else if (m_dodge && !me->IsUsingSniperRifle() && !m_crouchAndHold && !lsDucked)
 	{
 		Vector toEnemy = pEnemy->pev->origin - me->pev->origin;
 		float range = toEnemy.Length2D();
@@ -790,7 +800,7 @@ void AttackState::OnUpdate(CCSBot *me)
 			m_nextDodgeStateTimestamp = gpGlobals->time + (LsFight() ? me->LsDodgeDuration(next == STEADY_ON) : RANDOM_FLOAT(0.3f, 1.0f));
 
 			// Loner-Strike: or just run at them for a moment (close-range guns, W-key players)
-			if (LsFight() && !lsHoldFire && me->LsPushes(range))
+			if (LsFight() && !lsHoldFire && !me->LsHoldsPost() && me->LsPushes(range))
 				me->m_lsPushUntil = gpGlobals->time + RANDOM_FLOAT(0.4f, 1.1f);
 			m_firstDodge = false;
 		}

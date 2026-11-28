@@ -1101,6 +1101,7 @@ public:
 	bool LsPlayForTime();							// a CT alone against several before the plant: fall back
 	bool LsHoldsPlant();							// guarding the planted bomb: hold, don't chase
 	bool LsHoldsPost() const;						// a mode's post it was told to hold exactly (a defend, prio 90+, influence 25 or under): hold, don't chase
+	const Vector *LsPostSpot() const;				// ...where it is (null: none)
 	void LsEarlyPick(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a T teammate got an early kill: push
 	int LsDefuseHeard(CBasePlayer *pDefuser);		// a T guarding hears the defuse: 0 the stock way, 1 dealt with, 2 not yet (carry on hiding)
 	bool LsOrderBusy() const;						// too busy for a person's order (a fight aside): the bomb, a hostage, a throw

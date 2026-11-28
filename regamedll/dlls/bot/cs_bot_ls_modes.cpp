@@ -529,6 +529,14 @@ void CCSBot::LsModeRoomTick(float reach)
 	if (now < m_lsModePeaceMoveAt || IsOnLadder() || IsAttacking())
 		return;
 	m_lsModePeaceMoveAt = now + RANDOM_FLOAT(1.5f, 3.0f);
+	// (one the mode put somewhere - a post to hold or defend, a spot to take - stays there: Base
+	// Builder's door holders walked 400-1500 units off the door in the minute after the release)
+	if (m_lsModeGoalOn >= 0)
+	{
+		int kind = m_lsModeGoal[m_lsModeGoalOn].kind;
+		if (kind == LS_GOAL_HOLD || kind == LS_GOAL_DEFEND || kind == LS_GOAL_CAPTURE || kind == LS_GOAL_EXTRACT || kind == LS_GOAL_MEETING)
+			return;
+	}
 	CBasePlayer *pNear = nullptr;
 	float nearest = reach;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -2529,6 +2537,12 @@ bool CCSBot::LsHoldsPost() const
 	return g.kind == LS_GOAL_DEFEND && g.prio >= 90 && g.care && g.infl >= 0.0f && g.infl <= 0.25f;
 }
 
+// Where that post is (null: not holding one exactly)
+const Vector *CCSBot::LsPostSpot() const
+{
+	return LsHoldsPost() ? &m_lsModeGoal[m_lsModeGoalOn].onMesh : nullptr;
+}
+
 // Defending with nothing in sight for a while but creatures about: the bolder, healthy ones now
 // and then go out to the nearest one rather than wait for it (not off a capture or an extract,
 // not far from what they're defending)
@@ -3098,11 +3112,15 @@ void CCSBot::LsModeStationTick(LsModeGoal &g, float dist)
 	}
 
 	Vector spot;
-	bool found = LsModePickSpot(g.at, tight ? 0.8f * g.radius : g.radius, &spot);
+	// (a post given exactly - a radius of a step or two, Base Builder's door and walls: that spot
+	// itself; picking another one at least 96 units off it found none, the hide failed, and the
+	// stock hunt walked the holder away from its post a little each time)
+	bool post = !tight && g.radius <= 64.0f;
+	bool found = post ? (spot = g.onMesh, true) : LsModePickSpot(g.at, tight ? 0.8f * g.radius : g.radius, &spot);
 	if (found)
 	{
 		// (the walk there counts against the hide's time: added on)
-		Hide(&spot, hold + dist / 180.0f, tight);
+		Hide(&spot, hold + dist / 180.0f, tight || post);
 		if (IsHiding())
 		{
 			m_lsModeSpot = spot;
