@@ -1420,6 +1420,16 @@ void CCSBot::LsZpTraceHuman(const LsZpSpot *spot)
 	n += Q_snprintf(buf + n, sizeof(buf) - n, " st %d %d %.1f %.0f %d %d %.1f %.1f %.1f %d |", m_lsZpShots, m_lsZpHits,
 		pEnemy ? GetTimeSinceAcquiredCurrentEnemy() : -1.0f, pev->velocity.Make2D().Length(), (pev->flags & FL_DUCKING) ? 1 : 0, IsAttacking() ? 1 : 0,
 		aimUp, aimSide, pev->punchangle.x, IsAttacking() ? m_lsZpNoFire : -1);
+	if (IsUsingGrenade())
+	{
+		CBasePlayerWeapon *pNade = GetActiveWeapon();
+		n += Q_snprintf(buf + n, sizeof(buf) - n, " nd %d %d %.2f %d %.2f %d |", m_lsNadePhase, m_isWaitingToTossGrenade ? 1 : 0,
+			pNade && pNade->m_flStartThrow > 0.0f ? gpGlobals->time - pNade->m_flStartThrow : -1.0f, int(m_lookAtSpotState),
+			gpGlobals->time - m_lsNadePhaseAt, (pev->button & IN_ATTACK) ? 1 : 0);
+		n += Q_snprintf(buf + n, sizeof(buf) - n, " nd2 %d %d %d %.2f %.2f |", pNade ? pNade->m_iId : 0,
+			pNade ? m_rgAmmo[pNade->m_iPrimaryAmmoType] : -1, m_lsNadeAmmo, pNade ? pNade->m_flReleaseThrow : -2.0f,
+			pNade ? pNade->m_flTimeWeaponIdle - gpGlobals->time : 0.0f);
+	}
 	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
 		float d = (pZombie->pev->origin - pev->origin).Length();
 		if (d > 1500.0f || n > int(sizeof(buf)) - 64)
@@ -1610,7 +1620,10 @@ bool CCSBot::LsZpReload()
 		return false;
 	// (on the pistol or the knife while the main gun still has rounds: back to it once none is
 	// close - a quarter of the humans' fighting was with a pistol they'd swapped to and kept)
-	if ((IsUsingPistol() || IsUsingKnife()) && m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] && !IsPrimaryWeaponEmpty() && !LsZpZombieClose(450.0f))
+	// (its clip dry, only once none's within 650 - there it reloads; the swap back and forth with
+	// one at 450-650, the dry gun out, then the pistol again, never fired or reloaded either)
+	CBasePlayerWeapon *pMain = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
+	if ((IsUsingPistol() || IsUsingKnife()) && pMain && !IsPrimaryWeaponEmpty() && !LsZpZombieClose(pMain->m_iClip > 0 ? 450.0f : 650.0f))
 	{
 		EquipBestWeapon(MUST_EQUIP);
 		LsWhy("zp: the main gun again");

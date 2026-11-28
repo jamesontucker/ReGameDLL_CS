@@ -468,7 +468,10 @@ void CCSBot::Update()
 			EquipGrenade();
 
 		// (Loner-Strike: not a flash or smoke it was getting out for something else: the gun)
-		if (IsUsingGrenade() && !LsNadeGunUp())
+		// (nor a Zombie Plague human's frost or fire mid-throw: its own throw, LsNadeUpdate - this
+		// one aimed it flat at the zombie and let go before the pin was out, over and over: the
+		// grenade stayed in hand four seconds and was hardly ever thrown)
+		if (IsUsingGrenade() && !(LsFight() && LsZpOn() && !LsZpZombie() && m_lsNadePhase) && !LsNadeGunUp())
 		{
 			// (Loner-Strike: Gun Game's grenade level: an arc that lands on them, from far
 			// enough not to get caught in it)
@@ -697,6 +700,12 @@ void CCSBot::Update()
 	if (IsUsingGrenade())
 	{
 		bool doToss = (m_isWaitingToTossGrenade && (m_tossGrenadeTimer.IsElapsed() || m_lookAtSpotState == LOOK_AT_SPOT));
+		// (Loner-Strike: a Zombie Plague human's frost or fire goes once it's about facing the
+		// throw, as a player lets go - the look's one-degree mark is finer than a hand holds still,
+		// and the grenade stayed in hand the full three seconds with a zombie running in)
+		if (!doToss && m_isWaitingToTossGrenade && LsFight() && LsZpOn() && !LsZpZombie() && m_lsNadePhase == 2
+			&& gpGlobals->time - m_lsNadePhaseAt > 0.3f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, 5.0f))
+			doToss = true;
 
 		if (doToss)
 		{
