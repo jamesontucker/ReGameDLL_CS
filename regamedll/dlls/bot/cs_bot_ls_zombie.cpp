@@ -182,6 +182,8 @@ struct LsZpGroup
 	float frostAt = -100.0f;	// its last frost, fire and flare (one at a time, not all at once)
 	float fireAt = -100.0f;
 	float flareAt = -100.0f;
+	Vector fallback;			// the way it backs up together once one is inside (as of then)
+	float fallbackAt = -100.0f;
 };
 static LsZpGroup s_zpGroup[LS_ZP_GROUPS];
 static int s_zpGroups = 0;
@@ -535,7 +537,8 @@ static void LsZpPlanGroups()
 	if (!n)
 		return;
 	mid = mid / float(n);
-	// (three to five a group: a camp of four or five guns holds; two at a spot are picked off)
+	// (three to five a group: a camp of four or five guns holds; two at a spot are picked off -
+	// one camp for everyone did worse: one breach turned the lot)
 	int want = n <= 5 ? 1 : Q_min(LS_ZP_GROUPS, (n + 4) / 5);
 	// who goes together: by where they are now (the spawns are far apart on most maps, and the
 	// middle of everyone is the middle of the map) - the one furthest from the others' picks
@@ -1059,6 +1062,23 @@ bool CCSBot::LsZpChase(CBasePlayer *pEnemy)
 
 	FireWeaponAtEnemy();
 
+	// in reach - seen, near the same height, nothing in the way for a body (where they'll be a
+	// moment from now): straight at them, no path, as anyone runs at the one in front of them
+	if (seen && range < 700.0f && Q_fabs(at.z - pev->origin.z) < 62.0f)
+	{
+		TraceResult tr;
+		UTIL_TraceHull(pev->origin, Vector(at.x, at.y, pev->origin.z), ignore_monsters, head_hull, ENT(pev), &tr);
+		if (tr.flFraction >= 1.0f && !tr.fStartSolid)
+		{
+			DestroyPath();
+			MoveTowardsPosition(&at);
+			// (stuck against something on the way in: a duck and a push)
+			if (pev->velocity.Length2D() < 60.0f && range > 80.0f)
+				Crouch();
+			return true;
+		}
+	}
+
 	if (now >= m_lsZpRepathAt && (!HasPath() || (GetPathEndpoint() - at).IsLengthGreaterThan(range < 400.0f ? 48.0f : 100.0f)))
 	{
 		ComputePath(TheNavAreaGrid.GetNearestNavArea(&at), &at, FASTEST_ROUTE);
@@ -1242,9 +1262,15 @@ void CCSBot::LsZpHumanTick()
 	if (anyZombie && !m_lsZpHolding && dist > grp->r && !IsAttacking())
 		ForceRun(1.0f);
 	// the infection delay (nobody's turned yet): straight there, and not on top of each other -
-	// any one of them could be the first zombie
+	// any one of them could be the first zombie; the gun out a couple of seconds before it ends
 	if (!anyZombie)
 	{
+		static cvar_t *s_delay = nullptr;
+		if (!s_delay)
+			s_delay = CVAR_GET_POINTER("zp_delay");
+		float delay = s_delay ? s_delay->value : 10.0f;
+		if ((IsUsingKnife() || IsUsingGrenade()) && TheCSBots()->GetElapsedRoundTime() > delay - 2.5f && !IsAttacking())
+			EquipBestWeapon(MUST_EQUIP);
 		if (dist > grp->r)
 			ForceRun(1.0f);
 		else if (now >= m_lsZpSpreadAt && !IsAttacking())
@@ -1775,18 +1801,27 @@ float CCSBot::LsZpKeep(CBasePlayer *pEnemy)
 {
 	if (!s_zpOn || !pEnemy || LsZpZombie() || LsZpSide(pEnemy->entindex()) != LS_ZP_ZOMBIE || IsUsingKnife() || IsUsingGrenade())
 		return 0.0f;
-	float keep = IsUsingShotgun() ? 170.0f : IsUsingSniperRifle() ? 450.0f : IsUsingMachinegun() ? 300.0f : IsUsingPistol() ? 320.0f : 280.0f;
-	if (IsActiveWeaponReloading())
-		keep += 220.0f;
-	else if (GetActiveWeaponAmmoRatio() < 0.3f)
-		keep += 120.0f;
+	// (by the gun, as campers keep it: a shotgun lets them closer, a sniper rifle not at all;
+	// more with more of them coming, more reloading or low in the clip)
+	float keep = IsUsingShotgun() ? 350.0f : IsUsingSniperRifle() ? 600.0f : IsUsingPistol() ? 380.0f : 400.0f;
 	int coming = 0;
 	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
-		if ((pZombie->pev->origin - pev->origin).IsLengthLessThan(700.0f))
+		if ((pZombie->pev->origin - pev->origin).IsLengthLessThan(900.0f))
 			coming++;
 	});
-	if (coming > 1)
-		keep += 60.0f * Q_min(coming - 1, 4);
+	if (coming >= 6)
+		keep += 120.0f;
+	else if (coming >= 3)
+		keep += 70.0f;
+	float clip = GetActiveWeaponAmmoRatio();
+	if (IsActiveWeaponReloading())
+		keep *= 1.5f;
+	else if (clip < 0.2f)
+		keep *= 1.6f;
+	else if (clip < 0.4f)
+		keep *= 1.4f;
+	else if (clip < 0.6f)
+		keep *= 1.2f;
 	if (LsZpBoss(pEnemy->entindex()))
 		keep += 150.0f;
 	// (one leaping at it: shot in the air, then a step back as it lands - and a frost, LsZpNades)
@@ -1805,13 +1840,21 @@ float CCSBot::LsZpKeep(CBasePlayer *pEnemy)
 	return keep;
 }
 
-// A step that way is open floor: no wall, no drop
+// A step that way is open floor: no wall, no drop, no other zombie there (backing into one)
 static bool LsZpStepClear(CCSBot *me, const Vector &dir)
 {
 	Vector to = me->pev->origin + dir * 70.0f;
 	TraceResult tr;
-	UTIL_TraceLine(me->pev->origin, to, ignore_monsters, ENT(me->pev), &tr);
+	UTIL_TraceHull(me->pev->origin, to, ignore_monsters, head_hull, ENT(me->pev), &tr);
 	if (tr.flFraction < 1.0f)
+		return false;
+	bool zombie = false;
+	CBasePlayer *pEnemy = me->GetEnemy();
+	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+		if (pZombie != pEnemy && (pZombie->pev->origin - to).IsLengthLessThan(220.0f))
+			zombie = true;
+	});
+	if (zombie)
 		return false;
 	CNavArea *area = TheNavAreaGrid.GetNavArea(&to);
 	return area && area->GetZ(&to) > me->GetFeetZ() - 40.0f;
@@ -1862,6 +1905,16 @@ bool CCSBot::LsZpBackOff(CBasePlayer *pEnemy)
 				consider(spot->out[k], 300.0f);
 			for (int k = 0; k < spot->lanes; k++)
 				consider(spot->lane[k], 0.0f);
+			// (the group backs up the same way, together - one picks it, the rest follow it a
+			// second; the next pick may change it as they come)
+			LsZpGroup *g = const_cast<LsZpGroup *>(grp);
+			if (gpGlobals->time - g->fallbackAt < 1.5f)
+				fallback = g->fallback, bestScore = 0.0f;
+			else if (bestScore > -1.0e9f)
+			{
+				g->fallback = fallback;
+				g->fallbackAt = gpGlobals->time;
+			}
 			if (bestScore > -1.0e9f)
 				want = LsZpDir2D(pev->origin, fallback);
 		}

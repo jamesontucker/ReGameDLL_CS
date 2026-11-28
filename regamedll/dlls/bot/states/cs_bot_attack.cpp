@@ -606,11 +606,12 @@ void AttackState::OnUpdate(CCSBot *me)
 	// or haven't yet seen him, chase after him (unless we are a sniper)
 	if (!me->IsEnemyVisible() && (notSeenEnemyTime > chaseTime || !m_haveSeenEnemy))
 	{
-		// (Loner-Strike: a human holding a Zombie Plague holdout doesn't chase out of it: it
-		// holds, eyes on its way in)
+		// (Loner-Strike: a Zombie Plague human doesn't chase one out of sight: it keeps its gun
+		// on where it went a few seconds - it comes back round that corner - then its way in)
 		if (LsFight() && LsZpOn() && !me->LsZpZombie() && !me->LsZpIsHero())
 		{
-			StopAttacking(me);
+			if (notSeenEnemyTime > 5.0f)
+				StopAttacking(me);
 			return;
 		}
 

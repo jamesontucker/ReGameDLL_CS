@@ -240,6 +240,19 @@ void CCSBot::SetAimOffset(float accuracy)
 	float range = (m_lastEnemyPosition - pev->origin).Length();
 	const real_t maxOffset = range * (real_t(m_iFOV) / DEFAULT_FOV) * 0.1;
 	float error = maxOffset * (1 - accuracy);
+	// (Loner-Strike: a Zombie Plague human on a zombie running straight at it - no strafing,
+	// no peeking, the easiest shot there is: people hit it a lot more than a player dodging.
+	// The error was tuned for human targets: our humans hit a third of their shots and never
+	// killed the first zombie)
+	if (LsFight() && LsZpOn() && !LsZpZombie() && GetEnemy() && LsZpSide(GetEnemy()->entindex()) == LS_ZP_ZOMBIE)
+	{
+		Vector vel = GetEnemy()->pev->velocity;
+		Vector to = pev->origin - GetEnemy()->pev->origin;
+		to.z = vel.z = 0.0f;
+		float speed = vel.Length();
+		float lateral = speed > 1.0f && to.Length() > 1.0f ? Q_fabs(CrossProduct(vel / speed, to.Normalize()).z) : 0.0f;
+		error *= 0.4f + 0.4f * lateral;
+	}
 
 	m_aimOffsetGoal[0] = RANDOM_FLOAT(-error, error);
 	m_aimOffsetGoal[1] = RANDOM_FLOAT(-error, error);

@@ -100,6 +100,10 @@ void CCSBot::Upkeep()
 				// low for a newer player; the chest behind the cover is no target)
 				else if (LsFight() && IsEnemyPartVisible(HEAD) && !IsEnemyPartVisible(CHEST) && !IsEnemyPartVisible(LEFT_SIDE) && !IsEnemyPartVisible(RIGHT_SIDE))
 					m_aimSpot.z = m_enemy->pev->origin.z + m_enemy->pev->view_ofs.z - 2.0f - 6.0f * (1.0f - LsSkill());
+				// (a Zombie Plague human at the zombie's head: thousands of health, and the head
+				// takes four times the damage - how players camp)
+				else if (LsFight() && IsEnemyPartVisible(HEAD) && LsZpOn() && !LsZpZombie())
+					m_aimSpot.z += 14.0f + 8.0f * LsSkill();
 				else if (LsFight() && IsEnemyPartVisible(HEAD))
 					m_aimSpot.z += -4.0f + 7.0f * LsSkill();
 
