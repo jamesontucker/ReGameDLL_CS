@@ -100,11 +100,6 @@ void CCSBot::Upkeep()
 				// low for a newer player; the chest behind the cover is no target)
 				else if (LsFight() && IsEnemyPartVisible(HEAD) && !IsEnemyPartVisible(CHEST) && !IsEnemyPartVisible(LEFT_SIDE) && !IsEnemyPartVisible(RIGHT_SIDE))
 					m_aimSpot.z = m_enemy->pev->origin.z + m_enemy->pev->view_ofs.z - 2.0f - 6.0f * (1.0f - LsSkill());
-				// (a Zombie Plague human at the upper chest and neck: the aim's error spreads it
-				// over chest, neck and head, and the recoil walks a spray up through the head
-				// rather than over it - at the head itself half the hits went over)
-				else if (LsFight() && IsEnemyPartVisible(HEAD) && LsZpOn() && !LsZpZombie())
-					m_aimSpot.z += 5.0f + 5.0f * LsSkill();
 				else if (LsFight() && IsEnemyPartVisible(HEAD))
 					m_aimSpot.z += -4.0f + 7.0f * LsSkill();
 
