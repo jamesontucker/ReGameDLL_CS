@@ -13,10 +13,11 @@
 *   chase runs to where the human is running to; a class that leaps runs straight in on the
 *   ground for the mod to launch it; one shot to pieces down a corridor goes round instead.
 *
-*   Humans play like a good holdout: in groups of two to four, each at a holdout picked from the
-*   nav mesh (no waypoints) - ways in the zombies can only take one at a time (a choke, a ladder
-*   top, a crouch hole or vent, a ledge they climb), few of them, a way out besides, high ground,
-*   room, near and away from the zombies. They hold it (Last Stand's defend station) without
+*   Humans play like a good holdout: in groups of three to five (by where they spawned), each at a
+*   holdout picked from the nav mesh (no waypoints) near it - ways in the zombies can only take one
+*   at a time (a choke, a ladder top, a crouch hole or vent, a ledge they climb), few of them, a way
+*   out besides, high ground, room, away from the zombies - and camped tight. A camper doesn't
+*   trade, peek, hunt noises or chase; it holds the trigger on one coming in. They hold it (Last Stand's defend station) without
 *   chasing out of it, each watching its own way in, and look back at it mid-fight while others
 *   are on the same zombie; they reload in turns while a partner fires, the pistol with one
 *   close; a frost at the first zombie to reach the way in, fire on a bunch, a flare on a dark
