@@ -257,6 +257,7 @@ void CCSBot::Update()
 	LsOrderTick();	// Loner-Strike: a person's order
 	LsModeTick();	// Loner-Strike: a game mode's goals and zones (nothing unless a mode set some)
 	LsDrTick();	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
+	LsSjTick();	// Loner-Strike: SoccerJam (bot_ls_soccer)
 	LsFlankCheck();	// Loner-Strike: shot from the side
 	// (Loner-Strike: a retake against the clock, or the Ts' push into a site, is run, not walked)
 	if (LsRushing() && !IsAttacking())
@@ -1007,6 +1008,7 @@ void CCSBot::Update()
 	LsPuppetUpdate();
 	LsModePostUpdate();	// Loner-Strike: a mode goal's stand-still or step (nothing unless one asked)
 	LsDrPostUpdate();	// Loner-Strike: deathrun waits and button presses (bot_ls_deathrun)
+	LsSjPostUpdate();	// Loner-Strike: SoccerJam movement, look and kicks (bot_ls_soccer)
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();

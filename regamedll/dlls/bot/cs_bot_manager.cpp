@@ -737,6 +737,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	{
 		LsDrCommand();
 	}
+	else if (FStrEq(pcmd, "ls_sj"))
+	{
+		LsSjCommand();
+	}
 	else if (FStrEq(pcmd, "ls_mark"))
 	{
 		LsTraceMark();
