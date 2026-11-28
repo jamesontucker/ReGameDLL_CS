@@ -1464,7 +1464,17 @@ static bool LsZpCovered(CCSBot *me, bool *mateReloading)
 // A lull (none seen for a while) is the usual habit. The newer ones don't think about it
 bool CCSBot::LsZpReload()
 {
-	if (!s_zpOn || LsZpZombie() || IsActiveWeaponReloading() || IsUsingKnife() || IsUsingGrenade() || !GetActiveWeapon())
+	if (!s_zpOn || LsZpZombie() || IsActiveWeaponReloading() || IsUsingGrenade() || !GetActiveWeapon())
+		return false;
+	// (on the pistol or the knife while the main gun still has rounds: back to it once none is
+	// close - a quarter of the humans' fighting was with a pistol they'd swapped to and kept)
+	if ((IsUsingPistol() || IsUsingKnife()) && m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] && !IsPrimaryWeaponEmpty() && !LsZpZombieClose(450.0f))
+	{
+		EquipBestWeapon(MUST_EQUIP);
+		LsWhy("zp: the main gun again");
+		return true;
+	}
+	if (IsUsingKnife())
 		return false;
 	float skill = LsSkill();
 	if (skill < 0.3f && LsTrait(313) < 0.6f)
