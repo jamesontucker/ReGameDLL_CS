@@ -2519,6 +2519,16 @@ bool CCSBot::LsModeRoamTick()
 	return false;
 }
 
+// A post the mode told it to hold exactly (a defend at prio 90 or more, its personality given
+// a quarter or less): it holds rather than chase what it shot at out of sight
+bool CCSBot::LsHoldsPost() const
+{
+	if (m_lsModeGoalOn < 0)
+		return false;
+	const LsModeGoal &g = m_lsModeGoal[m_lsModeGoalOn];
+	return g.kind == LS_GOAL_DEFEND && g.prio >= 90 && g.care && g.infl >= 0.0f && g.infl <= 0.25f;
+}
+
 // Defending with nothing in sight for a while but creatures about: the bolder, healthy ones now
 // and then go out to the nearest one rather than wait for it (not off a capture or an extract,
 // not far from what they're defending)
@@ -3042,6 +3052,9 @@ void CCSBot::LsModeStationTick(LsModeGoal &g, float dist)
 	float now = gpGlobals->time;
 	bool tight = g.kind == LS_GOAL_CAPTURE || g.kind == LS_GOAL_EXTRACT || g.kind == LS_GOAL_MEETING;
 	float leash = tight ? g.radius : 2.0f * g.radius + 300.0f;
+	// (a post it was told to hold exactly: its own business only right by it)
+	if (LsHoldsPost())
+		leash = g.radius + 96.0f;
 	bool ours = LsModeOursHiding();
 	bool quiet = s_lsClassCount > 0 && s_lsTargetCount == 0;
 	g.phase = dist < g.radius ? 1 : 0;

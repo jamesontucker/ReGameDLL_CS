@@ -193,6 +193,9 @@ void AttackState::OnUpdate(CCSBot *me)
 			// (nor while a throw is on its way out)
 			bool keep = LsFight() && pWeapon->m_iId == WEAPON_HEGRENADE && me->LsNadeOnly()
 				&& ((pFoe && (pFoe->pev->origin - me->pev->origin).IsLengthGreaterThan(250.0f)) || me->LsTossing());
+			// (nor a grenade asked for mid-fight - a frost into a breach - while it goes out)
+			if (me->LsThrowUrgent())
+				keep = true;
 			if (!keep)
 			{
 				if (LsFight() && me->LsNadeOnly())
@@ -589,8 +592,9 @@ void AttackState::OnUpdate(CCSBot *me)
 	// or haven't yet seen him, chase after him (unless we are a sniper)
 	if (!me->IsEnemyVisible() && (notSeenEnemyTime > chaseTime || !m_haveSeenEnemy))
 	{
-		// (Loner-Strike: guarding the planted bomb, most hold rather than chase)
-		if (me->LsHoldsPlant())
+		// (Loner-Strike: guarding the planted bomb, most hold rather than chase; so does one a
+		// mode told to hold a post - a Base Builder door: not out after them)
+		if (me->LsHoldsPlant() || me->LsHoldsPost())
 		{
 			StopAttacking(me);
 			return;

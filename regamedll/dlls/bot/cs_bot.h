@@ -1100,6 +1100,7 @@ public:
 	void LsAvenge(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a teammate killed by someone it can't see
 	bool LsPlayForTime();							// a CT alone against several before the plant: fall back
 	bool LsHoldsPlant();							// guarding the planted bomb: hold, don't chase
+	bool LsHoldsPost() const;						// a mode's post it was told to hold exactly (a defend, prio 90+, influence 25 or under): hold, don't chase
 	void LsEarlyPick(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a T teammate got an early kill: push
 	int LsDefuseHeard(CBasePlayer *pDefuser);		// a T guarding hears the defuse: 0 the stock way, 1 dealt with, 2 not yet (carry on hiding)
 	bool LsOrderBusy() const;						// too busy for a person's order (a fight aside): the bomb, a hostage, a throw
@@ -1172,7 +1173,8 @@ public:
 	void LsPostPlantAware();						// a CT hiding with the bomb down and time to retake: goes
 	bool LsSavingGun() const { return m_lsSaving; }
 	void LsCallBuy(int plan);						// a person's "eco" / "force" / "full buy": this buy, or the next
-	void LsAskThrow(const char *item, const Vector &at);	// a person's "flash for me", "smoke mid": that grenade, there
+	void LsAskThrow(const char *item, const Vector &at, bool urgent = false);	// a person's "flash for me", "smoke mid": that grenade, there (urgent: even mid-fight)
+	bool LsThrowUrgent() const { return gpGlobals->time < m_lsThrowUrgentUntil; }
 	bool LsNadeOnly() const;						// deathmatch with nothing but a knife and grenades (Gun Game's HE level)
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
 	bool LsBuyPistolRound();						// its own pistol-round buy (true: done)
@@ -1669,6 +1671,7 @@ private:
 	int m_lsCalledRound = -1;						//   (LsRoundSerial; -1 none)
 	float m_lsThrowUntil = 0.0f;					// a grenade a person asked for: thrown once it's in hand, until then
 	Vector m_lsThrowAt;								//   where
+	float m_lsThrowUrgentUntil = 0.0f;				//   ...asked for mid-fight (a frost into a breach): a fight doesn't call it off
 	int m_lsBuyPlan = 0;							// this round: 0 the usual buy, 1 save, 2 force
 	bool m_lsSaving = false;						// alone against many late on: keeping its gun
 	bool m_lsSaveDecided = false;					// decided about that this round

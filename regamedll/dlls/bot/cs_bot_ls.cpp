@@ -879,7 +879,7 @@ void CCSBot::LsPuppetUpdate()
 	// it's off)
 	if (m_lsThrowUntil > 0.0f)
 	{
-		if (gpGlobals->time > m_lsThrowUntil || IsAttacking() || IsEnemyVisible())
+		if (gpGlobals->time > m_lsThrowUntil || (gpGlobals->time >= m_lsThrowUrgentUntil && (IsAttacking() || IsEnemyVisible())))
 			m_lsThrowUntil = 0.0f;
 		else if (IsUsingGrenade() && !m_isWaitingToTossGrenade)
 		{
@@ -1206,17 +1206,20 @@ void Bot_LsServerCommand()
 		me->m_lsKnifeOkUntil = now + Q_min(LsArg(3, 2.0f), 15.0f);
 		return;
 	}
-	// throw <flash | smoke | he> <x> <y> <z>: a person asked for one there ("flash for me",
+	// throw <flash | smoke | he> <x> <y> <z> [urgent]: a person asked for one there ("flash for me",
 	// "smoke mid"): one it has, not in a fight, nor busy with the bomb or a ladder
 	if (FStrEq(what, "throw"))
 	{
 		const char *kind = CMD_ARGV(3);
 		const char *item = FStrEq(kind, "flash") ? "weapon_flashbang" : FStrEq(kind, "smoke") ? "weapon_smokegrenade"
 			: FStrEq(kind, "he") ? "weapon_hegrenade" : nullptr;
-		if (!item || !me->HasNamedPlayerItem(item) || me->IsAttacking() || me->IsEnemyVisible() || me->IsOnLadder()
-			|| me->LsBusy() || me->IsThrowingGrenade())
+		// (urgent - a 1 after the spot: a frost into a breach, say - goes even mid-fight: the gun
+		// down a moment for it, as a person does)
+		bool urgent = LsArg(7) == 1.0f;
+		if (!item || !me->HasNamedPlayerItem(item) || me->IsOnLadder() || me->IsThrowingGrenade()
+			|| (!urgent && (me->IsAttacking() || me->IsEnemyVisible() || me->LsBusy())))
 			return;
-		me->LsAskThrow(item, Vector(LsArg(4), LsArg(5), LsArg(6)));
+		me->LsAskThrow(item, Vector(LsArg(4), LsArg(5), LsArg(6)), urgent);
 		return;
 	}
 
@@ -1264,11 +1267,12 @@ void Bot_LsServerCommand()
 	me->LsPuppetCommand(what, now);
 }
 
-void CCSBot::LsAskThrow(const char *item, const Vector &at)
+void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
 {
 	SelectItem(item);
 	m_lsThrowAt = at;
 	m_lsThrowUntil = gpGlobals->time + 3.0f;
+	m_lsThrowUrgentUntil = urgent ? m_lsThrowUntil : 0.0f;
 }
 
 void CCSBot::LsPuppetCommand(const char *what, float now)
