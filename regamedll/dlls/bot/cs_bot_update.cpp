@@ -1007,6 +1007,7 @@ void CCSBot::Update()
 	LsPuppetUpdate();
 	LsModePostUpdate();	// Loner-Strike: a mode goal's stand-still or step (nothing unless one asked)
 	LsDrPostUpdate();	// Loner-Strike: deathrun waits and button presses (bot_ls_deathrun)
+	LsApiPostUpdate();	// Loner-Strike: a plugin's freeze, look, knife, trigger (ls_bot freeze ...; nothing unless one asked)
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();

@@ -24,6 +24,7 @@
 *   ls_mode foe <who> <who2> [0 | 1]                       who treats who2 as an enemy
 *   ls_mode enemyclass <classname> [threat]                entities of that class get shot (threat 0: not)
 *   ls_mode enemyclass_clear
+*   ls_mode enemyent <ent> [threat]                        that one entity gets shot (threat 0: not; the plugin API)
 *   ls_mode status
 *
 *   who: a player index, all, t, ct or @role. until: seconds from now, 0 till cleared.
@@ -159,6 +160,11 @@ static unsigned int s_lsFriend[MAX_CLIENTS + 1];	// bit j-1 set: player i treats
 static unsigned int s_lsFoe[MAX_CLIENTS + 1];		// ...as an enemy
 static LsModeClass s_lsClass[LS_MODE_CLASSES];
 static int s_lsClassCount = 0;
+// single entities to shoot (ls_mode enemyent: a plugin's "attack this" - a breakable, a boss)
+const int LS_MODE_ENTS = 16;
+static EntityHandle<CBaseEntity> s_lsEnt[LS_MODE_ENTS];
+static float s_lsEntThreat[LS_MODE_ENTS];
+static int s_lsEntCount = 0;
 // the mode enemies alive now, looked up a few times a second for every bot at once
 static EntityHandle<CBaseEntity> s_lsTarget[LS_MODE_TARGETS];
 static float s_lsTargetThreat[LS_MODE_TARGETS];
@@ -359,8 +365,11 @@ static void LsModeReset(bool all, bool bots = true)
 		s_lsTargetCount = 0;
 		for (int i = 0; i < LS_MODE_TARGETS; i++)
 			s_lsTarget[i] = nullptr;
+		s_lsEntCount = 0;
+		for (int i = 0; i < LS_MODE_ENTS; i++)
+			s_lsEnt[i] = nullptr;
 	}
-	s_lsModeOn = s_lsClassCount > 0;
+	s_lsModeOn = s_lsClassCount > 0 || s_lsEntCount > 0;
 }
 
 void LsModeMapStart()
@@ -675,6 +684,31 @@ static void LsModeRefreshTargets()
 			s_lsTarget[s_lsTargetCount++] = pEntity;
 		}
 	}
+	// (and the single ones; gone ones drop out of the list)
+	for (int e = 0; e < s_lsEntCount; e++)
+	{
+		CBaseEntity *pEntity = s_lsEnt[e];
+		if (!pEntity)
+		{
+			s_lsEnt[e] = s_lsEnt[--s_lsEntCount];
+			s_lsEntThreat[e] = s_lsEntThreat[s_lsEntCount];
+			s_lsEnt[s_lsEntCount] = nullptr;
+			e--;
+			continue;
+		}
+		if (pEntity->IsPlayer() || !LsModeTargetOk(pEntity))
+			continue;
+		int k = 0;
+		while (k < s_lsTargetCount && s_lsTarget[k] != pEntity)
+			k++;
+		if (k == s_lsTargetCount)
+		{
+			if (s_lsTargetCount >= LS_MODE_TARGETS)
+				continue;
+			s_lsTarget[s_lsTargetCount++] = pEntity;
+		}
+		s_lsTargetThreat[k] = s_lsEntThreat[e];
+	}
 }
 
 // Something between a bot and a mode enemy (a barricade, a fence): shot through by design -
@@ -766,7 +800,7 @@ bool CCSBot::LsModeSees(CBaseEntity *pEntity, bool testFOV, Vector *at, int *tra
 bool CCSBot::LsModeShootTick()
 {
 	LS_PROF("LsModeShootTick");
-	if (s_lsClassCount <= 0 || IsAttacking() || m_isEnemyVisible || IsOnLadder() || IsBlind() || LsNadeBusy() || m_isWaitingToTossGrenade)
+	if ((s_lsClassCount <= 0 && s_lsEntCount <= 0) || IsAttacking() || m_isEnemyVisible || IsOnLadder() || IsBlind() || LsNadeBusy() || m_isWaitingToTossGrenade)
 	{
 		m_lsModeTarget = nullptr;
 		return false;
@@ -3441,6 +3475,38 @@ void Bot_LsModeCommand()
 		s_lsTargetsAt = 0.0f;
 		return;
 	}
+	// enemyent <ent> [threat]: that one entity is shot at (threat 0: not any more)
+	if (FStrEq(what, "enemyent"))
+	{
+		int ent = Q_atoi(CMD_ARGV(2));
+		float threat = LsModeArg(3, 1.0f);
+		edict_t *pEdict = (ent > gpGlobals->maxClients && ent < gpGlobals->maxEntities) ? INDEXENT(ent) : nullptr;
+		if (LsModeBadArgs() || !pEdict || pEdict->free || !pEdict->pvPrivateData)
+			return;
+		CBaseEntity *pThing = CBaseEntity::Instance(pEdict);
+		int e = 0;
+		while (e < s_lsEntCount && s_lsEnt[e] != pThing)
+			e++;
+		if (threat <= 0.0f)
+		{
+			if (e < s_lsEntCount)
+			{
+				s_lsEnt[e] = s_lsEnt[--s_lsEntCount];
+				s_lsEntThreat[e] = s_lsEntThreat[s_lsEntCount];
+				s_lsEnt[s_lsEntCount] = nullptr;
+			}
+		}
+		else if (e < s_lsEntCount || s_lsEntCount < LS_MODE_ENTS)
+		{
+			if (e == s_lsEntCount)
+				s_lsEntCount++;
+			s_lsEnt[e] = pThing;
+			s_lsEntThreat[e] = threat;
+			s_lsModeOn = true;
+		}
+		s_lsTargetsAt = 0.0f;
+		return;
+	}
 	if (FStrEq(what, "enemyclass_clear"))
 	{
 		s_lsClassCount = 0;
@@ -3448,5 +3514,5 @@ void Bot_LsModeCommand()
 		return;
 	}
 
-	CONSOLE_ECHO("ls_mode: reset set status phase nobuy goal hunt goal_clear offer offer_clear avoid attract forget block zone zone_clear layer role friend foe enemyclass enemyclass_clear heals heal\n");
+	CONSOLE_ECHO("ls_mode: reset set status phase nobuy goal hunt goal_clear offer offer_clear avoid attract forget block zone zone_clear layer role friend foe enemyclass enemyclass_clear enemyent heals heal\n");
 }

@@ -1374,6 +1374,10 @@ CBasePlayer *CCSBot::FindMostDangerousThreat()
 			// it: nobody's an enemy, nor a friend to tag along with)
 			if (LsModePeace() || LsModeLetsBe(pPlayer))
 				continue;
+			// (Loner-Strike: a plugin's say - ls_bot enemy / ignore: left alone, or the one to fight)
+			int lsApi = LsApiThreat(this, pPlayer);
+			if (lsApi == 1)
+				continue;
 			// is it an enemy?
 			if (BotRelationship(pPlayer) == BOT_TEAMMATE)
 			{
@@ -1424,7 +1428,7 @@ CBasePlayer *CCSBot::FindMostDangerousThreat()
 			int lsIdx = pPlayer->entindex() - 1;
 			bool lsNoticed = LsFight() && lsIdx >= 0 && lsIdx < MAX_CLIENTS && m_watchInfo[lsIdx].isEnemy && m_watchInfo[lsIdx].timestamp > 0.0f
 				&& gpGlobals->time - m_watchInfo[lsIdx].timestamp < 1.5f;
-			if (pPlayer != currentThreat && !lsNoticed)
+			if (pPlayer != currentThreat && !lsNoticed && lsApi != 2)
 			{
 				if (!IsNoticable(pPlayer, visParts))
 				{
@@ -1649,6 +1653,14 @@ CBasePlayer *CCSBot::FindMostDangerousThreat()
 			return nullptr;
 
 		int t;
+
+		// (Loner-Strike: the enemy a plugin set, whenever it's in view)
+		if (CBasePlayer *pApiFoe = LsApiForcedEnemy(this))
+		{
+			for (t = 0; t < threatCount; t++)
+				if (threat[t].enemy == pApiFoe)
+					return pApiFoe;
+		}
 
 		// Loner-Strike: the biggest threat, as a person weighs it: close, facing me, shooting me;
 		// the one already being fought keeps a little edge (no flicking between targets). Two

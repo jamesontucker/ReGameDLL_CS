@@ -466,6 +466,13 @@ const float minEquipInterval = 5.0f;
 // Equip the best weapon we are carrying that has ammo
 void CCSBot::EquipBestWeapon(bool mustEquip)
 {
+	// (Loner-Strike: a plugin wants the knife out - ls_bot knifeonly)
+	if (LsApiKnifeOnly(this))
+	{
+		EquipKnife();
+		return;
+	}
+
 	// throttle how often equipping is allowed
 	// (Loner-Strike: caught with a knife or grenade out near an enemy, the gun comes out fast)
 	float interval = (LsFight() && (IsUsingKnife() || IsUsingGrenade()) && GetTimeSinceLastSawEnemy() < 5.0f) ? 0.5f : minEquipInterval;
@@ -719,6 +726,10 @@ bool CCSBot::FindGrenadeTossPathTarget(Vector *pos)
 // Reload our weapon if we must
 void CCSBot::ReloadCheck()
 {
+	// (Loner-Strike: a plugin said no reloading - ls_bot noreload)
+	if (LsApiNoReload(this))
+		return;
+
 	// (Loner-Strike: the bot's own habit: sloppy ones reload after every kill)
 	const float safeReloadWaitTime = LsFight() ? LsReloadWait() : 3.0f;
 	const float reloadAmmoRatio = LsFight() ? LsReloadRatio() : 0.6f;

@@ -10441,6 +10441,9 @@ void CBasePlayer::TeamChangeUpdate()
 LINK_HOOK_CLASS_CHAIN(bool, CBasePlayer, HasRestrictItem, (ItemID item, ItemRestType type), item, type)
 
 bool EXT_FUNC CBasePlayer::__API_HOOK(HasRestrictItem)(ItemID item, ItemRestType type) {
+	// Loner-Strike: a bot a plugin told to pick no guns up (ls_bot nopickup; cs_bot_ls_api.cpp)
+	if (type == ITEM_TYPE_TOUCHED && item >= ITEM_SHIELDGUN && item <= ITEM_P90 && IsBot() && LsApiNoPickup(this))
+		return true;
 	return false;
 }
 

@@ -330,6 +330,11 @@ void AttackState::OnUpdate(CCSBot *me)
 		m_crouchAndHold = false;
 		me->StandUp();
 
+		// (Loner-Strike: knife against knife, the way people fight on knife arenas - strafing in,
+		// jump-knifing, the stab timed against their health; cs_bot_ls_melee.cpp)
+		if (me->LsMeleeTick(pEnemy))
+			return;
+
 		// if we are using a knife and our prey is looking towards us, run at him
 		// (Loner-Strike: in deathmatch-type modes nobody creeps up with the knife: they run
 		// at people, walking only the last bit behind someone)
