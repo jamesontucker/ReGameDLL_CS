@@ -471,6 +471,10 @@ bool CCSBot::LsNadeGunUp()
 {
 	if (!LsFight() || m_isWaitingToTossGrenade || IsUsingHEGrenade())
 		return false;
+	// (Zombie Plague's frost: got out for the zombie in view - cs_bot_ls_zombie.cpp's holdout
+	// throw - not put away again for it)
+	if (LsZpOn() && m_lsNadePhase && m_lsNadeId == WEAPON_FLASHBANG)
+		return false;
 	m_lsNadePhase = 0;
 	EquipBestWeapon(MUST_EQUIP);
 	return true;
