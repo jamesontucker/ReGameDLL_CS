@@ -292,6 +292,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
 	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
+	AddServerCommand("ls_sj");	// Loner-Strike: what the brain knows of a SoccerJam pitch (cs_bot_ls_soccer.cpp)
 	AddServerCommand("ls_mark");	// Loner-Strike: a moment flagged in the trace
 	AddServerCommand("bot_knives_only");
 	AddServerCommand("bot_pistols_only");

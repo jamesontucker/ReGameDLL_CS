@@ -125,6 +125,14 @@ static CBasePlayer *SjPlayer(int i)
 	return p;
 }
 
+// The plugin makes these by renaming info_targets and func_walls (entity_set_string), which the
+// game's classname hash never hears of: ask the engine, which compares the names themselves
+static CBaseEntity *SjFind(CBaseEntity *pStart, const char *name)
+{
+	edict_t *pEdict = FIND_ENTITY_BY_STRING(pStart ? pStart->edict() : nullptr, "classname", name);
+	return FNullEnt(pEdict) ? nullptr : CBaseEntity::Instance(pEdict);
+}
+
 // The ball, the goal nets and the mascots, looked for now and then (the plugin makes or renames
 // the nets a second after the map starts)
 static void SjScan()
@@ -144,21 +152,21 @@ static void SjScan()
 		return;
 	s_sj.scanAt = now + (held ? 5.0f : 2.0f);
 	s_sj.ready = false;
-	s_sj.ball = UTIL_FindEntityByClassname(nullptr, "PwnBall");
+	s_sj.ball = SjFind(nullptr, "PwnBall");
 	for (int t = 1; t <= 2; t++)
 	{
 		s_sj.net[t] = nullptr;
 		s_sj.mascot[t] = nullptr;
 	}
 	CBaseEntity *pEnt = nullptr;
-	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "soccerjam_goalnet")) != nullptr)
+	while ((pEnt = SjFind(pEnt, "soccerjam_goalnet")) != nullptr)
 	{
 		int t = pEnt->pev->team;
 		if (t == 1 || t == 2)
 			s_sj.net[t] = pEnt;
 	}
 	pEnt = nullptr;
-	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "Mascot")) != nullptr)
+	while ((pEnt = SjFind(pEnt, "Mascot")) != nullptr)
 	{
 		int t = pEnt->pev->team;
 		if (t == 1 || t == 2)
