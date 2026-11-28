@@ -1939,6 +1939,9 @@ private:
 	int m_lsZpLeaper = 0;							// a zombie seen leaping at it...
 	float m_lsZpLeaperAt = -100.0f;					// ...then
 	float m_lsZpSpreadAt = 0.0f;					// next spacing check in the infection delay
+	int m_lsZpStyle = 0;							// a zombie's way this life: 0 rush, 1 pack, 2 lurk
+	float m_lsZpStyleFor = -1.0f;					// ...picked for the life that began then
+	float m_lsZpWaitSince = 0.0f;					// holding out of sight (pack, lurk) since (0 not)
 	float m_lsZpDbgAt = 0.0f;						// bot_ls_trace: next holdout snapshot
 	void LsZpTraceHuman(const LsZpSpot *spot);		// bot_ls_trace: where it faces vs where the zombies are
 };

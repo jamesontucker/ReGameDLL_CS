@@ -877,6 +877,7 @@ void CCSBot::LsZpTick()
 	{
 		m_lsZpTarget = 0;
 		m_lsZpFlankUntil = 0.0f;
+		m_lsZpStyleFor = -1.0f;
 		LsZpHumanTick();
 	}
 }
@@ -1025,15 +1026,86 @@ void CCSBot::LsZpZombieTick()
 			if (LsZpDist2D(spot, want) < 200.0f && Q_fabs(spot.z - target.z) < 150.0f && LsZpDist2D(spot, pev->origin) > 150.0f)
 				go = spot;
 		}
+		// how it plays this life, as people mix it up: the new and the hot-headed mostly run
+		// straight in; the better ones sometimes wait for the pack and go in together, or sneak
+		// round quietly and wait out of sight for a gap (a reload heard, the shooting turned
+		// elsewhere) - only from what a player knows: its rough idea of where they are, who it
+		// can see, what it hears. Never a boss
+		if (m_lsZpStyleFor < 0.0f)
+		{
+			m_lsZpStyleFor = now;
+			float skill = LsSkill(), aggro = LsAggro();
+			int style = LsStyle();
+			float rush = Q_min(0.9f, Q_max(0.25f, 0.85f - 0.6f * skill + 0.4f * (aggro - 0.5f)));
+			if (style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER)
+				rush = Q_max(rush, 0.8f);
+			float r = RANDOM_FLOAT(0.0f, 1.0f);
+			bool sneaky = style == LS_STYLE_LURKER || style == LS_STYLE_NINJA || style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER;
+			m_lsZpStyle = (boss || r < rush) ? 0 : (RANDOM_FLOAT(0.0f, 1.0f) < (sneaky ? 0.65f : 0.35f) ? 2 : 1);
+			m_lsZpWaitSince = 0.0f;
+		}
+		bool hold = false;
+		if (m_lsZpStyle != 0 && dT > 450.0f && dT < 1300.0f)
+		{
+			// (out of sight of all of them, as far as it can tell: it sees none)
+			bool seen = false;
+			LsZpForSide(LS_ZP_HUMAN, [&](CBasePlayer *pHuman) {
+				if (!seen && IsVisible(pHuman, false))
+					seen = true;
+			});
+			float waited = m_lsZpWaitSince > 0.0f ? now - m_lsZpWaitSince : 0.0f;
+			if (!seen && waited < (m_lsZpStyle == 1 ? 9.0f : 12.0f))
+			{
+				if (m_lsZpStyle == 1)
+				{
+					// (the pack: two more on the same one, close by, and in they go)
+					int near = 0;
+					for (int i = 1; i <= gpGlobals->maxClients; i++)
+					{
+						CBasePlayer *pZombie = UTIL_PlayerByIndex(i);
+						if (pZombie && pZombie != this && pZombie->IsAlive() && LsZpSide(i) == LS_ZP_ZOMBIE
+							&& (pZombie->pev->origin - pev->origin).IsLengthLessThan(700.0f))
+							near++;
+					}
+					hold = near < 2 && dT < 900.0f;
+				}
+				else
+				{
+					// (the lurker: close enough to hear them, it waits for a reload)
+					bool gap = pTarget->IsReloading() || (pTarget->IsBot() && !static_cast<CCSBot *>(pTarget)->IsAttacking() && waited > 4.0f);
+					hold = dT < 800.0f && !gap;
+				}
+			}
+			if (hold && m_lsZpWaitSince <= 0.0f)
+				m_lsZpWaitSince = now;
+			if (!hold && m_lsZpWaitSince > 0.0f)
+				m_lsZpStyle = 0;	// (gone in: in for good)
+		}
 		m_lsZpGoTo = go;
-		m_lsZpGoOn = true;
+		m_lsZpGoOn = !hold;
+		if (hold)
+		{
+			DestroyPath();
+			ClearMovement();
+			LsWhy(m_lsZpStyle == 1 ? "zp: waiting for the pack" : "zp: waiting for a gap");
+			return;
+		}
 		if (LsModeMove(go, true))
 			LsWhy(go == target ? "zp: going for them" : "zp: coming round their side");
 	}
 	else if (m_lsZpGoOn && !IsMovingTo() && LsZpDist2D(pev->origin, m_lsZpGoTo) > 100.0f)
 		LsModeMove(m_lsZpGoTo, true);
 	if (m_lsZpGoOn)
-		ForceRun(1.0f);
+	{
+		// (a lurker walks the last stretch in: no footsteps)
+		if (m_lsZpStyle == 2 && LsZpDist2D(pev->origin, m_lsZpGoTo) < 900.0f)
+		{
+			Walk();
+			LsWhy("zp: sneaking in");
+		}
+		else
+			ForceRun(1.0f);
+	}
 }
 
 // The run at someone in sight (the attack state's knife part): to where they're running to - the
