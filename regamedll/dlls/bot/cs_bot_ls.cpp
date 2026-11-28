@@ -5104,6 +5104,9 @@ int CCSBot::LsCrowdAreas(CNavArea **out, int max, float *cost)
 	*cost = LsSolo() ? 400.0f : 120.0f;
 	if (!LsFight())
 		return 0;
+	bool zpPack = LsZpOn() && LsZpZombie();
+	if (zpPack)
+		*cost = 300.0f;
 	int n = 0;
 	for (int m = 1; m <= gpGlobals->maxClients && n < max; m++)
 	{
@@ -5113,6 +5116,17 @@ int CCSBot::LsCrowdAreas(CNavArea **out, int max, float *cost)
 		CNavArea *area = mate->IsBot() ? static_cast<CCSBot *>(mate)->GetLastKnownArea() : TheNavAreaGrid.GetNavArea(&mate->pev->origin);
 		if (area)
 			out[n++] = area;
+		// (Zombie Plague, a zombie: the way a packmate is going costs more, so the pack comes in
+		// by different ways - as a pack of players does, one through the door, one round the
+		// back. The next stretch of a near packmate's path, from what it can see it doing)
+		if (zpPack && mate->IsBot() && (mate->pev->origin - pev->origin).IsLengthLessThan(1500.0f))
+		{
+			const CCSBot *pMate = static_cast<CCSBot *>(mate);
+			if (pMate->m_pathLength > 0)
+				for (int k = pMate->m_pathIndex > 0 ? pMate->m_pathIndex : 0; k < pMate->m_pathLength && k < pMate->m_pathIndex + 14 && n < max; k++)
+					if (pMate->m_path[k].area)
+						out[n++] = pMate->m_path[k].area;
+		}
 	}
 	return n;
 }

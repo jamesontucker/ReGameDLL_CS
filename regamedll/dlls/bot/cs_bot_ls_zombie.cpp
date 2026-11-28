@@ -941,6 +941,8 @@ void CCSBot::LsZpZombieTick()
 	{
 		m_lsZpThinkAt = now + RANDOM_FLOAT(1.2f, 2.2f);
 		bool boss = LsZpBoss(me);
+		int shared = 0;
+		Vector sharedAt;
 		int best = 0;
 		float bestScore = 0.0f;
 		LsZpForSide(LS_ZP_HUMAN, [&](CBasePlayer *pHuman) {
@@ -972,6 +974,23 @@ void CCSBot::LsZpZombieTick()
 			}
 			if (pack >= 3)
 				score += 250.0f * (pack - 2);
+			// (one a packmate close by is fighting - it can see the fight, hear the shooting: that
+			// one, where it is, as players pile onto the human their mate found)
+			bool fought = false;
+			for (int i = 1; i <= gpGlobals->maxClients && !fought; i++)
+			{
+				CBasePlayer *pZombie = UTIL_PlayerByIndex(i);
+				if (pZombie && pZombie != this && pZombie->IsBot() && pZombie->IsAlive() && LsZpSide(i) == LS_ZP_ZOMBIE
+					&& (pZombie->pev->origin - pev->origin).IsLengthLessThan(900.0f)
+					&& static_cast<CCSBot *>(pZombie)->IsAttacking() && static_cast<CCSBot *>(pZombie)->GetEnemy() == pHuman)
+					fought = true;
+			}
+			if (fought)
+			{
+				score -= 350.0f;
+				if (h == m_lsZpTarget || !m_lsZpTarget)
+					sharedAt = pHuman->pev->origin, shared = h;
+			}
 			if (h == m_lsZpTarget)
 				score -= 300.0f;
 			if (!best || score < bestScore)
@@ -989,9 +1008,9 @@ void CCSBot::LsZpZombieTick()
 		if (pTarget)
 		{
 			float refresh = 2.0f + 2.0f * (1.0f - LsSkill());
-			if (IsVisible(pTarget))
+			if (IsVisible(pTarget) || shared == best)
 			{
-				m_lsZpBelief = pTarget->pev->origin;
+				m_lsZpBelief = shared == best && !IsVisible(pTarget) ? LsZpOnMesh(sharedAt) : pTarget->pev->origin;
 				m_lsZpBeliefAt = now;
 			}
 			else if (now - m_lsZpBeliefAt > refresh)
@@ -1112,6 +1131,24 @@ void CCSBot::LsZpZombieTick()
 		else
 			ForceRun(1.0f);
 	}
+}
+
+// A zombie's way to its human: out of their view where it can, as a player comes round by the
+// back ways rather than down the corridor they're watching - from its rough idea of where they
+// are (and the map: what can be seen from where). The better ones and the sneaky ones much more;
+// a rusher hardly; a boss not at all
+float CCSBot::LsZpCoverCost(const CNavArea **eye, Vector *at)
+{
+	if (!s_zpOn || !LsFight() || !LsZpZombie() || !m_lsZpTarget || LsZpBoss(entindex()) || !LsSightReady())
+		return 0.0f;
+	*at = m_lsZpBelief;
+	*eye = TheNavAreaGrid.GetNearestNavArea(&m_lsZpBelief, true);
+	if (!*eye)
+		return 0.0f;
+	float hide = 0.4f + 1.6f * LsSkill();
+	if (m_lsZpStyle == 0)
+		hide *= 0.3f;
+	return hide;
 }
 
 // The run at someone in sight (the attack state's knife part): to where they're running to - the

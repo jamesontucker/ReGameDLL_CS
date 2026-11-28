@@ -1894,7 +1894,8 @@ public:
 	float LsZpKeep(CBasePlayer *pEnemy);			// attack state, a human: the distance it keeps from that zombie (0 none)
 	bool LsZpBackOff(CBasePlayer *pEnemy);			// ...backing off to keep it (true: it moved)
 	bool LsZpLetsBe(CBasePlayer *pPlayer);			// someone in sight left be (flanking, running to hide)
-	bool LsZpHolds() const { return m_lsZpHolding; }	// a human holding its holdout: no chasing out of it, no pushing
+	bool LsZpHolds() const { return m_lsZpHolding; }
+	float LsZpCoverCost(const CNavArea **eye, Vector *at);	// a zombie's path: what a stretch in its human's view adds (0 none), and where they are	// a human holding its holdout: no chasing out of it, no pushing
 	bool LsZpIsHero();								// a survivor or sniper (they hunt)
 	bool LsZpZombieClose(float range);				// a zombie in sight within that
 	bool LsZpCamps() const;							// a human with a holdout (holding it or on its way): no trading, peeking, noise-hunting
@@ -2675,7 +2676,7 @@ public:
 		// down the same corridor (in team play a little; every bot for itself, more)
 		m_lsCrowdCount = 0;
 		if (m_lsTaste)
-			m_lsCrowdCount = pBot->LsCrowdAreas(m_lsCrowd, 32, &m_lsCrowdCost);
+			m_lsCrowdCount = pBot->LsCrowdAreas(m_lsCrowd, 96, &m_lsCrowdCost);
 		// Loner-Strike: a mode's avoid zones, blocked doors and safe zone, for the path the bot
 		// walks (none set: nothing changes); the zones it's already in it may walk out of
 		m_lsMode = lsTaste && LsModeCosts();
@@ -2685,6 +2686,7 @@ public:
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
 			pBot->LsModeInside(&m_lsModeInside);
+		m_lsZpHide = lsTaste ? pBot->LsZpCoverCost(&m_lsZpEye, &m_lsZpEyeAt) : 0.0f;
 	}
 	float operator()(CNavArea *area, CNavArea *fromArea, const CNavLadder *ladder)
 	{
@@ -2760,6 +2762,10 @@ public:
 			// Loner-Strike: this bot's favourite (and not so favourite) parts of the map
 			if (m_lsTaste)
 				dist *= LsRouteFactor(m_lsRoute, area);
+			// Loner-Strike: a zombie keeps out of its human's view on the way (the last stretch
+			// is in it anyway)
+			if (m_lsZpHide > 0.0f && (*area->GetCenter() - m_lsZpEyeAt).IsLengthGreaterThan(400.0f) && LsSees(m_lsZpEye, area))
+				dist *= 1.0f + m_lsZpHide;
 			// Loner-Strike: a teammate already there: a bit further round instead
 			for (int c = 0; c < m_lsCrowdCount; c++)
 				if (m_lsCrowd[c] == area)
@@ -2868,13 +2874,16 @@ private:
 	RouteType m_route;
 	bool m_lsTaste;
 	LsRoute m_lsRoute;
-	CNavArea *m_lsCrowd[32];
+	CNavArea *m_lsCrowd[96];
 	int m_lsCrowdCount;
 	float m_lsCrowdCost;
 	bool m_lsMode;
 	unsigned int m_lsModeInside;
 	bool m_lsDr;
 	int m_lsModeTeam;
+	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
+	Vector m_lsZpEyeAt;
+	float m_lsZpHide;			// ...and what a stretch in their view adds (0 none)
 };
 
 class FollowTargetCollector
