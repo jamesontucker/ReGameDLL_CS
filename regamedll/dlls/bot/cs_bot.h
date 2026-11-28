@@ -2027,6 +2027,8 @@ void LsModePlayerGone(int index);		// a player left: their role and ties forgott
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
 float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team);	// 1 plain, more inside an avoid or outside the zone, -1 never
+bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team);	// false: built walls shut the way from one area into the next
+void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos);	// a path point moved into the walls' gap
 
 // Inlines
 inline float CCSBot::GetCombatRange() const
@@ -2669,6 +2671,9 @@ public:
 			{
 				float modeCost = LsModeAreaCost(area, m_lsModeInside, m_lsModeTeam);
 				if (modeCost < 0.0f)
+					return -1.0f;
+				// (a doorway walled up with built blocks: shut unless a gap is left)
+				if (!ladder && !LsModeLinkOpen(area, fromArea, m_lsModeTeam))
 					return -1.0f;
 				dist *= modeCost;
 			}

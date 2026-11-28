@@ -55,6 +55,10 @@ bool CCSBot::ComputePathPositions()
 			// Loner-Strike: through the opening on this bot's own line
 			LsShiftPortalPoint(from->area, to->area, (NavDirType)to->how, &to->pos);
 
+			// Loner-Strike: through the gap a mode's built walls leave in the opening (Base Builder)
+			if (LsModeCosts())
+				LsModeWallPoint(from->area, to->area, (NavDirType)to->how, m_iTeam, &to->pos);
+
 			// move goal position into the goal area a bit
 			// how far to "step into" an area - must be less than min area size
 			const float stepInDist = 5.0f;

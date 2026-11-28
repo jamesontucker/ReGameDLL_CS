@@ -17,6 +17,8 @@
 *   ls_mode attract <tag> <x> <y> <z> <r> <weight> [until] [team]
 *   ls_mode forget <tag>                                   an avoid or attract gone
 *   ls_mode block <ent> <until>                            a closed door: no path through it till then (0: open)
+*   ls_mode wall <ent> <until> [team]                      a built block: shuts the openings it covers (0: gone)
+*   ls_mode wall_clear
 *   ls_mode zone <cx> <cy> <cz> <r> [<ncx> <ncy> <ncz> <nr> <shrink_at>]
 *   ls_mode zone_clear
 *   ls_mode role <who> <role | ->
@@ -33,7 +35,7 @@
 
 #include "precompiled.h"
 
-cvar_t cv_ls_mode_ver = { "ls_mode_ver", "4", 0, 4.0f, nullptr };	// the plugins look for this before sending ls_mode
+cvar_t cv_ls_mode_ver = { "ls_mode_ver", "5", 0, 5.0f, nullptr };	// the plugins look for this before sending ls_mode
 
 bool g_lsModeTies = false;	// any friend / foe set (BotRelationship checks it, bot.h)
 
@@ -325,12 +327,15 @@ static void LsModeClearBotGoals(int kind, int ent)
 // Forget what the components said (goals, zones); all: what the mode said too (roles, ties,
 // enemy classes). (bots: their goals as well - not at a map start, when the players from the
 // last map are gone and the new ones start with none)
+static void LsModeWallsClear();
+
 static void LsModeReset(bool all, bool bots = true)
 {
 	for (int i = 0; i < LS_MODE_ZONES; i++)
 		s_lsAvoid[i] = LsModeZone();
 	for (int i = 0; i < LS_MODE_ATTRACTS; i++)
 		s_lsAttract[i] = LsModeZone();
+	LsModeWallsClear();
 	s_lsNavMidZ = -99999.0f;
 	s_lsRing = LsModeRing();
 	s_lsPeace = false;
@@ -592,6 +597,180 @@ void LsModePlayerGone(int index)
 // ---- path costs (PathCost, cs_bot.h) --------------------------------------------------------
 
 // Anything that changes paths: an avoid, a blocked door or the safe zone (checked once a frame)
+// ---- walls (barricades a mode's players build: Base Builder's blocks) -----------------------
+//
+// A wall is one block's box. Unlike a blocked door it doesn't shut the areas it touches (a
+// base is built in a room's doorway, and the room around it must stay walkable): it shuts the
+// opening between two areas, and only where its boxes cover the whole opening. A gap a player
+// fits through stays a way in, and a path through that opening goes through the gap.
+
+const int LS_MODE_WALLS = 160;	// blocks: a whole server's bases
+
+struct LsModeWall
+{
+	bool used = false;
+	Vector lo, hi;
+	float until = 0.0f;					// 0 till cleared
+	int team = 0;						// who it stops: 0 everyone, 1 T, 2 CT
+	EntityHandle<CBaseEntity> ent;		// the block (the wall goes with it)
+};
+
+static LsModeWall s_lsWall[LS_MODE_WALLS];
+static int s_lsWalls = 0;				// the highest used + 1
+
+static bool LsModeWallLive(const LsModeWall &w)
+{
+	return w.used && (w.until <= 0.0f || gpGlobals->time < w.until) && w.ent.IsValid();
+}
+
+static bool LsModeWallsOn()
+{
+	for (int i = 0; i < s_lsWalls; i++)
+		if (LsModeWallLive(s_lsWall[i]))
+			return true;
+	return false;
+}
+
+const float LS_WALL_FIT = 36.0f;		// the width a player gets through
+const int LS_WALL_SAMPLES = 128;		// the opening is looked at this often along its width (at most)
+
+// The free stretches along the opening from one area into the next: false when no wall is near
+// it. Otherwise *gapLo / *gapHi are the free stretch a player fits through nearest nearAt (a
+// spot along the opening's line), both 0 with none (the opening is shut)
+static bool LsModeWallGap(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, float nearAt, float *gapLo, float *gapHi)
+{
+	Vector center;
+	float halfWidth;
+	from->ComputePortal(to, dir, &center, &halfWidth);
+	if (halfWidth < 1.0f)
+		return false;
+	bool alongX = (dir == NORTH || dir == SOUTH);
+	float line = alongX ? center.y : center.x;	// where the opening is, across it
+	float start = (alongX ? center.x : center.y) - halfWidth;
+	float width = 2.0f * halfWidth;
+	float floorZ = from->GetZ(&center);
+	// (the blocks near the opening's line: one a little either side of it still shuts it)
+	const float across = 48.0f;
+	int nearby[LS_MODE_WALLS], n = 0;
+	for (int i = 0; i < s_lsWalls; i++)
+	{
+		const LsModeWall &w = s_lsWall[i];
+		if (!LsModeWallLive(w) || (w.team && w.team != team))
+			continue;
+		float c0 = alongX ? w.lo.y : w.lo.x, c1 = alongX ? w.hi.y : w.hi.x;
+		if (line < c0 - across || line > c1 + across)
+			continue;
+		float a0 = alongX ? w.lo.x : w.lo.y, a1 = alongX ? w.hi.x : w.hi.y;
+		if (a1 < start || a0 > start + width)
+			continue;
+		if (w.hi.z < floorZ + 18.0f || w.lo.z > floorZ + 60.0f)
+			continue;
+		nearby[n++] = i;
+	}
+	if (!n)
+		return false;
+
+	// each step along it: shut where the blocks over it fill the height a player needs (from a
+	// step up to what a jump clears: lower, they step over it; a gap under, they crouch through)
+	int samples = Q_max(1, Q_min(LS_WALL_SAMPLES, int(width / 8.0f) + 1));
+	float stepW = width / samples;
+	bool shut[LS_WALL_SAMPLES];
+	for (int s = 0; s < samples; s++)
+	{
+		float at = start + (s + 0.5f) * stepW;
+		float need = floorZ + 18.0f, top = floorZ + 60.0f;
+		// (stacked blocks: keep rising through whichever block starts at or below what's covered)
+		bool rose = true;
+		while (rose && need < top)
+		{
+			rose = false;
+			for (int k = 0; k < n; k++)
+			{
+				const LsModeWall &w = s_lsWall[nearby[k]];
+				float a0 = alongX ? w.lo.x : w.lo.y, a1 = alongX ? w.hi.x : w.hi.y;
+				if (at < a0 || at > a1 || w.lo.z > need + 1.0f || w.hi.z <= need)
+					continue;
+				need = w.hi.z;
+				rose = true;
+			}
+		}
+		shut[s] = need >= top;
+	}
+
+	// the free run nearest nearAt that a player fits through
+	float best = 1.0e9f;
+	*gapLo = *gapHi = 0.0f;
+	for (int s = 0; s < samples;)
+	{
+		if (shut[s])
+		{
+			s++;
+			continue;
+		}
+		int e = s;
+		while (e < samples && !shut[e])
+			e++;
+		float lo = start + s * stepW, hi = start + e * stepW;
+		if (hi - lo >= LS_WALL_FIT)
+		{
+			float d = nearAt < lo ? lo - nearAt : (nearAt > hi ? nearAt - hi : 0.0f);
+			if (d < best)
+			{
+				best = d;
+				*gapLo = lo;
+				*gapHi = hi;
+			}
+		}
+		s = e;
+	}
+	return true;
+}
+
+// Which way an area is joined to the next (NUM_DIRECTIONS: not side by side - a ladder, a drop)
+static NavDirType LsModeLinkDir(const CNavArea *from, const CNavArea *to)
+{
+	for (int d = 0; d < NUM_DIRECTIONS; d++)
+		if (from->IsConnected(to, (NavDirType)d))
+			return (NavDirType)d;
+	return NUM_DIRECTIONS;
+}
+
+// The walk from one area into the next: false when walls shut the opening between them
+bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team)
+{
+	if (!s_lsWalls || !fromArea)
+		return true;
+	NavDirType dir = LsModeLinkDir(fromArea, area);
+	if (dir == NUM_DIRECTIONS)
+		return true;
+	float lo, hi;
+	if (!LsModeWallGap(fromArea, area, dir, team, 0.0f, &lo, &hi))
+		return true;
+	return hi > lo;
+}
+
+// A path's point in the opening between two areas: moved into the gap the walls leave there
+// (a little in from the gap's ends; where it already is when that's in the gap)
+void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos)
+{
+	if (!s_lsWalls || dir >= NUM_DIRECTIONS)
+		return;
+	bool alongX = (dir == NORTH || dir == SOUTH);
+	float &at = alongX ? pos->x : pos->y;
+	float lo, hi;
+	if (!LsModeWallGap(from, to, dir, team, at, &lo, &hi) || hi <= lo)
+		return;
+	float margin = Q_min(20.0f, (hi - lo) * 0.5f);
+	at = Q_max(lo + margin, Q_min(hi - margin, at));
+}
+
+static void LsModeWallsClear()
+{
+	for (int i = 0; i < LS_MODE_WALLS; i++)
+		s_lsWall[i] = LsModeWall();
+	s_lsWalls = 0;
+}
+
 bool LsModeCosts()
 {
 	static float s_checkedAt = -1.0f;
@@ -604,6 +783,8 @@ bool LsModeCosts()
 		s_any = s_lsRing.on;
 		for (int i = 0; !s_any && i < LS_MODE_ZONES; i++)
 			s_any = LsModeLive(s_lsAvoid[i]);
+		if (!s_any)
+			s_any = LsModeWallsOn();
 	}
 	return s_any;
 }
@@ -2991,6 +3172,11 @@ static void LsModeStatus()
 			CONSOLE_ECHO("  %s %s at %.0f %.0f %.0f r %.0f cost %.1f, %.0fs left (0: no end)\n", z.box ? "block" : "avoid", z.tag, z.at.x, z.at.y, z.at.z, z.r, z.value,
 				z.until > 0.0f ? z.until - now : 0.0f);
 	}
+	int walls = 0;
+	for (int i = 0; i < s_lsWalls; i++)
+		walls += LsModeWallLive(s_lsWall[i]) ? 1 : 0;
+	if (walls)
+		CONSOLE_ECHO("  %d walls\n", walls);
 	for (int i = 0; i < LS_MODE_ATTRACTS; i++)
 	{
 		const LsModeZone &z = s_lsAttract[i];
@@ -3326,6 +3512,55 @@ void Bot_LsModeCommand()
 		z->value = -1.0f;
 		z->until = LsModeUntil(secs);
 		s_lsModeOn = true;
+		return;
+	}
+	// wall <ent> <until> [team]: a block someone built into a barricade - the openings its box
+	// covers, with the other walls, are shut where no gap a player fits through is left (0: gone)
+	if (FStrEq(what, "wall"))
+	{
+		int ent = Q_atoi(CMD_ARGV(2));
+		float secs = LsModeArg(3);
+		int team = int(LsModeArg(4));
+		if (LsModeBadArgs())
+			return;
+		edict_t *pEdict = ent > 0 ? INDEXENT(ent) : nullptr;
+		CBaseEntity *pThing = (pEdict && !pEdict->free && pEdict->pvPrivateData) ? CBaseEntity::Instance(pEdict) : nullptr;
+		int slot = -1;
+		for (int i = 0; i < s_lsWalls; i++)
+		{
+			if (s_lsWall[i].used && pThing && s_lsWall[i].ent == pThing)
+				slot = i;
+			else if (s_lsWall[i].used && !LsModeWallLive(s_lsWall[i]))
+				s_lsWall[i] = LsModeWall();
+		}
+		if (secs <= 0.0f || !pThing)
+		{
+			if (slot >= 0)
+				s_lsWall[slot] = LsModeWall();
+			return;
+		}
+		for (int i = 0; slot < 0 && i < LS_MODE_WALLS; i++)
+			if (!s_lsWall[i].used)
+				slot = i;
+		if (slot < 0)
+		{
+			CONSOLE_ECHO("ls_mode wall: all %d walls in use\n", LS_MODE_WALLS);
+			return;
+		}
+		LsModeWall &w = s_lsWall[slot];
+		w.used = true;
+		w.lo = pEdict->v.absmin;
+		w.hi = pEdict->v.absmax;
+		w.until = LsModeUntil(secs);
+		w.team = team;
+		w.ent = pThing;
+		s_lsWalls = Q_max(s_lsWalls, slot + 1);
+		s_lsModeOn = true;
+		return;
+	}
+	if (FStrEq(what, "wall_clear"))
+	{
+		LsModeWallsClear();
 		return;
 	}
 	// zone <cx> <cy> <cz> <r> [<ncx> <ncy> <ncz> <nr> <shrink_at>]
