@@ -109,7 +109,11 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 
 	// Loner-Strike: a hit of its own: not whiffing
 	if (event == EVENT_PLAYER_TOOK_DAMAGE && pOther == this)
+	{
 		m_lsShotsNoHit = 0;
+		if (LsZpOn() && pEntity && pEntity->IsPlayer() && LsZpSide(pEntity->entindex()) == LS_ZP_ZOMBIE)
+			m_lsZpHits++;
+	}
 
 	// Loner-Strike: one of its own team hit an enemy who's still up and hurt: "he's lit" (called
 	// by the shooter; once per hit for the whole team, from the first bot that hears it)

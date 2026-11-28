@@ -875,6 +875,12 @@ void CCSBot::LsZpTick()
 	}
 	else
 	{
+		// (bot_ls_trace: the rounds it fires, from the clip going down)
+		CBasePlayerWeapon *pGun = GetActiveWeapon();
+		if (pGun && pGun->m_iId == m_lsZpClipId && pGun->m_iClip < m_lsZpClip)
+			m_lsZpShots += m_lsZpClip - pGun->m_iClip;
+		m_lsZpClipId = pGun ? pGun->m_iId : 0;
+		m_lsZpClip = pGun ? pGun->m_iClip : 0;
 		m_lsZpTarget = 0;
 		m_lsZpFlankUntil = 0.0f;
 		m_lsZpStyleFor = -1.0f;
@@ -1400,6 +1406,20 @@ void CCSBot::LsZpTraceHuman(const LsZpSpot *spot)
 	}
 	n += Q_snprintf(buf + n, sizeof(buf) - n, " fire %d aim %.0f ed %.0f |", (pev->button & IN_ATTACK) ? 1 : 0, aimErr,
 		pEnemy ? (pEnemy->pev->origin - pev->origin).Length() : 0.0f);
+	// (rounds fired and hits so far, how long since it took this enemy on, its speed, ducked)
+	// (and where the bullets go: the view plus the recoil, off the enemy's middle, up/down and
+	// sideways in degrees; why it last didn't fire)
+	float aimUp = 0.0f, aimSide = 0.0f;
+	if (pEnemy)
+	{
+		Vector ang = UTIL_VecToAngles(pEnemy->pev->origin - EyePosition());
+		ang.x = -ang.x;
+		aimUp = NormalizeAngle(ang.x - (pev->v_angle.x + pev->punchangle.x));
+		aimSide = NormalizeAngle((pev->v_angle.y + pev->punchangle.y) - ang.y);
+	}
+	n += Q_snprintf(buf + n, sizeof(buf) - n, " st %d %d %.1f %.0f %d %d %.1f %.1f %.1f %d |", m_lsZpShots, m_lsZpHits,
+		pEnemy ? GetTimeSinceAcquiredCurrentEnemy() : -1.0f, pev->velocity.Make2D().Length(), (pev->flags & FL_DUCKING) ? 1 : 0, IsAttacking() ? 1 : 0,
+		aimUp, aimSide, pev->punchangle.x, IsAttacking() ? m_lsZpNoFire : -1);
 	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
 		float d = (pZombie->pev->origin - pev->origin).Length();
 		if (d > 1500.0f || n > int(sizeof(buf)) - 64)

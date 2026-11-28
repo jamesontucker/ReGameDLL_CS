@@ -721,6 +721,7 @@ void AttackState::OnUpdate(CCSBot *me)
 	if (lsKite)
 		lsHoldFire = false;
 
+	me->m_lsZpNoFire = lsHoldFire ? 10 : 9;
 	if (gpGlobals->time > m_reacquireTimestamp && !lsHoldFire)
 		me->FireWeaponAtEnemy();
 

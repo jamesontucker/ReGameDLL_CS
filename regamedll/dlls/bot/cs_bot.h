@@ -1943,6 +1943,10 @@ private:
 	float m_lsZpStyleFor = -1.0f;					// ...picked for the life that began then
 	float m_lsZpWaitSince = 0.0f;					// holding out of sight (pack, lurk) since (0 not)
 	float m_lsZpDbgAt = 0.0f;						// bot_ls_trace: next holdout snapshot
+	int m_lsZpShots = 0;							// bot_ls_trace: rounds fired (clip drops), hits landed, so far
+	int m_lsZpHits = 0;
+	int m_lsZpNoFire = -1;							// ...why the last think's FireWeaponAtEnemy didn't fire (0 it did, -1 not in a fight)
+	int m_lsZpClipId = 0, m_lsZpClip = 0;			// ...the gun and clip last think
 	void LsZpTraceHuman(const LsZpSpot *spot);		// bot_ls_trace: where it faces vs where the zombies are
 };
 

@@ -33,6 +33,7 @@
 void CCSBot::FireWeaponAtEnemy()
 {
 	CBasePlayer *pEnemy = GetEnemy();
+	m_lsZpNoFire = 1;	// (bot_ls_trace: why it didn't fire this think - set below)
 	if (!pEnemy)
 	{
 		StopRapidFire();
@@ -43,6 +44,7 @@ void CCSBot::FireWeaponAtEnemy()
 	// till it wears off; newer and trigger-happy ones shoot at the glow anyway
 	if (LsFight() && pEnemy->pev->takedamage == DAMAGE_NO && LsTrait(80) < 0.15f + 0.7f * LsSkill() - 0.3f * (LsAggro() - 0.5f))
 	{
+		m_lsZpNoFire = 2;
 		StopRapidFire();
 		return;
 	}
@@ -57,12 +59,15 @@ void CCSBot::FireWeaponAtEnemy()
 		// if we're using a sniper rifle, don't fire until we are standing still, are zoomed in, and not rapidly moving our view
 		if (!IsNotMoving())
 		{
+			m_lsZpNoFire = 3;
 			return;
 		}
 	}
 
+	m_lsZpNoFire = gpGlobals->time <= m_fireWeaponTimestamp ? 4 : 5;
 	if (gpGlobals->time > m_fireWeaponTimestamp && GetTimeSinceAcquiredCurrentEnemy() >= GetProfile()->GetAttackDelay() && GetTimeSinceAcquiredCurrentEnemy() >= GetSurpriseDelay())
 	{
+		m_lsZpNoFire = 6;
 		ClearSurpriseDelay();
 
 		// Loner-Strike: a shotgun loads a shell at a time and fires with what's in it, as a
@@ -97,8 +102,10 @@ void CCSBot::FireWeaponAtEnemy()
 			// aiming tolerance depends on how close the target is - closer targets subtend larger angles
 			real_t aimTolerance = Q_cos(Q_atan(halfSize / rangeToEnemy));
 
+			m_lsZpNoFire = 7;
 			if (onTarget > aimTolerance)
 			{
+				m_lsZpNoFire = 8;
 				bool doAttack;
 
 				// if friendly fire is on, don't fire if a teammate is blocking our line of fire
@@ -117,6 +124,7 @@ void CCSBot::FireWeaponAtEnemy()
 
 				if (doAttack)
 				{
+					m_lsZpNoFire = 0;
 					// if we are using a knife, only swing it if we're close
 					if (IsUsingKnife())
 					{
