@@ -319,6 +319,30 @@ static float LsZpSpotScore(CNavArea *seed, float *radius, LsZpSpot *out = nullpt
 	if (ins == 0)
 		return -1.0f;
 	float score = Q_max(-0.3f, 1.1f - 0.3f * load);
+	// how far it sees out along its ways in (from the middle, eye high): a camp shoots them coming
+	// down a corridor; one they come round a corner into from close gets a second of fire at
+	// each - the humans fired two seconds a round each, the zombies lost a tenth of their health
+	{
+		float sight = 0.0f, weight = 0.0f;
+		Vector eye = *c + Vector(0, 0, 64.0f);
+		for (int k = 0; k < nWays; k++)
+		{
+			const Way &w = ways[k];
+			if (!w.in)
+				continue;
+			Vector dir = LsZpDir2D(*c, w.at);
+			TraceResult tr;
+			UTIL_TraceLine(eye, eye + dir * 1500.0f, ignore_monsters, nullptr, &tr);
+			float wgt = w.narrow ? 0.5f : 1.0f;
+			sight += wgt * tr.flFraction * 1500.0f;
+			weight += wgt;
+		}
+		if (weight > 0.0f)
+		{
+			sight /= weight;
+			score += 0.6f * Q_min(1.0f, sight / 1000.0f) - (sight < 350.0f ? 0.3f : 0.0f);
+		}
+	}
 	if (ins > 4)
 		score -= 0.1f * (ins - 4);
 	// (a way out besides the way they come in by - the best one a drop they can't climb back up)
