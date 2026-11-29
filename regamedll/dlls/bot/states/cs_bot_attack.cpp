@@ -256,8 +256,10 @@ void AttackState::OnUpdate(CCSBot *me)
 
 	// Retreat check
 	// Do not retreat if the enemy is too close
-	// (Loner-Strike: nor off a post it holds exactly - Base Builder's door)
-	if (m_retreatTimer.IsElapsed() && !(LsFight() && me->LsHoldsPost()))
+	// (Loner-Strike: nor off a post it holds exactly - Base Builder's door; nor knife against
+	// knife on a knife arena - nowhere better to be, and a hurt one backs off a step and comes
+	// again, LsMeleeTick; it ran off to a hiding spot and sat there, most of the round)
+	if (m_retreatTimer.IsElapsed() && !(LsFight() && (me->LsHoldsPost() || me->LsMeleeOn(pEnemy))))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
@@ -333,6 +335,11 @@ void AttackState::OnUpdate(CCSBot *me)
 		// can't crouch and hold with a knife
 		m_crouchAndHold = false;
 		me->StandUp();
+
+		// (Loner-Strike: knife against knife, the way people fight on knife arenas - strafing in,
+		// jump-knifing, the stab timed against their health; cs_bot_ls_melee.cpp)
+		if (me->LsMeleeTick(pEnemy))
+			return;
 
 		// if we are using a knife and our prey is looking towards us, run at him
 		// (Loner-Strike: in deathmatch-type modes nobody creeps up with the knife: they run

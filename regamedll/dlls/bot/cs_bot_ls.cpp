@@ -75,9 +75,13 @@ extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathru
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
+extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team;	// bot/cs_bot_ls_melee.cpp
 
 void Bot_LsRegisterCVars()
 {
+	LsApiRegisterCVars();
+	CVAR_REGISTER(&cv_bot_ls_melee);
+	CVAR_REGISTER(&cv_bot_ls_melee_team);
 	CVAR_REGISTER(&cv_bot_ls_surf);
 	CVAR_REGISTER(&cv_bot_ls_surf_land);
 	CVAR_REGISTER(&cv_bot_ls_own_memory);
@@ -1180,6 +1184,10 @@ void Bot_LsServerCommand()
 			static_cast<CCSBot *>(pPlayer)->LsHackSet(CMD_ARGV(3), int(LsArg(4, 1.0f)));
 		return;
 	}
+
+	// ls_bot <index> enemy / ignore / freeze / lookat / ...: a plugin's overrides (cs_bot_ls_api.cpp)
+	if (LsApiCommand())
+		return;
 
 	CCSBot *me = LsBotByIndex(CMD_ARGV(1));
 	if (!me)

@@ -1131,6 +1131,13 @@ public:
 	float LsHackSpinStep(float step) { m_lsHackSpin = NormalizeAngle(m_lsHackSpin + step); return m_lsHackSpin; }
 	CBasePlayer *LsHackNearestEnemy(float range);
 
+	// Loner-Strike plugin API (cs_bot_ls_api.cpp) and knife fights (cs_bot_ls_melee.cpp)
+	void LsApiPostUpdate();							// after the state machine: what a plugin holds it to (ls_bot enemy, freeze...)
+	const char *LsSeedAsName() const { return m_lsSeedAs; }	// the name it really is (gm_people), "" when the shown one
+	const char *LsStateName() const { return m_state ? m_state->GetName() : "-"; }
+	bool LsMeleeOn(CBasePlayer *pEnemy) const;	// a knife-against-knife fight the knife tactics take (bot_ls_melee)
+	bool LsMeleeTick(CBasePlayer *pEnemy);			// knife against knife, as people fight it: true when it took the think
+
 	// Loner-Strike nades (cs_bot_ls_nades.cpp)
 	void LsNadeReset();								// a new round
 	bool LsNadeBusy() const { return m_lsNadePhase != 0; }	// getting a grenade out, throwing it, or looking away from its flash
@@ -2050,6 +2057,16 @@ bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
 float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team);	// 1 plain, more inside an avoid or outside the zone, -1 never
 bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team);	// false: built walls shut the way from one area into the next
 void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos);	// a path point moved into the walls' gap
+
+// Loner-Strike plugin API (cs_bot_ls_api.cpp): a plugin's per-bot overrides
+void LsApiRegisterCVars();
+void LsApiMapStart();									// a new map: every override gone
+bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one
+CBasePlayer *LsApiForcedEnemy(const CBasePlayer *me);	// the enemy a plugin set (nullptr none)
+int LsApiThreat(const CBasePlayer *me, const CBasePlayer *pPlayer);	// 0 as usual, 1 left alone, 2 the plugin's enemy
+bool LsApiNoPickup(const CBasePlayer *me);				// touches no weapon (player.cpp)
+bool LsApiNoReload(const CBasePlayer *me);
+bool LsApiKnifeOnly(const CBasePlayer *me);			// the knife out, even in a fight
 
 // Inlines
 inline float CCSBot::GetCombatRange() const
