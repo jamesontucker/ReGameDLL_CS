@@ -220,15 +220,6 @@ int LsProfRegister(const char *name)
 	return s_profCount++;
 }
 
-// path searches: areas taken off the open list (as "nav areas popped" in the sections, a call each)
-void LsNavPopped()
-{
-	if (ls_perf.value <= 0.0f)
-		return;
-	static int s_slot = LsProfRegister("nav areas popped (calls)");
-	LsProfAdd(s_slot, 0.0);
-}
-
 void LsProfAdd(int slot, double seconds)
 {
 	s_prof[slot].sum += seconds;
