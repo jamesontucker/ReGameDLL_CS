@@ -47,7 +47,7 @@ cvar_t ls_creature_budget    = { "ls_creature_budget", "40", 0, 40.0f, nullptr }
 cvar_t ls_creature_debug     = { "ls_creature_debug", "0", 0, 0.0f, nullptr };
 cvar_t ls_creature_last      = { "ls_creature_last", "0", 0, 0.0f, nullptr };		// the last one spawned (entity index), for plugins
 cvar_t ls_creature_alive     = { "ls_creature_alive", "0", 0, 0.0f, nullptr };		// how many are alive (all providers)
-cvar_t ls_creature_ver       = { "ls_creature_ver", "2", 0, 2.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier
+cvar_t ls_creature_ver       = { "ls_creature_ver", "3", 0, 3.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack
 cvar_t ls_creature_reserve   = { "ls_creature_reserve", "40 60", 0, 0.0f, nullptr };	// model and sound slots creatures always leave free
 cvar_t ls_creature_sounds    = { "ls_creature_sounds", "2", 0, 2.0f, nullptr };		// sounds of each kind a type keeps (idle, alert, ...)
 cvar_t ls_creature_skipped   = { "ls_creature_skipped", "", 0, 0.0f, nullptr };		// types left out this map for want of precache room
@@ -800,6 +800,7 @@ static bool s_typesLoaded = false;
 static int s_precachedModels = 0;
 static int s_precachedSounds = 0;
 static int s_zapSprite = 0;			// sprites/lgtning.spr, precached with the first type that zaps
+static int s_waveSprite = 0;		// sprites/shockwave.spr (Half-Life's), with the first type that blasts
 
 // A load builds the types here first, then merges them into s_types by name: a type keeps its
 // slot for the whole server run (live creatures hold its index), new names are appended, and a
@@ -873,7 +874,7 @@ static float LsYaw(float yaw)
 
 static const char *s_categoryNames[LSC_CATEGORY_COUNT] = { "infected", "alien", "wildlife", "mechanical", "boss", "special" };
 static const char *s_behaviourNames[LSB_COUNT] = { "idle", "wander", "patrol", "guard", "chase", "flee" };
-static const char *s_attackNames[] = { "none", "melee", "ranged" };
+static const char *s_attackNames[] = { "none", "melee", "ranged", "shockwave" };
 static const char *s_targetingNames[] = { "nearest", "weakest", "attacker", "random" };
 static const char *s_animKeys[LSAN_COUNT] = { "anim_idle", "anim_walk", "anim_run", "anim_attack", "anim_flinch", "anim_die" };
 static const char *s_soundKeys[LSS_COUNT] = { "snd_idle", "snd_alert", "snd_attack", "snd_hit", "snd_miss", "snd_pain", "snd_die" };
@@ -952,6 +953,8 @@ static void LsTypeDefaults(LsCreatureType *t, const char *name)
 	t->attackRate = 1.0f;
 	t->attackDelay = 0.4f;
 	t->spread = 3.0f;
+	t->blastRadius = 384.0f;
+	t->packBonus = 0.0f;
 	t->fleeHealth = 0.0f;
 	t->behaviour = LSB_WANDER;
 	t->guardRadius = 400.0f;
@@ -1088,7 +1091,17 @@ static void LsBuiltinTypes()
 	t->aggression = 0.35f;				// territorial: only what comes close to its spot
 	t->behaviour = LSB_GUARD;
 	t->guardRadius = 350.0f;
-	t->damage = 12.0f;
+	// Half-Life's sonic blast: the "attack" sequence winds up (its blast frame is 59 of 60 at
+	// 25 fps; played to fit the rate it lands at about 1.6 s), then everyone it can see within
+	// 384 units takes up to the damage, less with distance; a pack hits harder (HL: +110% a
+	// member - here +30%, there are many more of them)
+	t->attack = LSA_SHOCKWAVE;
+	t->damage = 15.0f;
+	t->attackRange = 192.0f;
+	t->attackRate = 0.6f;
+	t->attackDelay = 1.6f;
+	t->blastRadius = 384.0f;
+	t->packBonus = 0.3f;
 	t->fleeHealth = 0.35f;
 	t->bloodColor = BLOOD_COLOR_YELLOW;
 	Q_strlcpy(t->models, "models/houndeye.mdl models/hostage.mdl");
@@ -1098,6 +1111,8 @@ static void LsBuiltinTypes()
 	Q_strlcpy(t->sound[LSS_IDLE], "houndeye/he_idle1.wav houndeye/he_idle2.wav houndeye/he_idle3.wav");
 	Q_strlcpy(t->sound[LSS_ALERT], "houndeye/he_alert1.wav houndeye/he_alert2.wav houndeye/he_alert3.wav");
 	Q_strlcpy(t->sound[LSS_ATTACK], "houndeye/he_attack1.wav houndeye/he_attack3.wav");
+	Q_strlcpy(t->sound[LSS_HIT], "houndeye/he_blast1.wav houndeye/he_blast2.wav houndeye/he_blast3.wav");
+	t->sound[LSS_MISS][0] = '\0';
 	Q_strlcpy(t->sound[LSS_PAIN], "houndeye/he_pain1.wav houndeye/he_pain3.wav | player/pl_pain2.wav");
 	Q_strlcpy(t->sound[LSS_DIE], "houndeye/he_die1.wav houndeye/he_die2.wav | player/die1.wav");
 
@@ -1471,6 +1486,8 @@ static void LsSetTypeKey(LsCreatureType *t, const char *key, const char *value)
 	else if (!Q_stricmp(key, "attack_rate")) t->attackRate = LsNum(value, 0.1f, 20.0f, t->attackRate);
 	else if (!Q_stricmp(key, "attack_delay")) t->attackDelay = LsNum(value, 0.0f, 3.0f, t->attackDelay);
 	else if (!Q_stricmp(key, "spread")) t->spread = LsNum(value, 0.0f, 45.0f, t->spread);
+	else if (!Q_stricmp(key, "blast_radius")) t->blastRadius = LsNum(value, 32.0f, 2048.0f, t->blastRadius);
+	else if (!Q_stricmp(key, "pack_bonus")) t->packBonus = LsNum(value, 0.0f, 2.0f, t->packBonus);
 	else if (!Q_stricmp(key, "flee_hp")) t->fleeHealth = LsNum(value, 0.0f, 1.0f, t->fleeHealth);
 	else if (!Q_stricmp(key, "flee_home")) t->fleeHome = Q_atoi(value) != 0;
 	else if (!Q_stricmp(key, "behaviour") || !Q_stricmp(key, "behavior")) t->behaviour = LsNameIndex(value, s_behaviourNames, LSB_COUNT, t->behaviour);
@@ -1951,7 +1968,7 @@ bool LsCreaturePrecacheType(int index)
 	LsReserve(&reserveModels, &reserveSounds);
 
 	// room for its model (and the zap's sprite)? Else the type stays out
-	int modelsNeeded = 1 + ((t->shotFx == 1 && !s_zapSprite) ? 1 : 0);
+	int modelsNeeded = 1 + ((t->shotFx == 1 && !s_zapSprite) ? 1 : 0) + ((t->attack == LSA_SHOCKWAVE && !s_waveSprite) ? 1 : 0);
 	if (s_modelHigh + modelsNeeded > LS_MAX_MODELS - reserveModels)
 	{
 		LsNoteSkipped(t, "left out: no room for its model");
@@ -2020,6 +2037,13 @@ bool LsCreaturePrecacheType(int index)
 		s_precachedModels++;
 	}
 
+	// (the blast's ring: Half-Life's own sprite, in valve/ - a server without it still blasts, unseen)
+	if (t->attack == LSA_SHOCKWAVE && !s_waveSprite && g_pFileSystem->FileExists("sprites/shockwave.spr"))
+	{
+		s_waveSprite = LsPrecacheModel("sprites/shockwave.spr");
+		s_precachedModels++;
+	}
+
 	if (ls_creature_debug.value > 0.0f)
 		CONSOLE_ECHO("ls_creature: precached '%s' (%s%s)\n", t->name, t->model, t->usingFallback ? ", stand-in" : "");
 
@@ -2066,6 +2090,8 @@ void LsCreaturesPrecache()
 {
 	s_mapRunning = false;
 	s_zapSprite = 0;
+	s_waveSprite = 0;
+	LsCreatureTrafficReset();
 	s_precachedModels = 0;
 	s_precachedSounds = 0;
 	s_modelHigh = 0;
@@ -2286,7 +2312,7 @@ public:
 			return 0.5f;
 
 		float dps = t->damage * t->attackRate;
-		float threat = dps / 40.0f + (t->attack == LSA_RANGED ? 0.2f : 0.0f) + (t->category == LSC_BOSS ? 0.4f : 0.0f);
+		float threat = dps / 40.0f + (t->attack == LSA_RANGED ? 0.2f : t->attack == LSA_SHOCKWAVE ? 0.15f : 0.0f) + (t->category == LSC_BOSS ? 0.4f : 0.0f);
 		return clamp(threat, 0.1f, 1.0f);
 	}
 	virtual bool IsHostileTo(CBaseEntity *pOther) const { CLsCreature *c = Get(); return c && c->IsHostileTo(pOther); }
@@ -2624,6 +2650,8 @@ void CLsCreature::KeyValue(KeyValueData *pkvd)
 		m_keyFleeHp = LsNum(value, 0.0f, 1.0f, 0.0f) + 1.0f;	// (works on a live one too)
 	else if (FStrEq(key, "owner"))
 		m_ownerIndex = Q_atoi(value);
+	else if (FStrEq(key, "spread"))
+		m_spread = Q_atoi(value) != 0;
 	else if (FStrEq(key, "tier"))
 		SetTier(Q_atoi(value));		// (also on one already spawned: a plugin's DispatchKeyValue after the spawn)
 	else
@@ -3136,7 +3164,7 @@ int CLsCreature::PickSequence(int anim)
 		{ ACT_DIESIMPLE, ACT_DIEFORWARD, ACT_DIEBACKWARD },
 	};
 	static const int rangedActs[3] = { ACT_RANGE_ATTACK1, ACT_RANGE_ATTACK2, ACT_MELEE_ATTACK1 };
-	const int *list = (anim == LSAN_ATTACK && t->attack == LSA_RANGED) ? rangedActs : acts[anim];
+	const int *list = (anim == LSAN_ATTACK && (t->attack == LSA_RANGED || t->attack == LSA_SHOCKWAVE)) ? rangedActs : acts[anim];
 
 	for (int i = 0; i < 3 && seq < 0; i++)
 		seq = LookupActivity(list[i]);
@@ -3904,6 +3932,8 @@ void CLsCreature::Killed(entvars_t *pevAttacker, int iGib)
 	m_mode = MODE_DEAD;
 	m_deadAt = gpGlobals->time;
 	m_attackStart = 0.0f;
+	if (m_improv)
+		m_improv->ClearTraffic();
 	m_target = nullptr;
 	m_hEnemy = nullptr;
 	m_forcedTarget = nullptr;
@@ -4304,6 +4334,13 @@ void CLsCreature::UpdateChase()
 		return;
 	}
 
+	// (a blast reaches up and down a bit: a defender on a step above a gate is in it)
+	if (t->attack == LSA_SHOCKWAVE && dist <= t->attackRange && dz < t->blastRadius * 0.4f && seenNow)
+	{
+		m_mode = MODE_ATTACK;
+		return;
+	}
+
 	if (!t->moves)
 	{
 		m_improv->FaceTo(m_targetLastSeen);
@@ -4354,6 +4391,32 @@ void CLsCreature::UpdateChase()
 		if (tr.flFraction > 0.8f)
 			goal = beside;
 	}
+	// a spreader (a wave's hunter) far off comes in on a line of its own: a spot 300 units to one side of
+	// the target or straight on, by its number - with its route kept off the ones its kind
+	// already takes (the path cost), a pack arrives from several sides, not in one file
+	else if (m_spread && dist > 600.0f)
+	{
+		static const float lanes[5] = { 0.0f, 55.0f, -55.0f, 30.0f, -30.0f };
+		float lane = lanes[entindex() % 5];
+		if (lane != 0.0f)
+		{
+			// (from the side it came from - where it spawned - so the spot holds still while it walks)
+			float yaw = UTIL_VecToYaw(m_spawnOrigin - m_targetLastSeen) + lane;
+			Vector beside = m_targetLastSeen + Vector(BotCOS(yaw), BotSIN(yaw), 0.0f) * 300.0f;
+			TraceResult tr;
+			UTIL_TraceLine(m_targetLastSeen + Vector(0, 0, 36), beside + Vector(0, 0, 36), ignore_monsters, ENT(pev), &tr);
+			// (only a spot on the floor near the target's: not one out over a drop or on a roof)
+			if (tr.flFraction > 0.9f && !TheNavAreaList.empty())
+			{
+				CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&beside);
+				if (area && Q_fabs(area->GetZ(&beside) - m_targetLastSeen.z) < 64.0f)
+				{
+					beside.z = area->GetZ(&beside);
+					goal = beside;
+				}
+			}
+		}
+	}
 
 	if (now >= m_nextRepath || (goal - m_lastMoveTo).IsLengthGreaterThan(96.0f))
 	{
@@ -4392,6 +4455,13 @@ void CLsCreature::LandAttack()
 	const LsCreatureType *t = GetType();
 	CBaseEntity *pTarget = m_target;
 	m_attackLanded = true;
+
+	// (the blast goes off whoever is still about: it was charged)
+	if (t->attack == LSA_SHOCKWAVE)
+	{
+		Shockwave();
+		return;
+	}
 
 	if (!pTarget || !IsHostileTo(pTarget))
 		return;
@@ -4481,6 +4551,114 @@ void CLsCreature::LandAttack()
 	}
 }
 
+// Packmates for the blast's bonus: live ones of its type, on its side, within the blast radius
+int CLsCreature::PackNear() const
+{
+	const LsCreatureType *t = GetType();
+	int n = 0;
+	for (int i = 0; i < LsCreatureCount() && n < 3; i++)
+	{
+		ILsCreature *pOther = LsCreatureAt(i);
+		if (!pOther || !pOther->IsAlive() || pOther->Entity() == this || pOther->Type() != t)
+			continue;
+		CLsCreature *pMate = LsNativeOf(pOther->Entity());
+		if (!pMate || pMate->m_friendly != m_friendly)
+			continue;
+		if ((pMate->pev->origin - pev->origin).IsLengthLessThan(t->blastRadius))
+			n++;
+	}
+	return n;
+}
+
+// Half-Life's houndeye blast: everyone on the other side it can see within the radius takes the
+// damage less its distance's share of it (none at the edge); packmates near add pack_bonus each.
+// Walls stop it (Half-Life let half through to players; here it doesn't go round corners at all)
+void CLsCreature::Shockwave()
+{
+	const LsCreatureType *t = GetType();
+	float radius = t->blastRadius;
+	int pack = (t->packBonus > 0.0f) ? PackNear() : 0;
+	float full = m_damage * (1.0f + t->packBonus * float(pack));
+	Vector center = pev->origin + Vector(0, 0, 20.0f);
+
+	PlaySound(LSS_HIT);
+
+	if (s_waveSprite)
+	{
+		// two rings, as Half-Life draws it: the blast's reach and half of it, over 0.2 s; bluer
+		// with a bigger pack (its colours)
+		static const byte colors[4][3] = { { 188, 220, 255 }, { 101, 133, 221 }, { 67, 85, 255 }, { 62, 33, 211 } };
+		const byte *c = colors[Q_min(pack, 3)];
+		for (int ring = 0; ring < 2; ring++)
+		{
+			float reach = (ring == 0) ? radius : radius * 0.5f;
+			MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
+				WRITE_BYTE(TE_BEAMCYLINDER);
+				WRITE_COORD(pev->origin.x);
+				WRITE_COORD(pev->origin.y);
+				WRITE_COORD(pev->origin.z + 16.0f);
+				WRITE_COORD(pev->origin.x);
+				WRITE_COORD(pev->origin.y);
+				WRITE_COORD(pev->origin.z + 16.0f + reach / 0.2f);
+				WRITE_SHORT(s_waveSprite);
+				WRITE_BYTE(0);		// start frame
+				WRITE_BYTE(0);		// frame rate
+				WRITE_BYTE(2);		// life (0.2 s)
+				WRITE_BYTE(16);		// width
+				WRITE_BYTE(0);		// noise
+				WRITE_BYTE(c[0]);
+				WRITE_BYTE(c[1]);
+				WRITE_BYTE(c[2]);
+				WRITE_BYTE(255);	// brightness
+				WRITE_BYTE(0);		// speed
+			MESSAGE_END();
+		}
+	}
+
+	auto hit = [&](CBaseEntity *pVictim)
+	{
+		if (!pVictim || pVictim == this || pVictim->pev->takedamage == DAMAGE_NO || !pVictim->IsAlive() || !IsHostileTo(pVictim))
+			return;
+		float dist = (pVictim->Center() - pev->origin).Length();
+		if (dist >= radius)
+			return;
+		// (in sight of the hound: its middle or its head; a barricade built with gaps lets it by)
+		bool seen = false;
+		Vector points[2] = { pVictim->Center(), pVictim->pev->origin + pVictim->pev->view_ofs };
+		for (int k = 0; k < 2 && !seen; k++)
+		{
+			TraceResult tr;
+			UTIL_TraceLine(center, points[k], ignore_monsters, dont_ignore_glass, ENT(pev), &tr);
+			CBaseEntity *pWay = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			seen = tr.flFraction == 1.0f || tr.pHit == pVictim->edict()
+				|| (pWay && !Q_strncmp(STRING(pWay->pev->classname), "ls_", 3) && pWay->pev->iuser4 == 1);
+		}
+		if (!seen)
+			return;
+		float amount = full * (1.0f - dist / radius);
+		if (amount < 1.0f)
+			return;
+		pVictim->TakeDamage(pev, pev, amount, DMG_SONIC);
+		if (pVictim->IsPlayer())
+		{
+			pVictim->pev->punchangle.x = RANDOM_FLOAT(-4.0f, 4.0f) * (1.0f - dist / radius) - 2.0f;
+			pVictim->pev->punchangle.z = RANDOM_FLOAT(-4.0f, 4.0f);
+		}
+	};
+
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+		hit(UTIL_PlayerByIndex(i));
+	for (int i = 0; i < LsCreatureCount(); i++)
+	{
+		ILsCreature *pOther = LsCreatureAt(i);
+		if (pOther && pOther->IsAlive())
+			hit(pOther->Entity());
+	}
+
+	if (ls_creature_debug.value > 0.0f)
+		CONSOLE_ECHO("ls_creature: %s #%d blast (pack %d, %.0f at the middle)\n", t->name, entindex(), pack, full);
+}
+
 void CLsCreature::UpdateAttack()
 {
 	const LsCreatureType *t = GetType();
@@ -4502,6 +4680,7 @@ void CLsCreature::UpdateAttack()
 	if (m_attackStart > 0.0f)
 	{
 		m_improv->Stop();
+		// (a blast once begun goes off wherever they went: stepping out of it is the dodge)
 		if (t->attack == LSA_MELEE && !m_attackLanded && reachNow > t->attackRange * 1.6f)
 		{
 			m_attackStart = 0.0f;
@@ -4523,7 +4702,9 @@ void CLsCreature::UpdateAttack()
 		// (out of reach or out of sight before the next swing: chase again)
 		float dist = Dist2D(pTarget);
 		bool seenNow = now - m_targetSeenAt < 0.4f;
-		bool inReach = (t->attack == LSA_MELEE) ? (dist <= t->attackRange && Q_fabs(pTarget->pev->origin.z - pev->origin.z) < 56.0f)
+		float dz = Q_fabs(pTarget->pev->origin.z - pev->origin.z);
+		bool inReach = (t->attack == LSA_MELEE) ? (dist <= t->attackRange && dz < 56.0f)
+			: (t->attack == LSA_SHOCKWAVE) ? (dist <= t->attackRange * 1.25f && dz < t->blastRadius * 0.4f)
 			: (dist <= t->attackRange);
 
 		if (!inReach || !seenNow)

@@ -38,7 +38,37 @@ CCreatureImprov::CCreatureImprov(CLsCreature *pCreature)
 	m_creature = pCreature;
 	m_walkSpeed = 100.0f;
 	m_runSpeed = 250.0f;
+	m_trafficCount = 0;
 	OnReset();
+}
+
+// ---- spread: the routes hunters plan, shared -------------------------------------------------
+// Each spreading creature's planned route counts once in every nav area it goes through; another
+// one planning a path pays more for crowded areas, so a pack takes several ways in (each one's
+// own route is taken out before it plans again: it doesn't shy from itself)
+
+static const int LS_TRAFFIC_SLOTS = 8192;
+static unsigned short s_traffic[LS_TRAFFIC_SLOTS];
+
+void LsCreatureTrafficReset()
+{
+	Q_memset(s_traffic, 0, sizeof(s_traffic));
+}
+
+float LsCreatureTraffic(unsigned int areaId)
+{
+	return float(s_traffic[areaId & (LS_TRAFFIC_SLOTS - 1)]);
+}
+
+void CCreatureImprov::ClearTraffic()
+{
+	for (int i = 0; i < m_trafficCount; i++)
+	{
+		unsigned short &slot = s_traffic[m_trafficArea[i] & (LS_TRAFFIC_SLOTS - 1)];
+		if (slot > 0)
+			slot--;
+	}
+	m_trafficCount = 0;
 }
 
 void CCreatureImprov::OnReset()
@@ -66,6 +96,7 @@ void CCreatureImprov::OnReset()
 	m_hasJumpedIntoAir = false;
 	m_traversingLadder = false;
 	m_wiggleDirection = FORWARD;
+	ClearTraffic();
 }
 
 bool CCreatureImprov::IsAlive() const
@@ -102,7 +133,7 @@ void CCreatureImprov::MoveTo(const Vector &goal)
 class CreaturePathCost
 {
 public:
-	CreaturePathCost(bool canClimb) : m_canClimb(canClimb) {}
+	CreaturePathCost(bool canClimb, bool spread) : m_canClimb(canClimb), m_spread(spread) {}
 
 	float operator()(CNavArea *area, CNavArea *fromArea, const CNavLadder *ladder)
 	{
@@ -118,12 +149,16 @@ public:
 			cost += 10.0f * dist;
 		if (area->GetAttributes() & NAV_JUMP)
 			cost += 10.0f * dist;
+		// (a spreader: areas on routes others of its kind plan cost up to 2.5 times as much)
+		if (m_spread)
+			cost += dist * Q_min(0.4f * LsCreatureTraffic(area->GetID()), 1.5f);
 
 		return cost;
 	}
 
 private:
 	bool m_canClimb;
+	bool m_spread;
 };
 
 // Path searches across all creatures: at most two a frame, the rest wait their turn (a tick or two)
@@ -398,6 +433,13 @@ void CCreatureImprov::MoveTowards(const Vector &pos, float deltaT)
 	// (the hostage's friction is 3/s, so accelerating at 3x the top speed settles on it)
 	float accelRate = MaxSpeed() * 3.0f + 100.0f;
 
+	// (facing well away from where it's going - a sharp turn in the path, a new goal behind it: it
+	// slows while the body comes round rather than running off backwards or sideways)
+	Vector2D facing(BotCOS(m_moveAngle), BotSIN(m_moveAngle));
+	float along = facing.x * move.x + facing.y * move.y;
+	if (along < 0.2f)
+		accelRate *= 0.35f;
+
 	m_vel.x += move.x * accelRate * deltaT;
 	m_vel.y += move.y * accelRate * deltaT;
 }
@@ -587,6 +629,10 @@ void CCreatureImprov::UpdatePosition(float deltaT)
 	if (m_isLookingAt && !m_hasGoal && !HasFaceTo())
 		FaceTowards(m_viewGoal, deltaT);
 
+	// (a face-to is for standing: one left over from a swing while it runs on would turn the body
+	// against the path's turn - the two settle half way, and it runs on sideways)
+	if (HasFaceTo() && m_hasGoal && m_moveType != Stopped)
+		ClearFaceTo();
 	if (HasFaceTo() && FaceTowards(m_faceGoal, deltaT))
 		ClearFaceTo();
 
@@ -611,10 +657,28 @@ void CCreatureImprov::UpdatePosition(float deltaT)
 			}
 			else
 			{
-				CreaturePathCost pathCost(m_creature->GetType()->canClimb);
+				ClearTraffic();
+				CreaturePathCost pathCost(m_creature->GetType()->canClimb, m_creature->m_spread);
 				LsMark("creature path", m_creature->entindex());
 				bool found = m_path.Compute(&GetFeet(), &m_moveGoal, pathCost);
 				LsMark("creature path end", m_creature->entindex());
+				if (found && m_creature->m_spread)
+				{
+					// (its route counts now; the last few areas - the target's own, where they all
+					// end up - don't: only the ways in)
+					int last = m_path.GetSegmentCount() - 3;
+					for (int i = 0; i < last && m_trafficCount < MAX_TRAFFIC_AREAS; i++)
+					{
+						const CNavPath::PathSegment *seg = m_path[i];
+						if (!seg || !seg->area)
+							continue;
+						unsigned int id = seg->area->GetID();
+						m_trafficArea[m_trafficCount++] = id;
+						unsigned short &slot = s_traffic[id & (LS_TRAFFIC_SLOTS - 1)];
+						if (slot < 60000)
+							slot++;
+					}
+				}
 				if (found)
 				{
 					m_repathFails = 0;
@@ -744,6 +808,21 @@ void CCreatureImprov::UpdatePosition(float deltaT)
 
 	m_creature->pev->velocity.x = m_vel.x;
 	m_creature->pev->velocity.y = m_vel.y;
+
+	// the body follows where it's actually going (crowd shoves, a wiggle, the path's corners): the
+	// walk and run are forward animations - a quick turn, not a slide sideways or backwards
+	float moving = m_vel.Length();
+	if (moving > 60.0f && m_moveType != Stopped && !IsJumping() && !m_traversingLadder)
+	{
+		float velYaw = UTIL_VecToYaw(Vector(m_vel.x, m_vel.y, 0.0f));
+		float diff = NormalizeAngle(velYaw - m_moveAngle);
+		if (Q_fabs(diff) > 15.0f)
+		{
+			float step = 720.0f * deltaT;
+			m_moveAngle = NormalizeAngle(m_moveAngle + (diff > 0.0f ? Q_min(diff, step) : Q_max(diff, -step)));
+			m_creature->pev->angles.y = m_moveAngle;
+		}
+	}
 }
 
 void CCreatureImprov::OnUpkeep(float deltaT)

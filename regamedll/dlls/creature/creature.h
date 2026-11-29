@@ -81,6 +81,8 @@ enum LsCreatureAttackType
 	LSA_NONE = 0,
 	LSA_MELEE,			// claw, bite: a hit at close range after a wind-up
 	LSA_RANGED,			// spit, shot: a trace with spread at range (a turret is ranged and doesn't move)
+	LSA_SHOCKWAVE,		// the houndeye's sonic blast: a wind-up, then everyone in sight within blast_radius
+						// is hit, less with distance (more with packmates near by: pack_bonus)
 };
 
 enum LsCreatureTargeting
@@ -139,6 +141,8 @@ struct LsCreatureType
 	float attackRate;		// attacks a second
 	float attackDelay;		// wind-up before the hit lands
 	float spread;			// ranged: degrees
+	float blastRadius;		// shockwave: how far the blast reaches (attack_range is how close it gets first)
+	float packBonus;		// shockwave: more damage for each packmate (same type) near by, times (up to 3 of them)
 
 	float fleeHealth;		// flee below this part of its health (0 = never)
 	bool fleeHome;			// a flee heads back toward its home (where it spawned), not just away
@@ -239,7 +243,7 @@ class CCreatureImprov: public CImprov
 {
 public:
 	CCreatureImprov(CLsCreature *pCreature);
-	~CCreatureImprov() {}
+	~CCreatureImprov() { ClearTraffic(); }
 
 	virtual void OnMoveToSuccess(const Vector &goal);
 	virtual void OnMoveToFailure(const Vector &goal, MoveToFailureType reason);
@@ -310,6 +314,7 @@ public:
 	void ForceRepath() { m_path.Invalidate(); m_repathFails = 0; m_repathTimer.Invalidate(); m_directStuckTimer.Invalidate(); }
 	bool IsStuck() const { return m_follower.IsStuck() || (m_directStuckTimer.HasStarted() && m_directStuckTimer.GetElapsedTime() > 1.5f); }
 	void SetMoveAngle(float angle) { m_moveAngle = angle; }
+	void ClearTraffic();				// its planned route no longer counts in the shared traffic (spread)
 
 private:
 	void UpdatePosition(float deltaT);
@@ -361,6 +366,11 @@ private:
 	Vector m_jumpTarget;
 	CountdownTimer m_clearPathTimer;
 	bool m_traversingLadder;
+
+	// spread: the nav areas of its planned route, counted in the shared traffic other spreaders avoid
+	enum { MAX_TRAFFIC_AREAS = 48 };
+	unsigned int m_trafficArea[MAX_TRAFFIC_AREAS];
+	int m_trafficCount;
 };
 
 // Our own creature entity, "ls_creature". A map can place it (keys below), the server command
@@ -440,6 +450,8 @@ private:
 	bool FreeSpot(const Vector &spot) const;
 	bool FindFreeSpot(Vector *spot) const;
 	void PlaySound(int kind, float volume = VOL_NORM);
+	void Shockwave();				// LSA_SHOCKWAVE's blast
+	int PackNear() const;			// live packmates (same type, same side) within its blast radius
 	void MakeNoise(float range);
 	float Dist2D(CBaseEntity *pOther) const { return (pOther->pev->origin - pev->origin).Make2D().Length(); }
 
@@ -462,6 +474,8 @@ public:
 	int m_keyHates;
 	int m_tier;					// 1..3 (key "tier"; 0 = 1)
 	int m_keyFriendly;			// key "friendly": 0 the type's, 1 no, 2 yes
+	bool m_spread;				// key "spread" 1: a hunter that keeps off the routes its kind already takes
+								// and comes in on its own line (waves: several ways in, not one file)
 	int m_ownerIndex;			// key "owner": the player who placed it (its kills are theirs)
 	float m_keyFleeHp;			// key "flee_hp" + 1 (0 = the type's; flee_hp=0 = never flees, not even a passive one)
 
@@ -588,6 +602,8 @@ CBaseEntity *LsCreatureSpawn(const char *type, const Vector &origin, float yaw, 
 
 bool LsCreatureRegister(ILsCreature *pCreature);				// the list owns it (false: the list is full, it was deleted)
 void LsCreatureUnregister(CBaseEntity *pEntity);
+void LsCreatureTrafficReset();									// spread: no routes counted (map start)
+float LsCreatureTraffic(unsigned int areaId);					// spreaders' planned routes through this nav area
 int LsCreatureCount();											// registered, alive or dead (iterate with LsCreatureAt)
 ILsCreature *LsCreatureAt(int i);								// null for a gone one
 ILsCreature *LsCreatureOf(CBaseEntity *pEntity);				// null when it isn't a creature
