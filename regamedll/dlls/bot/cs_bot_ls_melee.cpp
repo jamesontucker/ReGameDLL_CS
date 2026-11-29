@@ -58,6 +58,19 @@ static bool LsMeleeReady(CBasePlayerWeapon *pKnife, bool stab, float slack = 0.0
 	return (stab ? pKnife->m_flNextSecondaryAttack : pKnife->m_flNextPrimaryAttack) <= UTIL_WeaponTimeBase() + slack;
 }
 
+// Ground a step that way (ka_beams, ka_ maps over a drop or a trigger_hurt): a player trading
+// knives on a beam keeps their feet on it - no strafe, back-step or jump off the edge
+static bool LsMeleeFooting(CCSBot *me, const Vector &dir, float reach)
+{
+	Vector from = me->pev->origin + dir * reach;
+	TraceResult tr;
+	UTIL_TraceLine(me->pev->origin, from, ignore_monsters, me->edict(), &tr);
+	if (tr.flFraction < 1.0f)
+		return true;	// (a wall there: no drop)
+	UTIL_TraceLine(from, from - Vector(0, 0, 36.0f + 48.0f), ignore_monsters, me->edict(), &tr);
+	return tr.flFraction < 1.0f;
+}
+
 bool CCSBot::LsMeleeOn(CBasePlayer *pEnemy) const
 {
 	float mode = cv_bot_ls_melee.value;
@@ -133,8 +146,15 @@ bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 		m.flipAt = now + RANDOM_FLOAT(0.25f, 0.6f) + 0.4f * (1.0f - skill);
 	}
 
+	// (the footing round it: what's a drop - checked once a think, each way it might step)
+	Vector fwd = Vector(to.x, to.y, 0.0f);
+	fwd = fwd.IsLengthGreaterThan(1.0f) ? fwd.Normalize() : Vector(1, 0, 0);
+	Vector right(fwd.y, -fwd.x, 0.0f);
+	bool okBack = LsMeleeFooting(this, -fwd, 40.0f), okRight = LsMeleeFooting(this, right, 40.0f), okLeft = LsMeleeFooting(this, -right, 40.0f);
+	bool narrow = !okRight || !okLeft;
+
 	// footwork: in to the reach it wants, out of theirs while backing off
-	bool back = now < m.backUntil;
+	bool back = now < m.backUntil && okBack;
 	float want = wantStab ? LS_MELEE_STAB - 6.0f : fragile ? LS_MELEE_SLASH - 6.0f : LS_MELEE_SLASH - 10.0f;
 	if (back)
 	{
@@ -144,19 +164,24 @@ bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 	}
 	else if (range > want)
 		MoveForward();
-	else if (range < want - 14.0f)
+	else if (range < want - 14.0f && okBack)
 		MoveBackward();
 	// (side to side all the way in and while trading - a newer player only some of the time)
 	if (skill > 0.3f || (range > 120.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f))
 	{
-		if (m.side > 0)
+		// (not off an edge: the other way, or none on a beam)
+		if ((m.side > 0 && !okRight) || (m.side < 0 && !okLeft))
+			m.side = -m.side;
+		if (m.side > 0 && okRight)
 			StrafeRight();
-		else
+		else if (m.side < 0 && okLeft)
 			StrafeLeft();
 	}
 
 	// the jump-knife: from just out of reach, closing, the slash ready to come down with it
-	if (!back && range > LS_MELEE_SLASH + 15.0f && range < 135.0f && now >= m.jumpAt && (pev->flags & FL_ONGROUND) && slashReady)
+	// (not on a beam or with a drop ahead of the landing: nobody jumps there)
+	if (!back && !narrow && range > LS_MELEE_SLASH + 15.0f && range < 135.0f && now >= m.jumpAt && (pev->flags & FL_ONGROUND) && slashReady
+		&& LsMeleeFooting(this, fwd, 90.0f))
 	{
 		m.jumpAt = now + RANDOM_FLOAT(1.2f, 3.0f);
 		if (RANDOM_FLOAT(0.0f, 1.0f) < 0.15f + 0.45f * skill)
