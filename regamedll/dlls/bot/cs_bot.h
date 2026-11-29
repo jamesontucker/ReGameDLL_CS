@@ -1924,6 +1924,8 @@ public:
 	bool LsZpCamps() const;							// a human with a holdout (holding it or on its way): no trading, peeking, noise-hunting
 	bool LsZpFacing(CBasePlayer *pEnemy);			// a human with that zombie close: it never turns its back on it
 	bool LsZpReload();								// ReloadCheck, a human: staggered with its partners (true: decided here)
+	bool LsLstReload();								// ReloadCheck, Last Stand: staggered with the defenders near by (true: decided here)
+	void LsLstNades();								// Last Stand: an HE into a pack of creatures (cs_bot_ls_nades.cpp)
 	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
 private:
 	void LsZpZombieTick();
@@ -2103,6 +2105,7 @@ int LsMapLean();						// +1 a long map (rifles, AWPs), -1 a close one (SMGs, sho
 void LsExposurePoint(const CNavArea *area, int point, Vector *out);	// one of 9 across it (the outer ones by its edges), on the floor
 bool LsMatch();
 bool LsSolo();
+bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): its defenders' extras
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)

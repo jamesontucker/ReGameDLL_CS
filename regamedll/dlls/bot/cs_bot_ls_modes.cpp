@@ -380,6 +380,68 @@ static void LsModeReset(bool all, bool bots = true)
 	s_lsModeOn = s_lsClassCount > 0 || s_lsEntCount > 0;
 }
 
+bool LsLastStand()
+{
+	return !Q_stricmp(s_lsModeId, "laststand");
+}
+
+// Last Stand reloads, as a line of defenders does it: never everyone at once. Dry: a reload (or
+// the pistol, one right on it); low with the nearest a way off and no one near by already
+// reloading: topped up now, in the gap; otherwise the gun stays up while a neighbour reloads
+static float s_lsLstReloadUntil[MAX_CLIENTS + 1];
+
+static bool LsLstMateReloading(CCSBot *me, float within)
+{
+	float now = gpGlobals->time;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (!pPlayer || pPlayer == me || !pPlayer->IsAlive() || pPlayer->m_iTeam != me->m_iTeam)
+			continue;
+		if ((pPlayer->pev->origin - me->pev->origin).IsLengthGreaterThan(within))
+			continue;
+		CBasePlayerWeapon *pWeapon = static_cast<CBasePlayerWeapon *>(pPlayer->m_pActiveItem);
+		if ((pWeapon && pWeapon->m_fInReload) || now < s_lsLstReloadUntil[i])
+			return true;
+	}
+	return false;
+}
+
+bool CCSBot::LsLstReload()
+{
+	float now = gpGlobals->time;
+	if (IsActiveWeaponReloading() || IsUsingGrenade() || IsUsingKnife() || !GetActiveWeapon())
+		return false;
+	// (only in a fight with creatures: a quiet moment is the stock habit's)
+	if (now - m_lsModeSawAt > 4.0f)
+		return false;
+	CBaseEntity *pNear = m_lsModeTarget;
+	float near = pNear ? (pNear->pev->origin - pev->origin).Length() : 1500.0f;
+	bool empty = IsActiveWeaponClipEmpty();
+	float ratio = GetActiveWeaponAmmoRatio();
+	if (empty)
+	{
+		if (near < 220.0f && !IsUsingPistol() && !IsPistolEmpty() && LsSkill() > 0.3f)
+		{
+			EquipPistol();
+			LsWhy("last stand: dry with one close: the pistol");
+			return true;
+		}
+		Reload();
+		s_lsLstReloadUntil[entindex()] = now + 2.5f;
+		LsWhy("last stand: reloading");
+		return true;
+	}
+	if (ratio < 0.4f && near > 450.0f && !LsLstMateReloading(this, 800.0f))
+	{
+		Reload();
+		s_lsLstReloadUntil[entindex()] = now + 2.5f;
+		LsWhy("last stand: reloading in a gap");
+		return true;
+	}
+	return true;
+}
+
 void LsModeMapStart()
 {
 	LsModeReset(true, false);
@@ -1014,6 +1076,22 @@ bool CCSBot::LsModeSees(CBaseEntity *pEntity, bool testFOV, Vector *at, int *tra
 	return false;
 }
 
+// Last Stand: keep this creature off while shooting it? A melee one that can get at it, within
+// a couple of steps (the better and the more careful a bit sooner); a blaster (the hound) inside
+// most of its blast's reach while it can see the bot - backing out of the ring before it goes off
+static bool LsLstKeepOff(CCSBot *me, CBaseEntity *pTarget, float gap, bool reachable)
+{
+	ILsCreature *pCreature = LsCreatureOf(pTarget);
+	const LsCreatureType *t = pCreature ? pCreature->Type() : nullptr;
+	if (!t || !t->moves)
+		return false;
+	if (t->attack == LSA_SHOCKWAVE)
+		return gap < t->blastRadius * 0.8f && Q_fabs(pTarget->pev->origin.z - me->pev->origin.z) < t->blastRadius * 0.4f;
+	if (t->attack != LSA_MELEE || !reachable)
+		return false;
+	return gap < 190.0f + 130.0f * me->LsSkill() + 60.0f * (1.0f - me->LsAggro()) && me->LsAggro() < 0.95f;
+}
+
 // No player enemy in sight, but a creature (an entity of a class the mode named) is: it gets
 // shot like an enemy would be - the view on it, the trigger when the aim's there. The most
 // threatening one for the distance is picked, and kept a moment (not flicking between them)
@@ -1116,6 +1194,14 @@ bool CCSBot::LsModeShootTick()
 		m_lsModeCoverAt = now + 4.0f;
 		if (LsTakeCoverFrom(pTarget->pev->origin, 300.0f, true))
 			LsWhy("mode enemy: hurt, to cover");
+	}
+	// (Last Stand: a biter that can get at it is kept off - a step back as it shoots, the better
+	// ones sooner, nearly everyone; a hound winding up its blast is backed away from, out of its
+	// reach if it can be, wherever it is)
+	else if (LsLastStand() && !IsUsingKnife() && LsLstKeepOff(this, pTarget, gap, reachable))
+	{
+		m_lsModeBackFrom = pTarget->pev->origin;
+		m_lsModeBackUntil = now + 0.35f;
 	}
 	// (the better ones keep their distance sooner: kiting, not trading hits)
 	else if (!IsUsingKnife() && gap < 140.0f + 140.0f * LsSkill() && reachable && LsAggro() < 0.75f)

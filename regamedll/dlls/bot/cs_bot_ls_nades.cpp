@@ -602,6 +602,13 @@ void CCSBot::LsNadeUpdate()
 		|| IsActiveWeaponReloading() || m_isWaitingToTossGrenade)
 		return;
 
+	// ---- Last Stand: the enemies are creatures - an HE into where they bunch up
+	if (LsLastStand())
+	{
+		LsLstNades();
+		return;
+	}
+
 	// ---- the newer players: every grenade, early, round the first corner (or just ahead)
 	if (dumping)
 	{
@@ -1477,4 +1484,97 @@ void CCSBot::LsPostPlantAware()
 		LsWhy("post-plant: going for the bomb");
 		Idle();
 	}
+}
+
+// ---- Last Stand: HE grenades into the packs ---------------------------------------------------
+// Creatures bunch up at a gate, in a doorway, on the way in: an HE where three or more are close
+// together (a big one counts as two, a boss as three) and a throw lands it there - led by where
+// they're heading, the fuse's worth. Not at its own feet, one at a time along the line (a
+// teammate's just-thrown one covers that pack), and more often the more there are. The better
+// players and the ones who like grenades throw more; everyone throws some
+
+static float s_lsLstHeAt = -100.0f;		// the defenders' last HE (any of them)
+
+void CCSBot::LsLstNades()
+{
+	float now = gpGlobals->time;
+	if (!LsHasNade(WEAPON_HEGRENADE) || (now >= s_lsLstHeAt && now - s_lsLstHeAt < 1.2f) || now < m_lsNadeRetryAt)
+		return;
+
+	const Vector eye = GetEyePosition();
+	struct Near { Vector pos; Vector vel; float weight; };
+	Near list[64];
+	int count = 0;
+	for (int i = 0; i < LsCreatureCount() && count < 64; i++)
+	{
+		ILsCreature *pCreature = LsCreatureAt(i);
+		if (!pCreature || !pCreature->IsAlive() || !pCreature->Entity() || !pCreature->IsHostileTo(this))
+			continue;
+		entvars_t *pevC = pCreature->Vars();
+		if (!pevC || (pevC->origin - pev->origin).IsLengthGreaterThan(1500.0f))
+			continue;
+		const LsCreatureType *t = pCreature->Type();
+		float hp = pCreature->Health();
+		list[count].pos = pevC->origin;
+		list[count].vel = pevC->velocity;
+		list[count].weight = (t && t->category == LSC_BOSS) || hp > 1200.0f ? 3.0f : hp > 300.0f ? 2.0f : 1.0f;
+		count++;
+	}
+	if (count == 0)
+		return;
+
+	// the bunch: the creature with the most weight within 220 of it, at 350-1250 from here
+	float best = 0.0f;
+	Vector center, heading;
+	for (int i = 0; i < count; i++)
+	{
+		float dist = (list[i].pos - pev->origin).Length();
+		if (dist < 350.0f || dist > 1250.0f)
+			continue;
+		float weight = 0.0f;
+		Vector sum(0, 0, 0), vel(0, 0, 0);
+		int n = 0;
+		for (int j = 0; j < count; j++)
+		{
+			if ((list[j].pos - list[i].pos).IsLengthGreaterThan(220.0f))
+				continue;
+			weight += list[j].weight;
+			sum = sum + list[j].pos;
+			vel = vel + list[j].vel;
+			n++;
+		}
+		if (weight > best)
+		{
+			best = weight;
+			center = sum / float(n);
+			heading = vel / float(n);
+		}
+	}
+	if (best < 3.0f)
+		return;
+
+	// (how keen: the better and the grenade-minded more, and the bigger the bunch the more)
+	float chance = (0.25f + 0.12f * (best - 3.0f)) * (0.6f + 0.8f * LsNadeUse());
+	if (RANDOM_FLOAT(0.0f, 1.0f) > chance)
+		return;
+
+	// (where they'll be when it goes off: about a second on, not past 250 units)
+	heading.z = 0.0f;
+	Vector lead = heading * 1.1f;
+	if (lead.IsLengthGreaterThan(250.0f))
+		lead = lead.Normalize() * 250.0f;
+	Vector target = center + lead + Vector(0, 0, 16.0f);
+
+	// (planning works out a lot of throws: not again straight away whatever comes of it)
+	m_lsNadeRetryAt = now + RANDOM_FLOAT(1.0f, 2.0f);
+	Vector aim, burst;
+	if (!LsPlanThrow(WEAPON_HEGRENADE, target, 180.0f, &aim, &burst))
+		return;
+	if ((burst - pev->origin).IsLengthLessThan(300.0f) || !LsHeSafe(this, burst))
+		return;
+
+	s_lsLstHeAt = now;
+	m_lsNadeBurst = burst;
+	LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(2.0f, 4.0f));
+	LsWhy("last stand: an HE into the pack");
 }
