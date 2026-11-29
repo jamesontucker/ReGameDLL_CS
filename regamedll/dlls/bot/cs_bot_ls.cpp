@@ -72,6 +72,7 @@ const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
+extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
 
 void Bot_LsRegisterCVars()
@@ -90,6 +91,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
+	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 }
 
@@ -6877,6 +6879,8 @@ void CCSBot::LsPublishState()
 		if (IsHiding())
 			flags |= 16;
 	}
+	// (SoccerJam: its role on the pitch - 32 keeper, 64 defender, 128 attacker)
+	flags |= LsSjRoleFlags(entindex());
 	pev->vuser1.y = float(flags);
 	LsPressureTick();
 }

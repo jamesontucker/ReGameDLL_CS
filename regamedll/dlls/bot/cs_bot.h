@@ -1885,6 +1885,15 @@ private:
 	bool LsDrJumpGap(int i);						// the floor ahead is gone: jump to the next one, if it's in reach
 	bool LsDrFloorGone(int i, const CNavArea *B);	// waited long enough for it: another way, or (none) a jump / keep waiting
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)
+
+public:
+	// Loner-Strike SoccerJam (cs_bot_ls_soccer.cpp, bot_ls_soccer): roles, the ball, kicks, passes, the
+	// keeper. Nothing unless there's a SoccerJam ball and goals
+	bool LsSjTick();								// each think (cs_bot_update.cpp): what it's doing on the pitch
+	void LsSjPostUpdate();							// after the state machine: its movement, look and keys
+	bool LsSjLetsBe(CBasePlayer *pPlayer);			// soccer's say over fights (LsModeLetsBe): true, left be
+private:
+	void LsSjCarry(struct SjBot &s, const Vector &eye);	// with the ball: shoot, pass, clear or run at the goal
 };
 
 // Loner-Strike: how far a person could see from one point toward another, 1 all the way: doors,
@@ -1977,6 +1986,10 @@ bool LsDrOn();
 void LsDrStep();
 void LsDrCommand();
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+// Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
+bool LsSjOn();
+void LsSjCommand();
+int LsSjRoleFlags(int index);		// a player's role as bits for the plugins (vuser1.y)
 bool LsDrCosts();
 float LsDrAreaCost(const CNavArea *area);
 float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea);

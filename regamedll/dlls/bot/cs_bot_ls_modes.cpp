@@ -449,6 +449,9 @@ bool CCSBot::LsModeGearing()
 bool CCSBot::LsModeLetsBe(CBasePlayer *pPlayer)
 {
 	LS_PROF("LsModeLetsBe");
+	// (SoccerJam: the ball first - the carrier is fought, the rest mostly left be)
+	if (LsSjOn())
+		return LsSjLetsBe(pPlayer);
 	// (hunting someone down: others a way off who aren't after it are left be - it keeps on toward the
 	// hunted one; anyone close, or shooting at it, is a fight as usual)
 	if (m_lsModeHunting.IsValid() && gpGlobals->time < m_lsModeHuntingUntil && pPlayer != (CBasePlayer *)m_lsModeHunting)
