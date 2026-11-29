@@ -700,6 +700,37 @@ void CCSBot::Update()
 	if (IsUsingGrenade())
 	{
 		bool doToss = (m_isWaitingToTossGrenade && (m_tossGrenadeTimer.IsElapsed() || m_lookAtSpotState == LOOK_AT_SPOT));
+		// (Loner-Strike: Grenade War - the throw goes once the pin's out and the hand's about on it,
+		// as a player lets go: the look's one-degree mark is finer than a hand holds still at a
+		// runner, and most throws waited out the whole three seconds; never before the pin's out)
+		if (m_isWaitingToTossGrenade && LsNadeWar())
+		{
+			CBasePlayerWeapon *pNade = GetActiveWeapon();
+			float pin = (pNade && pNade->m_flStartThrow > 0.0f) ? gpGlobals->time - pNade->m_flStartThrow : -1.0f;
+			float tol = 2.5f + 4.0f * (1.0f - LsSkill());
+			if (!doToss && pin >= 0.5f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, tol))
+				doToss = true;
+			if (doToss && pin < 0.5f && !m_tossGrenadeTimer.IsElapsed())
+				doToss = false;
+			if (doToss)
+				LsTraceNote(UTIL_VarArgs("nadewar: release %s pin %.2f", m_tossGrenadeTimer.IsElapsed() ? "timer" : "aim", pin));
+		}
+		// (Loner-Strike: Grenade War - the throw goes once the pin's out and the hand's about on it,
+		// as a player lets go: the look's one-degree mark is finer than a hand holds still at a
+		// runner, and most throws waited out the whole three seconds; never before the pin's out -
+		// let go early, the button went down again before the grenade left and it stayed in hand)
+		if (m_isWaitingToTossGrenade && LsNadeWar())
+		{
+			CBasePlayerWeapon *pNade = GetActiveWeapon();
+			float pin = (pNade && pNade->m_flStartThrow > 0.0f) ? gpGlobals->time - pNade->m_flStartThrow : -1.0f;
+			float tol = 2.5f + 4.0f * (1.0f - LsSkill());
+			if (!doToss && pin >= 0.5f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, tol))
+				doToss = true;
+			if (doToss && pin < 0.5f && !m_tossGrenadeTimer.IsElapsed())
+				doToss = false;
+			if (doToss)
+				LsTraceNote(UTIL_VarArgs("nadewar: release %s pin %.2f", m_tossGrenadeTimer.IsElapsed() ? "timer" : "aim", pin));
+		}
 
 		if (doToss)
 		{
@@ -1023,6 +1054,11 @@ void CCSBot::Update()
 	{
 		ResetStuckMonitor();
 		ClearMovement();
+		// (Loner-Strike: Grenade War - the button stays down till the throw's let go: cleared with
+		// the movement, a fresh grenade's pin was never pulled (it was still being drawn when the
+		// throw was planned) and the throw waited out its three seconds for nothing - 94% of them)
+		if (LsNadeWar() && IsUsingGrenade())
+			PrimaryAttack();
 	}
 
 	// don't move while reloading unless we see an enemy

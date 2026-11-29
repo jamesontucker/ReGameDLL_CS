@@ -130,8 +130,8 @@ static Vector LsNwThrowFrom(CCSBot *me, float pitch, float yaw)
 	return LsNwFly(src, fwd * speed + me->pev->velocity, LS_NW_FUSE, me->edict());
 }
 
-// Glass under someone's feet (a breakable it stands on): where, true if so
-static bool LsNwGlassUnder(CBasePlayer *p, Vector *at)
+// Glass under someone's feet (a breakable it stands on): where, true if so (and the pane)
+static bool LsNwGlassUnder(CBasePlayer *p, Vector *at, edict_t **pane = nullptr)
 {
 	TraceResult tr;
 	UTIL_TraceLine(p->pev->origin, p->pev->origin - Vector(0, 0, 72.0f), ignore_monsters, p->edict(), &tr);
@@ -140,11 +140,25 @@ static bool LsNwGlassUnder(CBasePlayer *p, Vector *at)
 	if (!FClassnameIs(tr.pHit, "func_breakable") || tr.pHit->v.takedamage == DAMAGE_NO || tr.pHit->v.health <= 0.0f)
 		return false;
 	*at = tr.vecEndPos;
+	if (pane)
+		*pane = tr.pHit;
 	return true;
 }
 
+// Would a blast here break this pane? The game's HE blast hurts a breakable by the distance to
+// its middle (RadiusDamage: 100 at the middle, nothing at 350), and the pane goes once that's
+// its health left - a 150 one (he_glass) takes two, a 1 one (he_glass_2, he_glassfan) anything
+static bool LsNwBreaks(edict_t *pane, const Vector &burst)
+{
+	Vector mid = (pane->v.absmin + pane->v.absmax) * 0.5f;
+	float dmg = 100.0f - float((burst + Vector(0, 0, 1.0f) - mid).Length()) * (100.0f / LS_NW_RADIUS);
+	return dmg > 0.0f && dmg >= pane->v.health;
+}
+
 // No teammate (nor itself) standing on glass the blast would break - friendly fire or not, the
-// glass goes and they fall
+// glass goes and they fall. (Only the pane they're on, and only if this blast breaks it: on
+// he_glass every floor is glass, and "anyone on glass within 350" stopped nearly every throw
+// at the glass under an enemy with a teammate anywhere near)
 static bool LsNwGlassSafe(CCSBot *me, const Vector &burst)
 {
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -153,11 +167,14 @@ static bool LsNwGlassSafe(CCSBot *me, const Vector &burst)
 		if (!p || !p->IsAlive() || (p != me && me->BotRelationship(p) != CCSBot::BOT_TEAMMATE))
 			continue;
 		Vector feet;
-		if ((p->pev->origin - burst).IsLengthLessThan(LS_NW_RADIUS) && LsNwGlassUnder(p, &feet))
+		edict_t *pane = nullptr;
+		if ((p->pev->origin - burst).IsLengthLessThan(LS_NW_RADIUS + 400.0f) && LsNwGlassUnder(p, &feet, &pane) && LsNwBreaks(pane, burst))
 			return false;
 	}
 	return true;
 }
+
+static int s_lsNwGlassNo;	// (the last plan's throws turned down for a teammate's glass - the trace)
 
 // The throw for a spot: straight at it from a low throw to a lob, then (the better players, and
 // only when that won't get there) banked off something to the side. False: nothing lands near
@@ -170,6 +187,7 @@ bool CCSBot::LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *e
 	int nYaw = skill < 0.35f ? 1 : skill < 0.65f ? 5 : 7;
 	float best = 1e9f;
 	bool found = false;
+	s_lsNwGlassNo = 0;
 	for (int k = 0; k < nYaw; k++)
 	{
 		// (a bank only when the straight throw can't get near)
@@ -182,8 +200,13 @@ bool CCSBot::LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *e
 			if ((end - pev->origin).IsLengthLessThan(LS_NW_RADIUS * 0.8f))
 				continue;
 			float d = float((end - target).Length());
-			if (d < best && LsHeSafe(this, end) && LsNwGlassSafe(this, end))
+			if (d < best && LsHeSafe(this, end))
 			{
+				if (!LsNwGlassSafe(this, end))
+				{
+					s_lsNwGlassNo++;
+					continue;
+				}
 				best = d;
 				found = true;
 				*burst = end;
@@ -200,9 +223,24 @@ bool CCSBot::LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *e
 static Vector LsNwTarget(CCSBot *me, CBasePlayer *p, bool *glass)
 {
 	Vector feet;
-	*glass = LsNwGlassUnder(p, &feet);
+	edict_t *pane = nullptr;
+	*glass = LsNwGlassUnder(p, &feet, &pane);
 	if (*glass)
+	{
+		// (at their feet if that breaks it; a big pane breaks from nearer its middle - the
+		// middle of it, on top, if they're still on it from there; else their feet anyway:
+		// it hurts them and weakens the pane)
+		if (LsNwBreaks(pane, feet))
+			return feet;
+		Vector mid = (pane->v.absmin + pane->v.absmax) * 0.5f;
+		Vector top(mid.x, mid.y, pane->v.absmax.z + 2.0f);
+		if (LsNwBreaks(pane, top))
+		{
+			Vector half = feet + (top - feet) * 0.5f;
+			return LsNwBreaks(pane, half) ? half : top;
+		}
 		return feet;
+	}
 	float skill = me->LsSkill();
 	// (the lead: most of the fuse for a good player, a little for a newer one; nobody runs in a
 	// straight line that long, so never all of it)
@@ -242,8 +280,8 @@ bool CCSBot::LsNwThrowAt(CBasePlayer *pThreat)
 	if (now >= w.noteAt)
 	{
 		w.noteAt = now + 2.0f;
-		LsTraceNote(UTIL_VarArgs("nadewar: plan %s err %.0f tol %.0f waited %.1f range %.0f%s", ok ? "ok" : "none", err, tol, waited,
-			float((pThreat->pev->origin - pev->origin).Length()), glass ? " glass" : ""));
+		LsTraceNote(UTIL_VarArgs("nadewar: plan %s err %.0f tol %.0f waited %.1f range %.0f%s glassno %d", ok ? "ok" : "none", err, tol, waited,
+			float((pThreat->pev->origin - pev->origin).Length()), glass ? " glass" : "", s_lsNwGlassNo));
 	}
 	if (ok && (err < tol || waited > patience))
 	{
@@ -275,7 +313,6 @@ void CCSBot::LsNwPostUpdate()
 	}
 	if (CSGameRules() && CSGameRules()->IsFreezePeriod())
 		return;
-
 	// ---- a grenade landing near it ----
 	if (now >= w.scanAt)
 	{
