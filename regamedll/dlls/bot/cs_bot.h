@@ -2067,6 +2067,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
 bool LsSjOn();
 bool LsSjHasBall(CBasePlayer *pPlayer);	// that one has the ball now (cs_bot_ls_soccer.cpp)
+bool LsSjScrapping(CBasePlayer *pBot, CBasePlayer *pPlayer);	// a bot in a scrap off the ball with that one
 void LsSjCommand();
 int LsSjRoleFlags(int index);		// a player's role as bits for the plugins (vuser1.y)
 bool LsDrCosts();

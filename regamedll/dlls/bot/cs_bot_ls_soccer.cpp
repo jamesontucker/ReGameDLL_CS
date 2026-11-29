@@ -108,6 +108,12 @@ struct SjBot
 	float giveUpUntil = 0.0f;				// a ball it couldn't get to: not chased for a while
 	float chaseSince = -1.0f;
 	int stuckCount = 0;						// paths round it in a row without getting going
+	// a scrap off the ball (spite, a loose-ball tussle, a defender's knock, minding the carrier)
+	int scrapWith = 0;						// who with (0 nobody)...
+	float scrapUntil = 0.0f;				// ...till then
+	int scrapLast = 0;						// the last one scrapped with...
+	float scrapCoolUntil = 0.0f;			// ...not again till then (no locked-in duels)
+	float scrapRollAt = 0.0f;				// next go at deciding to start one
 };
 static SjBot s_sjBot[MAX_CLIENTS + 1];
 
@@ -543,14 +549,66 @@ bool CCSBot::LsSjLetsBe(CBasePlayer *pPlayer)
 			return false;
 		return true;
 	}
-	// (one who just knifed it, close by: one back - unless it's on the ball right now)
+	// Off the ball people still scrap now and then - a short one, then back to the ball (never a
+	// locked-in duel: one at a time, a couple of seconds, not the same one again for a while)
+	SjBot &s = s_sjBot[me];
+	float now = gpGlobals->time;
+	if (s.scrapWith && (now > s.scrapUntil || !SjPlayer(s.scrapWith)))
+	{
+		s.scrapLast = s.scrapWith;
+		s.scrapCoolUntil = now + RANDOM_FLOAT(3.0f, 6.0f);
+		s.scrapWith = 0;
+	}
+	if (s.scrapWith)
+		return them != s.scrapWith;
+	if (them == s.scrapLast && now < s.scrapCoolUntil)
+		return true;
+	float aggro = LsAggro();
 	bool onBall = SjOnDuty(s_sj.chaser[m_iTeam], me) && !s_sj.out;
-	if (pPlayer == GetAttacker() && GetTimeSinceAttacked() < 2.5f && d < 200.0f && (!onBall || LsAggro() > 0.6f))
-		return false;
+	bool start = false;
+	// (spite: one who just knifed it, close by, gets one back - unless it's on the ball right now)
+	if (pPlayer == GetAttacker() && GetTimeSinceAttacked() < 2.5f && d < 200.0f && (!onBall || aggro > 0.6f))
+		start = true;
 	// (a hot-headed one knifes whoever brushes past)
-	if (!onBall && d < 110.0f && LsTrait(0x5302) < 0.6f * LsAggro() * LsAggro())
+	else if (!onBall && d < 110.0f && LsTrait(0x5302) < 0.6f * aggro * aggro)
+		start = true;
+	else if (now >= s.scrapRollAt && d < 320.0f && !s_sj.out)
+	{
+		s.scrapRollAt = now + RANDOM_FLOAT(1.0f, 1.6f);
+		CBaseEntity *pBall = s_sj.ball;
+		CBasePlayer *mate = s_sj.holder ? SjPlayer(s_sj.holder) : nullptr;
+		float chance = 0.0f;
+		// (a loose ball: two going for it tussle over it)
+		if (!s_sj.holder && pBall && !SjBallOut(pBall)
+			&& (pBall->pev->origin - pev->origin).Length2D() < 220.0f && (pBall->pev->origin - pPlayer->pev->origin).Length2D() < 220.0f)
+			chance = 0.2f + 0.45f * aggro;
+		// (minding the carrier: one coming at our man with the ball gets knocked off course)
+		else if (mate && mate->m_iTeam == m_iTeam && s_sj.holder != me
+			&& (mate->pev->origin - pPlayer->pev->origin).Length2D() < 300.0f)
+			chance = 0.15f + 0.4f * aggro;
+		// (a defender meets one pushing up at its goal, ball or no ball)
+		else if (s_sj.role[me] == SJ_DEFENDER && (pPlayer->pev->origin - s_sj.goal[m_iTeam]).Length2D() < 650.0f)
+			chance = 0.2f + 0.35f * aggro;
+		start = chance > 0.0f && RANDOM_FLOAT(0.0f, 1.0f) < chance;
+	}
+	if (!start)
+		return true;
+	s.scrapWith = them;
+	s.scrapUntil = now + RANDOM_FLOAT(1.5f, 2.5f) + 1.5f * aggro;
+	LsTraceNote(UTIL_VarArgs("soccer: scrap with %d", them));
+	return false;
+}
+
+// In a scrap with that one now (the knife-arena moves go at the carrier and these only)
+bool LsSjScrapping(CBasePlayer *pBot, CBasePlayer *pPlayer)
+{
+	if (!pBot || !pPlayer || !LsSjOn())
 		return false;
-	return true;
+	int me = pBot->entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	const SjBot &s = s_sjBot[me];
+	return s.scrapWith == pPlayer->entindex() && gpGlobals->time <= s.scrapUntil;
 }
 
 // The spot it holds off the ball
