@@ -74,7 +74,9 @@ static bool LsMeleeFooting(CCSBot *me, const Vector &dir, float reach)
 bool CCSBot::LsMeleeOn(CBasePlayer *pEnemy) const
 {
 	float mode = cv_bot_ls_melee.value;
-	if (mode <= 0.0f || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || !LsMeleeTeamOk(m_iTeam))
+	// (not SoccerJam: everyone holds a knife there, but the ball is the game - a hit to knock
+	// the carrier off it is soccer's own, no duel)
+	if (mode <= 0.0f || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || !LsMeleeTeamOk(m_iTeam) || LsSjOn())
 		return false;
 	CBasePlayerWeapon *pTheirs = static_cast<CBasePlayerWeapon *>(pEnemy->m_pActiveItem);
 	return pTheirs && pTheirs->m_iId == WEAPON_KNIFE && (mode >= 2.0f || LsKnifeOnly());
@@ -84,7 +86,7 @@ bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 {
 	LS_PROF("LsMeleeTick");
 	float mode = cv_bot_ls_melee.value;
-	if (!LsFight() || mode <= 0.0f || !LsMeleeTeamOk(m_iTeam) || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || IsOnLadder() || !IsEnemyVisible())
+	if (!LsFight() || mode <= 0.0f || LsSjOn() || !LsMeleeTeamOk(m_iTeam) || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || IsOnLadder() || !IsEnemyVisible())
 		return false;
 	CBasePlayerWeapon *pTheirs = static_cast<CBasePlayerWeapon *>(pEnemy->m_pActiveItem);
 	if (!pTheirs || pTheirs->m_iId != WEAPON_KNIFE || (mode < 2.0f && !LsKnifeOnly()))
