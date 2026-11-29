@@ -618,6 +618,8 @@ public:
 // If 'goalArea' is NULL, will compute a path as close as possible to 'goalPos'.
 // If 'goalPos' is NULL, will use the center of 'goalArea' as the goal position.
 // Returns true if a path exists.
+void LsNavPopped();	// (Loner-Strike ls_perf: areas a path search took off its open list)
+
 template <typename CostFunctor>
 bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goalPos, CostFunctor &costFunc, CNavArea **closestArea = nullptr)
 {
@@ -675,6 +677,7 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 	{
 		// get next area to check
 		CNavArea *area = CNavArea::PopOpenList();
+		LsNavPopped();
 
 		// check if we have found the goal area
 		if (area == goalArea)
