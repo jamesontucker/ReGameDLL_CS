@@ -258,6 +258,10 @@ static void SjHolder()
 	}
 	if (holder != was)
 	{
+		// (the trace: the ball off a bot's feet - to whom, how fast)
+		CBasePlayer *pWas = was ? UTIL_PlayerByIndex(was) : nullptr;
+		if (pWas && pWas->IsBot() && cv_bot_ls_trace.value > 0.0f)
+			static_cast<CCSBot *>(pWas)->LsTraceNote(UTIL_VarArgs("sj: ball off to %d speed %.0f%s", holder, float(pBall->pev->velocity.Length()), s_sj.out ? " out" : ""));
 		if (was)
 			s_sj.lastHolder = was;
 		if (holder)
@@ -741,8 +745,11 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 		s.look = s.kickAt;
 		s.hasLook = true;
 		s.lookPri = PRIORITY_UNINTERRUPTABLE;
-		float tol = 2.0f + 7.0f * (1.0f - skill) + (enemyD < 150.0f ? 4.0f : 0.0f);
-		float wait = 0.35f + 0.6f * skill;
+		// (with someone on it a player just kicks: two thirds of the shots and half the passes were
+		// knifed off its feet before the careful wait was up - decision to kick 0.56 s median)
+		bool rushed = enemyD < 220.0f;
+		float tol = 2.0f + 7.0f * (1.0f - skill) + (rushed ? 8.0f : 0.0f);
+		float wait = rushed ? 0.1f + 0.15f * skill : 0.2f + 0.35f * skill;
 		if (IsLookingAtPosition(&s.kickAt, tol) || now - s.kickSince > wait)
 			s.wantUse = true;
 		// (and a new look if it's still got it a while after: the kick didn't go - a wall in the way)
@@ -1055,6 +1062,8 @@ void CCSBot::LsSjPostUpdate()
 	bool use = s.wantUse && !(carrying && s.usedLast);
 	if (use)
 		UseEnvironment();
+	if (use && carrying && cv_bot_ls_trace.value > 0.0f)
+		LsTraceNote(UTIL_VarArgs("sj: use, kick %d", s.kick));
 	s.usedLast = use;
 	if (s.wantTurbo)
 		Reload();
