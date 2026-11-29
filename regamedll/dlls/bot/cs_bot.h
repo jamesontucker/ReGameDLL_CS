@@ -1177,6 +1177,10 @@ public:
 	void LsAskThrow(const char *item, const Vector &at, bool urgent = false);	// a person's "flash for me", "smoke mid": that grenade, there (urgent: even mid-fight)
 	bool LsThrowUrgent() const { return gpGlobals->time < m_lsThrowUrgentUntil; }
 	bool LsNadeOnly() const;						// deathmatch with nothing but a knife and grenades (Gun Game's HE level)
+	bool LsNadeWar() const;						// Grenade War: grenades that come back, nothing to shoot with (cs_bot_ls_nadewar.cpp)
+	bool LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *err);	// a throw landing by a spot, banked if need be
+	bool LsNwThrowAt(CBasePlayer *pThreat);			// lead, glass, hold: true when it threw
+	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
 	bool LsBuyPistolRound();						// its own pistol-round buy (true: done)
 	// (end nades)

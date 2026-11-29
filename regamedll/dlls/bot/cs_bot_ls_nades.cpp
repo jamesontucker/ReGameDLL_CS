@@ -1355,6 +1355,9 @@ bool CCSBot::LsSaveFreeShot(CBasePlayer *pEnemy)
 // out to be thrown, not swapped for the knife
 bool CCSBot::LsNadeOnly() const
 {
+	// (Grenade War: the same, whatever the map's scenario - an he_ map with rounds)
+	if (LsNadeWar())
+		return true;
 	if (!TheCSBots() || TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEATHMATCH || m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] || !m_rgpPlayerItems[GRENADE_SLOT])
 		return false;
 	// (Gun Game may hand out a Glock with the grenade: still the grenade level)

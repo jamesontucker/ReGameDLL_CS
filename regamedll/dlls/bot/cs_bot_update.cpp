@@ -475,8 +475,15 @@ void CCSBot::Update()
 			// (and not onto a teammate: team Gun Game turns friendly fire on at this level)
 			bool lsPlan = LsFight() && LsNadeOnly() && range > 250.0f && range < 1100.0f && !m_isWaitingToTossGrenade && gpGlobals->time >= m_lsHePlanAt;
 			if (lsPlan)
-				m_lsHePlanAt = gpGlobals->time + 0.75f;
-			if (lsPlan && LsPlanThrow(WEAPON_HEGRENADE, threat->pev->origin, 220.0f, &aim, &burst))
+				m_lsHePlanAt = gpGlobals->time + (LsNadeWar() ? 0.3f : 0.75f);
+			// (Grenade War: its own throw - the lead, a bank, the glass under them, a moment's hold)
+			if (lsPlan && LsNadeWar())
+				LsNwThrowAt(threat);
+			else if (LsNadeWar() && range > 250.0f)
+			{
+				// (between its looks at the throw, or one on its way out: nothing flat at them)
+			}
+			else if (lsPlan && LsPlanThrow(WEAPON_HEGRENADE, threat->pev->origin, 220.0f, &aim, &burst))
 			{
 				if (LsHeSafe(this, burst))
 				{
@@ -694,6 +701,37 @@ void CCSBot::Update()
 	if (IsUsingGrenade())
 	{
 		bool doToss = (m_isWaitingToTossGrenade && (m_tossGrenadeTimer.IsElapsed() || m_lookAtSpotState == LOOK_AT_SPOT));
+		// (Loner-Strike: Grenade War - the throw goes once the pin's out and the hand's about on it,
+		// as a player lets go: the look's one-degree mark is finer than a hand holds still at a
+		// runner, and most throws waited out the whole three seconds; never before the pin's out)
+		if (m_isWaitingToTossGrenade && LsNadeWar())
+		{
+			CBasePlayerWeapon *pNade = GetActiveWeapon();
+			float pin = (pNade && pNade->m_flStartThrow > 0.0f) ? gpGlobals->time - pNade->m_flStartThrow : -1.0f;
+			float tol = 2.5f + 4.0f * (1.0f - LsSkill());
+			if (!doToss && pin >= 0.5f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, tol))
+				doToss = true;
+			if (doToss && pin < 0.5f && !m_tossGrenadeTimer.IsElapsed())
+				doToss = false;
+			if (doToss)
+				LsTraceNote(UTIL_VarArgs("nadewar: release %s pin %.2f", m_tossGrenadeTimer.IsElapsed() ? "timer" : "aim", pin));
+		}
+		// (Loner-Strike: Grenade War - the throw goes once the pin's out and the hand's about on it,
+		// as a player lets go: the look's one-degree mark is finer than a hand holds still at a
+		// runner, and most throws waited out the whole three seconds; never before the pin's out -
+		// let go early, the button went down again before the grenade left and it stayed in hand)
+		if (m_isWaitingToTossGrenade && LsNadeWar())
+		{
+			CBasePlayerWeapon *pNade = GetActiveWeapon();
+			float pin = (pNade && pNade->m_flStartThrow > 0.0f) ? gpGlobals->time - pNade->m_flStartThrow : -1.0f;
+			float tol = 2.5f + 4.0f * (1.0f - LsSkill());
+			if (!doToss && pin >= 0.5f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, tol))
+				doToss = true;
+			if (doToss && pin < 0.5f && !m_tossGrenadeTimer.IsElapsed())
+				doToss = false;
+			if (doToss)
+				LsTraceNote(UTIL_VarArgs("nadewar: release %s pin %.2f", m_tossGrenadeTimer.IsElapsed() ? "timer" : "aim", pin));
+		}
 
 		if (doToss)
 		{
@@ -1009,6 +1047,7 @@ void CCSBot::Update()
 	LsModePostUpdate();	// Loner-Strike: a mode goal's stand-still or step (nothing unless one asked)
 	LsDrPostUpdate();	// Loner-Strike: deathrun waits and button presses (bot_ls_deathrun)
 	LsSjPostUpdate();	// Loner-Strike: SoccerJam movement, look and kicks (bot_ls_soccer)
+	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();
@@ -1017,6 +1056,11 @@ void CCSBot::Update()
 	{
 		ResetStuckMonitor();
 		ClearMovement();
+		// (Loner-Strike: Grenade War - the button stays down till the throw's let go: cleared with
+		// the movement, a fresh grenade's pin was never pulled (it was still being drawn when the
+		// throw was planned) and the throw waited out its three seconds for nothing - 94% of them)
+		if (LsNadeWar() && IsUsingGrenade())
+			PrimaryAttack();
 	}
 
 	// don't move while reloading unless we see an enemy
