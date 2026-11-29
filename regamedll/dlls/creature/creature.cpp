@@ -62,6 +62,7 @@ cvar_t ls_creature_cap_now   = { "ls_creature_cap_now", "0", 0, 0.0f, nullptr };
 cvar_t ls_creature_friendly_max = { "ls_creature_friendly_max", "8", 0, 8.0f, nullptr };	// friendly creatures (bought turrets) alive at once, apart from ls_creature_max
 cvar_t ls_creature_flee_last = { "ls_creature_flee_last", "0", 0, 0.0f, nullptr };	// with this many hostile creatures alive or fewer, none flees (0 = off)
 cvar_t ls_perf               = { "ls_perf", "0", 0, 0.0f, nullptr };		// seconds between performance lines in the log (0 = off)
+cvar_t ls_perf_spike         = { "ls_perf_spike", "4", 0, 4.0f, nullptr };	// ms: a frame whose bot think (or whole frame, 3x this) is over it is logged with its biggest sections (0 = never)
 cvar_t ls_crash_quiet        = { "ls_crash_quiet", "1", 0, 1.0f, nullptr };		// a dedicated server's crash: log and end, no dialog (Windows/Wine)		// seconds without a frame before the marks are written (0 = off)
 
 // ---------------------------------------------------------------------------------------------
@@ -131,7 +132,37 @@ static struct
 	double creatureFrame, botsFrame;		// this frame's time so far
 	double creatureSum, creatureMax, botsSum, botsMax;
 	int thinks, thinksMax, thinksFrame;
+	int spikes;					// spike lines this window (at most 12)
 } s_perf;
+
+// Per-frame time histograms for the report (0.1 ms bins to 200 ms): the whole frame (StartFrame to
+// StartFrame: at sys_ticrate 1000 the work plus ~1 ms) and the bots' think in it - spikes, not
+// averages: p50 / p99 / p99.9 and how many frames went over 4, 8 and 16 ms
+static const int LS_PERF_BINS = 2000;
+static struct { int frame[LS_PERF_BINS], bots[LS_PERF_BINS]; } s_hist;
+
+static void LsHistAdd(int *h, double seconds)
+{
+	int b = int(seconds * 10000.0);
+	h[b < 0 ? 0 : b >= LS_PERF_BINS ? LS_PERF_BINS - 1 : b]++;
+}
+
+static double LsHistPct(const int *h, int total, double pct)
+{
+	int want = int(total * pct), n = 0;
+	for (int b = 0; b < LS_PERF_BINS; b++)
+		if ((n += h[b]) > want)
+			return b * 0.1 + 0.05;
+	return LS_PERF_BINS * 0.1;
+}
+
+static int LsHistOver(const int *h, double ms)
+{
+	int n = 0;
+	for (int b = int(ms * 10.0); b < LS_PERF_BINS; b++)
+		n += h[b];
+	return n;
+}
 
 void LsPerfAddCreature(double seconds)
 {
@@ -192,7 +223,36 @@ int LsProfRegister(const char *name)
 void LsProfAdd(int slot, double seconds)
 {
 	s_prof[slot].sum += seconds;
+	s_prof[slot].frameSum += seconds;
+	s_prof[slot].max = Q_max(s_prof[slot].max, seconds);
 	s_prof[slot].calls++;
+}
+
+// A spike frame: its biggest sections (nested ones overlap: "bots think (all)" holds BotThink...)
+static void LsProfSpike(double frame, double bots)
+{
+	int order[LS_PROF_SLOTS];
+	int n = 0;
+	for (int i = 0; i < s_profCount; i++)
+		if (s_prof[i].frameSum > 0.0)
+			order[n++] = i;
+	for (int a = 0; a < n; a++)
+		for (int b = a + 1; b < n; b++)
+			if (s_prof[order[b]].frameSum > s_prof[order[a]].frameSum)
+			{
+				int t = order[a]; order[a] = order[b]; order[b] = t;
+			}
+	char line[1024];
+	int len = Q_snprintf(line, sizeof(line), "ls_perf spike: frame %.1f ms, bots %.1f ms:", frame * 1000.0, bots * 1000.0);
+	for (int k = 0; k < n && k < 10 && len < (int)sizeof(line) - 64; k++)
+		len += Q_snprintf(line + len, sizeof(line) - len, " %s %.2f;", s_prof[order[k]].name, s_prof[order[k]].frameSum * 1000.0);
+	UTIL_LogPrintf("%s\n", line);
+}
+
+static void LsProfFrameClear()
+{
+	for (int i = 0; i < s_profCount; i++)
+		s_prof[i].frameSum = 0.0;
 }
 
 static void LsProfReport(int frames)
@@ -209,17 +269,18 @@ static void LsProfReport(int frames)
 			{
 				int t = order[a]; order[a] = order[b]; order[b] = t;
 			}
-	char line[1024];
+	char line[2048];
 	int len = Q_snprintf(line, sizeof(line), "ls_perf sections (ms/frame, calls/frame):");
 	for (int k = 0; k < n && k < 24 && len < (int)sizeof(line) - 64; k++)
 	{
 		const auto &p = s_prof[order[k]];
-		len += Q_snprintf(line + len, sizeof(line) - len, " %s %.2f/%.1f;", p.name, p.sum * 1000.0 / frames, double(p.calls) / frames);
+		len += Q_snprintf(line + len, sizeof(line) - len, " %s %.2f/%.1f max %.1f;", p.name, p.sum * 1000.0 / frames, double(p.calls) / frames, p.max * 1000.0);
 	}
 	UTIL_LogPrintf("%s\n", line);
 	for (int i = 0; i < s_profCount; i++)
 	{
 		s_prof[i].sum = 0.0;
+		s_prof[i].max = 0.0;
 		s_prof[i].calls = 0;
 	}
 }
@@ -255,6 +316,13 @@ static void LsPerfReport(double now, double span)
 		LsCreatureCapNow(), alive, double(s_perf.thinks) / frames, s_perf.thinksMax, s_perf.creatureSum * 1000.0 / frames, s_perf.creatureMax * 1000.0,
 		s_perf.botsSum * 1000.0 / frames, s_perf.botsMax * 1000.0, edicts, gpGlobals->maxEntities,
 		bots ? double(viewSum) / bots : 0.0, viewMax, bots, viewFull);
+	int nf = s_perf.frames;
+	UTIL_LogPrintf("ls_perf frames: %d | frame ms p50 %.1f p99 %.1f p99.9 %.1f max %.1f, over 4/8/16/33 ms: %d %d %d %d | bots ms p50 %.2f p99 %.1f p99.9 %.1f max %.1f, over 2/4/8/16 ms: %d %d %d %d\n",
+		nf, LsHistPct(s_hist.frame, nf, 0.5), LsHistPct(s_hist.frame, nf, 0.99), LsHistPct(s_hist.frame, nf, 0.999), s_perf.worstFrame * 1000.0,
+		LsHistOver(s_hist.frame, 4.0), LsHistOver(s_hist.frame, 8.0), LsHistOver(s_hist.frame, 16.0), LsHistOver(s_hist.frame, 33.0),
+		LsHistPct(s_hist.bots, nf, 0.5), LsHistPct(s_hist.bots, nf, 0.99), LsHistPct(s_hist.bots, nf, 0.999), s_perf.botsMax * 1000.0,
+		LsHistOver(s_hist.bots, 2.0), LsHistOver(s_hist.bots, 4.0), LsHistOver(s_hist.bots, 8.0), LsHistOver(s_hist.bots, 16.0));
+	memset(&s_hist, 0, sizeof(s_hist));
 	LsProfReport(frames);
 }
 
@@ -348,6 +416,7 @@ void LsPerfFrame()
 	if (s_perf.windowStart == 0.0)
 	{
 		memset(&s_perf, 0, sizeof(s_perf));
+		memset(&s_hist, 0, sizeof(s_hist));
 		s_perf.windowStart = s_perf.lastFrame = s_perf.secondStart = now;
 		s_perf.minSecondFrames = INT_MAX;
 		return;
@@ -355,7 +424,17 @@ void LsPerfFrame()
 	// the frame that just ended
 	s_perf.frames++;
 	s_perf.secondFrames++;
-	s_perf.worstFrame = Q_max(s_perf.worstFrame, now - s_perf.lastFrame);
+	double frame = now - s_perf.lastFrame;
+	s_perf.worstFrame = Q_max(s_perf.worstFrame, frame);
+	LsHistAdd(s_hist.frame, frame);
+	LsHistAdd(s_hist.bots, s_perf.botsFrame);
+	if (ls_perf_spike.value > 0.0f && s_perf.spikes < 12
+		&& (s_perf.botsFrame * 1000.0 > ls_perf_spike.value || frame * 1000.0 > 3.0 * ls_perf_spike.value))
+	{
+		s_perf.spikes++;
+		LsProfSpike(frame, s_perf.botsFrame);
+	}
+	LsProfFrameClear();
 	s_perf.lastFrame = now;
 	s_perf.creatureSum += s_perf.creatureFrame;
 	s_perf.creatureMax = Q_max(s_perf.creatureMax, s_perf.creatureFrame);
@@ -689,6 +768,7 @@ void LsCreatures_RegisterCVars()
 	CVAR_REGISTER(&ls_watchdog);
 	CVAR_REGISTER(&ls_crash_quiet);
 	CVAR_REGISTER(&ls_perf);
+	CVAR_REGISTER(&ls_perf_spike);
 	CVAR_REGISTER(&ls_creature_adaptive);
 	CVAR_REGISTER(&ls_creature_friendly_max);
 	CVAR_REGISTER(&ls_creature_flee_last);

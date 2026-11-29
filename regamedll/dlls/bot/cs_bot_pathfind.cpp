@@ -1704,8 +1704,12 @@ bool CCSBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType route
 
 	// Compute shortest path to goal
 	CNavArea *closestArea = nullptr;
-	PathCost pathCost(this, route, true);
-	bool pathToGoalExists = NavAreaBuildPath(startArea, goalArea, goal, pathCost, &closestArea);
+	bool pathToGoalExists;
+	{
+		LS_PROF("ComputePath: search");
+		PathCost pathCost(this, route, true);
+		pathToGoalExists = NavAreaBuildPath(startArea, goalArea, goal, pathCost, &closestArea);
+	}
 
 	CNavArea *effectiveGoalArea = (pathToGoalExists) ? goalArea : closestArea;
 
@@ -1741,7 +1745,12 @@ bool CCSBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType route
 	}
 
 	// compute path positions
-	if (ComputePathPositions() == false)
+	bool lsPosOk;
+	{
+		LS_PROF("ComputePath: positions");
+		lsPosOk = ComputePathPositions();
+	}
+	if (lsPosOk == false)
 	{
 		PrintIfWatched("Error building path\n");
 		DestroyPath();
