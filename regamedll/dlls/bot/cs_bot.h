@@ -1133,6 +1133,7 @@ public:
 	void LsApiPostUpdate();							// after the state machine: what a plugin holds it to (ls_bot enemy, freeze...)
 	const char *LsSeedAsName() const { return m_lsSeedAs; }	// the name it really is (gm_people), "" when the shown one
 	const char *LsStateName() const { return m_state ? m_state->GetName() : "-"; }
+	bool LsMeleeOn(CBasePlayer *pEnemy) const;	// a knife-against-knife fight the knife tactics take (bot_ls_melee)
 	bool LsMeleeTick(CBasePlayer *pEnemy);			// knife against knife, as people fight it: true when it took the think
 
 	// Loner-Strike nades (cs_bot_ls_nades.cpp)

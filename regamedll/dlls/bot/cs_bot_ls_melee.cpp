@@ -16,6 +16,7 @@
 *   How much of it each bot does is its skill: the newer players strafe less, jump less, and
 *   don't wait for the stab.
 *
+*   bot_ls_melee_team 0   1 / 2 the Terrorists / the CTs only (tests)
 *   bot_ls_melee 1   0 off (the stock knife fight); 1 a bot with nothing but a knife against
 *                    a knife; 2 any bot with the knife out against one (also with a gun on it)
 *
@@ -24,6 +25,13 @@
 #include "precompiled.h"
 
 cvar_t cv_bot_ls_melee = { "bot_ls_melee", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_melee_team = { "bot_ls_melee_team", "0", FCVAR_SERVER, 0.0f, nullptr };	// 1 / 2: the Terrorists / the CTs only (tests: one side against the stock knife)
+
+static bool LsMeleeTeamOk(int team)
+{
+	float t = cv_bot_ls_melee_team.value;
+	return t <= 0.0f || (t == 1.0f && team == TERRORIST) || (t == 2.0f && team == CT);
+}
 
 // the reaches, centre to centre on the ground (the knife's trace from the eyes, 48 for a slash
 // and 32 for a stab, plus about the other one's half width)
@@ -36,6 +44,8 @@ struct LsMelee
 	int side = 1;				// 1 right, -1 left
 	float backUntil = 0.0f;		// backing off out of reach till then
 	float jumpAt = 0.0f;		// not another jump-knife before then
+	int life = -1;				// (its skill noted in the trace once a life)
+	bool boldStab = false;		// this life it goes for the stab whatever their health
 };
 
 static LsMelee s_lsMelee[MAX_CLIENTS + 1];
@@ -48,11 +58,20 @@ static bool LsMeleeReady(CBasePlayerWeapon *pKnife, bool stab, float slack = 0.0
 	return (stab ? pKnife->m_flNextSecondaryAttack : pKnife->m_flNextPrimaryAttack) <= UTIL_WeaponTimeBase() + slack;
 }
 
+bool CCSBot::LsMeleeOn(CBasePlayer *pEnemy) const
+{
+	float mode = cv_bot_ls_melee.value;
+	if (mode <= 0.0f || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || !LsMeleeTeamOk(m_iTeam))
+		return false;
+	CBasePlayerWeapon *pTheirs = static_cast<CBasePlayerWeapon *>(pEnemy->m_pActiveItem);
+	return pTheirs && pTheirs->m_iId == WEAPON_KNIFE && (mode >= 2.0f || LsKnifeOnly());
+}
+
 bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 {
 	LS_PROF("LsMeleeTick");
 	float mode = cv_bot_ls_melee.value;
-	if (!LsFight() || mode <= 0.0f || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || IsOnLadder() || !IsEnemyVisible())
+	if (!LsFight() || mode <= 0.0f || !LsMeleeTeamOk(m_iTeam) || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || IsOnLadder() || !IsEnemyVisible())
 		return false;
 	CBasePlayerWeapon *pTheirs = static_cast<CBasePlayerWeapon *>(pEnemy->m_pActiveItem);
 	if (!pTheirs || pTheirs->m_iId != WEAPON_KNIFE || (mode < 2.0f && !LsKnifeOnly()))
@@ -84,13 +103,28 @@ bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 	bool theyRecover = !LsMeleeReady(pTheirs, false, 0.45f) && !LsMeleeReady(pTheirs, true, 0.45f);
 	// the stab when it finishes them (from behind always), or into a recovery; the better
 	// players wait for it, the newer ones just click
-	bool wantStab = (behind || theirHp <= 60.0f || (theyRecover && theirHp <= 100.0f)) && skill > 0.25f;
+	// (and when their stab's spent - it can't come back at it for a moment - or a bold one
+	// just goes for the big hit now and then)
+	bool theirStabOut = !LsMeleeReady(pTheirs, true, 0.2f);
+	if (m.life != m_iNumSpawns)
+	{
+		m.life = m_iNumSpawns;
+		m.boldStab = RANDOM_FLOAT(0.0f, 1.0f) < 0.35f * LsAggro();
+		LsTraceNote(UTIL_VarArgs("melee: skill %.2f %s", skill, STRING(pev->netname)));
+	}
+	bool wantStab = (behind || theirHp <= 65.0f || (theyRecover && theirHp <= 100.0f) || (theirStabOut && skill > 0.45f) || m.boldStab) && skill > 0.25f;
 	// (one stab from them and it's over: keep at slash reach, out of their stab's)
 	bool fragile = hp <= 65.0f && LsMeleeReady(pTheirs, true) && skill > 0.35f;
 	// (they can hit it now and it can't hit back yet: out of reach for a moment)
 	if (range < LS_MELEE_SLASH + 8.0f && LsMeleeReady(pTheirs, false) && !slashReady && !theyRecover && skill > 0.3f
 		&& RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.6f * skill)
 		m.backUntil = Q_max(m.backUntil, now + 0.25f);
+
+	// (hurt and behind in the trade: a step back out of reach, then in again - not a run to
+	// cover; the better ones time it while the other one's knife is still coming back)
+	if (hp <= 40.0f && theirHp > hp + 25.0f && range < LS_MELEE_SLASH + 30.0f && skill > 0.35f && now >= m.backUntil + 1.0f
+		&& RANDOM_FLOAT(0.0f, 1.0f) < 0.08f + 0.12f * skill)
+		m.backUntil = now + RANDOM_FLOAT(0.4f, 0.9f);
 
 	ForceRun(1.0f);
 	if (now >= m.flipAt)

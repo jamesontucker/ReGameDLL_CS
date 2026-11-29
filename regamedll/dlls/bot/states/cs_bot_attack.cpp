@@ -253,7 +253,10 @@ void AttackState::OnUpdate(CCSBot *me)
 
 	// Retreat check
 	// Do not retreat if the enemy is too close
-	if (m_retreatTimer.IsElapsed())
+	// (Loner-Strike: nor knife against knife on a knife arena - nowhere better to be, and a hurt
+	// one backs off a step and comes again, LsMeleeTick; it ran off to a hiding spot and sat
+	// there, most of the round)
+	if (m_retreatTimer.IsElapsed() && !(LsFight() && me->LsMeleeOn(pEnemy)))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.

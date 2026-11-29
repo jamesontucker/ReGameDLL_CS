@@ -73,12 +73,13 @@ extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
-extern cvar_t cv_bot_ls_melee;	// bot/cs_bot_ls_melee.cpp
+extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team;	// bot/cs_bot_ls_melee.cpp
 
 void Bot_LsRegisterCVars()
 {
 	LsApiRegisterCVars();
 	CVAR_REGISTER(&cv_bot_ls_melee);
+	CVAR_REGISTER(&cv_bot_ls_melee_team);
 	CVAR_REGISTER(&cv_bot_ls_surf);
 	CVAR_REGISTER(&cv_bot_ls_surf_land);
 	CVAR_REGISTER(&cv_bot_ls_own_memory);
