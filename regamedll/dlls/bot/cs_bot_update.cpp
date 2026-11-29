@@ -474,8 +474,15 @@ void CCSBot::Update()
 			// (and not onto a teammate: team Gun Game turns friendly fire on at this level)
 			bool lsPlan = LsFight() && LsNadeOnly() && range > 250.0f && range < 1100.0f && !m_isWaitingToTossGrenade && gpGlobals->time >= m_lsHePlanAt;
 			if (lsPlan)
-				m_lsHePlanAt = gpGlobals->time + 0.75f;
-			if (lsPlan && LsPlanThrow(WEAPON_HEGRENADE, threat->pev->origin, 220.0f, &aim, &burst))
+				m_lsHePlanAt = gpGlobals->time + (LsNadeWar() ? 0.3f : 0.75f);
+			// (Grenade War: its own throw - the lead, a bank, the glass under them, a moment's hold)
+			if (lsPlan && LsNadeWar())
+				LsNwThrowAt(threat);
+			else if (LsNadeWar() && range > 250.0f)
+			{
+				// (between its looks at the throw, or one on its way out: nothing flat at them)
+			}
+			else if (lsPlan && LsPlanThrow(WEAPON_HEGRENADE, threat->pev->origin, 220.0f, &aim, &burst))
 			{
 				if (LsHeSafe(this, burst))
 				{
@@ -1007,6 +1014,7 @@ void CCSBot::Update()
 	LsPuppetUpdate();
 	LsModePostUpdate();	// Loner-Strike: a mode goal's stand-still or step (nothing unless one asked)
 	LsDrPostUpdate();	// Loner-Strike: deathrun waits and button presses (bot_ls_deathrun)
+	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();
