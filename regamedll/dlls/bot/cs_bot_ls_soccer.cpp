@@ -107,6 +107,7 @@ struct SjBot
 	float jumpAt = -100.0f;
 	float giveUpUntil = 0.0f;				// a ball it couldn't get to: not chased for a while
 	float chaseSince = -1.0f;
+	int stuckCount = 0;						// paths round it in a row without getting going
 };
 static SjBot s_sjBot[MAX_CLIENTS + 1];
 
@@ -631,6 +632,18 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 	float mascot = SjMascotIn(team, pev->origin);
 	float enemyD = SjNearestEnemy(this, pev->origin);
 
+	// (stuck somewhere with it - wedged in a corner, up in the stands: a kick back to the middle
+	// of the pitch, as anyone would, rather than stand there with it)
+	if (!s.kick && s.stuckCount >= 2)
+	{
+		s.stuckCount = 0;
+		Vector mid = (s_sj.goal[1] + s_sj.goal[2]) * 0.5f;
+		s.kick = 3;
+		s.kickAt = SjLofted(eye, Vector(mid.x, mid.y, pev->origin.z), 18.0f + RANDOM_FLOAT(-4.0f, 6.0f));
+		s.kickSince = now;
+		LsWhy("soccer: stuck with it, out to the middle");
+	}
+
 	if (!s.kick)
 	{
 		Vector corner = goal + s_sj.across[other] * (s_sj.halfWide[other] * (0.55f * s.shotSide + s.shotErr));
@@ -759,13 +772,19 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 		float w = 160.0f + 120.0f * skill;
 		run = Vector(pev->origin.x + fw.x * 300.0f - fw.y * w * s.dodgeSide, pev->origin.y + fw.y * 300.0f + fw.x * w * s.dodgeSide, goal.z);
 	}
-	// (round the mascot's reach, not into it)
+	// (round the mascot's reach, not into it: across, toward the middle of the goal mouth's
+	// side it's on - never on past the goal line, where there's only the stands)
+	float myA, mySd, myL;
+	SjAxis(team, pev->origin, &myA, &mySd, &myL);
 	if (SjMascotIn(team, run) > 0.0f && dist > 400.0f)
 	{
-		float a, sd, L;
-		SjAxis(team, pev->origin, &a, &sd, &L);
-		run = SjFromAxis(team, a + 200.0f, sd, pev->origin.z);
+		float a = Q_min(myA + 120.0f, myL - 500.0f);
+		float sd = mySd + (mySd >= 0.0f ? -250.0f : 250.0f);
+		run = SjFromAxis(team, a, sd, pev->origin.z);
 	}
+	// (behind their goal line or out by the corner flag: back onto the pitch, in front of the goal)
+	if (myA > myL - 60.0f)
+		run = SjFromAxis(team, myL - 450.0f, mySd * 0.5f, pev->origin.z);
 	s.target = run;
 	s.hasTarget = true;
 	s.look = Vector(run.x, run.y, eye.z);
@@ -971,11 +990,16 @@ bool CCSBot::LsSjTick()
 		{
 			s.pathUntil = now + 2.5f;
 			s.slowSince = -1.0f;
+			s.stuckCount++;
 			LsWhy("soccer: stuck, a path round");
 		}
 	}
 	else
+	{
 		s.slowSince = -1.0f;
+		if (pev->velocity.Make2D().IsLengthGreaterThan(150.0f))
+			s.stuckCount = 0;
+	}
 	// (and a path when there's a wall between it and where it's going)
 	if (s.hasTarget && now >= s.pathUntil && now - s.wallAt > 0.5f)
 	{
