@@ -511,6 +511,15 @@ static Vector SjLead(CBasePlayer *mate, float secs)
 	return Vector(mate->pev->origin.x + v.x * secs, mate->pev->origin.y + v.y * secs, mate->pev->origin.z);
 }
 
+// That one has the ball now (the knife-arena moves go at the carrier only: LsMeleeOn/LsMeleeTick)
+bool LsSjHasBall(CBasePlayer *pPlayer)
+{
+	if (!pPlayer || !LsSjOn())
+		return false;
+	SjFrame();
+	return pPlayer->entindex() == s_sj.holder;
+}
+
 // Soccer's say over who's fought: the bots play the ball, not each other (true: left be)
 bool CCSBot::LsSjLetsBe(CBasePlayer *pPlayer)
 {
