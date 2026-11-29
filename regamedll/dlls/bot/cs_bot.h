@@ -302,6 +302,8 @@ private:
 };
 
 // The Counter-strike Bot
+struct LsZpSpot;	// (cs_bot_ls_zombie.cpp: a Zombie Plague holdout)
+
 class CCSBot: public CBot
 {
 public:
@@ -1905,6 +1907,71 @@ public:
 	bool LsSjLetsBe(CBasePlayer *pPlayer);			// soccer's say over fights (LsModeLetsBe): true, left be
 private:
 	void LsSjCarry(struct SjBot &s, const Vector &eye);	// with the ball: shoot, pass, clear or run at the goal
+public:
+	// Loner-Strike Zombie Plague (cs_bot_ls_zombie.cpp, ls_mode zp): the kit plugin (gm_zpbots) says
+	// who is a zombie; zombies hunt as a pack from several sides, humans hold a spot together and back
+	// off while shooting. Nothing unless the kit turned it on
+	void LsZpTick();								// each think after the mode's (cs_bot_update.cpp)
+	bool LsZpZombie() const;						// on the zombie side now
+	bool LsZpChase(CBasePlayer *pEnemy);			// attack state, a zombie: the run at them (true: done here)
+	float LsZpKeep(CBasePlayer *pEnemy);			// attack state, a human: the distance it keeps from that zombie (0 none)
+	bool LsZpBackOff(CBasePlayer *pEnemy);			// ...backing off to keep it (true: it moved)
+	bool LsZpLetsBe(CBasePlayer *pPlayer);			// someone in sight left be (flanking, running to hide)
+	bool LsZpHolds() const { return m_lsZpHolding; }
+	float LsZpCoverCost(const CNavArea **eye, Vector *at);	// a zombie's path: what a stretch in its human's view adds (0 none), and where they are	// a human holding its holdout: no chasing out of it, no pushing
+	bool LsZpIsHero();								// a survivor or sniper (they hunt)
+	bool LsZpZombieClose(float range);				// a zombie in sight within that
+	bool LsZpCamps() const;							// a human with a holdout (holding it or on its way): no trading, peeking, noise-hunting
+	bool LsZpFacing(CBasePlayer *pEnemy);			// a human with that zombie close: it never turns its back on it
+	bool LsZpReload();								// ReloadCheck, a human: staggered with its partners (true: decided here)
+	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
+private:
+	void LsZpZombieTick();
+	void LsZpHumanTick();
+	bool LsZpCorridorCheck(CBasePlayer *pEnemy);	// under fire down a corridor: off round the side
+	bool LsZpLeapReady() const;
+	void LsZpLeapWatch();
+	bool LsZpHideTick();							// the last human: running and hiding
+	void LsZpWatchLane(const LsZpSpot *spot, int group);	// at the holdout: eyes on its own way in
+	int m_lsZpTarget = 0;							// the human it's after (0 none)
+	Vector m_lsZpBelief;							// ...where it thinks they are (roughly)
+	float m_lsZpBeliefAt = -100.0f;					// ...as of then
+	float m_lsZpThinkAt = 0.0f;						// next pick of whom to go for
+	Vector m_lsZpGoTo;								// where it last went for them (its side of them)
+	bool m_lsZpGoOn = false;
+	float m_lsZpFlankUntil = 0.0f;					// going round the side till then...
+	Vector m_lsZpFlankTo;							// ...to there
+	int m_lsZpFlankFrom = 0;						// ...out of that shooter's line
+	float m_lsZpCorridorAt = 0.0f;					// next corridor decision
+	float m_lsZpHurtMark = 0.0f;					// health a moment ago...
+	float m_lsZpHurtMarkAt = -100.0f;				// ...then
+	float m_lsZpHurtRate = 0.0f;					// share of its max health lost per second lately
+	float m_lsZpNextLeap = 0.0f;					// its leap is back then
+	bool m_lsZpGrounded = true;						// on the ground last think (the leap watch)
+	float m_lsZpRepathAt = 0.0f;					// next repath of the chase
+	float m_lsZpBaseFor = -1.0f;					// the base its defend goal is for (that base's pick time)
+	float m_lsZpHideAt = 0.0f;						// next hide decision (the last human)
+	float m_lsZpHuntAt = 0.0f;						// next hunt move (survivor, sniper)
+	float m_lsZpSideStepUntil = 0.0f;				// a sidestep while backing off till then...
+	bool m_lsZpSideLeft = false;					// ...that way
+	bool m_lsZpHolding = false;						// a human at its holdout, as of the last think
+	int m_lsZpLane = -1;							// the way in it watches there (the spot's lane, -1 none)
+	float m_lsZpLaneCheckAt = 0.0f;					// next look back at its lane mid-fight
+	float m_lsZpGlanceUntil = 0.0f;					// looking at its lane till then (a zombie there is fought)
+	float m_lsZpWanderUntil = 0.0f;					// eyes off its lane a moment till then (people look round)
+	float m_lsZpWanderAt = 0.0f;
+	int m_lsZpLeaper = 0;							// a zombie seen leaping at it...
+	float m_lsZpLeaperAt = -100.0f;					// ...then
+	float m_lsZpSpreadAt = 0.0f;					// next spacing check in the infection delay
+	int m_lsZpStyle = 0;							// a zombie's way this life: 0 rush, 1 pack, 2 lurk
+	float m_lsZpStyleFor = -1.0f;					// ...picked for the life that began then
+	float m_lsZpWaitSince = 0.0f;					// holding out of sight (pack, lurk) since (0 not)
+	float m_lsZpDbgAt = 0.0f;						// bot_ls_trace: next holdout snapshot
+	int m_lsZpShots = 0;							// bot_ls_trace: rounds fired (clip drops), hits landed, so far
+	int m_lsZpHits = 0;
+	int m_lsZpNoFire = -1;							// ...why the last think's FireWeaponAtEnemy didn't fire (0 it did, -1 not in a fight)
+	int m_lsZpClipId = 0, m_lsZpClip = 0;			// ...the gun and clip last think
+	void LsZpTraceHuman(const LsZpSpot *spot);		// bot_ls_trace: where it faces vs where the zombies are
 };
 
 // Loner-Strike: how far a person could see from one point toward another, 1 all the way: doors,
@@ -2051,6 +2118,16 @@ void LsTraceMark();						// ls_mark [note]: a moment flagged in lstrace.csv
 void Bot_LsServerCommand();
 void Bot_LsModeCommand();				// ls_mode (cs_bot_ls_modes.cpp)
 void LsModeMapStart();					// a new map: every mode fact forgotten
+const char *LsModeRole(int index);		// the role a mode gave a player ("" none)
+// Loner-Strike Zombie Plague (cs_bot_ls_zombie.cpp): who is on which side by the kit's roles
+enum { LS_ZP_HUMAN, LS_ZP_ZOMBIE };
+enum { LS_ZP_PATH_HUMAN = 4, LS_ZP_PATH_ZOMBIE = 8 };	// the side bits beside the team in a path's avoid check
+bool LsZpOn();
+int LsZpSide(int index);				// LS_ZP_HUMAN or LS_ZP_ZOMBIE
+int LsZpTie(int i, int j);				// 0 the same side, 1 the other, -1 no say (zombie play off)
+int LsZpPathBits(const CBasePlayer *pPlayer);	// LS_ZP_PATH_* for that player (0 off)
+void LsZpCommand();						// ls_mode zp ...
+void LsZpReset();						// a new map, ls_mode reset all
 void LsModePlayerGone(int index);		// a player left: their role and ties forgotten (client.cpp)
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
@@ -2638,16 +2715,17 @@ public:
 		// down the same corridor (in team play a little; every bot for itself, more)
 		m_lsCrowdCount = 0;
 		if (m_lsTaste)
-			m_lsCrowdCount = pBot->LsCrowdAreas(m_lsCrowd, 32, &m_lsCrowdCost);
+			m_lsCrowdCount = pBot->LsCrowdAreas(m_lsCrowd, 96, &m_lsCrowdCost);
 		// Loner-Strike: a mode's avoid zones, blocked doors and safe zone, for the path the bot
 		// walks (none set: nothing changes); the zones it's already in it may walk out of
 		m_lsMode = lsTaste && LsModeCosts();
 		// Loner-Strike deathrun: never through a deadly pit, the long way round where people fell
 		m_lsDr = lsTaste && LsDrCosts();
 		m_lsModeInside = 0;
-		m_lsModeTeam = pBot->m_iTeam;
+		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
 			pBot->LsModeInside(&m_lsModeInside);
+		m_lsZpHide = lsTaste ? pBot->LsZpCoverCost(&m_lsZpEye, &m_lsZpEyeAt) : 0.0f;
 	}
 	float operator()(CNavArea *area, CNavArea *fromArea, const CNavLadder *ladder)
 	{
@@ -2726,6 +2804,10 @@ public:
 			// Loner-Strike: this bot's favourite (and not so favourite) parts of the map
 			if (m_lsTaste)
 				dist *= LsRouteFactor(m_lsRoute, area);
+			// Loner-Strike: a zombie keeps out of its human's view on the way (the last stretch
+			// is in it anyway)
+			if (m_lsZpHide > 0.0f && (*area->GetCenter() - m_lsZpEyeAt).IsLengthGreaterThan(400.0f) && LsSees(m_lsZpEye, area))
+				dist *= 1.0f + m_lsZpHide;
 			// Loner-Strike: a teammate already there: a bit further round instead
 			for (int c = 0; c < m_lsCrowdCount; c++)
 				if (m_lsCrowd[c] == area)
@@ -2834,13 +2916,16 @@ private:
 	RouteType m_route;
 	bool m_lsTaste;
 	LsRoute m_lsRoute;
-	CNavArea *m_lsCrowd[32];
+	CNavArea *m_lsCrowd[96];
 	int m_lsCrowdCount;
 	float m_lsCrowdCost;
 	bool m_lsMode;
 	unsigned int m_lsModeInside;
 	bool m_lsDr;
 	int m_lsModeTeam;
+	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
+	Vector m_lsZpEyeAt;
+	float m_lsZpHide;			// ...and what a stretch in their view adds (0 none)
 };
 
 class FollowTargetCollector

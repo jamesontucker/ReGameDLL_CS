@@ -27,6 +27,7 @@
 *   ls_mode enemyclass <classname> [threat]                entities of that class get shot (threat 0: not)
 *   ls_mode enemyclass_clear
 *   ls_mode enemyent <ent> [threat]                        that one entity gets shot (threat 0: not; the plugin API)
+*   ls_mode zp <on | off | leap | last | status> ...          Zombie Plague: sides by role (cs_bot_ls_zombie.cpp)
 *   ls_mode status
 *
 *   who: a player index, all, t, ct or @role. until: seconds from now, 0 till cleared.
@@ -36,7 +37,7 @@
 
 #include "precompiled.h"
 
-cvar_t cv_ls_mode_ver = { "ls_mode_ver", "5", 0, 5.0f, nullptr };	// the plugins look for this before sending ls_mode
+cvar_t cv_ls_mode_ver = { "ls_mode_ver", "5", 0, 5.0f, nullptr };	// the plugins look for this before sending ls_mode (5: zp)
 
 bool g_lsModeTies = false;	// any friend / foe set (BotRelationship checks it, bot.h)
 
@@ -109,8 +110,9 @@ static bool LsModeIsDown(CBaseEntity *pPlayer)
 	// held to a crawl: crouching keeps its speed)
 	if (!pPlayer)
 		return false;
-	// (the mode's red glow on the downed - gm_components' go_down: a glow shell 255 40 40)
-	if (pPlayer->pev->renderfx == kRenderFxGlowShell && pPlayer->pev->rendercolor.x > 200.0f && pPlayer->pev->rendercolor.y < 80.0f
+	// (the mode's red glow on the downed - gm_components' go_down: a glow shell 255 40 40; not in
+	// Zombie Plague, where the nemesis glows red - it took itself for downed and crawled off to cover)
+	if (!LsZpOn() && pPlayer->pev->renderfx == kRenderFxGlowShell && pPlayer->pev->rendercolor.x > 200.0f && pPlayer->pev->rendercolor.y < 80.0f
 		&& pPlayer->pev->rendercolor.z < 80.0f && pPlayer->IsAlive())
 		return true;
 	return pPlayer->pev->view_ofs.z < 20.0f
@@ -366,6 +368,7 @@ static void LsModeReset(bool all, bool bots = true)
 		Q_memset(s_lsFriend, 0, sizeof(s_lsFriend));
 		Q_memset(s_lsFoe, 0, sizeof(s_lsFoe));
 		g_lsModeTies = false;
+		LsZpReset();
 		s_lsClassCount = 0;
 		s_lsTargetCount = 0;
 		for (int i = 0; i < LS_MODE_TARGETS; i++)
@@ -458,6 +461,9 @@ bool CCSBot::LsModeGearing()
 bool CCSBot::LsModeLetsBe(CBasePlayer *pPlayer)
 {
 	LS_PROF("LsModeLetsBe");
+	// (Zombie Plague: a zombie going round the side, the last human running to hide)
+	if (LsZpLetsBe(pPlayer))
+		return true;
 	// (SoccerJam: the ball first - the carrier is fought, the rest mostly left be)
 	if (LsSjOn())
 		return LsSjLetsBe(pPlayer);
@@ -576,11 +582,20 @@ void CCSBot::LsModeRoomTick(float reach)
 
 // ---- ties between players (BotRelationship) -------------------------------------------------
 
+const char *LsModeRole(int index)
+{
+	return (index >= 1 && index <= MAX_CLIENTS) ? s_lsRole[index] : "";
+}
+
 int LsModeTie(const CBasePlayer *me, const CBasePlayer *them)
 {
 	int i = const_cast<CBasePlayer *>(me)->entindex(), j = const_cast<CBasePlayer *>(them)->entindex();
 	if (i < 1 || i > MAX_CLIENTS || j < 1 || j > MAX_CLIENTS)
 		return -1;
+	// (Zombie Plague: the kit's roles say who's on which side - not the team)
+	int zp = LsZpTie(i, j);
+	if (zp >= 0)
+		return zp;
 	unsigned int bit = 1u << (j - 1);
 	if (s_lsFoe[i] & bit)
 		return 1;
@@ -604,7 +619,7 @@ void LsModePlayerGone(int index)
 		s_lsOffer[index][k] = LsModeOffer();
 	s_lsFriend[index] = s_lsFoe[index] = 0;
 	unsigned int bit = 1u << (index - 1);
-	g_lsModeTies = false;
+	g_lsModeTies = LsZpOn();
 	for (int i = 1; i <= MAX_CLIENTS; i++)
 	{
 		s_lsFriend[i] &= ~bit;
@@ -809,6 +824,19 @@ bool LsModeCosts()
 	return s_any;
 }
 
+// Who an avoid is for: 0 everyone, 1 T, 2 CT; 3 the human side, 4 the zombie side (Zombie Plague:
+// the team doesn't say who's a zombie). team: the bot's team, with its LS_ZP_PATH_* side bits
+static bool LsModeZoneFor(int zoneTeam, int team)
+{
+	if (!zoneTeam)
+		return true;
+	if (zoneTeam == 3)
+		return (team & LS_ZP_PATH_HUMAN) != 0;
+	if (zoneTeam == 4)
+		return (team & LS_ZP_PATH_ZOMBIE) != 0;
+	return zoneTeam == (team & 3);
+}
+
 // How much more a walk through this area costs: 1 nothing extra; an avoid adds its cost, a
 // no-go zone is never walked through (unless the bot is in it already: then it may walk out);
 // outside the safe zone costs more the further out it is
@@ -818,7 +846,7 @@ float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team)
 	for (int i = 0; i < LS_MODE_ZONES; i++)
 	{
 		const LsModeZone &z = s_lsAvoid[i];
-		if (!LsModeLive(z) || (z.team && z.team != team) || !LsModeAreaInZone(z, area))
+		if (!LsModeLive(z) || !LsModeZoneFor(z.team, team) || !LsModeAreaInZone(z, area))
 			continue;
 		if (z.value < 0.0f)
 		{
@@ -1395,7 +1423,7 @@ bool CCSBot::LsModeEscape()
 	for (int i = 0; i < LS_MODE_ZONES && !go; i++)
 	{
 		const LsModeZone &z = s_lsAvoid[i];
-		if (!LsModeLive(z) || (z.value >= 0.0f && z.value < 5.0f) || (z.team && z.team != m_iTeam) || !LsModeInZone(z, pev->origin))
+		if (!LsModeLive(z) || (z.value >= 0.0f && z.value < 5.0f) || !LsModeZoneFor(z.team, m_iTeam | LsZpPathBits(this)) || !LsModeInZone(z, pev->origin))
 			continue;
 		Vector center = z.box ? (z.lo + z.hi) * 0.5f : z.at;
 		float reach = z.box ? Q_max(z.hi.x - z.lo.x, z.hi.y - z.lo.y) * 0.5f : z.r;
@@ -3304,6 +3332,23 @@ void Bot_LsModeCommand()
 		LsModeStatus();
 		return;
 	}
+	// zp ...: Zombie Plague's sides and abilities (cs_bot_ls_zombie.cpp)
+	if (FStrEq(what, "zp"))
+	{
+		LsZpCommand();
+		if (LsZpOn())
+		{
+			s_lsModeOn = true;
+			g_lsModeTies = true;
+		}
+		else
+		{
+			g_lsModeTies = false;
+			for (int i = 1; i <= MAX_CLIENTS && !g_lsModeTies; i++)
+				g_lsModeTies = s_lsFriend[i] || s_lsFoe[i];
+		}
+		return;
+	}
 	// nobuy <1 | 0>: nothing to buy in this mode - bots don't wait in the buy state
 	if (FStrEq(what, "nobuy"))
 	{
@@ -3711,7 +3756,7 @@ void Bot_LsModeCommand()
 					ties[who[i]] &= ~bit;
 			}
 		}
-		g_lsModeTies = false;
+		g_lsModeTies = LsZpOn();
 		for (int i = 1; i <= MAX_CLIENTS && !g_lsModeTies; i++)
 			g_lsModeTies = s_lsFriend[i] || s_lsFoe[i];
 		return;
@@ -3783,5 +3828,5 @@ void Bot_LsModeCommand()
 		return;
 	}
 
-	CONSOLE_ECHO("ls_mode: reset set status phase nobuy goal hunt goal_clear offer offer_clear avoid attract forget block zone zone_clear layer role friend foe enemyclass enemyclass_clear enemyent heals heal\n");
+	CONSOLE_ECHO("ls_mode: reset set status phase nobuy goal hunt goal_clear offer offer_clear avoid attract forget block zone zone_clear layer role friend foe enemyclass enemyclass_clear enemyent heals heal zp\n");
 }

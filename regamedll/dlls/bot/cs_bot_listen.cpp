@@ -43,6 +43,10 @@ bool CCSBot::ShouldInvestigateNoise(float *retNoiseDist)
 	if (GetDisposition() != ENGAGE_AND_INVESTIGATE)
 		return false;
 
+	// (Loner-Strike: a Zombie Plague camper doesn't go looking - it waits for them at the camp)
+	if (LsFight() && LsZpCamps())
+		return false;
+
 	// listen for enemy noises
 	if (IsNoiseHeard() && gpGlobals->time - m_noiseCheckTimestamp >= 0.25f)
 	{

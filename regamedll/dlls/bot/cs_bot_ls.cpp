@@ -5120,6 +5120,9 @@ int CCSBot::LsCrowdAreas(CNavArea **out, int max, float *cost)
 	*cost = LsSolo() ? 400.0f : 120.0f;
 	if (!LsFight())
 		return 0;
+	bool zpPack = LsZpOn() && LsZpZombie();
+	if (zpPack)
+		*cost = 300.0f;
 	int n = 0;
 	for (int m = 1; m <= gpGlobals->maxClients && n < max; m++)
 	{
@@ -5129,6 +5132,17 @@ int CCSBot::LsCrowdAreas(CNavArea **out, int max, float *cost)
 		CNavArea *area = mate->IsBot() ? static_cast<CCSBot *>(mate)->GetLastKnownArea() : TheNavAreaGrid.GetNavArea(&mate->pev->origin);
 		if (area)
 			out[n++] = area;
+		// (Zombie Plague, a zombie: the way a packmate is going costs more, so the pack comes in
+		// by different ways - as a pack of players does, one through the door, one round the
+		// back. The next stretch of a near packmate's path, from what it can see it doing)
+		if (zpPack && mate->IsBot() && (mate->pev->origin - pev->origin).IsLengthLessThan(1500.0f))
+		{
+			const CCSBot *pMate = static_cast<CCSBot *>(mate);
+			if (pMate->m_pathLength > 0)
+				for (int k = pMate->m_pathIndex > 0 ? pMate->m_pathIndex : 0; k < pMate->m_pathLength && k < pMate->m_pathIndex + 14 && n < max; k++)
+					if (pMate->m_path[k].area)
+						out[n++] = pMate->m_path[k].area;
+		}
 	}
 	return n;
 }
@@ -5286,7 +5300,7 @@ static float s_breakTriedAt[MAX_EDICTS];
 void CCSBot::LsDoorButton()
 {
 	LS_PROF("LsDoorButton");
-	if (!LsFight() || !IsAlive() || IsAttacking() || IsUsingLadder() || LsPuppetActive())
+	if (!LsFight() || !IsAlive() || IsAttacking() || IsUsingLadder() || LsPuppetActive() || LsZpHolds())
 		return;
 	float now = gpGlobals->time;
 	auto giveUp = [&]() {
@@ -7384,6 +7398,9 @@ bool CCSBot::LsStepOutCheck()
 	float now = gpGlobals->time;
 	if (!LsFight() || now < m_lsExposeNext || !HasPath() || !m_lastKnownArea || IsOnLadder() || IsUsingLadder() || IsSafe() || !LsSightReady()
 		|| m_pathIndex <= 0 || m_pathIndex >= m_pathLength || IsLookingAtSpot(PRIORITY_MEDIUM))
+		return false;
+	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
+	if (LsZpOn() && !LsZpZombie())
 		return false;
 	m_lsExposeNext = now + 0.25f;
 	float skill = LsSkill();

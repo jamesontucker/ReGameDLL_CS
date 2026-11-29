@@ -74,7 +74,9 @@ void CCSBot::Upkeep()
 				// player who listens to callouts)
 				float lsHurtHp = 100.0f;
 				bool lsFinish = LsFight() && LsSkill() > 0.4f && LsKnownHurt(static_cast<CBasePlayer *>(m_enemy), m_iTeam, &lsHurtHp) && lsHurtHp < 30.0f;
-				if (IsUsingAWP() || IsUsingShotgun() || IsUsingMachinegun() || lsFinish
+				// (a Zombie Plague human bursts at the head with a machine gun too)
+				bool lsMg = IsUsingMachinegun() && !(LsZpOn() && !LsZpZombie());
+				if (IsUsingAWP() || IsUsingShotgun() || lsMg || lsFinish
 					|| (!LsFight() && (GetProfile()->GetSkill() < sharpshooter || (IsActiveWeaponRecoilHigh() && !IsUsingPistol() && !IsUsingSniperRifle()))))
 				{
 					if (IsEnemyPartVisible(CHEST))
@@ -256,6 +258,7 @@ void CCSBot::Update()
 	LsTeamTick();	// Loner-Strike: team play
 	LsOrderTick();	// Loner-Strike: a person's order
 	LsModeTick();	// Loner-Strike: a game mode's goals and zones (nothing unless a mode set some)
+	LsZpTick();	// Loner-Strike: Zombie Plague's packs and holdouts (nothing unless the kit turned it on)
 	LsDrTick();	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
 	LsSjTick();	// Loner-Strike: SoccerJam (bot_ls_soccer)
 	LsFlankCheck();	// Loner-Strike: shot from the side
@@ -466,7 +469,10 @@ void CCSBot::Update()
 			EquipGrenade();
 
 		// (Loner-Strike: not a flash or smoke it was getting out for something else: the gun)
-		if (IsUsingGrenade() && !LsNadeGunUp())
+		// (nor a Zombie Plague human's frost or fire mid-throw: its own throw, LsNadeUpdate - this
+		// one aimed it flat at the zombie and let go before the pin was out, over and over: the
+		// grenade stayed in hand four seconds and was hardly ever thrown)
+		if (IsUsingGrenade() && !(LsFight() && LsZpOn() && !LsZpZombie() && m_lsNadePhase) && !LsNadeGunUp())
 		{
 			// (Loner-Strike: Gun Game's grenade level: an arc that lands on them, from far
 			// enough not to get caught in it)
@@ -663,7 +669,8 @@ void CCSBot::Update()
 
 	// if we have seen an enemy recently, keep an eye on him if we can
 	const float seenRecentTime = 3.0f;
-	if (m_enemy.IsValid() && GetTimeSinceLastSawEnemy() < seenRecentTime)
+	// (Loner-Strike: not while a Zombie Plague frost or fire is being thrown - the throw's own aim)
+	if (m_enemy.IsValid() && GetTimeSinceLastSawEnemy() < seenRecentTime && !(LsFight() && LsZpOn() && LsNadeBusy() && m_lsNadePhase <= 2))
 	{
 		AimAtEnemy();
 	}
@@ -703,21 +710,6 @@ void CCSBot::Update()
 		bool doToss = (m_isWaitingToTossGrenade && (m_tossGrenadeTimer.IsElapsed() || m_lookAtSpotState == LOOK_AT_SPOT));
 		// (Loner-Strike: Grenade War - the throw goes once the pin's out and the hand's about on it,
 		// as a player lets go: the look's one-degree mark is finer than a hand holds still at a
-		// runner, and most throws waited out the whole three seconds; never before the pin's out)
-		if (m_isWaitingToTossGrenade && LsNadeWar())
-		{
-			CBasePlayerWeapon *pNade = GetActiveWeapon();
-			float pin = (pNade && pNade->m_flStartThrow > 0.0f) ? gpGlobals->time - pNade->m_flStartThrow : -1.0f;
-			float tol = 2.5f + 4.0f * (1.0f - LsSkill());
-			if (!doToss && pin >= 0.5f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, tol))
-				doToss = true;
-			if (doToss && pin < 0.5f && !m_tossGrenadeTimer.IsElapsed())
-				doToss = false;
-			if (doToss)
-				LsTraceNote(UTIL_VarArgs("nadewar: release %s pin %.2f", m_tossGrenadeTimer.IsElapsed() ? "timer" : "aim", pin));
-		}
-		// (Loner-Strike: Grenade War - the throw goes once the pin's out and the hand's about on it,
-		// as a player lets go: the look's one-degree mark is finer than a hand holds still at a
 		// runner, and most throws waited out the whole three seconds; never before the pin's out -
 		// let go early, the button went down again before the grenade left and it stayed in hand)
 		if (m_isWaitingToTossGrenade && LsNadeWar())
@@ -732,6 +724,12 @@ void CCSBot::Update()
 			if (doToss)
 				LsTraceNote(UTIL_VarArgs("nadewar: release %s pin %.2f", m_tossGrenadeTimer.IsElapsed() ? "timer" : "aim", pin));
 		}
+		// (Loner-Strike: a Zombie Plague human's frost or fire goes once it's about facing the
+		// throw, as a player lets go - the look's one-degree mark is finer than a hand holds still,
+		// and the grenade stayed in hand the full three seconds with a zombie running in)
+		if (!doToss && m_isWaitingToTossGrenade && LsFight() && LsZpOn() && !LsZpZombie() && m_lsNadePhase == 2
+			&& gpGlobals->time - m_lsNadePhaseAt > 0.3f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, 5.0f))
+			doToss = true;
 
 		if (doToss)
 		{

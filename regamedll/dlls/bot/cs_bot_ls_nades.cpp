@@ -471,6 +471,10 @@ bool CCSBot::LsNadeGunUp()
 {
 	if (!LsFight() || m_isWaitingToTossGrenade || IsUsingHEGrenade())
 		return false;
+	// (Zombie Plague's frost: got out for the zombie in view - cs_bot_ls_zombie.cpp's holdout
+	// throw - not put away again for it)
+	if (LsZpOn() && m_lsNadePhase && m_lsNadeId == WEAPON_FLASHBANG)
+		return false;
 	m_lsNadePhase = 0;
 	EquipBestWeapon(MUST_EQUIP);
 	return true;
@@ -499,8 +503,16 @@ void CCSBot::LsNadeUpdate()
 				m_lsNadePhase = 0;
 			return;
 		}
-		// (walking while it gets it out, as people slow to throw)
-		Walk();
+		// (Zombie Plague, a human: one nearly on it before the throw's away - the gun again)
+		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && LsZpZombieClose(280.0f))
+		{
+			LsNadeStop();
+			LsWhy("zp: too close for the throw: the gun");
+			return;
+		}
+		// (walking while it gets it out, as people slow to throw - not backing off from zombies)
+		if (!(LsZpOn() && !LsZpZombie()))
+			Walk();
 		if (!m_isWaitingToTossGrenade && (pWeapon->m_flStartThrow <= 0.0f || now - pWeapon->m_flStartThrow < 0.55f))
 			return;
 		// walked on too far since it planned this (the flight, and who'd be facing a flash,
@@ -535,7 +547,8 @@ void CCSBot::LsNadeUpdate()
 
 			// a flash: a look away while it goes off (the careless don't bother)
 			bool turns = LsSkill() >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
-			if (m_lsNadeId == WEAPON_FLASHBANG && turns)
+			// (not Zombie Plague's frost: it freezes, it doesn't blind)
+			if (m_lsNadeId == WEAPON_FLASHBANG && turns && !LsZpOn())
 			{
 				Vector away = GetEyePosition() - (m_lsNadeBurst - GetEyePosition()).Normalize() * 300.0f;
 				away.z = GetEyePosition().z - 40.0f;
@@ -567,6 +580,10 @@ void CCSBot::LsNadeUpdate()
 	if (now < m_lsNadeNextThink)
 		return;
 	m_lsNadeNextThink = now + RANDOM_FLOAT(0.35f, 0.6f);
+
+	// (Zombie Plague, a human: frost, fire and flares at the holdout - cs_bot_ls_zombie.cpp)
+	if (LsZpOn() && LsZpNades())
+		return;
 
 	float elapsed = TheCSBots()->GetElapsedRoundTime();
 	bool dumper = LsNadeDumper();
@@ -886,6 +903,9 @@ static bool LsWeaponMode()
 	if (!s_weapons)
 		s_weapons = CVAR_GET_POINTER("gm_weapons");
 	if (s_weapons && s_weapons->value != 0.0f)
+		return true;
+	// (Zombie Plague: its menus hand out the guns, and a zombie picks none up)
+	if (LsZpOn())
 		return true;
 	return cv_bot_allow_rifles.value == 0.0f || (cv_bot_allow_snipers.value == 0.0f && cv_bot_allow_pistols.value == 0.0f);
 }

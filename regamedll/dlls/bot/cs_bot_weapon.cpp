@@ -33,6 +33,7 @@
 void CCSBot::FireWeaponAtEnemy()
 {
 	CBasePlayer *pEnemy = GetEnemy();
+	m_lsZpNoFire = 1;	// (bot_ls_trace: why it didn't fire this think - set below)
 	if (!pEnemy)
 	{
 		StopRapidFire();
@@ -43,6 +44,7 @@ void CCSBot::FireWeaponAtEnemy()
 	// till it wears off; newer and trigger-happy ones shoot at the glow anyway
 	if (LsFight() && pEnemy->pev->takedamage == DAMAGE_NO && LsTrait(80) < 0.15f + 0.7f * LsSkill() - 0.3f * (LsAggro() - 0.5f))
 	{
+		m_lsZpNoFire = 2;
 		StopRapidFire();
 		return;
 	}
@@ -57,12 +59,15 @@ void CCSBot::FireWeaponAtEnemy()
 		// if we're using a sniper rifle, don't fire until we are standing still, are zoomed in, and not rapidly moving our view
 		if (!IsNotMoving())
 		{
+			m_lsZpNoFire = 3;
 			return;
 		}
 	}
 
+	m_lsZpNoFire = gpGlobals->time <= m_fireWeaponTimestamp ? 4 : 5;
 	if (gpGlobals->time > m_fireWeaponTimestamp && GetTimeSinceAcquiredCurrentEnemy() >= GetProfile()->GetAttackDelay() && GetTimeSinceAcquiredCurrentEnemy() >= GetSurpriseDelay())
 	{
+		m_lsZpNoFire = 6;
 		ClearSurpriseDelay();
 
 		// Loner-Strike: a shotgun loads a shell at a time and fires with what's in it, as a
@@ -97,8 +102,10 @@ void CCSBot::FireWeaponAtEnemy()
 			// aiming tolerance depends on how close the target is - closer targets subtend larger angles
 			real_t aimTolerance = Q_cos(Q_atan(halfSize / rangeToEnemy));
 
+			m_lsZpNoFire = 7;
 			if (onTarget > aimTolerance)
 			{
+				m_lsZpNoFire = 8;
 				bool doAttack;
 
 				// if friendly fire is on, don't fire if a teammate is blocking our line of fire
@@ -117,6 +124,7 @@ void CCSBot::FireWeaponAtEnemy()
 
 				if (doAttack)
 				{
+					m_lsZpNoFire = 0;
 					// if we are using a knife, only swing it if we're close
 					if (IsUsingKnife())
 					{
@@ -175,7 +183,10 @@ void CCSBot::FireWeaponAtEnemy()
 				// not using a pistol
 				else
 				{
-					const float sprayRange = 400.0f;
+					// (Loner-Strike: a Zombie Plague human holds the trigger down on a zombie at any
+					// normal range - a damage sponge with thousands of health, and the burst's pause
+					// is what lets it reach the camp; bursts only a really long way off)
+					const float sprayRange = (LsFight() && LsZpOn() && !LsZpZombie()) ? 1100.0f : 400.0f;
 					if (GetProfile()->GetSkill() < 0.5f || rangeToEnemy < sprayRange || IsUsingMachinegun())
 					{
 						// spray 'n pray if enemy is close, or we're not that good, or we're using the big machinegun
@@ -237,6 +248,19 @@ void CCSBot::SetAimOffset(float accuracy)
 	float range = (m_lastEnemyPosition - pev->origin).Length();
 	const real_t maxOffset = range * (real_t(m_iFOV) / DEFAULT_FOV) * 0.1;
 	float error = maxOffset * (1 - accuracy);
+	// (Loner-Strike: a Zombie Plague human on a zombie running straight at it - no strafing,
+	// no peeking, the easiest shot there is: people hit it a lot more than a player dodging.
+	// The error was tuned for human targets: our humans hit a third of their shots and never
+	// killed the first zombie)
+	if (LsFight() && LsZpOn() && !LsZpZombie() && GetEnemy() && LsZpSide(GetEnemy()->entindex()) == LS_ZP_ZOMBIE)
+	{
+		Vector vel = GetEnemy()->pev->velocity;
+		Vector to = pev->origin - GetEnemy()->pev->origin;
+		to.z = vel.z = 0.0f;
+		float speed = vel.Length();
+		float lateral = speed > 1.0f && to.Length() > 1.0f ? Q_fabs(CrossProduct(vel / speed, to.Normalize()).z) : 0.0f;
+		error *= 0.4f + 0.4f * lateral;
+	}
 
 	m_aimOffsetGoal[0] = RANDOM_FLOAT(-error, error);
 	m_aimOffsetGoal[1] = RANDOM_FLOAT(-error, error);
@@ -748,6 +772,11 @@ void CCSBot::ReloadCheck()
 	}
 
 	if (IsDefusingBomb() || IsActiveWeaponReloading())
+		return;
+
+	// (Loner-Strike: Zombie Plague, a human - reloads staggered with its holdout, the pistol with
+	// one close)
+	if (LsFight() && LsZpReload())
 		return;
 
 	if (IsActiveWeaponClipEmpty())

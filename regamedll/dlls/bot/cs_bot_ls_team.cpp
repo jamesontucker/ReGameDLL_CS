@@ -1484,6 +1484,9 @@ bool CCSBot::LsTeamHeard(GameEventType event, CBasePlayer *pPlayer)
 		return false;
 	if (!LsFree() || TheCSBots()->IsRoundOver() || LsRushing())
 		return false;
+	// (Zombie Plague: a camper stays with its camp - nobody runs off to trade on a zombie map)
+	if (LsZpCamps())
+		return false;
 	// (an empty gun: not running in to help - only the odd knifer or reckless one goes anyway)
 	if (LsOutOfAmmo() && RANDOM_FLOAT(0.0f, 1.0f) >= LsEmptyDare(this))
 	{
