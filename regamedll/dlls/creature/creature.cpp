@@ -1094,14 +1094,15 @@ static void LsBuiltinTypes()
 	// Half-Life's sonic blast: the "attack" sequence winds up (its blast frame is 59 of 60 at
 	// 25 fps; played to fit the rate it lands at about 1.6 s), then everyone it can see within
 	// 384 units takes up to the damage, less with distance; a pack hits harder (HL: +110% a
-	// member - here +30%, there are many more of them)
+	// member - here +20%, there are many more of them). Tuned in sims to about the bite's toll
+	// over a hound wave (15 and +30% did half as much again, and more deaths)
 	t->attack = LSA_SHOCKWAVE;
-	t->damage = 15.0f;
+	t->damage = 12.0f;
 	t->attackRange = 192.0f;
 	t->attackRate = 0.6f;
 	t->attackDelay = 1.6f;
 	t->blastRadius = 384.0f;
-	t->packBonus = 0.3f;
+	t->packBonus = 0.2f;
 	t->fleeHealth = 0.35f;
 	t->bloodColor = BLOOD_COLOR_YELLOW;
 	Q_strlcpy(t->models, "models/houndeye.mdl models/hostage.mdl");
@@ -4391,18 +4392,18 @@ void CLsCreature::UpdateChase()
 		if (tr.flFraction > 0.8f)
 			goal = beside;
 	}
-	// a spreader (a wave's hunter) far off comes in on a line of its own: a spot 300 units to one side of
+	// a spreader (a wave's hunter) far off comes in on a line of its own: a spot 250 units to one side of
 	// the target or straight on, by its number - with its route kept off the ones its kind
 	// already takes (the path cost), a pack arrives from several sides, not in one file
 	else if (m_spread && dist > 600.0f)
 	{
-		static const float lanes[5] = { 0.0f, 55.0f, -55.0f, 30.0f, -30.0f };
+		static const float lanes[5] = { 0.0f, 40.0f, -40.0f, 20.0f, -20.0f };
 		float lane = lanes[entindex() % 5];
 		if (lane != 0.0f)
 		{
 			// (from the side it came from - where it spawned - so the spot holds still while it walks)
 			float yaw = UTIL_VecToYaw(m_spawnOrigin - m_targetLastSeen) + lane;
-			Vector beside = m_targetLastSeen + Vector(BotCOS(yaw), BotSIN(yaw), 0.0f) * 300.0f;
+			Vector beside = m_targetLastSeen + Vector(BotCOS(yaw), BotSIN(yaw), 0.0f) * 250.0f;
 			TraceResult tr;
 			UTIL_TraceLine(m_targetLastSeen + Vector(0, 0, 36), beside + Vector(0, 0, 36), ignore_monsters, ENT(pev), &tr);
 			// (only a spot on the floor near the target's: not one out over a drop or on a roof)

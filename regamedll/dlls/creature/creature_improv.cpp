@@ -149,9 +149,11 @@ public:
 			cost += 10.0f * dist;
 		if (area->GetAttributes() & NAV_JUMP)
 			cost += 10.0f * dist;
-		// (a spreader: areas on routes others of its kind plan cost up to 2.5 times as much)
+		// (a spreader: areas on routes others of its kind plan cost up to 1.8 times as much - a
+		// longer way round only when it isn't much longer: 2.5 sent too many the long way, the
+		// waves took a third longer and the defenders went down twice as often)
 		if (m_spread)
-			cost += dist * Q_min(0.4f * LsCreatureTraffic(area->GetID()), 1.5f);
+			cost += dist * Q_min(0.25f * LsCreatureTraffic(area->GetID()), 0.8f);
 
 		return cost;
 	}
