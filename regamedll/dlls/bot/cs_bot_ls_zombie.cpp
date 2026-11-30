@@ -1997,6 +1997,10 @@ float CCSBot::LsZpKeep(CBasePlayer *pEnemy)
 	if (m_lsZpLeaper == pEnemy->entindex() && gpGlobals->time - m_lsZpLeaperAt < 1.2f)
 		keep += 200.0f;
 	keep *= 0.85f + 0.3f * (1.0f - LsAggro());
+	// (Zombie Escape: a zombie with thousands of health isn't shot dead, only pushed back - kept
+	// further off, the knockback has room to work)
+	if (LsZeOn())
+		keep *= 1.6f;
 	if (LsZpHero(entindex()))
 		keep *= 0.5f;
 	return keep;
