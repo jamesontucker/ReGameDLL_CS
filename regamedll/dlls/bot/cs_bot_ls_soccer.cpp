@@ -566,12 +566,18 @@ bool CCSBot::LsSjLetsBe(CBasePlayer *pPlayer)
 	float aggro = LsAggro();
 	bool onBall = SjOnDuty(s_sj.chaser[m_iTeam], me) && !s_sj.out;
 	bool start = false;
+	const char *kind = "";
 	// (spite: one who just knifed it, close by, gets one back - unless it's on the ball right now)
 	if (pPlayer == GetAttacker() && GetTimeSinceAttacked() < 2.5f && d < 200.0f && (!onBall || aggro > 0.6f))
-		start = true;
-	// (a hot-headed one knifes whoever brushes past)
-	else if (!onBall && d < 110.0f && LsTrait(0x5302) < 0.6f * aggro * aggro)
-		start = true;
+		start = true, kind = "spite";
+	// (a hot-headed one knifes whoever brushes past - now and then, not every brush: two of them
+	// started 46-51 scraps each in a 15-minute sim, one every 18 s)
+	else if (!onBall && d < 110.0f && LsTrait(0x5302) < 0.6f * aggro * aggro && now >= s.scrapRollAt)
+	{
+		s.scrapRollAt = now + RANDOM_FLOAT(1.0f, 1.6f);
+		start = RANDOM_FLOAT(0.0f, 1.0f) < 0.15f + 0.25f * aggro;
+		kind = "hothead";
+	}
 	else if (now >= s.scrapRollAt && d < 320.0f && !s_sj.out)
 	{
 		s.scrapRollAt = now + RANDOM_FLOAT(1.0f, 1.6f);
@@ -581,21 +587,21 @@ bool CCSBot::LsSjLetsBe(CBasePlayer *pPlayer)
 		// (a loose ball: two going for it tussle over it)
 		if (!s_sj.holder && pBall && !SjBallOut(pBall)
 			&& (pBall->pev->origin - pev->origin).Length2D() < 220.0f && (pBall->pev->origin - pPlayer->pev->origin).Length2D() < 220.0f)
-			chance = 0.2f + 0.45f * aggro;
+			chance = 0.2f + 0.45f * aggro, kind = "loose";
 		// (minding the carrier: one coming at our man with the ball gets knocked off course)
 		else if (mate && mate->m_iTeam == m_iTeam && s_sj.holder != me
 			&& (mate->pev->origin - pPlayer->pev->origin).Length2D() < 300.0f)
-			chance = 0.15f + 0.4f * aggro;
+			chance = 0.15f + 0.4f * aggro, kind = "carrier";
 		// (a defender meets one pushing up at its goal, ball or no ball)
 		else if (s_sj.role[me] == SJ_DEFENDER && (pPlayer->pev->origin - s_sj.goal[m_iTeam]).Length2D() < 650.0f)
-			chance = 0.2f + 0.35f * aggro;
+			chance = 0.2f + 0.35f * aggro, kind = "defend";
 		start = chance > 0.0f && RANDOM_FLOAT(0.0f, 1.0f) < chance;
 	}
 	if (!start)
 		return true;
 	s.scrapWith = them;
 	s.scrapUntil = now + RANDOM_FLOAT(1.5f, 2.5f) + 1.5f * aggro;
-	LsTraceNote(UTIL_VarArgs("soccer: scrap with %d", them));
+	LsTraceNote(UTIL_VarArgs("soccer: scrap with %d (%s, %.1f s)", them, kind, s.scrapUntil - now));
 	return false;
 }
 
