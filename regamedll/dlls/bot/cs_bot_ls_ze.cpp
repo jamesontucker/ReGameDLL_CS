@@ -243,15 +243,70 @@ static void ZeRead()
 						}
 			}
 		}
-		if (size > bestSize)
+		(void)size;
+	}
+	// (which patch: the one the end's switch is in or nearest - the escape room's button, the
+	// trigger walked into on arrival; with no end switch, the biggest)
+	std::vector<Vector> ends;
+	for (auto &sw : s_zeSw)
+		if (sw.end)
+			ends.push_back(ZeSwitchAt(sw));
+	// (a trigger walked into to set the end off, outside the hurt's box - a roof, a boat: its own
+	// areas are a patch too)
+	for (auto &sw : s_zeSw)
+	{
+		CBaseEntity *pSw = sw.ent;
+		if (!sw.end || sw.kind != ZE_SW_WALK || !pSw)
+			continue;
+		for (auto area : TheNavAreaList)
 		{
+			const Vector *c = area->GetCenter();
+			if (c->x >= pSw->pev->absmin.x && c->x <= pSw->pev->absmax.x && c->y >= pSw->pev->absmin.y && c->y <= pSw->pev->absmax.y
+				&& c->z + 36.0f >= pSw->pev->absmin.z - 40.0f && c->z <= pSw->pev->absmax.z)
+			{
+				bool have = false;
+				for (auto a2 : spared)
+					have = have || a2 == area;
+				if (!have)
+				{
+					spared.push_back(area);
+					patch.push_back(1000000 + int(&sw - &s_zeSw[0]));
+				}
+			}
+		}
+	}
+	std::vector<int> ids;
+	for (int id : patch)
+	{
+		bool have = false;
+		for (int k : ids)
+			have = have || k == id;
+		if (!have)
+			ids.push_back(id);
+	}
+	float bestScore = 1.0e18f;
+	for (int id : ids)
+	{
+		float size = 0.0f, near = 1.0e18f;
+		for (size_t i = 0; i < spared.size(); i++)
+		{
+			if (patch[i] != id)
+				continue;
+			size += spared[i]->GetSizeX() * spared[i]->GetSizeY();
+			for (auto &e : ends)
+				near = Q_min(near, (*spared[i]->GetCenter() - e).LengthSquared());
+		}
+		float score = ends.empty() ? -size : near;
+		if (score < bestScore || (score == bestScore && size > bestSize))
+		{
+			bestScore = score;
 			bestSize = size;
-			best = int(i);
+			best = id;
 		}
 	}
 	Vector mid(0, 0, 0);
 	for (size_t i = 0; i < spared.size(); i++)
-		if (best >= 0 && patch[i] == best)
+		if (patch[i] == best && !ids.empty())
 		{
 			s_zeZone.push_back(spared[i]);
 			mid = mid + *spared[i]->GetCenter();
@@ -269,12 +324,12 @@ static void ZeRead()
 			s_zeRadius = Q_max(s_zeRadius, (*area->GetCenter() - s_zeAt).Make2D().Length());
 		s_zeHaveZone = true;
 	}
-	int ends = 0;
+	int endCount = 0;
 	for (auto &sw : s_zeSw)
-		ends += sw.end ? 1 : 0;
+		endCount += sw.end ? 1 : 0;
 	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
 		int(s_zeHurts.size()), s_zeHaveZone ? "found" : "not found", int(s_zeZone.size()), s_zeRadius, s_zeAt.x, s_zeAt.y, s_zeAt.z,
-		int(s_zeSw.size()), ends);
+		int(s_zeSw.size()), endCount);
 }
 
 Vector LsZpOnMeshPublic(const Vector &pos);	// (cs_bot_ls_zombie.cpp)
