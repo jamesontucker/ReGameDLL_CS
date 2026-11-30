@@ -159,6 +159,7 @@ void CCSBotManager::StartFrame()
 	// (Loner-Strike: deathrun - who died where, which trap buttons went down)
 	if (UTIL_BotsInGame() > 0)
 		LsDrStep();
+		LsIoStep();	// Loner-Strike: a fun map's presses (bot_ls_mapio)
 
 	// debug zone extent visualization
 	if (cv_bot_debug.value == 5.0f)
@@ -292,6 +293,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_kick");
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
+	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
 	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
 	AddServerCommand("ls_sj");	// Loner-Strike: what the brain knows of a SoccerJam pitch (cs_bot_ls_soccer.cpp)
 	AddServerCommand("ls_mark");	// Loner-Strike: a moment flagged in the trace
@@ -738,6 +740,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_dr"))
 	{
 		LsDrCommand();
+	}
+	else if (FStrEq(pcmd, "ls_io"))
+	{
+		LsIoCommand();
 	}
 	else if (FStrEq(pcmd, "ls_sj"))
 	{

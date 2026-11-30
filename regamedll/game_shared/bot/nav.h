@@ -377,8 +377,15 @@ inline bool VectorsAreEqual(const Vector *a, const Vector *b, float tolerance = 
 	return false;
 }
 
+bool LsIoLearnThru(entvars_t *pev);	// Loner-Strike (bot/cs_bot_ls_mapio.cpp): learning a fun map's nav, a mover that's a wall for now
+
 inline bool IsEntityWalkable(entvars_t *pev, unsigned int flags)
 {
+	// (Loner-Strike: learning with the map I/O on, a train or toggled wall standing across a way - a
+	// fun map's airlock, a spawn's glass doors - is a door: what's past it is learned)
+	if ((flags & WALK_THRU_DOORS) && LsIoLearnThru(pev))
+		return true;
+
 	// if we hit a door, assume its walkable because it will open when we touch it
 	if (FClassnameIs(pev, "func_door") || FClassnameIs(pev, "func_door_rotating"))
 		return (flags & WALK_THRU_DOORS) ? true : false;

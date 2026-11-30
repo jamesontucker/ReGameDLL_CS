@@ -270,6 +270,8 @@ public:
 		return true;
 	}
 
+	string_t LsWeaponName(int i) const { return (i >= 0 && i < MAX_EQUIP) ? m_weaponNames[i] : string_t(); }	// Loner-Strike: what it hands out (bot map I/O)
+
 private:
 	void EquipPlayer(CBaseEntity *pPlayer);
 

@@ -128,6 +128,7 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_deathrun.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_soccer.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nadewar.cpp" />
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_mapio.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nades.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_hack.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_api.cpp" />

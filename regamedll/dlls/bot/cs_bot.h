@@ -1900,6 +1900,13 @@ private:
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)
 
 public:
+	// Loner-Strike map I/O (cs_bot_ls_mapio.cpp, bot_ls_mapio): what a fun map's buttons do, teleports
+	// that change where they go, where guns are handed out and taken away, arenas. Nothing unless it's on
+	void LsIoTick();								// each think (cs_bot_update.cpp): a gun, an arena, a button to press
+	void LsIoPostUpdate();							// after the state machine: pressing a button
+	void LsIoPathTick();							// in path movement: walking into a teleport, a gate shut since
+
+public:
 	// Loner-Strike SoccerJam (cs_bot_ls_soccer.cpp, bot_ls_soccer): roles, the ball, kicks, passes, the
 	// keeper. Nothing unless there's a SoccerJam ball and goals
 	bool LsSjTick();								// each think (cs_bot_update.cpp): what it's doing on the pitch
@@ -2074,6 +2081,15 @@ bool LsDrCosts();
 float LsDrAreaCost(const CNavArea *area);
 float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea);
 bool LsDrTeleport(const CNavArea *area, const CNavArea *fromArea);
+// Loner-Strike map I/O (bot/cs_bot_ls_mapio.cpp)
+bool LsIoOn();
+bool LsIoLearn();
+bool LsIoCosts();
+float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
+bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea);
+bool LsIoNadeArena();
+void LsIoStep();
+void LsIoCommand();
 bool LsSightReady();
 bool LsSees(const CNavArea *a, const CNavArea *b);	// someone in one area could see into the other
 int LsSightQuality(const CNavArea *a, const CNavArea *b);	// 0-255, how much
@@ -2723,6 +2739,8 @@ public:
 		m_lsMode = lsTaste && LsModeCosts();
 		// Loner-Strike deathrun: never through a deadly pit, the long way round where people fell
 		m_lsDr = lsTaste && LsDrCosts();
+		// Loner-Strike map I/O: shut gates, teleports that don't send you there now (bot_ls_mapio)
+		m_lsIo = lsTaste && LsIoCosts();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -2802,6 +2820,12 @@ public:
 					return -1.0f;
 				dist = dist * drCost + LsDrLinkCost(area, fromArea);
 			}
+			if (m_lsIo)
+			{
+				dist = LsIoCost(m_bot, area, fromArea, dist);
+				if (dist < 0.0f)
+					return -1.0f;
+			}
 
 			// Loner-Strike: this bot's favourite (and not so favourite) parts of the map
 			if (m_lsTaste)
@@ -2824,7 +2848,7 @@ public:
 
 			// add cost of "jump down" pain unless we're jumping into water
 			// (Loner-Strike deathrun: nor through a teleport - a link one way, but no fall)
-			if (!area->IsConnected(fromArea, NUM_DIRECTIONS) && !(m_lsDr && LsDrTeleport(area, fromArea)))
+			if (!area->IsConnected(fromArea, NUM_DIRECTIONS) && !(m_lsDr && LsDrTeleport(area, fromArea)) && !(m_lsIo && LsIoTeleport(area, fromArea)))
 			{
 				// this is a "jump down" (one way drop) transition - estimate damage we will take to traverse it
 				float fallDistance = -fromArea->ComputeHeightChange(area);
@@ -2924,6 +2948,7 @@ private:
 	bool m_lsMode;
 	unsigned int m_lsModeInside;
 	bool m_lsDr;
+	bool m_lsIo;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;

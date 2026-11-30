@@ -498,6 +498,8 @@ public:
 public:
 	static TYPEDESCRIPTION m_SaveData[];
 
+	int LsNewTarget() const { return m_iszNewTarget; }	// Loner-Strike: what it rewires to (bot map I/O)
+
 private:
 	int m_iszNewTarget;
 };

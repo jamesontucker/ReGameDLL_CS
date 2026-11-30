@@ -405,6 +405,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nadewar.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_mapio.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_radio.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
