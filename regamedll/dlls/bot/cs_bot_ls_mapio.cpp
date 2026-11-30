@@ -1121,6 +1121,26 @@ static bool LsIoEnemyIn(CCSBot *bot, const std::vector<char> &seen, int *region)
 	return false;
 }
 
+// The way into an arena from what a flood reached: the live teleport into it nearest to a spot (-1 none)
+static int LsIoArenaWay(int ai, const std::vector<char> &seen, const Vector &from, CBaseEntity *pActivator, const Sim *sim = nullptr)
+{
+	int best = -1;
+	float bestD = 1e18f;
+	for (size_t k = 0; k < s_links.size(); k++)
+	{
+		const TLink &l = s_links[k];
+		if (s_region[l.to] != s_arenas[ai].region || seen[l.from] != 1 || !LsIo::LinkLive(l, sim, pActivator))
+			continue;
+		float d = (*s_areas[l.from]->GetCenter() - from).LengthSquared();
+		if (d < bestD)
+		{
+			bestD = d;
+			best = int(k);
+		}
+	}
+	return best;
+}
+
 // Another bot on its way to press it, nearer to it (or there already)
 static bool LsIoClaimed(CCSBot *me, int si)
 {
@@ -1361,7 +1381,7 @@ void CCSBot::LsIoTick()
 		for (size_t ai = 0; ai < s_arenas.size(); ai++)
 		{
 			const Arena &a = s_arenas[ai];
-			if (s_seen[a.destIdx] != 1)
+			if (LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0)
 				continue;
 			int players = 0;
 			for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -1384,7 +1404,8 @@ void CCSBot::LsIoTick()
 		if (best >= 0)
 		{
 			b.arena = best;
-			Vector goal = s_arenas[best].at;
+			int way = LsIoArenaWay(best, s_seen, pev->origin, this);
+			Vector goal = way >= 0 ? *s_areas[s_links[way].to]->GetCenter() : s_arenas[best].at;
 			if (b.task != T_ARENA || (goal - b.goal).IsLengthGreaterThan(32.0f))
 			{
 				b.task = T_ARENA;
@@ -1445,11 +1466,11 @@ void CCSBot::LsIoTick()
 			// what it'd open up: arenas, enemies, guns handed out
 			int guns = 0, arenas = 0;
 			bool enemy = LsIoEnemyIn(this, s_simSeen, nullptr);
-			for (const Arena &a : s_arenas)
-				if (s_simSeen[a.destIdx] == 1 && s_seen[a.destIdx] != 1)
+			for (size_t ai = 0; ai < s_arenas.size(); ai++)
+				if (LsIoArenaWay(int(ai), s_simSeen, pev->origin, this, &sim) >= 0 && LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0)
 				{
 					arenas++;
-					guns |= a.guns;
+					guns |= s_arenas[ai].guns;
 				}
 			for (const Equip &e : s_equips)
 				if (!e.strip && s_simSeen[e.idx] == 1 && s_seen[e.idx] != 1)
