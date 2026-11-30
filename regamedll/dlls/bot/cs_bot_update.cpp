@@ -693,6 +693,9 @@ void CCSBot::Update()
 		LsNadeUpdate();
 		LsSaveCheck();
 	}
+	// (Last Stand: HE grenades into the packs, whatever the bots' style)
+	else if (LsLastStand())
+		LsNadeUpdate();
 	// (every style: the bomb is the game, solo pub players included)
 	if (LsFight())
 		LsPostPlantAware();

@@ -758,6 +758,11 @@ void CCSBot::ReloadCheck()
 	const float safeReloadWaitTime = LsFight() ? LsReloadWait() : 3.0f;
 	const float reloadAmmoRatio = LsFight() ? LsReloadRatio() : 0.6f;
 
+	// (Loner-Strike: Last Stand - the enemies are creatures, not players: reloads staggered along
+	// the defenders while they fight, cs_bot_ls_modes.cpp)
+	if (LsLastStand() && !IsDefusingBomb() && LsLstReload())
+		return;
+
 	// don't bother to reload if there are no enemies left
 	// (Loner-Strike: people do anyway, by habit, once the round's won)
 	if (GetEnemiesRemaining() == 0)
