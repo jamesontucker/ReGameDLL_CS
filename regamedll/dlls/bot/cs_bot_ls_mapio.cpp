@@ -1778,7 +1778,8 @@ bool LsIoNadeArena()
 
 void LsIoCommand()
 {
-	if (!LsIo::Ready())
+	// (off: nothing read - reading it links the map's teleports in the nav)
+	if (!LsIoOn() || !LsIo::Ready())
 	{
 		CONSOLE_ECHO("ls_io: nothing read (bot_ls_mapio %s, nav areas %d)\n", cv_bot_ls_mapio.string, int(TheNavAreaList.size()));
 		return;
