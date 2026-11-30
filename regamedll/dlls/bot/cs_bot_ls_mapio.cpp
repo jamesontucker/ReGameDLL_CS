@@ -194,6 +194,8 @@ static std::vector<TLink> s_trapLinks;			// teleport links into a trap (not in t
 // areas a teleport's trigger is over that it shouldn't walk into: 1 one into a trap or off the nav
 // (kept out of if there's another way), 2 a trap's that fills the area (no way)
 static std::vector<char> s_teleIn;
+static std::vector<char> s_noReturn;			// areas with no way back to a spawn and nothing worth it (a trap on foot)
+static int s_pits = 0;
 static bool s_teleMap = false;					// any teleport linked, or kept out of
 static std::vector<Tele> s_teles;
 static std::vector<Gate> s_gates;
@@ -574,13 +576,20 @@ static bool SpotReached(int idx, const Vector &spot, const std::vector<char> &se
 
 // ---- building it from the map ----------------------------------------------------------------------
 
+static bool Targeted(const char *name);
+
+// The deadly floors: a trigger_hurt that kills and is on for good - its name doesn't matter (fun_wall's
+// "death" under the whole map), but one the map switches (something fires its name: a timed laser, a
+// trap a button springs) or that starts off is a trap, not the floor. (Deathrun reads its own.)
 static void DeadlyHurts(std::vector<Box> &out)
 {
 	out.clear();
 	CBaseEntity *pEnt = nullptr;
 	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
 	{
-		if (pEnt->pev->dmg < 50.0f || (pEnt->pev->spawnflags & 2) || !FStringNull(pEnt->pev->targetname))
+		if (pEnt->pev->dmg < 50.0f || (pEnt->pev->spawnflags & 2) || pEnt->pev->solid == SOLID_NOT)
+			continue;
+		if (!FStringNull(pEnt->pev->targetname) && Targeted(STRING(pEnt->pev->targetname)))
 			continue;
 		Box b;
 		b.lo = pEnt->pev->origin + pEnt->pev->mins;
@@ -621,6 +630,19 @@ static bool Targeted(const char *name)
 static bool HurtOn(CBaseEntity *pEnt)
 {
 	return pEnt->pev->dmg >= 50.0f && pEnt->pev->solid != SOLID_NOT;
+}
+
+// In a deadly trigger_hurt that's on now (a gun lying in one is a lure)
+static std::vector<EntityHandle<CBaseEntity>> s_hurtEnts;
+static bool InDeadlyHurt(const Vector &p)
+{
+	for (auto &h : s_hurtEnts)
+	{
+		CBaseEntity *pH = h;
+		if (pH && HurtOn(pH) && InBox(EntBox(pH), p, 16.0f))
+			return true;
+	}
+	return false;
 }
 
 // Where a teleport destination puts you: the destination is where your feet go, and you fall from
@@ -736,6 +758,8 @@ static void Build()
 	s_links.clear();
 	s_trapLinks.clear();
 	s_teleIn.clear();
+	s_noReturn.clear();
+	s_pits = 0;
 	s_teleMap = false;
 	s_teles.clear();
 	s_gates.clear();
@@ -789,6 +813,13 @@ static void Build()
 
 	std::vector<Box> hurts;
 	DeadlyHurts(hurts);
+	s_hurtEnts.clear();
+	{
+		CBaseEntity *pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
+			if (pEnt->pev->dmg >= 50.0f)
+				s_hurtEnts.push_back(EntityHandle<CBaseEntity>(pEnt));
+	}
 	s_deadly.assign(n, 0);
 	for (size_t i = 0; i < n; i++)
 	{
@@ -1231,6 +1262,42 @@ static void Build()
 				if (c->x >= b.lo.x && c->x <= b.hi.x && c->y >= b.lo.y && c->y <= b.hi.y && c->z <= b.hi.z + 2.0f && c->z + HumanHeight >= b.lo.z - 2.0f)
 					hurt[i] = 1;
 		}
+		// rooms dropped or walked into on foot and never left: no way back to a spawn, nothing worth it
+		// reached from there - never walked into from outside (a pit, a cage behind a one-way drop).
+		// Only on a nav that mostly gets back to the spawns (a broken or half-learned one would wall off
+		// half the map)
+		{
+			std::vector<char> reachWorth(n, 0);
+			for (size_t i = 0; i < n; i++)
+				if (worth[i])
+				{
+					reachWorth[i] = 1;
+					stack.push_back(int(i));
+				}
+			while (!stack.empty())
+			{
+				int i = stack.back();
+				stack.pop_back();
+				for (int j : in[i])
+					if (!reachWorth[j])
+					{
+						reachWorth[j] = 1;
+						stack.push_back(j);
+					}
+			}
+			int homes = 0, pits = 0;
+			for (size_t i = 0; i < n; i++)
+				homes += home[i] ? 1 : 0;
+			s_noReturn.assign(n, 0);
+			if (homes * 2 >= int(n))
+				for (size_t i = 0; i < n; i++)
+					if (!home[i] && !reachWorth[i])
+					{
+						s_noReturn[i] = 1;
+						pits++;
+					}
+			s_pits = pits;
+		}
 		// each landing: back to a spawn from there, or something worth it in the room (one look per area)
 		std::vector<int> verdict(n, -1), whyOf(n, 0);
 		std::vector<char> seen;
@@ -1417,7 +1484,7 @@ static void Build()
 	}
 
 	s_ready = true;
-	s_teleMap = !s_links.empty();
+	s_teleMap = !s_links.empty() || s_pits > 0;
 	for (char v : s_teleIn)
 		s_teleMap |= v != 0;
 	int open = 0;
@@ -1434,8 +1501,8 @@ static void Build()
 		}
 	CONSOLE_ECHO("Loner-Strike map I/O: %d switches, %d teleports (%d links), %d gates (%d open), %d equip/strip spots, %d walking regions, %d arenas\n",
 		int(s_switches.size()), int(s_teles.size()), int(s_links.size()), int(s_gates.size()), open, int(s_equips.size()), s_regions, int(s_arenas.size()));
-	CONSOLE_ECHO("Loner-Strike map I/O teleports%s: %d destinations - %d linked, %d traps, %d unusable (off the nav), %d not reached from any floor\n",
-		LsIoTelesOnly() ? " (teleports only)" : "", dests, linkedTo, traps, off, dests - linkedTo - traps - off);
+	CONSOLE_ECHO("Loner-Strike map I/O teleports%s: %d destinations - %d linked, %d traps, %d unusable (off the nav), %d not reached from any floor; %d areas a trap on foot\n",
+		LsIoTelesOnly() ? " (teleports only)" : "", dests, linkedTo, traps, off, dests - linkedTo - traps - off, s_pits);
 }
 
 static bool Ready()
@@ -1503,7 +1570,7 @@ using namespace LsIo;
 
 bool LsIoCosts()
 {
-	// (teleports only: on a map with teleports to use or keep out of)
+	// (teleports only: on a map with teleports to use or keep out of, or rooms it never gets out of)
 	return LsIoOn() && s_ready && (LsIoFull() || s_teleMap);
 }
 
@@ -1537,6 +1604,9 @@ float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, floa
 	if (s_teleIn[i] == 2)
 		return -1.0f;
 	int ia = fromArea ? LsIo::Index(fromArea) : -1;
+	// (into a room it never gets out of, with nothing in it: never - once in, it walks about in it)
+	if (s_noReturn[i] && ia >= 0 && !s_noReturn[ia])
+		return -1.0f;
 	if (s_teleIn[i] == 1 && (ia < 0 || !s_teleIn[ia]))
 		dist += 1500.0f;
 	if (!full)
@@ -1865,7 +1935,7 @@ void CCSBot::LsIoTick()
 		for (size_t q = 0; q < s_equips.size(); q++)
 		{
 			const Equip &e = s_equips[q];
-			if (e.strip || !e.guns || (q < b.used.size() && b.used[q]) || s_seen[e.idx] != 1)
+			if (e.strip || !e.guns || (q < b.used.size() && b.used[q]) || s_seen[e.idx] != 1 || LsIo::InDeadlyHurt(e.at))
 				continue;
 			// (a better gun than it has - or a knife, with nothing at all in hand)
 			if (LsIo::Rank(e.guns) <= rank && !((e.guns & G_KNIFE) && !(has & G_KNIFE)))
@@ -1890,8 +1960,8 @@ void CCSBot::LsIoTick()
 				if (pArm->pev->effects & EF_NODRAW)
 					continue;
 				int g = LsIo::GunOfArmoury(static_cast<CArmoury *>(pArm)->m_iItem);
-				if (!LsIo::Rank(g))
-					continue;
+				if (!LsIo::Rank(g) || LsIo::InDeadlyHurt(pArm->pev->origin))
+					continue;	// (nothing to fight with, or a lure in a deadly hurt)
 				int ai = LsIo::Index(LsIo::AreaAt(pArm->pev->origin, 200.0f));
 				if (ai < 0 || s_seen[ai] != 1)
 					continue;
@@ -2640,8 +2710,8 @@ void LsIoCommand()
 		return;
 	}
 	bool all = CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "all");
-	CONSOLE_ECHO("ls_io: %d areas, %d regions (T spawn %d, CT spawn %d), %d gates, %d teleports, %d links (%d into traps, left out)%s\n", int(s_areas.size()), s_regions,
-		s_home[0], s_home[1], int(s_gates.size()), int(s_teles.size()), int(s_links.size()), int(s_trapLinks.size()), LsIoTelesOnly() ? " - teleports only" : "");
+	CONSOLE_ECHO("ls_io: %d areas, %d regions (T spawn %d, CT spawn %d), %d gates, %d teleports, %d links (%d into traps, left out), %d areas a trap on foot%s\n", int(s_areas.size()), s_regions,
+		s_home[0], s_home[1], int(s_gates.size()), int(s_teles.size()), int(s_links.size()), int(s_trapLinks.size()), s_pits, LsIoTelesOnly() ? " - teleports only" : "");
 	for (size_t i = 0; i < s_arenas.size(); i++)
 	{
 		const Arena &a = s_arenas[i];
