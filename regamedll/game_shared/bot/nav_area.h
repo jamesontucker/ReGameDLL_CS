@@ -140,6 +140,10 @@ public:
 typedef std::list<CNavLadder *> NavLadderList;
 extern NavLadderList TheNavLadderList;
 
+// Loner-Strike map hints (dlls/bot/cs_bot_ls_hints.cpp): a hiding spot from the hints file, and
+// what kind; such spots stay out of a saved .nav
+enum { LS_SPOT_HINT = 0x80, LS_SPOT_HOLD = 0x40, LS_SPOT_T = 0x20, LS_SPOT_CT = 0x10 };
+
 class HidingSpot
 {
 public:
@@ -152,6 +156,8 @@ public:
 		GOOD_SNIPER_SPOT = 0x02,
 		IDEAL_SNIPER_SPOT = 0x04
 	};
+	// (Loner-Strike: spots from the map's hints file, cs_bot_ls_hints.cpp: LS_SPOT_HINT and the
+	// LS_SPOT_* bits below, never saved into a .nav)
 
 	bool HasGoodCover() const { return (m_flags & IN_COVER) ? true : false; }
 	bool IsGoodSniperSpot() const { return (m_flags & GOOD_SNIPER_SPOT) ? true : false; }
@@ -269,6 +275,7 @@ public:
 
 	// hiding spots
 	const HidingSpotList *GetHidingSpotList() const { return &m_hidingSpotList; }
+	void LsAddHidingSpot(HidingSpot *spot) { m_hidingSpotList.push_back(spot); }	// (Loner-Strike: a map hint's spot)
 
 	void ComputeHidingSpots();							// analyze local area neighborhood to find "hiding spots" in this area - for map learning
 	void ComputeSniperSpots();							// analyze local area neighborhood to find "sniper spots" in this area - for map learning

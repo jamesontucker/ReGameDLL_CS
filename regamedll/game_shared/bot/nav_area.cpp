@@ -3213,10 +3213,17 @@ public:
 				continue;
 			}
 
+			// (Loner-Strike: a map hint's spot for the other side only)
+			if (LsHintSpotWrongSide(m_me, spot))
+				continue;
+
 			// only collect hiding spots with matching flags
 			if (m_flags & spot->GetFlags())
 			{
 				m_hidingSpot[m_count++] = spot->GetPosition();
+				// (Loner-Strike: a spot a person marked in the map's hints is twice as likely)
+				if ((spot->GetFlags() & LS_SPOT_HINT) && m_count < MAX_SPOTS)
+					m_hidingSpot[m_count++] = spot->GetPosition();
 			}
 		}
 

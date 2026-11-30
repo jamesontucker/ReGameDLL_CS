@@ -3183,7 +3183,9 @@ bool CCSBot::LsModePickSpot(const Vector &center, float radius, Vector *out)
 			apart = Q_min(apart, LsModeDist2D(pos, taken[i]));
 		// (the skilled pick the covered spots, the rest more by chance)
 		float score = apart / 500.0f + (cover ? 0.15f + 0.4f * skill : 0.0f) + RANDOM_FLOAT(0.0f, 0.25f + 0.5f * (1.0f - skill))
-			- LsModeDist2D(pos, pev->origin) / 3000.0f;
+			- LsModeDist2D(pos, pev->origin) / 3000.0f
+			// (Loner-Strike map hints: a hold point marked here is where people stand, the better ones more)
+			+ LsHintHoldBonus(pos, m_iTeam) * (0.5f + 0.4f * skill);
 		if (score > bestScore)
 		{
 			bestScore = score;

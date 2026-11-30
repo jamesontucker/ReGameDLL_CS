@@ -413,6 +413,7 @@ void CCSBot::Update()
 	LsWallSanity();
 	LsBumpCheck();
 	LsCrouchWalk();
+	LsHintMoveTick();	// (Loner-Strike map hints: jump and duck spots)
 	LsDoorButton();
 	LsRushHoldTick();
 	LsHurtCallTick();

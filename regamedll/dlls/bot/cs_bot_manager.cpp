@@ -152,6 +152,10 @@ void CCSBotManager::StartFrame()
 	if (UTIL_BotsInGame() > 0)
 		LsSightStep();
 
+	// (Loner-Strike: the map's hints file, once a nav)
+	if (UTIL_BotsInGame() > 0)
+		LsHintsStep();
+
 	// (Loner-Strike: on a surf map with bot_ls_surf, where surfing gets you, worked out a little at a time)
 	if (UTIL_BotsInGame() > 0)
 		LsSurfStep();

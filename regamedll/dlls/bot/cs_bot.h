@@ -878,6 +878,9 @@ private:
 	float LsSafeSide(const CNavArea *area, NavDirType dir);	// Loner-Strike: -1..1, the less exposed side walking in
 	void LsCrouchWalk();				// Loner-Strike: crouch past a low wall that hides it from an angle
 	void LsDoorButton();				// Loner-Strike: a door that only opens from its button: press the button
+	void LsHintMoveTick();						// map hints: jump and duck spots (cs_bot_ls_hints.cpp)
+	bool m_lsHintDuck = false;					// ...crouched for one now
+	float m_lsHintJumpAt = 0.0f;				// ...not another jump before
 	EntityHandle<CBaseEntity> m_lsButton;	// the button (or use-only door) it's going to press, and until when it tries
 	float m_lsButtonUntil = 0.0f;
 	float m_lsButtonCheckAt = 0.0f;
@@ -2053,6 +2056,18 @@ struct LsAreaKnow
 };
 #pragma pack(pop)
 void LsSightStep();
+// Loner-Strike map hints (bot/cs_bot_ls_hints.cpp): maps/<map>.lsh from the app's Nav fixer and
+// Map editor; none: nothing changes
+void LsHintsRegister();
+void LsHintsStep();
+bool LsHintsCosts();
+float LsHintAreaCost(const CNavArea *area, int team);
+bool LsHintSpotWrongSide(CBaseEntity *me, const HidingSpot *spot);
+bool LsHintSpotYaw(const Vector &spot, float *yaw);
+CBaseEntity *LsHintButtonNear(CCSBot *me, float (*pressedAt)(int));
+float LsHintHoldBonus(const Vector &pos, int team);
+bool LsHintHoldArea(const CNavArea *area);
+int LsHintCount();
 void LsSurfStep();				// bot/cs_bot_surf.cpp: surf maps explored a little each frame (bot_ls_surf)
 // Loner-Strike deathrun (bot/cs_bot_ls_deathrun.cpp): obstacle-course nav learning (bot_ls_nav_course)
 // and the brain playing deathrun (bot_ls_deathrun)
@@ -2726,6 +2741,8 @@ public:
 		m_lsMode = lsTaste && LsModeCosts();
 		// Loner-Strike deathrun: never through a deadly pit, the long way round where people fell
 		m_lsDr = lsTaste && LsDrCosts();
+		// Loner-Strike map hints: avoid zones and liked routes (no hints file: none)
+		m_lsHints = lsTaste && LsHintsCosts();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -2806,6 +2823,9 @@ public:
 				dist = dist * drCost + LsDrLinkCost(area, fromArea);
 			}
 
+			// Loner-Strike map hints: round an avoid zone if there's another way, along a liked route
+			if (m_lsHints)
+				dist *= LsHintAreaCost(area, m_bot->m_iTeam);
 			// Loner-Strike: this bot's favourite (and not so favourite) parts of the map
 			if (m_lsTaste)
 				dist *= LsRouteFactor(m_lsRoute, area);
@@ -2927,6 +2947,7 @@ private:
 	bool m_lsMode;
 	unsigned int m_lsModeInside;
 	bool m_lsDr;
+	bool m_lsHints;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;

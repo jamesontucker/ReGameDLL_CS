@@ -99,6 +99,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
+	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
 }
 
 // The bomb sites' letters as the nav names them (BombsiteA / BombsiteB), published once per
@@ -5418,6 +5419,20 @@ void CCSBot::LsDoorButton()
 	if (now < m_lsButtonCheckAt || m_lsDoorCheckAt > 0.0f)
 		return;
 	m_lsButtonCheckAt = now + 0.3f;
+
+	// a button the map's hints say to press, close by (cs_bot_ls_hints.cpp)
+	if (GetTimeSinceLastSawEnemy() > 3.0f)
+	{
+		CBaseEntity *pHinted = LsHintButtonNear(this, [](int index) { return ButtonPressed(index); });
+		if (pHinted)
+		{
+			m_lsButton = pHinted;
+			m_lsButtonUntil = now + 5.0f;
+			m_lsButtonBehind = nullptr;
+			LsWhy("map hint: pressing the button");
+			return;
+		}
+	}
 	if (!m_isStuck && !(HasPath() && pev->velocity.Length2D() < 40.0f))
 		return;
 

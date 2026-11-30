@@ -412,6 +412,10 @@ static void LsZpFindSpots()
 	{
 		areas[i] = area;
 		score[i] = (area->GetAttributes() & (NAV_JUMP | NAV_CROUCH)) ? -1.0f : LsZpSpotScore(area, &radius[i]);
+		// (a hold point in the map's hints: a holdout, and a good one - about the best a map's
+		// own gets; the pick still weighs how near it is and where the zombies are)
+		if (score[i] > -1.0f && LsHintHoldArea(area))
+			score[i] = Q_max(score[i], 0.1f) + 1.0f;
 		i++;
 	}
 	// (the best, apart from each other: the next holdout isn't the next room along)
