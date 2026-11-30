@@ -16,9 +16,11 @@
 *     mascot (it hurts, and it kills a carrier)
 *   - the carrier runs at the goal, weaves past whoever's in the way, turbos (the plugin's turbo, on
 *     the reload key), and shoots for a corner when it's in range with a clear line - before the
-*     mascot can get it. Under pressure, or now and then when a teammate is better placed, it
-*     passes; near its own goal with nobody to give it to, it clears. Kicks are aimed with the bot's
-*     own view and kicked (use) once the view is on the spot: a weak or rushed one goes wide
+*     mascot can get it (first time when it comes to it in range facing the goal; the corner
+*     away from the keeper, when it looks). Under pressure, or now and then when a teammate is
+*     better placed, it passes; near its own goal with nobody to give it to, it clears. Kicks are
+*     aimed with the bot's own view and kicked (use) once the view is on the spot, or roughly
+*     round to it after a moment (rougher for a weak or rushed one): a weak or rushed one goes wide
 *   - the other side has it: the nearest one or two go and knife the carrier (the brain's own knife
 *     fight); the keeper comes out for one close to the goal; the rest mark space
 *   - the keeper stays on the line from its goal to the ball, gets across to a shot coming in,
@@ -91,6 +93,7 @@ struct SjBot
 	// with the ball
 	float carryAt = -100.0f;				// picked it up then
 	int shotSide = 1;						// the corner it goes for
+	bool readsKeeper = false;				// this time it looks where the keeper stands
 	float shotErr = 0.0f;					// off it, along the goal mouth (a fraction of it)
 	int kick = 0;							// 0 none, 1 a shot, 2 a pass, 3 a clearance
 	float kickSince = 0.0f;
@@ -700,6 +703,7 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 		s.shotSide = RANDOM_FLOAT(0.0f, 1.0f) < 0.5f ? 1 : -1;
 		// (where it means to put it: a corner, off by more for a weaker player)
 		s.shotErr = RANDOM_FLOAT(-1.0f, 1.0f) * (0.08f + 0.35f * (1.0f - skill));
+		s.readsKeeper = RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.6f * skill;
 		s.passRollAt = now + RANDOM_FLOAT(0.6f, 1.4f);
 		s.dodgeUntil = 0.0f;
 	}
@@ -723,8 +727,20 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 
 	if (!s.kick)
 	{
+		// (the corner away from the keeper, for one who looks: a keeper off its line's middle
+		// leaves the far side open)
+		CBasePlayer *pKeeper = SjPlayer(s_sj.keeper[other]);
+		if (s.readsKeeper && pKeeper && (pKeeper->pev->origin - goal).Length2D() < 500.0f)
+		{
+			Vector2D ac = s_sj.across[other].Make2D();
+			float off = DotProduct((pKeeper->pev->origin - goal).Make2D(), ac);
+			if (fabs(off) > 0.12f * s_sj.halfWide[other])
+				s.shotSide = off > 0.0f ? -1 : 1;
+		}
 		Vector corner = goal + s_sj.across[other] * (s_sj.halfWide[other] * (0.55f * s.shotSide + s.shotErr));
-		float range = 650.0f + 450.0f * aggro + 150.0f * LsTrait(0x5304);
+		// (in range: up to ~1000 u, as people shoot - from further it's a hopeful one that's
+		// cleared or collected long before it gets there; the old range went to 1250 u)
+		float range = Q_min(1000.0f, 600.0f + 330.0f * aggro + 120.0f * LsTrait(0x5304));
 		bool clear = SjLaneOpen(this, eye, corner, 40.0f);
 		if (!clear)
 		{
@@ -742,17 +758,22 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 		bool pressed = enemyD < 170.0f;
 		// a shot: in range with a line (a weak one now and then without), about to walk into the
 		// mascot, held too long, or about to lose it
-		bool shoot = (dist < range && (clear || RANDOM_FLOAT(0.0f, 1.0f) < 0.15f * (1.0f - skill)))
+		// (first time: it comes to it in range with the goal open - a hit before anyone closes it down)
+		// (and already facing it more or less: one picked up running the other way turns first)
+		bool quick = held < 0.6f && dist < 820.0f + 80.0f * aggro && clear
+			&& fabs(AngleDifference(UTIL_VecToYaw(corner - eye), pev->v_angle.y)) < 70.0f;
+		bool shoot = quick
+			|| (dist < range && (clear || RANDOM_FLOAT(0.0f, 1.0f) < 0.15f * (1.0f - skill)))
 			|| mascot > -40.0f - 120.0f * (1.0f - aggro)
-			|| (held > 4.0f + 5.0f * (1.0f - aggro) && dist < 1600.0f)
-			|| (pressed && dist < 1100.0f + 300.0f * aggro);
+			|| (held > 4.0f + 5.0f * (1.0f - aggro) && dist < 1000.0f)
+			|| (pressed && dist < 750.0f + 250.0f * aggro);
 		if (shoot && !ownEnd)
 		{
 			s.kick = 1;
 			// (lofted over the bounce: more for a longer one; a weaker one's loft is a guess)
 			float loft = 4.0f + dist / 110.0f + RANDOM_FLOAT(-2.0f, 2.0f) * (1.5f - skill);
 			s.kickAt = SjLofted(eye, corner, Q_min(24.0f, loft));
-			LsWhy("soccer: shoot");
+			LsWhy(quick ? "soccer: shoot (first time)" : "soccer: shoot");
 		}
 		else
 		{
@@ -823,10 +844,14 @@ void CCSBot::LsSjCarry(SjBot &s, const Vector &eye)
 		bool rushed = enemyD < 220.0f;
 		float tol = 2.0f + 7.0f * (1.0f - skill) + (rushed ? 8.0f : 0.0f);
 		float wait = rushed ? 0.1f + 0.15f * skill : 0.2f + 0.35f * skill;
-		if (IsLookingAtPosition(&s.kickAt, tol) || now - s.kickSince > wait)
+		// (the ball goes where it's facing: past the wait it kicks once it's roughly round - a
+		// rushed one rougher - not still facing away; 4 in 10 shots went 45-180 degrees off,
+		// kicked before it had turned from where it picked the ball up)
+		float yawOff = fabs(AngleDifference(UTIL_VecToYaw(s.kickAt - eye), pev->v_angle.y));
+		if (IsLookingAtPosition(&s.kickAt, tol) || (now - s.kickSince > wait && yawOff < (rushed ? 22.0f : 8.0f) + 14.0f * (1.0f - skill)))
 			s.wantUse = true;
 		// (and a new look if it's still got it a while after: the kick didn't go - a wall in the way)
-		if (now - s.kickSince > wait + 1.2f)
+		if (now - s.kickSince > wait + 1.5f)
 			s.kick = 0;
 		s.target = Vector(s.kickAt.x, s.kickAt.y, pev->origin.z);
 		s.hasTarget = true;
