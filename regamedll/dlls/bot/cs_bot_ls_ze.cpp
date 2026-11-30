@@ -165,6 +165,9 @@ static void ZeRead()
 		h.lo = pEnt->pev->origin + pEnt->pev->mins;
 		h.hi = pEnt->pev->origin + pEnt->pev->maxs;
 		s_zeHurts.push_back(h);
+		// (the brush test checked: far outside its box is never in it)
+		CONSOLE_ECHO("ls_mode ze: hurt %s box %.0f %.0f %.0f - %.0f %.0f %.0f, outside test %d, middle test %d\n", STRING(pEnt->pev->targetname),
+				h.lo.x, h.lo.y, h.lo.z, h.hi.x, h.hi.y, h.hi.z, int(ZeInBrush(pEnt, h.hi + Vector(300, 300, 300))), int(ZeInBrush(pEnt, (h.lo + h.hi) * 0.5f)));
 	}
 
 	// the switches, and what each one's chain reaches
@@ -194,8 +197,9 @@ static void ZeRead()
 		if (pEnt->pev->takedamage != DAMAGE_NO)
 			add(pEnt, ZE_SW_SHOOT);
 
-	// the escape: nav areas in a hurt's box but not in its brushes, the biggest patch of them
+	// the escape: nav areas outside the hurt's brushes (holes in its box, or beyond it), the patch the end's switch is in or nearest
 	std::vector<CNavArea *> spared;
+	int boxed = 0;
 	for (auto area : TheNavAreaList)
 	{
 		const Vector *c = area->GetCenter();
@@ -212,8 +216,11 @@ static void ZeRead()
 			if (ZeInBrush(pHurt, *c + Vector(0, 0, 20)) || ZeInBrush(pHurt, *c + Vector(0, 0, 56)))
 				inBrush = true;
 		}
-		if (inBox && !inBrush)
+		// (outside its box counts too: ze_glacial_facility_dp's hurt is one box over the whole
+		// facility, the way out above it)
+		if (!inBrush)
 			spared.push_back(area);
+		boxed += inBox ? 1 : 0;
 	}
 	// (patches: areas joined walking)
 	std::vector<int> patch(spared.size(), -1);
@@ -327,8 +334,8 @@ static void ZeRead()
 	int endCount = 0;
 	for (auto &sw : s_zeSw)
 		endCount += sw.end ? 1 : 0;
-	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
-		int(s_zeHurts.size()), s_zeHaveZone ? "found" : "not found", int(s_zeZone.size()), s_zeRadius, s_zeAt.x, s_zeAt.y, s_zeAt.z,
+	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), %d areas in its box, %d of them spared; the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
+		int(s_zeHurts.size()), boxed, int(spared.size()), s_zeHaveZone ? "found" : "not found", int(s_zeZone.size()), s_zeRadius, s_zeAt.x, s_zeAt.y, s_zeAt.z,
 		int(s_zeSw.size()), endCount);
 }
 
