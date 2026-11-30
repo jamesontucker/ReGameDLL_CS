@@ -402,6 +402,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_soccer.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_hints.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nadewar.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>

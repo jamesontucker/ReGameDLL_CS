@@ -186,15 +186,20 @@ void CNavArea::Save(int fd, unsigned int version)
 	}
 
 	// Store hiding spots for this area
+	// (Loner-Strike: not the map hints' own spots - they come from the .lsh file each load)
+	size_t ownSpots = 0;
+	for (auto spot : m_hidingSpotList)
+		if (!(spot->GetFlags() & LS_SPOT_HINT))
+			ownSpots++;
 	unsigned char count;
-	if (m_hidingSpotList.size() > 255)
+	if (ownSpots > 255)
 	{
 		count = 255;
 		CONSOLE_ECHO("Warning: NavArea #%d: Truncated hiding spot list to 255\n", m_id);
 	}
 	else
 	{
-		count = (unsigned char)m_hidingSpotList.size();
+		count = (unsigned char)ownSpots;
 	}
 
 	_write(fd, &count, sizeof(unsigned char));
@@ -203,6 +208,10 @@ void CNavArea::Save(int fd, unsigned int version)
 	unsigned int saveCount = 0;
 	for (auto spot : m_hidingSpotList)
 	{
+		if (spot->GetFlags() & LS_SPOT_HINT)
+			continue;
+		if (saveCount == count)
+			break;
 		spot->Save(fd, version);
 
 		// overflow check
