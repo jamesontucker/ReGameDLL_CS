@@ -41,10 +41,22 @@ cvar_t cv_bot_ls_mapio_test = { "bot_ls_mapio_test", "", FCVAR_SERVER, 0.0f, nul
 extern bool LsDrOn();
 extern cvar_t cv_bot_ls_trace;
 
+// bot_ls_mapio 2: teleports only (classic play) - the map's teleports linked in the nav, its traps kept
+// out of; none of the Fun mode's buttons, arenas, guns or edge guard
+static bool LsIoTelesOnly()
+{
+	return cv_bot_ls_mapio.value > 1.5f && cv_bot_ls_mapio.value < 2.5f;
+}
+
+static bool LsIoFull()
+{
+	return cv_bot_ls_mapio.value > 0.0f && !LsIoTelesOnly();
+}
+
 // (learning a nav: teleport destinations seeded too - LsNavCourse)
 bool LsIoLearn()
 {
-	return cv_bot_ls_mapio.value > 0.0f;
+	return LsIoFull();
 }
 
 bool LsCourseLearning();	// (cs_bot_ls_deathrun.cpp)
@@ -120,10 +132,28 @@ struct TLink
 	Vector at;					// walked to, in the trigger over the from area
 };
 
+// where one of a teleport's destinations puts you, and whether it's a way on
+enum { L_NAV, L_NEAR, L_CHAIN, L_OFF, L_FALL, L_HURT, L_NONE };
+static const char *const s_landName[] = { "on the nav", "beside the nav", "through another teleport", "off the nav", "a fall that kills",
+	"into a deadly hurt", "no destination" };
+enum { TR_NO, TR_TRAP, TR_DEADLY, TR_DEATH };
+enum { W_SPAWN = 1, W_GOAL = 2, W_GUNS = 4, W_PRESS = 8, W_PICKED = 16 };
+static const char *const s_trapName[] = { "", "a trap (one way, nothing there)", "a trap (one way, a deadly hurt in there)", "a trap (death on landing)" };
+
 struct Tele
 {
 	EntityHandle<CBaseEntity> ent;
 	std::vector<string_t> dests;
+	std::vector<int> land;		// per destination: the area it lands on (-1 none)
+	std::vector<int> how;		// ...L_*
+	std::vector<int> trap;		// ...TR_*
+	std::vector<int> nLinks;	// ...from how many areas
+	std::vector<int> why;		// ...not a trap: W_* (what's there), or -1 a way back to a spawn
+	bool thin = false;			// a portal sheet in a doorway
+	Box reach;					// where a player touches it from
+	std::vector<std::pair<int, Vector>> under;	// areas it's walked into from (area, the spot)
+	bool dropIn = false;		// fallen into off a ledge
+	bool picked = false;		// a button, master or trigger_changetarget decides where (or if) it sends you
 };
 
 struct Gate
@@ -160,6 +190,11 @@ static std::vector<std::vector<std::pair<int, int>>> s_gateAt;	// gates that can
 static std::vector<int> s_region;				// walking region (gates open, no teleports)
 static std::vector<char> s_deadly, s_stripArea;
 static std::vector<TLink> s_links;
+static std::vector<TLink> s_trapLinks;			// teleport links into a trap (not in the nav)
+// areas a teleport's trigger is over that it shouldn't walk into: 1 one into a trap or off the nav
+// (kept out of if there's another way), 2 a trap's that fills the area (no way)
+static std::vector<char> s_teleIn;
+static bool s_teleMap = false;					// any teleport linked, or kept out of
 static std::vector<Tele> s_teles;
 static std::vector<Gate> s_gates;
 static std::vector<Switch> s_switches;
@@ -564,6 +599,128 @@ static Box EntBox(CBaseEntity *pEnt)
 	return b;
 }
 
+// Something fires this name: an entity targets it, or a multi_manager has it among its targets
+static bool Targeted(const char *name)
+{
+	if (!name || !name[0])
+		return false;
+	if (UTIL_FindEntityByString(nullptr, "target", name))
+		return true;
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "multi_manager")) != nullptr)
+	{
+		CMultiManager *pMM = static_cast<CMultiManager *>(pEnt);
+		for (int i = 0; i < pMM->m_cTargets && i < MAX_MM_TARGETS; i++)
+			if (!Q_strcmp(STRING(pMM->m_iTargetName[i]), name))
+				return true;
+	}
+	return false;
+}
+
+// A deadly trigger_hurt on now (named ones too: on unless something switched it off)
+static bool HurtOn(CBaseEntity *pEnt)
+{
+	return pEnt->pev->dmg >= 50.0f && pEnt->pev->solid != SOLID_NOT;
+}
+
+// Where a teleport destination puts you: the destination is where your feet go, and you fall from
+// there to the floor below - through another teleport's trigger on the way, on to where that one sends
+// you. The area there (-1: none it can use) and how (L_*): on the nav, or the nearest floor beside it a
+// player walks to; none - off the nav, a fall that kills, a deadly hurt
+static int Land(const Vector &dest, CBaseEntity *pFrom, int depth, int *how)
+{
+	*how = L_OFF;
+	if (depth > 3)
+		return -1;
+	Vector top = dest + Vector(0, 0, HalfHumanHeight + 1.0f);
+	TraceResult tr;
+	UTIL_TraceHull(top, top - Vector(0, 0, 8192.0f), ignore_monsters, human_hull, nullptr, &tr);
+	if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
+	{
+		UTIL_TraceLine(top, top - Vector(0, 0, 8192.0f), ignore_monsters, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f)
+			return -1;
+		tr.vecEndPos.z += HalfHumanHeight;
+	}
+	float feet = tr.vecEndPos.z - HalfHumanHeight;
+	// (through another teleport on the way down: the first it falls into)
+	CBaseEntity *pNext = nullptr;
+	CBaseEntity *pT = nullptr;
+	while ((pT = UTIL_FindEntityByClassname(pT, "trigger_teleport")) != nullptr)
+	{
+		if (pT->pev->solid == SOLID_NOT || FStringNull(pT->pev->target))
+			continue;
+		const Vector &lo = pT->pev->absmin, &hi = pT->pev->absmax;
+		if (hi.x < dest.x - 16.0f || lo.x > dest.x + 16.0f || hi.y < dest.y - 16.0f || lo.y > dest.y + 16.0f || hi.z < feet || lo.z > dest.z + HumanHeight)
+			continue;
+		if (!pNext || hi.z > pNext->pev->absmax.z)
+			pNext = pT;
+	}
+	if (pNext)
+	{
+		// (back into the one it came through: round and round)
+		if (pNext == pFrom)
+			return -1;
+		CBaseEntity *pDest = UTIL_FindEntityByTargetname(nullptr, STRING(pNext->pev->target));
+		if (!pDest)
+			return -1;
+		int to = Land(pDest->pev->origin, pNext, depth + 1, how);
+		if (to >= 0)
+			*how = L_CHAIN;
+		return to;
+	}
+	// (a teleport stops you dead: only the fall from the destination counts - a fall speed past
+	// MAX_PLAYER_FATAL_FALL_SPEED kills)
+	float g = Q_max(100.0f, CVAR_GET_FLOAT("sv_gravity"));
+	if (dest.z - feet > MAX_PLAYER_FATAL_FALL_SPEED * MAX_PLAYER_FATAL_FALL_SPEED / (2.0f * g))
+	{
+		*how = L_FALL;
+		return -1;
+	}
+	Vector foot(dest.x, dest.y, feet);
+	CBaseEntity *pHurt = nullptr;
+	while ((pHurt = UTIL_FindEntityByClassname(pHurt, "trigger_hurt")) != nullptr)
+	{
+		if (!HurtOn(pHurt))
+			continue;
+		const Vector &lo = pHurt->pev->absmin, &hi = pHurt->pev->absmax;
+		if (foot.x >= lo.x - 16.0f && foot.x <= hi.x + 16.0f && foot.y >= lo.y - 16.0f && foot.y <= hi.y + 16.0f && foot.z + HumanHeight >= lo.z && foot.z <= hi.z + 2.0f)
+		{
+			*how = L_HURT;
+			return -1;
+		}
+	}
+	CNavArea *area = TheNavAreaGrid.GetNavArea(&foot, 24.0f);
+	if (area && Index(area) >= 0)
+	{
+		*how = L_NAV;
+		return Index(area);
+	}
+	// (just off it: the nearest floor a step up or a short drop away, nothing solid between)
+	int best = -1;
+	float bestD = 200.0f;
+	for (size_t i = 0; i < s_areas.size(); i++)
+	{
+		Vector p;
+		s_areas[i]->GetClosestPointOnArea(&foot, &p);
+		float d = (p - foot).Make2D().Length();
+		if (d >= bestD || p.z > feet + 20.0f || p.z < feet - 60.0f)
+			continue;
+		TraceResult tw;
+		UTIL_TraceLine(foot + Vector(0, 0, 30.0f), p + Vector(0, 0, 30.0f), ignore_monsters, nullptr, &tw);
+		if (tw.flFraction < 1.0f || tw.fStartSolid)
+			continue;
+		UTIL_TraceLine(foot + Vector(0, 0, 60.0f), p + Vector(0, 0, 60.0f), ignore_monsters, nullptr, &tw);
+		if (tw.flFraction < 1.0f || tw.fStartSolid)
+			continue;
+		bestD = d;
+		best = int(i);
+	}
+	if (best >= 0)
+		*how = L_NEAR;
+	return best;
+}
+
 static void Build()
 {
 	s_ready = false;
@@ -577,6 +734,9 @@ static void Build()
 	s_deadly.clear();
 	s_stripArea.clear();
 	s_links.clear();
+	s_trapLinks.clear();
+	s_teleIn.clear();
+	s_teleMap = false;
 	s_teles.clear();
 	s_gates.clear();
 	s_switches.clear();
@@ -721,7 +881,9 @@ static void Build()
 	}
 
 	// teleports: every place each can send you (its own target, and what trigger_changetargets
-	// change it to), linked in the nav from the areas under it
+	// change it to): where you land, and the areas under its trigger - linked in the nav further down,
+	// once the one-way rooms with nothing in them (traps) are known
+	std::vector<TLink> cand;
 	{
 		CBaseEntity *pTele = nullptr;
 		while ((pTele = UTIL_FindEntityByClassname(pTele, "trigger_teleport")) != nullptr)
@@ -748,46 +910,125 @@ static void Build()
 			if (t.dests.empty())
 				continue;
 			int ti = int(s_teles.size());
-			s_teles.push_back(t);
 			Vector lo = pTele->pev->absmin, hi = pTele->pev->absmax;
+			// (where it sends you is up to the map's buttons: a rewired one, one with a master, one something
+			// switches - an arena the map picks)
+			t.picked = t.dests.size() > 1 || !FStringNull(static_cast<CBaseToggle *>(pTele)->m_sMaster)
+				|| (!FStringNull(pTele->pev->targetname) && Targeted(STRING(pTele->pev->targetname)));
+			// (a portal in a doorway is a sheet a few units deep, often on the seam between two areas: a
+			// player touches it from half his width either side)
+			t.thin = hi.x - lo.x < 32.0f || hi.y - lo.y < 32.0f;
+			t.reach.lo = lo;
+			t.reach.hi = hi;
+			if (t.thin)
+				for (int ax = 0; ax < 2; ax++)
+					if (hi[ax] - lo[ax] < 32.0f)
+					{
+						t.reach.lo[ax] -= 16.0f;
+						t.reach.hi[ax] += 16.0f;
+					}
+			// the areas under it (where a path walks into it)
+			const Vector tc = (lo + hi) * 0.5f;
+			for (size_t i = 0; i < n && t.under.size() < 17; i++)
+			{
+				const Extent *e = s_areas[i]->GetExtent();
+				const Vector *c = s_areas[i]->GetCenter();
+				const Box &r = t.reach;
+				if (e->hi.x < r.lo.x || e->lo.x > r.hi.x || e->hi.y < r.lo.y || e->lo.y > r.hi.y)
+					continue;
+				float ox = Q_min(e->hi.x, r.hi.x) - Q_max(e->lo.x, r.lo.x), oy = Q_min(e->hi.y, r.hi.y) - Q_max(e->lo.y, r.lo.y);
+				Vector at;
+				if (!t.thin)
+				{
+					if (c->z < lo.z - 72.0f || c->z > hi.z || ox < 16.0f || oy < 16.0f)
+						continue;
+					at = Vector(tc.x, tc.y, c->z);
+					if (at.x < e->lo.x || at.x > e->hi.x || at.y < e->lo.y || at.y > e->hi.y)
+						at = Vector((Q_max(e->lo.x, lo.x) + Q_min(e->hi.x, hi.x)) * 0.5f, (Q_max(e->lo.y, lo.y) + Q_min(e->hi.y, hi.y)) * 0.5f, c->z);
+				}
+				else
+				{
+					// (a thin one: the floor by it within a player's height of it, nothing solid between)
+					bool xThin = hi.x - lo.x < 32.0f, yThin = hi.y - lo.y < 32.0f;
+					if ((xThin ? ox < 4.0f : ox < 16.0f) || (yThin ? oy < 4.0f : oy < 16.0f))
+						continue;
+					Vector p;
+					s_areas[i]->GetClosestPointOnArea(&tc, &p);
+					if (p.z < lo.z - 72.0f || p.z > hi.z)
+						continue;
+					Vector into(tc.x, tc.y, Q_min(Q_max(p.z + 36.0f, lo.z + 1.0f), hi.z - 1.0f));
+					TraceResult tr;
+					UTIL_TraceLine(p + Vector(0, 0, 36.0f), into, ignore_monsters, nullptr, &tr);
+					if (tr.flFraction < 1.0f || tr.fStartSolid)
+						continue;
+					at = Vector(tc.x, tc.y, p.z);	// (walked into: its middle)
+				}
+				t.under.push_back(std::make_pair(int(i), at));
+			}
+			// (none: one hanging in the air under a ledge, fallen into - the ledges it's in a running
+			// fall's reach of, open air between; the nearest few)
+			if (t.under.empty())
+			{
+				std::vector<std::pair<float, int>> drops;
+				for (size_t i = 0; i < n; i++)
+				{
+					const Extent *e = s_areas[i]->GetExtent();
+					Vector p;
+					s_areas[i]->GetClosestPointOnArea(&tc, &p);
+					float h = p.z - hi.z;
+					if (h < 16.0f)
+						continue;
+					float gx = Q_max(0.0f, Q_max(lo.x - e->hi.x, e->lo.x - hi.x)), gy = Q_max(0.0f, Q_max(lo.y - e->hi.y, e->lo.y - hi.y));
+					float gap = sqrtf(gx * gx + gy * gy);
+					// (right over it, the floor's in the way; and no further than a run off the edge carries)
+					if (gap < 1.0f || gap > Q_min(400.0f, 200.0f * sqrtf(2.0f * h / 800.0f)))
+						continue;
+					// (off the edge level, over its nearest side, then straight down into it)
+					Vector over(Q_min(Q_max(p.x, lo.x), hi.x), Q_min(Q_max(p.y, lo.y), hi.y), p.z + 36.0f);
+					TraceResult tr;
+					UTIL_TraceLine(p + Vector(0, 0, 36.0f), over, ignore_monsters, nullptr, &tr);
+					if (tr.flFraction < 1.0f || tr.fStartSolid)
+						continue;
+					UTIL_TraceLine(over, Vector(over.x, over.y, hi.z), ignore_monsters, nullptr, &tr);
+					if (tr.flFraction < 1.0f || tr.fStartSolid)
+						continue;
+					drops.push_back(std::make_pair(gap, int(i)));
+				}
+				std::sort(drops.begin(), drops.end());
+				for (size_t d = 0; d < drops.size() && d < 4; d++)
+					t.under.push_back(std::make_pair(drops[d].second, Vector(tc.x, tc.y, hi.z)));
+				t.dropIn = !t.under.empty();
+			}
 			for (string_t dname : t.dests)
 			{
+				int how = L_NONE, to = -1;
 				CBaseEntity *pDest = UTIL_FindEntityByTargetname(nullptr, STRING(dname));
-				if (!pDest)
-					continue;
-				int to = Index(AreaAt(pDest->pev->origin));
+				if (pDest)
+					to = Land(pDest->pev->origin, pTele, 0, &how);
+				t.land.push_back(to);
+				t.how.push_back(how);
+				t.trap.push_back(TR_NO);
+				t.why.push_back(0);
+				t.nLinks.push_back(0);
 				if (to < 0)
 					continue;
 				int linked = 0;
-				for (size_t i = 0; i < n && linked < 16; i++)
+				for (auto &u : t.under)
 				{
-					const Extent *e = s_areas[i]->GetExtent();
-					const Vector *c = s_areas[i]->GetCenter();
-					if (e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y || c->z < lo.z - 72.0f || c->z > hi.z)
+					if (u.first == to || linked >= 16)
 						continue;
-					if (int(i) == to)
-						continue;
-					float ox = Q_min(e->hi.x, hi.x) - Q_max(e->lo.x, lo.x), oy = Q_min(e->hi.y, hi.y) - Q_max(e->lo.y, lo.y);
-					if (ox < 16.0f || oy < 16.0f)
-						continue;
-					Vector at((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, c->z);
-					if (at.x < e->lo.x || at.x > e->hi.x || at.y < e->lo.y || at.y > e->hi.y)
-						at = Vector((Q_max(e->lo.x, lo.x) + Q_min(e->hi.x, hi.x)) * 0.5f, (Q_max(e->lo.y, lo.y) + Q_min(e->hi.y, hi.y)) * 0.5f, c->z);
-					Vector d = *s_areas[to]->GetCenter() - at;
-					NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
-					if (!s_areas[i]->IsConnected(s_areas[to], NUM_DIRECTIONS))
-						s_areas[i]->ConnectTo(s_areas[to], dir);
 					TLink l;
 					l.tele = ti;
-					l.from = int(i);
+					l.from = u.first;
 					l.to = to;
 					l.dest = dname;
-					l.at = at;
-					s_tOut[i].push_back(int(s_links.size()));
-					s_links.push_back(l);
+					l.at = u.second;
+					cand.push_back(l);
 					linked++;
 				}
+				t.nLinks.back() = linked;
 			}
+			s_teles.push_back(t);
 		}
 	}
 
@@ -883,6 +1124,217 @@ static void Build()
 		}
 	}
 
+	// traps: a teleport into a room with no way back to the rest of the map (no walk, ladder or
+	// teleport out to a spawn - a gate counts as open, a button opens it) and nothing in it worth going
+	// for (an objective, a spawn, guns, a button that does something, an arena the map's buttons pick)
+	// isn't a way on; nor one that lands you in a deadly hurt or a fall that kills. Worked out once here,
+	// from the map's own entities
+	{
+		// every area a way to a spawn leads from (back along walks, ladders and teleports)
+		std::vector<std::vector<int>> in(n);
+		for (size_t i = 0; i < n; i++)
+			for (int j : s_out[i])
+				in[j].push_back(int(i));
+		std::vector<std::vector<int>> cOut(n);
+		for (const TLink &l : cand)
+		{
+			in[l.to].push_back(l.from);
+			cOut[l.from].push_back(l.to);
+		}
+		std::vector<char> home(n, 0), worth(n, 0), hurt(n, 0);
+		std::vector<int> stack;
+		const char *spawns[] = { "info_player_start", "info_player_deathmatch", "info_vip_start" };
+		for (const char *cls : spawns)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+			{
+				int a = Index(AreaAt(pEnt->pev->origin, 450.0f));
+				if (a >= 0 && !home[a])
+				{
+					home[a] = 1;
+					worth[a] |= W_SPAWN;
+					stack.push_back(a);
+				}
+			}
+		}
+		while (!stack.empty())
+		{
+			int i = stack.back();
+			stack.pop_back();
+			for (int j : in[i])
+				if (!home[j] && !s_deadly[j])
+				{
+					home[j] = 1;
+					stack.push_back(j);
+				}
+		}
+		// what's worth going to: objectives, guns, buttons that do something
+		const char *points[] = { "info_bomb_target", "hostage_entity", "info_hostage_rescue", "armoury_entity" };
+		for (const char *cls : points)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+			{
+				int a = Index(AreaAt(pEnt->pev->origin, 200.0f));
+				if (a >= 0)
+					worth[a] |= FStrEq(cls, "armoury_entity") ? W_GUNS : W_GOAL;
+			}
+		}
+		for (const Equip &q : s_equips)
+			if (!q.strip && q.guns && q.idx >= 0)
+				worth[q.idx] |= W_GUNS;
+		std::vector<Box> boxes;		// (objectives, then buttons from nGoals on)
+		const char *zones[] = { "func_bomb_target", "func_hostage_rescue", "func_vip_safetyzone", "func_escapezone" };
+		for (const char *cls : zones)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+				boxes.push_back(EntBox(pEnt));
+		}
+		size_t nGoals = boxes.size();
+		const char *presses[] = { "func_button", "func_rot_button", "trigger_multiple", "trigger_once" };
+		for (const char *cls : presses)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+			{
+				if (FStringNull(pEnt->pev->target))
+					continue;
+				Fx fx;
+				int guard = 0;
+				Collect(STRING(pEnt->pev->target), 0, fx, guard);
+				if (fx.movers.empty() && fx.teles.empty() && fx.changes.empty() && fx.equips.empty())
+					continue;
+				Box b = EntBox(pEnt);
+				b.lo = b.lo - Vector(48.0f, 48.0f, 72.0f);
+				b.hi = b.hi + Vector(48.0f, 48.0f, 8.0f);
+				boxes.push_back(b);
+			}
+		}
+		std::vector<Box> hurts;
+		CBaseEntity *pHurt = nullptr;
+		while ((pHurt = UTIL_FindEntityByClassname(pHurt, "trigger_hurt")) != nullptr)
+			if (HurtOn(pHurt))
+				hurts.push_back(EntBox(pHurt));
+		for (size_t i = 0; i < n; i++)
+		{
+			const Extent *e = s_areas[i]->GetExtent();
+			const Vector *c = s_areas[i]->GetCenter();
+			for (size_t bi = 0; bi < boxes.size(); bi++)
+			{
+				const Box &b = boxes[bi];
+				if (e->hi.x >= b.lo.x && e->lo.x <= b.hi.x && e->hi.y >= b.lo.y && e->lo.y <= b.hi.y && c->z <= b.hi.z + 16.0f && c->z + HumanHeight >= b.lo.z)
+					worth[i] |= bi < nGoals ? W_GOAL : W_PRESS;
+			}
+			for (const Box &b : hurts)
+				if (c->x >= b.lo.x && c->x <= b.hi.x && c->y >= b.lo.y && c->y <= b.hi.y && c->z <= b.hi.z + 2.0f && c->z + HumanHeight >= b.lo.z - 2.0f)
+					hurt[i] = 1;
+		}
+		// each landing: back to a spawn from there, or something worth it in the room (one look per area)
+		std::vector<int> verdict(n, -1), whyOf(n, 0);
+		std::vector<char> seen;
+		for (Tele &t : s_teles)
+			for (size_t k = 0; k < t.dests.size(); k++)
+			{
+				int to = t.land[k];
+				if (to < 0)
+				{
+					if (t.how[k] == L_FALL || t.how[k] == L_HURT)
+						t.trap[k] = TR_DEATH;
+					continue;
+				}
+				if (s_deadly[to])
+				{
+					t.trap[k] = TR_DEATH;
+					continue;
+				}
+				if (home[to] || t.picked)
+				{
+					t.why[k] = home[to] ? -1 : W_PICKED;
+					continue;
+				}
+				if (verdict[to] < 0)
+				{
+					int any = 0;
+					bool deadly = false;
+					seen.assign(n, 0);
+					stack.assign(1, to);
+					seen[to] = 1;
+					while (!stack.empty() && !any)
+					{
+						int i = stack.back();
+						stack.pop_back();
+						any |= worth[i];
+						deadly |= hurt[i] != 0;
+						for (int j : s_out[i])
+							if (!seen[j])
+							{
+								seen[j] = 1;
+								stack.push_back(j);
+							}
+						for (int j : cOut[i])
+							if (!seen[j])
+							{
+								seen[j] = 1;
+								stack.push_back(j);
+							}
+					}
+					verdict[to] = any ? TR_NO : deadly ? TR_DEADLY : TR_TRAP;
+					whyOf[to] = any;
+				}
+				t.trap[k] = verdict[to];
+				t.why[k] = whyOf[to];
+			}
+		// linked in the nav: the ways on (the traps kept aside)
+		for (const TLink &l : cand)
+		{
+			const Tele &t = s_teles[l.tele];
+			int trap = TR_NO;
+			for (size_t k = 0; k < t.dests.size(); k++)
+				if (t.dests[k] == l.dest || !Q_strcmp(STRING(t.dests[k]), STRING(l.dest)))
+				{
+					trap = t.trap[k];
+					break;
+				}
+			if (trap != TR_NO)
+			{
+				s_trapLinks.push_back(l);
+				continue;
+			}
+			CNavArea *pFrom = s_areas[l.from], *pTo = s_areas[l.to];
+			Vector d = *pTo->GetCenter() - l.at;
+			NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+			if (!pFrom->IsConnected(pTo, NUM_DIRECTIONS))
+				pFrom->ConnectTo(pTo, dir);
+			s_tOut[l.from].push_back(int(s_links.size()));
+			s_links.push_back(l);
+		}
+		// kept out of: the trigger of a teleport that sends you (now) into a trap, or somewhere off the
+		// nav - a trap's that fills the area, never
+		s_teleIn.assign(n, 0);
+		for (const Tele &t : s_teles)
+		{
+			CBaseEntity *pT = t.ent;
+			if (!pT || pT->pev->solid == SOLID_NOT || FStringNull(pT->pev->target))
+				continue;
+			for (size_t k = 0; k < t.dests.size(); k++)
+			{
+				if (Q_strcmp(STRING(t.dests[k]), STRING(pT->pev->target)) || (t.land[k] >= 0 && t.trap[k] == TR_NO))
+					continue;
+				for (auto &u : t.under)
+				{
+					const Extent *e = s_areas[u.first]->GetExtent();
+					float ox = Q_min(e->hi.x, t.reach.hi.x) - Q_max(e->lo.x, t.reach.lo.x), oy = Q_min(e->hi.y, t.reach.hi.y) - Q_max(e->lo.y, t.reach.lo.y);
+					float cover = Q_max(0.0f, ox) * Q_max(0.0f, oy) / Q_max(1.0f, (e->hi.x - e->lo.x) * (e->hi.y - e->lo.y));
+					char v = (t.trap[k] != TR_NO && cover >= 0.4f) ? 2 : 1;
+					s_teleIn[u.first] = Q_max(s_teleIn[u.first], v);
+				}
+				break;
+			}
+		}
+	}
+
 	// arenas: regions a teleport sends you to that aren't a side's spawn
 	s_arenaOf.assign(s_regions, -1);
 	for (const TLink &l : s_links)
@@ -965,11 +1417,25 @@ static void Build()
 	}
 
 	s_ready = true;
+	s_teleMap = !s_links.empty();
+	for (char v : s_teleIn)
+		s_teleMap |= v != 0;
 	int open = 0;
 	for (Gate &g : s_gates)
 		open += GateShut(g) ? 0 : 1;
+	int linkedTo = 0, traps = 0, off = 0, dests = 0;
+	for (const Tele &t : s_teles)
+		for (size_t k = 0; k < t.dests.size(); k++)
+		{
+			dests++;
+			traps += t.trap[k] != TR_NO ? 1 : 0;
+			off += t.land[k] < 0 && t.trap[k] == TR_NO ? 1 : 0;
+			linkedTo += t.land[k] >= 0 && t.trap[k] == TR_NO && t.nLinks[k] > 0 ? 1 : 0;
+		}
 	CONSOLE_ECHO("Loner-Strike map I/O: %d switches, %d teleports (%d links), %d gates (%d open), %d equip/strip spots, %d walking regions, %d arenas\n",
 		int(s_switches.size()), int(s_teles.size()), int(s_links.size()), int(s_gates.size()), open, int(s_equips.size()), s_regions, int(s_arenas.size()));
+	CONSOLE_ECHO("Loner-Strike map I/O teleports%s: %d destinations - %d linked, %d traps, %d unusable (off the nav), %d not reached from any floor\n",
+		LsIoTelesOnly() ? " (teleports only)" : "", dests, linkedTo, traps, off, dests - linkedTo - traps - off);
 }
 
 static bool Ready()
@@ -1012,6 +1478,7 @@ struct Bot
 	float waitUntil = 0.0f;		// just pressed something: what it does takes a moment (an airlock, a door)
 	Vector waitAt;
 	float huntUntil = 0.0f;
+	float teleAt = -99.0f;		// walking (or running off a ledge) into a teleport its path goes through
 		// in an arena, the last few apart: on to where it's going till then
 };
 static Bot s_bot[MAX_CLIENTS + 1];
@@ -1036,7 +1503,8 @@ using namespace LsIo;
 
 bool LsIoCosts()
 {
-	return LsIoOn() && s_ready;
+	// (teleports only: on a map with teleports to use or keep out of)
+	return LsIoOn() && s_ready && (LsIoFull() || s_teleMap);
 }
 
 // a link through a teleport (live or not)
@@ -1063,6 +1531,26 @@ float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, floa
 	int i = LsIo::Index(area);
 	if (i < 0)
 		return dist;
+	bool full = LsIoFull();
+	// (a teleport's trigger that sends you into a trap: never; one into a trap or off the nav that only
+	// takes in part of the area: the long way round if there is one)
+	if (s_teleIn[i] == 2)
+		return -1.0f;
+	int ia = fromArea ? LsIo::Index(fromArea) : -1;
+	if (s_teleIn[i] == 1 && (ia < 0 || !s_teleIn[ia]))
+		dist += 1500.0f;
+	if (!full)
+	{
+		if (fromArea)
+		{
+			int k = LsIoLinkOf(area, fromArea);
+			if (k >= 0)
+				return LsIo::LinkLive(s_links[k], nullptr, bot) ? 60.0f : -1.0f;
+			if (ia >= 0 && !s_tOut[i].empty() && s_tOut[ia].empty())
+				dist += 300.0f;
+		}
+		return dist;
+	}
 	if (s_deadly[i])
 		return -1.0f;
 	if (!s_gateAt[i].empty() && LsIo::Blocked(i, nullptr))
@@ -1298,7 +1786,7 @@ static void LsIoPressSpot(CCSBot *bot, const Switch &sw, Vector *spot, int *idx)
 void CCSBot::LsIoTick()
 {
 	LS_PROF("LsIoTick");
-	if (!LsIoOn() || !LsIo::Ready() || !IsAlive())
+	if (!LsIoOn() || !LsIoFull() || !LsIo::Ready() || !IsAlive())
 		return;
 	if (CSGameRules() && CSGameRules()->IsFreezePeriod())
 		return;
@@ -1749,7 +2237,7 @@ void CCSBot::LsIoTick()
 // After the state machine: at a button, look at it and press (use, or shoot it)
 void CCSBot::LsIoPostUpdate()
 {
-	if (!LsIoOn() || !s_ready || !IsAlive() || IsAttacking())
+	if (!LsIoOn() || !LsIoFull() || !s_ready || !IsAlive() || IsAttacking())
 		return;
 	int me = entindex();
 	if (me < 1 || me > MAX_CLIENTS)
@@ -1877,7 +2365,7 @@ void CCSBot::LsIoPathTick()
 		if (m_lastKnownArea == B)
 			break;
 		int ib = LsIo::Index(B);
-		if (ib >= 0 && !(b.task == T_PRESS && ib == b.goalIdx) && !s_gateAt[ib].empty() && LsIo::Blocked(ib, nullptr) && now >= b.replanAt && (pev->origin - *B->GetCenter()).IsLengthLessThan(300.0f))
+		if (LsIoFull() && ib >= 0 && !(b.task == T_PRESS && ib == b.goalIdx) && !s_gateAt[ib].empty() && LsIo::Blocked(ib, nullptr) && now >= b.replanAt && (pev->origin - *B->GetCenter()).IsLengthLessThan(300.0f))
 		{
 			b.replanAt = now + 2.0f;
 			DestroyPath();
@@ -1889,8 +2377,11 @@ void CCSBot::LsIoPathTick()
 		if (k >= 0)
 		{
 			m_goalPosition = s_links[k].at;
-			if ((pev->origin - s_links[k].at).Make2D().IsLengthLessThan(150.0f))
+			// (fallen into off a ledge: straight for it from anywhere on the ledge, off the edge and all)
+			bool drop = s_teles[s_links[k].tele].dropIn && m_lastKnownArea == A;
+			if (drop || (pev->origin - s_links[k].at).Make2D().IsLengthLessThan(150.0f))
 			{
+				b.teleAt = now;
 				Vector to = s_links[k].at;
 				MoveTowardsPosition(&to);
 			}
@@ -1902,7 +2393,7 @@ void CCSBot::LsIoPathTick()
 // Each frame: which switches went down, and who was by them (a person's pick counts next time)
 void LsIoStep()
 {
-	if (!LsIoOn() || !LsIo::Ready())
+	if (!LsIoOn() || !LsIo::Ready() || !LsIoFull())
 		return;
 	for (Switch &sw : s_switches)
 	{
@@ -2021,9 +2512,13 @@ bool CCSBot::LsIoDropMeant() const
 
 void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
-	if (!bot->IsBot() || !bot->IsAlive() || !LsIoOn() || !s_ready || (*forward == 0.0f && *strafe == 0.0f))
+	if (!bot->IsBot() || !bot->IsAlive() || !LsIoOn() || !LsIoFull() || !s_ready || (*forward == 0.0f && *strafe == 0.0f))
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
+	// (on its way into a teleport its path goes through - off a ledge, too)
+	int idx = me->entindex();
+	if (idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time - s_bot[idx].teleAt < 0.5f)
+		return;
 	// (mid-fight, or walking anywhere but down a drop its path means: a tower top's edge, cut on a
 	// corner while hunting, is a fall)
 	if (!(me->pev->flags & FL_ONGROUND) || me->IsOnLadder() || (!(me->IsAttacking() || me->IsEnemyVisible()) && me->LsIoDropMeant()))
@@ -2063,7 +2558,7 @@ void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short 
 // Grenade arenas: a bot with HE grenades and nothing else throws as in Grenade War
 bool LsIoNadeArena()
 {
-	return LsIoOn() && s_ready;
+	return LsIoOn() && LsIoFull() && s_ready;
 }
 
 // ---- ls_io --------------------------------------------------------------------------------------------
@@ -2145,8 +2640,8 @@ void LsIoCommand()
 		return;
 	}
 	bool all = CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "all");
-	CONSOLE_ECHO("ls_io: %d areas, %d regions (T spawn %d, CT spawn %d), %d gates, %d teleports, %d links\n", int(s_areas.size()), s_regions, s_home[0], s_home[1],
-		int(s_gates.size()), int(s_teles.size()), int(s_links.size()));
+	CONSOLE_ECHO("ls_io: %d areas, %d regions (T spawn %d, CT spawn %d), %d gates, %d teleports, %d links (%d into traps, left out)%s\n", int(s_areas.size()), s_regions,
+		s_home[0], s_home[1], int(s_gates.size()), int(s_teles.size()), int(s_links.size()), int(s_trapLinks.size()), LsIoTelesOnly() ? " - teleports only" : "");
 	for (size_t i = 0; i < s_arenas.size(); i++)
 	{
 		const Arena &a = s_arenas[i];
@@ -2190,7 +2685,22 @@ void LsIoCommand()
 		int links = 0;
 		for (const TLink &l : s_links)
 			links += l.tele == int(i) ? 1 : 0;
-		CONSOLE_ECHO("  teleport %d '%s' now -> '%s' (%d links), can go:%s\n", int(i), pT ? STRING(pT->pev->targetname) : "?", pT ? STRING(pT->pev->target) : "?", links, dests);
+		const Tele &t = s_teles[i];
+		CONSOLE_ECHO("  teleport %d '%s' now -> '%s' (%d links), can go:%s; at %.0f %.0f %.0f%s%s, %d areas under it\n", int(i), pT ? STRING(pT->pev->targetname) : "?",
+			pT ? STRING(pT->pev->target) : "?", links, dests, pT ? pT->Center().x : 0.0f, pT ? pT->Center().y : 0.0f, pT ? pT->Center().z : 0.0f, t.thin ? " (thin)" : t.dropIn ? " (fallen into)" : "",
+			t.picked ? " (picked by the map)" : "", int(t.under.size()));
+		for (size_t k = 0; k < t.dests.size(); k++)
+		{
+			char why[96] = "";
+			int w = t.why[k];
+			if (w < 0)
+				Q_strlcpy(why, "; a way back");
+			else if (w > 0)
+				Q_snprintf(why, sizeof(why), "; one way, but there:%s%s%s%s%s", (w & W_SPAWN) ? " spawn" : "", (w & W_GOAL) ? " objective" : "",
+					(w & W_GUNS) ? " guns" : "", (w & W_PRESS) ? " a button" : "", (w & W_PICKED) ? " picked by the map" : "");
+			CONSOLE_ECHO("    -> '%s': lands %s (area #%d, region %d), %d links%s%s%s\n", STRING(t.dests[k]), s_landName[t.how[k]],
+				t.land[k] >= 0 ? s_areas[t.land[k]]->GetID() : -1, LsIo::Region(t.land[k]), t.nLinks[k], t.trap[k] ? ": " : "", s_trapName[t.trap[k]], why);
+		}
 	}
 	for (size_t i = 0; i < s_gates.size(); i++)
 	{
