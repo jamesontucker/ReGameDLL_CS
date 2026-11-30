@@ -1907,6 +1907,7 @@ public:
 	// that change where they go, where guns are handed out and taken away, arenas. Nothing unless it's on
 	void LsIoTick();								// each think (cs_bot_update.cpp): a gun, an arena, a button to press
 	void LsIoPostUpdate();							// after the state machine: pressing a button
+	bool LsIoDropMeant() const;					// its path goes down here on purpose (a drop the nav means), not off an edge by mistake
 	void LsIoPathTick();							// in path movement: walking into a teleport, a gate shut since
 
 public:
@@ -2842,7 +2843,7 @@ public:
 			}
 			if (m_lsIo)
 			{
-				dist = LsIoCost(m_bot, area, fromArea, dist);
+				dist = LsIoCost(m_bot, area, ladder ? nullptr : fromArea, dist);	// (a ladder: no drop, no teleport)
 				if (dist < 0.0f)
 					return -1.0f;
 			}

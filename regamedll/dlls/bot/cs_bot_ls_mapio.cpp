@@ -35,6 +35,8 @@
 #include <algorithm>
 
 cvar_t cv_bot_ls_mapio = { "bot_ls_mapio", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (tests: bots pick only arenas whose name or guns have this in them, e.g. "grenades", "shotgun", "he_")
+cvar_t cv_bot_ls_mapio_test = { "bot_ls_mapio_test", "", FCVAR_SERVER, 0.0f, nullptr };
 
 extern bool LsDrOn();
 extern cvar_t cv_bot_ls_trace;
@@ -90,7 +92,11 @@ struct Switch
 	int humanPresses = 0;		// ...with a person next to it
 	float lastHumanAt = -999.0f;
 	bool down = false;
+	float lastDownAt = -999.0f;	// went down last (anyone)
+	float reservedAt = -999.0f;	// a bot pressing it now (the same frame another one might)
+	int reservedBy = 0;
 };
+
 
 // a place that hands out guns (or takes them away)
 struct Equip
@@ -159,6 +165,7 @@ static std::vector<Gate> s_gates;
 static std::vector<Switch> s_switches;
 static std::vector<Equip> s_equips;
 static std::vector<Arena> s_arenas;
+
 static std::vector<int> s_arenaOf;				// region -> arena (-1)
 static int s_regions = 0;
 static int s_home[2] = { -1, -1 };				// T, CT spawn regions
@@ -244,6 +251,20 @@ static int Rank(int guns)
 	return 0;
 }
 
+// (bot_ls_mapio_test: an arena the test steers to - by its name or a gun handed out in it)
+static bool TestAllows(const char *name, int guns)
+{
+	const char *want = cv_bot_ls_mapio_test.string;
+	if (!want || !want[0])
+		return true;
+	if (name && Q_strstr(name, want))
+		return true;
+	for (int k = 0; k < G_KINDS; k++)
+		if ((guns & (1 << k)) && Q_strstr(s_gName[k], want))
+			return true;
+	return false;
+}
+
 // ---- what a name sets off ---------------------------------------------------------------------
 
 struct Fx
@@ -251,9 +272,10 @@ struct Fx
 	std::vector<CBaseEntity *> movers;					// doors, walls, trains, breakables
 	std::vector<CBaseEntity *> teles;					// teleports switched
 	std::vector<CBaseEntity *> equips;
+	std::vector<CBaseEntity *> hurts;					// deadly trigger_hurts switched (a trap)
 	std::vector<std::pair<string_t, string_t>> changes;	// trigger_changetarget: who, to what
 	bool strip = false;
-	void clear() { movers.clear(); teles.clear(); equips.clear(); changes.clear(); strip = false; }
+	void clear() { movers.clear(); teles.clear(); equips.clear(); hurts.clear(); changes.clear(); strip = false; }
 	bool empty() const { return movers.empty() && teles.empty() && equips.empty() && changes.empty() && !strip; }
 };
 
@@ -287,6 +309,11 @@ static void Collect(const char *name, int depth, Fx &fx, int &guard)
 		}
 		if (FStrEq(cls, "trigger_teleport"))
 			fx.teles.push_back(pEnt);
+		else if (FStrEq(cls, "trigger_hurt"))
+		{
+			if (pEnt->pev->dmg >= 50.0f)
+				fx.hurts.push_back(pEnt);
+		}
 		else if (FStrEq(cls, "game_player_equip"))
 			fx.equips.push_back(pEnt);
 		else if (FStrEq(cls, "player_weaponstrip"))
@@ -984,6 +1011,8 @@ struct Bot
 	int goalIdx = -1;			// the area its button's pressed from (walked into even with a gate across it)
 	float waitUntil = 0.0f;		// just pressed something: what it does takes a moment (an airlock, a door)
 	Vector waitAt;
+	float huntUntil = 0.0f;
+		// in an arena, the last few apart: on to where it's going till then
 };
 static Bot s_bot[MAX_CLIENTS + 1];
 static std::vector<char> s_seen, s_simSeen;
@@ -1048,6 +1077,17 @@ float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, floa
 		int k = LsIoLinkOf(area, fromArea);
 		if (k >= 0)
 			return LsIo::LinkLive(s_links[k], nullptr, bot) ? 60.0f : -1.0f;
+		// (a drop that hurts - down off a sniper tower to the floor below: a person takes the stairs,
+		// or stays up; one it wouldn't live through is no way at all)
+		float drop = fromArea->GetCenter()->z - area->GetCenter()->z;
+		if (drop > 200.0f)
+		{
+			float hurt = bot->GetApproximateFallDamage(drop);
+			if (hurt >= bot->pev->health)
+				return -1.0f;
+			if (hurt > 0.0f)
+				dist += 60.0f * hurt;
+		}
 		// (a teleport's trigger in the way of a walk: it'd send you off)
 		int ia = LsIo::Index(fromArea);
 		if (ia >= 0 && !s_tOut[i].empty() && s_tOut[ia].empty())
@@ -1162,6 +1202,68 @@ static bool LsIoClaimed(CCSBot *me, int si)
 	return false;
 }
 
+// A toggle the press would turn back: a toggle door standing open, a toggled wall that's out of
+// the way now (pressed again, it shuts what someone opened). A train goes on to its next stop -
+// which way that is, its corners say, not the press - so a stopped one isn't counted here
+static bool LsIoUndoes(CBaseEntity *pM)
+{
+	const char *cls = STRING(pM->pev->classname);
+	if (!Q_strncmp(cls, "func_door", 9))
+		return (pM->pev->spawnflags & SF_DOOR_NO_AUTO_RETURN) && static_cast<CBaseToggle *>(pM)->m_toggle_state == TS_AT_TOP;
+	if (FStrEq(cls, "func_wall_toggle"))
+		return pM->pev->solid == SOLID_NOT;
+	return false;
+}
+
+static bool LsIoSameFx(const Fx &a, const Fx &b)
+{
+	for (CBaseEntity *x : a.movers)
+		if (std::find(b.movers.begin(), b.movers.end(), x) != b.movers.end())
+			return true;
+	for (CBaseEntity *x : a.teles)
+		if (std::find(b.teles.begin(), b.teles.end(), x) != b.teles.end())
+			return true;
+	for (auto &x : a.changes)
+		for (auto &y : b.changes)
+			if (!Q_strcmp(STRING(x.first), STRING(y.first)))
+				return true;
+	return false;
+}
+
+// Hands off a press another player just made, or that would undo it - what people on a fun map
+// learn in a round: two pressing the same chooser at once (from both sides) toggles its doors
+// twice, and a toggle pressed again shuts what was just opened. nullptr: free to press; else why not
+static const char *LsIoHandsOff(CCSBot *me, int si)
+{
+	const float now = gpGlobals->time;
+	const float settle = 6.0f;		// what a press sets off takes a few seconds (managers' delays)
+	Fx mine, other;
+	SwitchFx(s_switches[si], mine);
+	for (size_t sj = 0; sj < s_switches.size(); sj++)
+	{
+		const Switch &o = s_switches[sj];
+		// (the same button again once it's back up is its own wait's business - an airlock is pressed
+		// for each lot going through; another one doing the same thing is the double press)
+		bool recent = int(sj) != si && now - o.lastDownAt < settle;
+		bool reserved = now - o.reservedAt < 1.5f && o.reservedBy != me->entindex();
+		if (!recent && !reserved)
+			continue;
+		if (int(sj) != si)
+		{
+			SwitchFx(o, other);
+			if (!LsIoSameFx(mine, other))
+				continue;
+		}
+		return recent ? "fun: just pressed (by someone)" : "fun: someone's pressing it";
+	}
+	for (CBaseEntity *pM : mine.movers)
+	{
+		if (LsIoUndoes(pM))
+			return "fun: it'd undo a toggle";
+	}
+	return nullptr;
+}
+
 // Where to press it from: of the floors in reach of it that it can get to, the one nearest to what the
 // press opens up (s_simSeen against s_seen: an airlock is pressed from inside, a door from its side)
 static void LsIoPressSpot(CCSBot *bot, const Switch &sw, Vector *spot, int *idx)
@@ -1263,6 +1365,7 @@ void CCSBot::LsIoTick()
 		return;
 	int myRegion = s_region[at];
 	LsIo::Flood(at, nullptr, this, s_seen, true);
+
 	int has = LsIoHas(this);
 	int rank = LsIo::Rank(has);
 
@@ -1331,7 +1434,8 @@ void CCSBot::LsIoTick()
 
 	// 2. a fight within reach: in this room the brain hunts as usual; through a teleport, it goes
 	int enemyRegion = -1;
-	if (LsIoEnemyIn(this, s_seen, &enemyRegion))
+	bool inArena = myRegion >= 0 && s_arenaOf[myRegion] >= 0;
+	if (LsIoEnemyIn(this, s_seen, &enemyRegion) && !(inArena && enemyRegion == myRegion))
 	{
 		if (enemyRegion == myRegion)
 		{
@@ -1368,10 +1472,68 @@ void CCSBot::LsIoTick()
 		return;
 	}
 
-	// (in an arena already, nobody about: the brain's own look round)
-	if (myRegion >= 0 && s_arenaOf[myRegion] >= 0)
+	// (in an arena already, nobody about: the brain's own look round - but with the last few left and
+	// apart, a person goes looking: to where one was last heard or seen, else round the room, so the
+	// round doesn't run out the clock with everyone keeping to their own corner)
+	if (inArena)
 	{
-		b.task = T_NONE;
+		int here = 0, enemies = 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsAlive())
+				continue;
+			int pa = LsIo::Index(LsIo::AreaAt(p->pev->origin, 300.0f));
+			if (pa < 0 || s_region[pa] != myRegion)
+				continue;
+			here++;
+			enemies += IsEnemy(p) ? 1 : 0;
+		}
+		if (!enemies || (here > 4 && enemies > 2))
+		{
+			b.task = T_NONE;
+			return;
+		}
+		if (b.task == T_ENEMY && now < b.huntUntil && (pev->origin - b.goal).Make2D().IsLengthGreaterThan(80.0f))
+			return;
+		Vector goal;
+		bool have = false;
+		const Vector *noise = GetNoisePosition();
+		if (noise && now - m_noiseTimestamp < 10.0f && Region(LsIo::Index(LsIo::AreaAt(*noise, 300.0f))) == myRegion)
+		{
+			goal = *noise;
+			have = true;
+		}
+		else if (now - m_lastSawEnemyTimestamp < 20.0f && Region(LsIo::Index(LsIo::AreaAt(m_lastEnemyPosition, 300.0f))) == myRegion
+			&& (m_lastEnemyPosition - pev->origin).Make2D().IsLengthGreaterThan(120.0f))
+		{
+			goal = m_lastEnemyPosition;
+			have = true;
+		}
+		else
+		{
+			// (round the room: somewhere in it it hasn't just been, a good way off)
+			int tries = 0;
+			while (tries++ < 40 && !have)
+			{
+				int k = RANDOM_LONG(0, int(s_areas.size()) - 1);
+				if (s_region[k] != myRegion || s_deadly[k] || (*s_areas[k]->GetCenter() - pev->origin).Make2D().IsLengthLessThan(400.0f))
+					continue;
+				goal = *s_areas[k]->GetCenter();
+				have = true;
+			}
+		}
+		if (!have)
+		{
+			b.task = T_NONE;
+			return;
+		}
+		b.task = T_ENEMY;
+		b.goal = goal;
+		b.huntUntil = now + RANDOM_FLOAT(6.0f, 10.0f);
+		MoveTo(&b.goal, FASTEST_ROUTE);
+		b.goalAt = now;
+		LsWhy("fun: the last few - goes looking");
 		return;
 	}
 
@@ -1383,7 +1545,7 @@ void CCSBot::LsIoTick()
 		for (size_t ai = 0; ai < s_arenas.size(); ai++)
 		{
 			const Arena &a = s_arenas[ai];
-			if (LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0)
+			if (LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0 || !LsIo::TestAllows(a.name, a.guns))
 				continue;
 			int players = 0;
 			for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -1424,7 +1586,13 @@ void CCSBot::LsIoTick()
 	// 4. nothing open: a button (or trigger) that opens a way - to an arena, or to the other side - the
 	// one it likes the look of, near enough
 	if (b.task == T_PRESS && b.what >= 0 && b.what < int(s_switches.size()) && LsIo::SwitchReady(s_switches[b.what], this) && now - b.goalAt < 15.0f)
-		return;	// (on its way: LsIoPostUpdate presses it)
+	{
+		const char *why = LsIoHandsOff(this, b.what);
+		if (!why)
+			return;	// (on its way: LsIoPostUpdate presses it)
+		LsWhy(why);
+		b.task = T_NONE;
+	}
 	{
 		int best = -1, explore = -1, exploreGain = 3, bestIdx = -1, exploreIdx = -1;
 		bool claimed = false;
@@ -1435,6 +1603,8 @@ void CCSBot::LsIoTick()
 		{
 			const Switch &sw = s_switches[si];
 			if (sw.spotIdx < 0 || !LsIo::SwitchReady(sw, this))
+				continue;
+			if (LsIoHandsOff(this, int(si)))
 				continue;
 			// (someone nearer already on their way to it: one at a time - a crowd in an airlock or at a
 			// button only gets in the way; it hangs back)
@@ -1450,6 +1620,23 @@ void CCSBot::LsIoTick()
 			if (!reach)
 				continue;
 			LsIo::SwitchFx(sw, fx);
+			// (a trap - it switches on a deadly hurt: not a way on, and never with itself or a
+			// teammate in it; sprung on enemies only)
+			if (!fx.hurts.empty())
+			{
+				bool friendIn = false, enemyIn = false;
+				for (int i = 1; i <= gpGlobals->maxClients; i++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(i);
+					if (!p || !p->IsAlive())
+						continue;
+					for (CBaseEntity *pH : fx.hurts)
+						if (LsIo::InBox(EntBox(pH), p->pev->origin, 32.0f))
+							(p == this || !IsEnemy(p) ? friendIn : enemyIn) = true;
+				}
+				if (friendIn || !enemyIn || LsIo::InBox(EntBox(fx.hurts[0]), sw.spot + Vector(0, 0, HalfHumanHeight), 64.0f))
+					continue;
+			}
 			Sim sim;
 			for (CBaseEntity *pM : fx.movers)
 				for (size_t g = 0; g < s_gates.size(); g++)
@@ -1466,14 +1653,21 @@ void CCSBot::LsIoTick()
 				continue;
 			LsIo::Flood(at, &sim, this, s_simSeen);
 			// what it'd open up: arenas, enemies, guns handed out
-			int guns = 0, arenas = 0;
+			int guns = 0, arenas = 0, steered = 0;
 			bool enemy = LsIoEnemyIn(this, s_simSeen, nullptr);
 			for (size_t ai = 0; ai < s_arenas.size(); ai++)
 				if (LsIoArenaWay(int(ai), s_simSeen, pev->origin, this, &sim) >= 0 && LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0)
 				{
+					if (!LsIo::TestAllows(s_arenas[ai].name, s_arenas[ai].guns) && !LsIo::TestAllows(STRING(((CBaseEntity *)sw.ent)->pev->targetname), 0))
+					{
+						steered++;	// (a test steering elsewhere: not this one, nor as a way on)
+						continue;
+					}
 					arenas++;
 					guns |= s_arenas[ai].guns;
 				}
+			if (steered && !arenas)
+				continue;
 			for (const Equip &e : s_equips)
 				if (!e.strip && s_simSeen[e.idx] == 1 && s_seen[e.idx] != 1)
 					guns |= e.guns;
@@ -1634,10 +1828,24 @@ void CCSBot::LsIoPostUpdate()
 		MoveTowardsPosition(&step);
 		return;
 	}
+	// (the moment before: someone else just pressed it, or one like it - hands off)
+	if (const char *why = LsIoHandsOff(this, b.what))
+	{
+		b.task = T_NONE;
+		b.thinkAt = now + 1.0f;
+		LsWhy(why);
+		return;
+	}
 	if (sw.kind == SW_USE && gap.Length() <= 60.0f)
+	{
+		sw.reservedAt = now;
+		sw.reservedBy = me;
 		UseEnvironment();
+	}
 	else if (sw.kind == SW_SHOOT)
 	{
+		sw.reservedAt = now;
+		sw.reservedBy = me;
 		if (!IsUsingKnife() || gap.Length() < 60.0f)
 			PrimaryAttack();
 	}
@@ -1706,6 +1914,7 @@ void LsIoStep()
 		bool down = static_cast<CBaseToggle *>(pEnt)->m_toggle_state != TS_AT_BOTTOM;
 		if (down && !sw.down)
 		{
+			sw.lastDownAt = gpGlobals->time;
 			sw.presses++;
 			CBasePlayer *pBy = nullptr;
 			float byD = 140.0f;
@@ -1766,6 +1975,89 @@ void LsIoStep()
 		if (r >= 0 || !p || !p->IsAlive())
 			s_was[i] = r;
 	}
+}
+
+// Fun maps are platforms over drops (a sniper arena's towers, a knife arena's beams): a player
+// trading shots there strafes and backs off with an eye on the edge. Mid-fight, a step that would
+// take a bot off one - a fall that hurts, or into a deadly floor - isn't taken: the part of the move
+// that way is dropped (strafing along the edge still goes), and no jump with the edge ahead
+static int LsIoFootingAhead(CCSBot *me, const Vector2D &dir)
+{
+	// 0 floor, 1 a wall (fine), 2 a drop that hurts or kills
+	float feet = me->pev->origin.z - ((me->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+	const float steps[] = { 24.0f, 44.0f };
+	for (float d : steps)
+	{
+		Vector low(me->pev->origin.x, me->pev->origin.y, feet + 20.0f);
+		Vector out = low + Vector(dir.x, dir.y, 0.0f) * d;
+		TraceResult tr;
+		UTIL_TraceLine(low, out, ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction < 1.0f || tr.fStartSolid)
+			return 1;
+		// (the hull's edge, not its middle: 16 out from where the middle would stand)
+		Vector edge = out + Vector(dir.x, dir.y, 0.0f) * 16.0f;
+		UTIL_TraceLine(edge, edge - Vector(0, 0, 1000.0f), ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction >= 1.0f || me->GetApproximateFallDamage(feet - tr.vecEndPos.z) >= 10.0f)
+			return 2;
+		int a = LsIo::Index(TheNavAreaGrid.GetNavArea(&tr.vecEndPos, 60.0f));
+		if (a >= 0 && s_deadly[a])
+			return 2;
+	}
+	return 0;
+}
+
+// (the next stretch of its path is a step down it means to take: within a stride, its next point well
+// below its feet)
+bool CCSBot::LsIoDropMeant() const
+{
+	if (m_pathLength < 2 || m_pathIndex < 0 || m_pathIndex >= m_pathLength)
+		return false;
+	float feet = pev->origin.z - HalfHumanHeight;
+	for (int i = m_pathIndex; i < m_pathLength && i <= m_pathIndex + 1; i++)
+		if (m_path[i].pos.z < feet - 60.0f && (m_path[i].pos - pev->origin).Make2D().IsLengthLessThan(200.0f))
+			return true;
+	return false;
+}
+
+void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (!bot->IsBot() || !bot->IsAlive() || !LsIoOn() || !s_ready || (*forward == 0.0f && *strafe == 0.0f))
+		return;
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	// (mid-fight, or walking anywhere but down a drop its path means: a tower top's edge, cut on a
+	// corner while hunting, is a fall)
+	if (!(me->pev->flags & FL_ONGROUND) || me->IsOnLadder() || (!(me->IsAttacking() || me->IsEnemyVisible()) && me->LsIoDropMeant()))
+		return;
+	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
+	float c = cosf(yaw), s = sinf(yaw);
+	// the move in the world (forward = (cos, sin), right = (sin, -cos))
+	Vector2D fw(c, s), rt(s, -c);
+	float f = *forward, r = *strafe;
+	if (f != 0.0f && LsIoFootingAhead(me, fw * (f > 0.0f ? 1.0f : -1.0f)) == 2)
+		f = 0.0f;
+	if (r != 0.0f && LsIoFootingAhead(me, rt * (r > 0.0f ? 1.0f : -1.0f)) == 2)
+		r = 0.0f;
+	// (and the two together: a diagonal off a corner)
+	if (f != 0.0f && r != 0.0f)
+	{
+		Vector2D both = fw * f + rt * r;
+		both.NormalizeInPlace();
+		if (LsIoFootingAhead(me, both) == 2)
+			r = 0.0f;
+	}
+	if (f == *forward && r == *strafe)
+		return;
+	*forward = f;
+	*strafe = r;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
+	if (f > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (f < -1.0f)
+		*buttons |= IN_BACK;
+	if (r > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (r < -1.0f)
+		*buttons |= IN_MOVELEFT;
 }
 
 // Grenade arenas: a bot with HE grenades and nothing else throws as in Grenade War
