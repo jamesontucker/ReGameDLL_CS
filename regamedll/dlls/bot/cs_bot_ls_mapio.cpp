@@ -59,7 +59,9 @@ bool LsIoLearnThru(entvars_t *pev)
 
 bool LsIoOn()
 {
-	return cv_bot_ls_mapio.value > 0.0f && !TheNavAreaList.empty() && !LsDrOn();
+	// (not in a map's first seconds: its mode's settings aren't all in yet - a Deathrun map after a Fun
+	// one still had this on, and the nav got the map I/O's teleport links before Deathrun took over)
+	return cv_bot_ls_mapio.value > 0.0f && !TheNavAreaList.empty() && gpGlobals->time >= 5.0f && !LsDrOn();
 }
 
 namespace LsIo
