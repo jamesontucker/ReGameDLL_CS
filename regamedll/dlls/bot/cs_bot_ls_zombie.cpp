@@ -147,6 +147,11 @@ static Vector LsZpOnMesh(const Vector &pos)
 	return spot;
 }
 
+Vector LsZpOnMeshPublic(const Vector &pos)
+{
+	return LsZpOnMesh(pos);
+}
+
 // ---- the humans' holdouts (from the nav mesh, once a map) ----------------------------------
 
 const int LS_ZP_SPOTS = 48;
@@ -1321,6 +1326,17 @@ void CCSBot::LsZpHumanTick()
 	bool anyZombie = false;
 	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *) { anyZombie = true; });
 
+	// Zombie Escape: the run for the escape instead of a holdout (cs_bot_ls_ze.cpp)
+	if (LsZeHumanTick())
+	{
+		if (m_lsZpBaseFor >= 0.0f)
+		{
+			LsModeClearGoals(LS_GOAL_DEFEND, 0);
+			m_lsZpBaseFor = -1.0f;
+		}
+		return;
+	}
+
 	// a survivor or a sniper: out hunting them
 	if (LsZpHero(me) || (me == s_zpLast && anyZombie))
 	{
@@ -1612,7 +1628,7 @@ bool CCSBot::LsZpZombieClose(float range)
 // trading, peeking out, noise-hunting or door buttons - campers stay with the camp
 bool CCSBot::LsZpCamps() const
 {
-	return s_zpOn && !LsZpZombie() && m_lsZpBaseFor >= 0.0f;
+	return s_zpOn && !LsZpZombie() && (m_lsZpBaseFor >= 0.0f || LsZeOn());
 }
 
 bool CCSBot::LsZpFacing(CBasePlayer *pEnemy)

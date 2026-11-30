@@ -369,6 +369,7 @@ static void LsModeReset(bool all, bool bots = true)
 		Q_memset(s_lsFoe, 0, sizeof(s_lsFoe));
 		g_lsModeTies = false;
 		LsZpReset();
+		LsZeReset();
 		s_lsClassCount = 0;
 		s_lsTargetCount = 0;
 		for (int i = 0; i < LS_MODE_TARGETS; i++)
@@ -3421,6 +3422,12 @@ void Bot_LsModeCommand()
 		return;
 	}
 	// zp ...: Zombie Plague's sides and abilities (cs_bot_ls_zombie.cpp)
+	// ze ...: Zombie Escape's run for the escape, on Zombie Plague's sides (cs_bot_ls_ze.cpp)
+	if (FStrEq(what, "ze"))
+	{
+		LsZeCommand();
+		return;
+	}
 	if (FStrEq(what, "zp"))
 	{
 		LsZpCommand();

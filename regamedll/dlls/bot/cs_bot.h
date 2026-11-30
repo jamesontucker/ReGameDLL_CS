@@ -1938,6 +1938,16 @@ public:
 	bool LsLstReload();								// ReloadCheck, Last Stand: staggered with the defenders near by (true: decided here)
 	void LsLstNades();								// Last Stand: an HE into a pack of creatures (cs_bot_ls_nades.cpp)
 	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
+	// Loner-Strike Zombie Escape (cs_bot_ls_ze.cpp, ls_mode ze): the humans' run for the escape
+	bool LsZeHumanTick();							// a human's think (true: it ran the play, ZP's holdouts stand aside)
+	CBaseEntity *LsZeGateAhead(float within, float back, Vector *hold);	// shut across its path ahead (nullptr none)
+	bool LsZePress(int si);							// off to press a switch (true: on it)
+	bool LsZeEndTime(int si);						// the end's switch goes now
+	float m_lsZeThinkAt = 0.0f;
+	float m_lsZeRepathAt = 0.0f;
+	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape
+	Vector m_lsZeHoldAt;
+	int m_lsZeWhy = 0;
 private:
 	void LsZpZombieTick();
 	void LsZpHumanTick();
@@ -2165,6 +2175,9 @@ int LsZpTie(int i, int j);				// 0 the same side, 1 the other, -1 no say (zombie
 int LsZpPathBits(const CBasePlayer *pPlayer);	// LS_ZP_PATH_* for that player (0 off)
 void LsZpCommand();						// ls_mode zp ...
 void LsZpReset();						// a new map, ls_mode reset all
+void LsZeCommand();						// ls_mode ze ...
+void LsZeReset();
+bool LsZeOn();
 void LsModePlayerGone(int index);		// a player left: their role and ties forgotten (client.cpp)
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
