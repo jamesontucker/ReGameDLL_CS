@@ -1,0 +1,1956 @@
+/*
+*
+*   Loner-Strike additions to the CZ bots: reading a map's own wiring, the way a player works out a
+*   fun map (fun_, jail_ and the like) in a round or two. Nothing here is written for one map: it's
+*   all read from the map's entities.
+*
+*   bot_ls_mapio 1 (0, the default: off; the Fun mode turns it on):
+*   - map I/O: what a button does. A func_button / func_rot_button (pressed with use, or shot when it
+*     takes damage), or a trigger walked into, is followed through multi_managers, relays and
+*     multisources to what it moves: doors, teleports, trigger_changetargets (which rewire a
+*     teleport or another button), game_player_equips (guns handed out), player_weaponstrips. Read
+*     live each time, so a button some other press "killed" (its target changed to nothing) does
+*     nothing, and a rewired one does its new thing.
+*   - teleports whose destination changes: every place a trigger_teleport can send you (its own
+*     target, and every trigger_changetarget's new target for it) is linked in the nav; a path only
+*     goes through the one it sends you to now, while it's on and its master lets it.
+*   - gates: a named door (one only a button opens) shut across a way is no way through, till it
+*     opens.
+*   - equip and strip: where the map hands out which guns (a trigger walked into, firing a
+*     game_player_equip; guns lying about, armoury_entity), and where it takes them away
+*     (player_weaponstrip): a bot with nothing worth fighting with goes and gets a gun it likes, and
+*     one that has a gun keeps out of a strip.
+*   - arenas: rooms the map sends you to by teleport. A bot with no fight within reach goes to an
+*     arena it can get to (where the fight is, or the one it likes); with none open, it works out
+*     which button opens one (doors it opens, teleports it rewires) and presses the one it likes
+*     best - the first one there picks the game for everybody. What people picked last time counts
+*     a little too. In an arena of HE grenades only, it fights with the Grenade War throws.
+*
+*   ls_io: what the brain read from this map (server console).
+*
+*/
+
+#include "precompiled.h"
+#include <vector>
+#include <algorithm>
+
+cvar_t cv_bot_ls_mapio = { "bot_ls_mapio", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+extern bool LsDrOn();
+extern cvar_t cv_bot_ls_trace;
+
+// (learning a nav: teleport destinations seeded too - LsNavCourse)
+bool LsIoLearn()
+{
+	return cv_bot_ls_mapio.value > 0.0f;
+}
+
+bool LsCourseLearning();	// (cs_bot_ls_deathrun.cpp)
+
+bool LsIoLearnThru(entvars_t *pev)
+{
+	if (!LsIoLearn() || !LsCourseLearning())
+		return false;
+	if (!FClassnameIs(pev, "func_train") && !FClassnameIs(pev, "func_wall_toggle"))
+		return false;
+	// (standing up, as a wall does: a flat one is a platform, a floor)
+	return pev->absmax.z - pev->absmin.z >= 40.0f && !FStringNull(pev->targetname);
+}
+
+bool LsIoOn()
+{
+	// (not in a map's first seconds: its mode's settings aren't all in yet - a Deathrun map after a Fun
+	// one still had this on, and the nav got the map I/O's teleport links before Deathrun took over)
+	return cv_bot_ls_mapio.value > 0.0f && !TheNavAreaList.empty() && gpGlobals->time >= 5.0f && !LsDrOn();
+}
+
+namespace LsIo
+{
+
+enum { SW_USE, SW_SHOOT, SW_WALK };
+// what a gun is to a bot choosing (LSG_* plus a knife and grenades)
+enum { G_NONE = 0, G_KNIFE = 1 << 0, G_NADE = 1 << 1, G_PISTOL = 1 << 2, G_DEAGLE = 1 << 3, G_SMG = 1 << 4, G_SHOTGUN = 1 << 5,
+	G_RIFLE = 1 << 6, G_SNIPER = 1 << 7, G_MG = 1 << 8, G_ARMOR = 1 << 9 };
+const int G_KINDS = 10;
+static const char *const s_gName[G_KINDS] = { "knife", "grenades", "pistol", "deagle", "smg", "shotgun", "rifle", "sniper", "mg", "armor" };
+
+struct Box { Vector lo, hi; };
+
+// a button or trigger
+struct Switch
+{
+	EntityHandle<CBaseEntity> ent;
+	int kind = SW_USE;
+	Vector at;					// the button's middle (a trigger's: its floor middle)
+	Vector spot;				// where it's pressed from (on the nav)
+	int spotIdx = -1;
+	std::vector<std::pair<int, Vector>> near;	// every floor it can be pressed from (area, the point nearest it)
+	Box box;
+	int presses = 0;			// went down this map
+	int humanPresses = 0;		// ...with a person next to it
+	float lastHumanAt = -999.0f;
+	bool down = false;
+};
+
+// a place that hands out guns (or takes them away)
+struct Equip
+{
+	EntityHandle<CBaseEntity> trig;
+	Box box;
+	Vector at;
+	int idx = -1;
+	int region = -1;
+	int guns = 0;				// G_* bits
+	bool strip = false;
+	char what[32] = "";
+};
+
+// one place a teleport can send you, as a link in the nav
+struct TLink
+{
+	int tele;					// index in s_teles
+	int from, to;				// area indexes
+	string_t dest;				// the target name that sends you there
+	Vector at;					// walked to, in the trigger over the from area
+};
+
+struct Tele
+{
+	EntityHandle<CBaseEntity> ent;
+	std::vector<string_t> dests;
+};
+
+struct Gate
+{
+	EntityHandle<CBaseEntity> door;
+	std::vector<int> cand;		// areas it can stand across (somewhere it moves to)
+	std::vector<char> across;	// ...and where it is now, across which of them (traced against its brushes)
+	Vector seenOrigin, seenAngles;
+	bool seen = false;
+	float seenAt = -1.0f;
+};
+
+struct Arena
+{
+	int region = -1;
+	int destIdx = -1;			// an area a teleport lands on
+	Vector at;
+	int guns = 0;				// what's handed out or lying in it
+	char name[32] = "";
+	int picked = 0;				// rounds it was played (someone teleported in)
+};
+
+static char s_map[64] = "";
+static int s_navLoads = -1;
+static const void *s_navFront = nullptr;
+static size_t s_navSize = 0;
+static bool s_ready = false;
+
+static std::vector<CNavArea *> s_areas;
+static std::vector<int> s_idx;
+static std::vector<std::vector<int>> s_out;		// walking (and ladders)
+static std::vector<std::vector<int>> s_tOut;	// teleport links from each area
+static std::vector<std::vector<std::pair<int, int>>> s_gateAt;	// gates that can shut each area (gate, its cand slot)
+static std::vector<int> s_region;				// walking region (gates open, no teleports)
+static std::vector<char> s_deadly, s_stripArea;
+static std::vector<TLink> s_links;
+static std::vector<Tele> s_teles;
+static std::vector<Gate> s_gates;
+static std::vector<Switch> s_switches;
+static std::vector<Equip> s_equips;
+static std::vector<Arena> s_arenas;
+static std::vector<int> s_arenaOf;				// region -> arena (-1)
+static int s_regions = 0;
+static int s_home[2] = { -1, -1 };				// T, CT spawn regions
+static int s_lastPick = -1;						// the arena last played (someone teleported into it)
+static int s_lastHumanPick = -1;				// ...picked by a person's press
+static float s_roundStart = -1.0f;
+
+static int Index(const CNavArea *area)
+{
+	if (!area)
+		return -1;
+	unsigned int id = area->GetID();
+	return id < s_idx.size() ? s_idx[id] : -1;
+}
+
+static CNavArea *AreaAt(const Vector &pos, float below = 400.0f)
+{
+	Vector p = pos + Vector(0, 0, 8.0f);
+	CNavArea *area = TheNavAreaGrid.GetNavArea(&p, below);
+	if (!area)
+	{
+		area = TheNavAreaGrid.GetNearestNavArea(&p, true);
+		if (area && (*area->GetCenter() - p).Make2D().IsLengthGreaterThan(200.0f))
+			area = nullptr;
+	}
+	return area;
+}
+
+static bool InBox(const Box &b, const Vector &p, float pad = 0.0f)
+{
+	return p.x >= b.lo.x - pad && p.x <= b.hi.x + pad && p.y >= b.lo.y - pad && p.y <= b.hi.y + pad && p.z >= b.lo.z - pad && p.z <= b.hi.z + pad;
+}
+
+static int GunOf(const char *weapon)
+{
+	if (!weapon || Q_strnicmp(weapon, "weapon_", 7))
+	{
+		if (weapon && (!Q_stricmp(weapon, "item_kevlar") || !Q_stricmp(weapon, "item_assaultsuit")))
+			return G_ARMOR;
+		return G_NONE;
+	}
+	const char *w = weapon + 7;
+	static const struct { const char *n; int g; } table[] = {
+		{ "knife", G_KNIFE }, { "hegrenade", G_NADE }, { "flashbang", G_NONE }, { "smokegrenade", G_NONE },
+		{ "glock18", G_PISTOL }, { "usp", G_PISTOL }, { "p228", G_PISTOL }, { "fiveseven", G_PISTOL }, { "elite", G_PISTOL },
+		{ "deagle", G_DEAGLE }, { "mac10", G_SMG }, { "tmp", G_SMG }, { "mp5navy", G_SMG }, { "ump45", G_SMG }, { "p90", G_SMG },
+		{ "m3", G_SHOTGUN }, { "xm1014", G_SHOTGUN }, { "ak47", G_RIFLE }, { "m4a1", G_RIFLE }, { "galil", G_RIFLE }, { "famas", G_RIFLE },
+		{ "sg552", G_RIFLE }, { "aug", G_RIFLE }, { "awp", G_SNIPER }, { "scout", G_SNIPER }, { "g3sg1", G_SNIPER }, { "sg550", G_SNIPER },
+		{ "m249", G_MG },
+	};
+	for (auto &t : table)
+		if (!Q_stricmp(w, t.n))
+			return t.g;
+	return G_NONE;
+}
+
+static int GunOfArmoury(int item)
+{
+	switch (item)
+	{
+	case ARMOURY_MP5NAVY: case ARMOURY_TMP: case ARMOURY_P90: case ARMOURY_MAC10: case ARMOURY_UMP45: return G_SMG;
+	case ARMOURY_AK47: case ARMOURY_SG552: case ARMOURY_M4A1: case ARMOURY_AUG: case ARMOURY_FAMAS: case ARMOURY_GALIL: return G_RIFLE;
+	case ARMOURY_SCOUT: case ARMOURY_G3SG1: case ARMOURY_AWP: case ARMOURY_SG550: return G_SNIPER;
+	case ARMOURY_M3: case ARMOURY_XM1014: return G_SHOTGUN;
+	case ARMOURY_M249: return G_MG;
+	case ARMOURY_HEGRENADE: return G_NADE;
+	case ARMOURY_KEVLAR: case ARMOURY_ASSAULT: return G_ARMOR;
+	case ARMOURY_GLOCK18: case ARMOURY_USP: case ARMOURY_ELITE: case ARMOURY_FIVESEVEN: case ARMOURY_P228: return G_PISTOL;
+	case ARMOURY_DEAGLE: return G_DEAGLE;
+	}
+	return G_NONE;
+}
+
+// the best of a set of gun bits, as a rank (0 nothing to fight with)
+static int Rank(int guns)
+{
+	if (guns & (G_RIFLE | G_SNIPER | G_MG | G_SHOTGUN | G_SMG))
+		return 3;
+	if (guns & (G_PISTOL | G_DEAGLE))
+		return 2;
+	if (guns & G_NADE)
+		return 1;
+	return 0;
+}
+
+// ---- what a name sets off ---------------------------------------------------------------------
+
+struct Fx
+{
+	std::vector<CBaseEntity *> movers;					// doors, walls, trains, breakables
+	std::vector<CBaseEntity *> teles;					// teleports switched
+	std::vector<CBaseEntity *> equips;
+	std::vector<std::pair<string_t, string_t>> changes;	// trigger_changetarget: who, to what
+	bool strip = false;
+	void clear() { movers.clear(); teles.clear(); equips.clear(); changes.clear(); strip = false; }
+	bool empty() const { return movers.empty() && teles.empty() && equips.empty() && changes.empty() && !strip; }
+};
+
+static void Collect(const char *name, int depth, Fx &fx, int &guard)
+{
+	if (!name || !name[0] || depth > 6 || guard > 256)
+		return;
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByTargetname(pEnt, name)) != nullptr && guard++ < 256)
+	{
+		if (pEnt->IsPlayer())
+			continue;
+		const char *cls = STRING(pEnt->pev->classname);
+		const char *target = STRING(pEnt->pev->target);
+		bool follow = false;
+		if (FStrEq(cls, "multi_manager"))
+		{
+			CMultiManager *pMM = static_cast<CMultiManager *>(pEnt);
+			for (int i = 0; i < pMM->m_cTargets && i < MAX_MM_TARGETS; i++)
+			{
+				const char *one = STRING(pMM->m_iTargetName[i]);
+				if (one && one[0] && Q_strcmp(one, name))
+					Collect(one, depth + 1, fx, guard);
+			}
+			continue;
+		}
+		if (FStrEq(cls, "trigger_changetarget"))
+		{
+			fx.changes.push_back(std::make_pair(pEnt->pev->target, string_t(QString::qstring_t(static_cast<CTriggerChangeTarget *>(pEnt)->LsNewTarget()))));
+			continue;
+		}
+		if (FStrEq(cls, "trigger_teleport"))
+			fx.teles.push_back(pEnt);
+		else if (FStrEq(cls, "game_player_equip"))
+			fx.equips.push_back(pEnt);
+		else if (FStrEq(cls, "player_weaponstrip"))
+			fx.strip = true;
+		else if (!Q_strncmp(cls, "func_door", 9) || FStrEq(cls, "func_wall_toggle") || FStrEq(cls, "func_breakable") || FStrEq(cls, "func_train")
+			|| FStrEq(cls, "func_plat") || FStrEq(cls, "momentary_door"))
+		{
+			fx.movers.push_back(pEnt);
+			follow = true;	// (a door fires its own target as it opens)
+		}
+		else if (FStrEq(cls, "trigger_relay") || FStrEq(cls, "multisource") || FStrEq(cls, "func_button") || FStrEq(cls, "func_rot_button"))
+			follow = true;
+		if (follow && target && target[0] && Q_strcmp(target, name))
+			Collect(target, depth + 1, fx, guard);
+	}
+}
+
+static void SwitchFx(const Switch &sw, Fx &fx)
+{
+	fx.clear();
+	CBaseEntity *pEnt = sw.ent;
+	if (!pEnt)
+		return;
+	int guard = 0;
+	Collect(STRING(pEnt->pev->target), 0, fx, guard);
+}
+
+static bool SwitchReady(const Switch &sw, CBaseEntity *pActivator)
+{
+	CBaseEntity *pEnt = sw.ent;
+	if (!pEnt || FStringNull(pEnt->pev->target))
+		return false;
+	if (sw.kind == SW_WALK)
+		return pEnt->pev->solid != SOLID_NOT && pEnt->pev->nextthink <= gpGlobals->time
+			&& UTIL_IsMasterTriggered(static_cast<CBaseToggle *>(pEnt)->m_sMaster, pActivator);
+	CBaseToggle *pToggle = static_cast<CBaseToggle *>(pEnt);
+	return pToggle->m_toggle_state == TS_AT_BOTTOM && !pToggle->IsLockedByMaster();
+}
+
+// ---- gates ---------------------------------------------------------------------------------------
+
+// Across an area's walking height where it is now: lines across the area, traced against the
+// mover's own brushes (a box round a set of glass doors is mostly air)
+static bool CrossesArea(CBaseEntity *pDoor, const CNavArea *area)
+{
+	const Extent *e = area->GetExtent();
+	Vector c = *area->GetCenter();
+	const float heights[] = { 24.0f, 48.0f };
+	for (float h : heights)
+	{
+		float z = c.z + h;
+		Vector lines[3][2] = {
+			{ Vector(e->lo.x - 2.0f, c.y, z), Vector(e->hi.x + 2.0f, c.y, z) },
+			{ Vector(c.x, e->lo.y - 2.0f, z), Vector(c.x, e->hi.y + 2.0f, z) },
+			{ Vector(e->lo.x - 2.0f, e->lo.y - 2.0f, z), Vector(e->hi.x + 2.0f, e->hi.y + 2.0f, z) },
+		};
+		for (auto &l : lines)
+		{
+			TraceResult tr;
+			UTIL_TraceModel(l[0], l[1], point_hull, pDoor->edict(), &tr);
+			if (tr.flFraction < 1.0f || tr.fStartSolid || tr.fAllSolid)
+				return true;
+		}
+	}
+	return false;
+}
+
+// (worked out again only when it's moved)
+static void GateLook(Gate &g)
+{
+	if (g.seenAt == gpGlobals->time)
+		return;
+	g.seenAt = gpGlobals->time;
+	CBaseEntity *pDoor = g.door;
+	if (!pDoor)
+	{
+		g.across.assign(g.cand.size(), 0);
+		return;
+	}
+	if (g.seen && g.seenOrigin == pDoor->pev->origin && g.seenAngles == pDoor->pev->angles && g.across.size() == g.cand.size())
+		return;
+	g.seen = true;
+	g.seenOrigin = pDoor->pev->origin;
+	g.seenAngles = pDoor->pev->angles;
+	g.across.assign(g.cand.size(), 0);
+	if (pDoor->pev->solid == SOLID_NOT)
+		return;
+	for (size_t k = 0; k < g.cand.size(); k++)
+		g.across[k] = CrossesArea(pDoor, s_areas[g.cand[k]]) ? 1 : 0;
+}
+
+static bool GateShut(Gate &g)
+{
+	GateLook(g);
+	for (char c : g.across)
+		if (c)
+			return true;
+	return false;
+}
+
+// ---- reachability ----------------------------------------------------------------------------------
+
+struct Sim
+{
+	std::vector<int> open;								// gates taken as open
+	std::vector<std::pair<int, string_t>> retarget;		// teleport -> where it'd send you
+	std::vector<int> moved;								// movers the press sets off
+};
+
+static bool Blocked(int i, const Sim *sim)
+{
+	for (auto &gk : s_gateAt[i])
+	{
+		if (sim && std::find(sim->open.begin(), sim->open.end(), gk.first) != sim->open.end())
+			continue;
+		Gate &g = s_gates[gk.first];
+		GateLook(g);
+		if (gk.second < int(g.across.size()) && g.across[gk.second])
+			return true;
+	}
+	return false;
+}
+
+static bool LinkLive(const TLink &l, const Sim *sim, CBaseEntity *pActivator)
+{
+	CBaseEntity *pTele = s_teles[l.tele].ent;
+	if (!pTele || pTele->pev->solid == SOLID_NOT)
+		return false;
+	if (!UTIL_IsMasterTriggered(static_cast<CBaseToggle *>(pTele)->m_sMaster, pActivator))
+		return false;
+	string_t now = pTele->pev->target;
+	if (sim)
+		for (auto &r : sim->retarget)
+			if (r.first == l.tele)
+				now = r.second;
+	return !FStringNull(now) && !Q_strcmp(STRING(now), STRING(l.dest));
+}
+
+// every area it can get to from one, as things are now (or with a press simulated)
+// (where the flood came up against a gate, per area: s_entry[i] for the last flood that set it)
+static std::vector<std::vector<Vector>> s_entries;
+
+static void Flood(int from, const Sim *sim, CBaseEntity *pActivator, std::vector<char> &seen, bool entries = false)
+{
+	seen.assign(s_areas.size(), 0);
+	if (entries)
+	{
+		s_entries.resize(s_areas.size());
+		for (auto &v : s_entries)
+			v.clear();
+	}
+	if (from < 0)
+		return;
+	std::vector<int> stack;
+	stack.push_back(from);
+	seen[from] = 1;
+	while (!stack.empty())
+	{
+		int i = stack.back();
+		stack.pop_back();
+		for (int j : s_out[i])
+		{
+			if (seen[j] == 1 || s_deadly[j])
+				continue;
+			// (up to a shut gate, not past it: a button by it can still be got at)
+			if (!s_gateAt[j].empty() && Blocked(j, sim))
+			{
+				seen[j] = 2;
+				if (entries && s_entries[j].size() < 8)
+				{
+					Vector in;
+					s_areas[j]->GetClosestPointOnArea(s_areas[i]->GetCenter(), &in);
+					s_entries[j].push_back(in);
+				}
+				continue;
+			}
+			seen[j] = 1;
+			stack.push_back(j);
+		}
+		for (int k : s_tOut[i])
+		{
+			const TLink &l = s_links[k];
+			if (seen[l.to] == 1 || !LinkLive(l, sim, pActivator))
+				continue;
+			seen[l.to] = 1;
+			stack.push_back(l.to);
+		}
+	}
+}
+
+// A spot in an area the last flood (with entries) reached: in it, or in one it came up against a gate
+// in - on this side of the gate (a straight walk from where it came in, the gate's brushes not in the way)
+static bool SpotReached(int idx, const Vector &spot, const std::vector<char> &seen)
+{
+	if (idx < 0 || !seen[idx])
+		return false;
+	if (seen[idx] == 1)
+		return true;
+	if (idx >= int(s_entries.size()))
+		return false;
+	for (const Vector &in : s_entries[idx])
+	{
+		bool clear = true;
+		for (auto &gk : s_gateAt[idx])
+		{
+			Gate &g = s_gates[gk.first];
+			CBaseEntity *pDoor = g.door;
+			if (!pDoor || gk.second >= int(g.across.size()) || !g.across[gk.second])
+				continue;
+			TraceResult tr;
+			UTIL_TraceModel(in + Vector(0, 0, 36.0f), spot + Vector(0, 0, 36.0f), point_hull, pDoor->edict(), &tr);
+			if (tr.flFraction < 1.0f || tr.fStartSolid)
+			{
+				clear = false;
+				break;
+			}
+		}
+		if (clear)
+			return true;
+	}
+	return false;
+}
+
+// ---- building it from the map ----------------------------------------------------------------------
+
+static void DeadlyHurts(std::vector<Box> &out)
+{
+	out.clear();
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
+	{
+		if (pEnt->pev->dmg < 50.0f || (pEnt->pev->spawnflags & 2) || !FStringNull(pEnt->pev->targetname))
+			continue;
+		Box b;
+		b.lo = pEnt->pev->origin + pEnt->pev->mins;
+		b.hi = pEnt->pev->origin + pEnt->pev->maxs;
+		out.push_back(b);
+	}
+}
+
+static void ResetBots();
+
+static Box EntBox(CBaseEntity *pEnt)
+{
+	Box b;
+	b.lo = pEnt->pev->absmin;
+	b.hi = pEnt->pev->absmax;
+	return b;
+}
+
+static void Build()
+{
+	s_ready = false;
+	ResetBots();
+	s_areas.clear();
+	s_idx.clear();
+	s_out.clear();
+	s_tOut.clear();
+	s_gateAt.clear();
+	s_region.clear();
+	s_deadly.clear();
+	s_stripArea.clear();
+	s_links.clear();
+	s_teles.clear();
+	s_gates.clear();
+	s_switches.clear();
+	s_equips.clear();
+	s_arenas.clear();
+	s_arenaOf.clear();
+	s_regions = 0;
+	s_home[0] = s_home[1] = -1;
+	s_lastPick = s_lastHumanPick = -1;
+
+	unsigned int maxId = 0;
+	for (CNavArea *area : TheNavAreaList)
+	{
+		maxId = Q_max(maxId, area->GetID());
+		s_areas.push_back(area);
+	}
+	size_t n = s_areas.size();
+	if (!n)
+		return;
+	s_idx.assign(maxId + 1, -1);
+	for (size_t i = 0; i < n; i++)
+		s_idx[s_areas[i]->GetID()] = int(i);
+	s_out.assign(n, std::vector<int>());
+	s_tOut.assign(n, std::vector<int>());
+	s_gateAt.assign(n, std::vector<std::pair<int, int>>());
+	for (size_t i = 0; i < n; i++)
+	{
+		CNavArea *area = s_areas[i];
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < area->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				int j = Index(area->GetAdjacentArea((NavDirType)dir, k));
+				if (j >= 0)
+					s_out[i].push_back(j);
+			}
+		const NavLadderList *up = area->GetLadderList(LADDER_UP);
+		for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
+		{
+			const CNavLadder *l = *it;
+			CNavArea *tops[4] = { l->m_topForwardArea, l->m_topLeftArea, l->m_topRightArea, l->m_topBehindArea };
+			for (int k = 0; k < 4; k++)
+				if (Index(tops[k]) >= 0)
+					s_out[i].push_back(Index(tops[k]));
+		}
+		const NavLadderList *down = area->GetLadderList(LADDER_DOWN);
+		for (NavLadderList::const_iterator it = down->begin(); it != down->end(); it++)
+			if (Index((*it)->m_bottomArea) >= 0)
+				s_out[i].push_back(Index((*it)->m_bottomArea));
+	}
+
+	std::vector<Box> hurts;
+	DeadlyHurts(hurts);
+	s_deadly.assign(n, 0);
+	for (size_t i = 0; i < n; i++)
+	{
+		const Vector *c = s_areas[i]->GetCenter();
+		for (const Box &b : hurts)
+			if (c->x >= b.lo.x && c->x <= b.hi.x && c->y >= b.lo.y && c->y <= b.hi.y && c->z <= b.hi.z + 2.0f && c->z + HumanHeight >= b.lo.z - 2.0f)
+				s_deadly[i] = 1;
+	}
+
+	// gates: a door only something else opens (it has a name, or opens on use only), or a wall that
+	// comes and goes - each with the areas it can stand across
+	{
+		const char *classes[] = { "func_door", "func_door_rotating", "func_wall_toggle", "func_train" };
+		for (const char *cls : classes)
+		{
+			CBaseEntity *pDoor = nullptr;
+			while ((pDoor = UTIL_FindEntityByClassname(pDoor, cls)) != nullptr)
+			{
+				bool wall = FStrEq(cls, "func_wall_toggle") || FStrEq(cls, "func_train");
+				if (FStrEq(cls, "func_train") && (FStringNull(pDoor->pev->targetname) || pDoor->pev->absmax.z - pDoor->pev->absmin.z < 40.0f))
+					continue;	// (a train that's a platform, or one nothing starts: not a gate)
+				if (!wall && FStringNull(pDoor->pev->targetname))
+					continue;
+				Gate g;
+				g.door = pDoor;
+				bool rotating = FStrEq(cls, "func_door_rotating");
+				Box lo = EntBox(pDoor), hi = lo;
+				if (!wall && !rotating)
+				{
+					CBaseToggle *pT = static_cast<CBaseToggle *>(pDoor);
+					Vector move = pT->m_vecPosition2 - pT->m_vecPosition1;
+					if (move.Length() < 4096.0f)
+					{
+						hi.lo = hi.lo + move;
+						hi.hi = hi.hi + move;
+						if (pT->m_toggle_state == TS_AT_TOP)
+						{
+							hi.lo = lo.lo - move;
+							hi.hi = lo.hi - move;
+						}
+					}
+				}
+				std::vector<Box> cands;
+				cands.push_back(lo);
+				cands.push_back(hi);
+				// (a train: wherever its corners take it)
+				if (FStrEq(cls, "func_train"))
+				{
+					Vector half = (pDoor->pev->absmax - pDoor->pev->absmin) * 0.5f;
+					CBaseEntity *pCorner = FStringNull(pDoor->pev->target) ? nullptr : UTIL_FindEntityByTargetname(nullptr, STRING(pDoor->pev->target));
+					for (int c = 0; c < 16 && pCorner; c++)
+					{
+						Box at;
+						at.lo = pCorner->pev->origin - half;
+						at.hi = pCorner->pev->origin + half;
+						cands.push_back(at);
+						at.lo = pDoor->pev->absmin + (pCorner->pev->origin - pDoor->pev->origin);
+						at.hi = pDoor->pev->absmax + (pCorner->pev->origin - pDoor->pev->origin);
+						cands.push_back(at);
+						if (FStringNull(pCorner->pev->target))
+							break;
+						CBaseEntity *pNext = UTIL_FindEntityByTargetname(nullptr, STRING(pCorner->pev->target));
+						if (pNext == pCorner)
+							break;
+						pCorner = pNext;
+					}
+				}
+				int gi = int(s_gates.size()), any = 0;
+				for (size_t i = 0; i < n; i++)
+				{
+					const Extent *e = s_areas[i]->GetExtent();
+					for (const Box &bx : cands)
+					{
+						const Box *b = &bx;
+						if (b->hi.x < e->lo.x || b->lo.x > e->hi.x || b->hi.y < e->lo.y || b->lo.y > e->hi.y)
+							continue;
+						float z0 = Q_min(e->lo.z, e->hi.z) + 20.0f, z1 = Q_max(e->lo.z, e->hi.z) + HumanHeight - 8.0f;
+						if (b->hi.z <= z0 || b->lo.z >= z1)
+							continue;
+						s_gateAt[i].push_back(std::make_pair(gi, int(g.cand.size())));
+						g.cand.push_back(int(i));
+						any++;
+						break;
+					}
+				}
+				if (any)
+					s_gates.push_back(g);
+			}
+		}
+	}
+
+	// teleports: every place each can send you (its own target, and what trigger_changetargets
+	// change it to), linked in the nav from the areas under it
+	{
+		CBaseEntity *pTele = nullptr;
+		while ((pTele = UTIL_FindEntityByClassname(pTele, "trigger_teleport")) != nullptr)
+		{
+			Tele t;
+			t.ent = pTele;
+			if (!FStringNull(pTele->pev->target))
+				t.dests.push_back(pTele->pev->target);
+			if (!FStringNull(pTele->pev->targetname))
+			{
+				CBaseEntity *pCt = nullptr;
+				while ((pCt = UTIL_FindEntityByClassname(pCt, "trigger_changetarget")) != nullptr)
+				{
+					string_t nt = string_t(QString::qstring_t(static_cast<CTriggerChangeTarget *>(pCt)->LsNewTarget()));
+					if (FStringNull(nt) || Q_strcmp(STRING(pCt->pev->target), STRING(pTele->pev->targetname)))
+						continue;
+					bool have = false;
+					for (string_t d : t.dests)
+						have |= !Q_strcmp(STRING(d), STRING(nt));
+					if (!have)
+						t.dests.push_back(nt);
+				}
+			}
+			if (t.dests.empty())
+				continue;
+			int ti = int(s_teles.size());
+			s_teles.push_back(t);
+			Vector lo = pTele->pev->absmin, hi = pTele->pev->absmax;
+			for (string_t dname : t.dests)
+			{
+				CBaseEntity *pDest = UTIL_FindEntityByTargetname(nullptr, STRING(dname));
+				if (!pDest)
+					continue;
+				int to = Index(AreaAt(pDest->pev->origin));
+				if (to < 0)
+					continue;
+				int linked = 0;
+				for (size_t i = 0; i < n && linked < 16; i++)
+				{
+					const Extent *e = s_areas[i]->GetExtent();
+					const Vector *c = s_areas[i]->GetCenter();
+					if (e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y || c->z < lo.z - 72.0f || c->z > hi.z)
+						continue;
+					if (int(i) == to)
+						continue;
+					float ox = Q_min(e->hi.x, hi.x) - Q_max(e->lo.x, lo.x), oy = Q_min(e->hi.y, hi.y) - Q_max(e->lo.y, lo.y);
+					if (ox < 16.0f || oy < 16.0f)
+						continue;
+					Vector at((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, c->z);
+					if (at.x < e->lo.x || at.x > e->hi.x || at.y < e->lo.y || at.y > e->hi.y)
+						at = Vector((Q_max(e->lo.x, lo.x) + Q_min(e->hi.x, hi.x)) * 0.5f, (Q_max(e->lo.y, lo.y) + Q_min(e->hi.y, hi.y)) * 0.5f, c->z);
+					Vector d = *s_areas[to]->GetCenter() - at;
+					NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+					if (!s_areas[i]->IsConnected(s_areas[to], NUM_DIRECTIONS))
+						s_areas[i]->ConnectTo(s_areas[to], dir);
+					TLink l;
+					l.tele = ti;
+					l.from = int(i);
+					l.to = to;
+					l.dest = dname;
+					l.at = at;
+					s_tOut[i].push_back(int(s_links.size()));
+					s_links.push_back(l);
+					linked++;
+				}
+			}
+		}
+	}
+
+	// walking regions (gates open, no teleports): the spawns, and the rooms teleports send you to
+	s_region.assign(n, -1);
+	for (size_t s = 0; s < n; s++)
+	{
+		if (s_region[s] >= 0)
+			continue;
+		int r = s_regions++;
+		std::vector<int> stack(1, int(s));
+		s_region[s] = r;
+		while (!stack.empty())
+		{
+			int i = stack.back();
+			stack.pop_back();
+			for (int j : s_out[i])
+				if (s_region[j] < 0)
+				{
+					s_region[j] = r;
+					stack.push_back(j);
+				}
+		}
+	}
+	CBaseEntity *pStart = UTIL_FindEntityByClassname(nullptr, "info_player_deathmatch");
+	if (pStart)
+		s_home[0] = Index(AreaAt(pStart->pev->origin, 450.0f));
+	pStart = UTIL_FindEntityByClassname(nullptr, "info_player_start");
+	if (pStart)
+		s_home[1] = Index(AreaAt(pStart->pev->origin, 450.0f));
+	for (int &h : s_home)
+		h = h >= 0 ? s_region[h] : -1;
+
+	// equips and strips: triggers walked into that hand out guns or take them away
+	{
+		const char *classes[] = { "trigger_multiple", "trigger_once" };
+		for (const char *cls : classes)
+		{
+			CBaseEntity *pTrig = nullptr;
+			while ((pTrig = UTIL_FindEntityByClassname(pTrig, cls)) != nullptr)
+			{
+				if (FStringNull(pTrig->pev->target))
+					continue;
+				Fx fx;
+				int guard = 0;
+				Collect(STRING(pTrig->pev->target), 0, fx, guard);
+				if (fx.equips.empty() && !fx.strip)
+					continue;
+				Equip q;
+				q.trig = pTrig;
+				q.box = EntBox(pTrig);
+				q.at = (q.box.lo + q.box.hi) * 0.5f;
+				q.strip = fx.strip;
+				for (CBaseEntity *pEq : fx.equips)
+				{
+					CGamePlayerEquip *pE = static_cast<CGamePlayerEquip *>(pEq);
+					for (int k = 0; k < MAX_EQUIP; k++)
+					{
+						string_t w = pE->LsWeaponName(k);
+						if (FStringNull(w))
+							continue;
+						int g = GunOf(STRING(w));
+						q.guns |= g;
+						if (g && g != G_ARMOR && Q_strlen(q.what) + Q_strlen(STRING(w)) < sizeof(q.what) - 2)
+						{
+							if (q.what[0])
+								Q_strlcat(q.what, " ");
+							Q_strlcat(q.what, STRING(w) + (Q_strnicmp(STRING(w), "weapon_", 7) ? 0 : 7));
+						}
+					}
+				}
+				CNavArea *area = AreaAt(Vector(q.at.x, q.at.y, q.box.lo.z + 4.0f), 200.0f);
+				q.idx = Index(area);
+				if (q.idx < 0)
+					continue;
+				q.region = s_region[q.idx];
+				s_equips.push_back(q);
+			}
+		}
+	}
+	s_stripArea.assign(n, 0);
+	for (const Equip &q : s_equips)
+	{
+		if (!q.strip)
+			continue;
+		for (size_t i = 0; i < n; i++)
+		{
+			const Extent *e = s_areas[i]->GetExtent();
+			const Vector *c = s_areas[i]->GetCenter();
+			if (e->hi.x < q.box.lo.x || e->lo.x > q.box.hi.x || e->hi.y < q.box.lo.y || e->lo.y > q.box.hi.y || c->z < q.box.lo.z - 40.0f || c->z > q.box.hi.z)
+				continue;
+			s_stripArea[i] = 1;
+		}
+	}
+
+	// arenas: regions a teleport sends you to that aren't a side's spawn
+	s_arenaOf.assign(s_regions, -1);
+	for (const TLink &l : s_links)
+	{
+		int r = s_region[l.to];
+		if (r == s_home[0] || r == s_home[1] || s_arenaOf[r] >= 0)
+			continue;
+		Arena a;
+		a.region = r;
+		a.destIdx = l.to;
+		a.at = *s_areas[l.to]->GetCenter();
+		Q_strlcpy(a.name, STRING(l.dest));
+		for (const Equip &q : s_equips)
+			if (q.region == r)
+				a.guns |= q.guns;
+		CBaseEntity *pArm = nullptr;
+		while ((pArm = UTIL_FindEntityByClassname(pArm, "armoury_entity")) != nullptr)
+		{
+			int i = Index(AreaAt(pArm->pev->origin, 200.0f));
+			if (i >= 0 && s_region[i] == r)
+				a.guns |= GunOfArmoury(static_cast<CArmoury *>(pArm)->m_iItem);
+		}
+		s_arenaOf[r] = int(s_arenas.size());
+		s_arenas.push_back(a);
+	}
+
+	// switches: buttons pressed or shot, and triggers walked into, that set something off (what, is
+	// read live when it matters); those that only hand out guns are equips
+	{
+		const char *classes[] = { "func_button", "func_rot_button", "trigger_multiple", "trigger_once" };
+		for (const char *cls : classes)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr && s_switches.size() < 256)
+			{
+				bool trig = !Q_strncmp(cls, "trigger_", 8);
+				Switch sw;
+				sw.ent = pEnt;
+				sw.box = EntBox(pEnt);
+				sw.at = pEnt->Center();
+				if (trig)
+				{
+					sw.kind = SW_WALK;
+					Fx fx;
+					int guard = 0;
+					Collect(STRING(pEnt->pev->target), 0, fx, guard);
+					if (fx.movers.empty() && fx.changes.empty() && fx.teles.empty())
+						continue;
+				}
+				else
+					sw.kind = (pEnt->pev->takedamage != DAMAGE_NO && pEnt->pev->health > 0.0f) ? SW_SHOOT : SW_USE;
+				// where it's pressed from: the floor nearest it (a trigger: under its middle)
+				CNavArea *area = trig ? AreaAt(Vector(sw.at.x, sw.at.y, sw.box.lo.z + 4.0f), 200.0f) : TheNavAreaGrid.GetNearestNavArea(&sw.at, true);
+				if (!area)
+					continue;
+				area->GetClosestPointOnArea(&sw.at, &sw.spot);
+				sw.spotIdx = Index(area);
+				if (!trig && sw.kind == SW_USE && (sw.spot - sw.at).Make2D().IsLengthGreaterThan(120.0f))
+					continue;	// (out of reach of use: pressed some other way)
+				// (and every other floor in reach of it: which side to press it from depends on what it opens -
+				// an airlock is pressed from inside)
+				sw.near.push_back(std::make_pair(sw.spotIdx, sw.spot));
+				if (!trig)
+					for (size_t i = 0; i < n; i++)
+					{
+						if (int(i) == sw.spotIdx)
+							continue;
+						Vector p;
+						s_areas[i]->GetClosestPointOnArea(&sw.at, &p);
+						float reach = sw.kind == SW_SHOOT ? 400.0f : 64.0f;
+						if ((p - sw.at).Make2D().IsLengthGreaterThan(reach) || Q_fabs(p.z + HalfHumanHeight - sw.at.z) > 90.0f)
+							continue;
+						sw.near.push_back(std::make_pair(int(i), p));
+						if (sw.near.size() >= 8)
+							break;
+					}
+				s_switches.push_back(sw);
+			}
+		}
+	}
+
+	s_ready = true;
+	int open = 0;
+	for (Gate &g : s_gates)
+		open += GateShut(g) ? 0 : 1;
+	CONSOLE_ECHO("Loner-Strike map I/O: %d switches, %d teleports (%d links), %d gates (%d open), %d equip/strip spots, %d walking regions, %d arenas\n",
+		int(s_switches.size()), int(s_teles.size()), int(s_links.size()), int(s_gates.size()), open, int(s_equips.size()), s_regions, int(s_arenas.size()));
+}
+
+static bool Ready()
+{
+	if (TheNavAreaList.empty())
+		return false;
+	const char *map = STRING(gpGlobals->mapname);
+	if (Q_strcmp(s_map, map) || s_navLoads != g_lsNavLoads || s_navFront != TheNavAreaList.front() || s_navSize != TheNavAreaList.size())
+	{
+		Q_strlcpy(s_map, map);
+		s_navLoads = g_lsNavLoads;
+		s_navFront = TheNavAreaList.front();
+		s_navSize = TheNavAreaList.size();
+		Build();
+	}
+	return s_ready;
+}
+
+// ---- each bot ----------------------------------------------------------------------------------------
+
+enum { T_NONE, T_EQUIP, T_ARENA, T_PRESS, T_ENEMY, T_WAIT };
+static const char *const s_taskName[] = { "none", "equip", "arena", "press", "enemy", "wait" };
+
+struct Bot
+{
+	float roundStart = -1.0f;
+	int life = -1;
+	float thinkAt = 0.0f;
+	float reactAt = 0.0f;
+	int task = T_NONE;
+	int what = -1;				// the equip, arena or switch
+	EntityHandle<CBaseEntity> thing;	// an armoury_entity it's going for
+	Vector goal;
+	float goalAt = -99.0f;
+	float pressSince = -1.0f;
+	std::vector<char> used;		// equips it went through this life
+	int arena = -1;				// the arena it chose this round
+	float replanAt = 0.0f;
+	int goalIdx = -1;			// the area its button's pressed from (walked into even with a gate across it)
+	float waitUntil = 0.0f;		// just pressed something: what it does takes a moment (an airlock, a door)
+	Vector waitAt;
+};
+static Bot s_bot[MAX_CLIENTS + 1];
+static std::vector<char> s_seen, s_simSeen;
+
+static void ResetBots()
+{
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_bot[i] = Bot();
+}
+
+static int Region(int idx)
+{
+	return idx >= 0 && idx < int(s_region.size()) ? s_region[idx] : -1;
+}
+
+} // namespace LsIo
+
+using namespace LsIo;
+
+// ---- path costs (PathCost, cs_bot.h) ------------------------------------------------------------------
+
+bool LsIoCosts()
+{
+	return LsIoOn() && s_ready;
+}
+
+// a link through a teleport (live or not)
+static int LsIoLinkOf(const CNavArea *area, const CNavArea *fromArea)
+{
+	int ia = LsIo::Index(fromArea), ib = LsIo::Index(area);
+	if (ia < 0 || ib < 0)
+		return -1;
+	for (int k : s_tOut[ia])
+		if (s_links[k].to == ib)
+			return k;
+	return -1;
+}
+
+bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
+{
+	return LsIoLinkOf(area, fromArea) >= 0;
+}
+
+// -1 no way (a shut gate, a deadly floor, a teleport that doesn't send you there now); a teleport
+// link costs a short walk, not the distance between the two ends
+float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
+{
+	int i = LsIo::Index(area);
+	if (i < 0)
+		return dist;
+	if (s_deadly[i])
+		return -1.0f;
+	if (!s_gateAt[i].empty() && LsIo::Blocked(i, nullptr))
+	{
+		// (the one its button's in: up to the gate, to press it)
+		int me = bot->entindex();
+		if (me < 1 || me > MAX_CLIENTS || s_bot[me].task != T_PRESS || s_bot[me].goalIdx != i)
+			return -1.0f;
+	}
+	if (fromArea)
+	{
+		int k = LsIoLinkOf(area, fromArea);
+		if (k >= 0)
+			return LsIo::LinkLive(s_links[k], nullptr, bot) ? 60.0f : -1.0f;
+		// (a teleport's trigger in the way of a walk: it'd send you off)
+		int ia = LsIo::Index(fromArea);
+		if (ia >= 0 && !s_tOut[i].empty() && s_tOut[ia].empty())
+			dist += 300.0f;
+	}
+	// (one with a gun keeps out of where the map strips them)
+	if (s_stripArea[i] && (bot->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] || bot->m_rgpPlayerItems[PISTOL_SLOT]))
+		dist *= 8.0f;
+	return dist;
+}
+
+// ---- each think -------------------------------------------------------------------------------------
+
+// what it has to fight with (G_* bits)
+static int LsIoHas(CCSBot *bot)
+{
+	int has = 0;
+	for (int slot = PRIMARY_WEAPON_SLOT; slot <= GRENADE_SLOT; slot++)
+		for (CBasePlayerItem *pItem = bot->m_rgpPlayerItems[slot]; pItem; pItem = pItem->m_pNext)
+			has |= LsIo::GunOf(STRING(pItem->pev->classname));
+	return has;
+}
+
+// how much it likes a gun (by who it is), 0-1
+static float LsIoTaste(CCSBot *bot, int g)
+{
+	float aggro = bot->LsAggro(), skill = bot->LsSkill();
+	float base;
+	switch (g)
+	{
+	case G_KNIFE: base = 0.2f + 0.6f * aggro; break;
+	case G_NADE: base = 0.3f + 0.3f * skill; break;
+	case G_PISTOL: base = 0.35f + 0.2f * skill; break;
+	case G_DEAGLE: base = 0.4f + 0.4f * skill; break;
+	case G_SMG: base = 0.45f + 0.2f * aggro; break;
+	case G_SHOTGUN: base = 0.35f + 0.5f * aggro; break;
+	case G_RIFLE: base = 0.75f; break;
+	case G_SNIPER: base = 0.25f + 0.65f * skill * (1.0f - 0.5f * aggro); break;
+	case G_MG: base = 0.4f + 0.3f * aggro; break;
+	default: base = 0.0f; break;
+	}
+	int bit = 0;
+	while (bit < G_KINDS && (1 << bit) != g)
+		bit++;
+	// (and its own liking, the same all map)
+	return Q_min(1.0f, Q_max(0.0f, base + 0.5f * (bot->LsTrait(620 + bit) - 0.5f)));
+}
+
+static float LsIoTasteOf(CCSBot *bot, int guns)
+{
+	float best = 0.0f;
+	for (int b = 0; b < G_KINDS; b++)
+		if ((guns & (1 << b)) && (1 << b) != G_ARMOR)
+			best = Q_max(best, LsIoTaste(bot, 1 << b));
+	return best;
+}
+
+static bool LsIoEnemyIn(CCSBot *bot, const std::vector<char> &seen, int *region)
+{
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || !p->IsAlive() || p == bot || !bot->IsEnemy(p))
+			continue;
+		int a = LsIo::Index(LsIo::AreaAt(p->pev->origin, 200.0f));
+		if (a >= 0 && seen[a] == 1)
+		{
+			if (region)
+				*region = s_region[a];
+			return true;
+		}
+	}
+	return false;
+}
+
+// The way into an arena from what a flood reached: the live teleport into it nearest to a spot (-1 none)
+static int LsIoArenaWay(int ai, const std::vector<char> &seen, const Vector &from, CBaseEntity *pActivator, const Sim *sim = nullptr)
+{
+	int best = -1;
+	float bestD = 1e18f;
+	for (size_t k = 0; k < s_links.size(); k++)
+	{
+		const TLink &l = s_links[k];
+		if (s_region[l.to] != s_arenas[ai].region || seen[l.from] != 1 || !LsIo::LinkLive(l, sim, pActivator))
+			continue;
+		float d = (*s_areas[l.from]->GetCenter() - from).LengthSquared();
+		if (d < bestD)
+		{
+			bestD = d;
+			best = int(k);
+		}
+	}
+	return best;
+}
+
+// Another bot on its way to press it, nearer to it (or there already)
+static bool LsIoClaimed(CCSBot *me, int si)
+{
+	const Switch &sw = s_switches[si];
+	float mine = (me->pev->origin - sw.at).Length();
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || p == me || !p->IsBot() || !p->IsAlive())
+			continue;
+		const Bot &o = s_bot[i];
+		if (o.task != T_PRESS || o.what != si || gpGlobals->time - o.goalAt > 12.0f)
+			continue;
+		if ((p->pev->origin - sw.at).Length() < mine)
+			return true;
+	}
+	return false;
+}
+
+// Where to press it from: of the floors in reach of it that it can get to, the one nearest to what the
+// press opens up (s_simSeen against s_seen: an airlock is pressed from inside, a door from its side)
+static void LsIoPressSpot(CCSBot *bot, const Switch &sw, Vector *spot, int *idx)
+{
+	*spot = sw.kind == SW_WALK ? Vector(sw.at.x, sw.at.y, sw.spot.z) : sw.spot;
+	*idx = sw.spotIdx;
+	if (sw.kind == SW_WALK || sw.near.size() < 2)
+		return;
+	std::vector<Vector> gained;
+	for (size_t k = 0; k < s_simSeen.size() && gained.size() < 512; k++)
+		if (s_simSeen[k] == 1 && s_seen[k] != 1)
+			gained.push_back(*s_areas[k]->GetCenter());
+	if (gained.empty())
+		return;
+	float best = 1e18f;
+	for (auto &nr : sw.near)
+	{
+		if (!LsIo::SpotReached(nr.first, nr.second, s_seen))
+			continue;
+		float d = 1e18f;
+		for (const Vector &g : gained)
+			d = Q_min(d, (g - nr.second).LengthSquared());
+		if (d < best)
+		{
+			best = d;
+			*spot = nr.second;
+			*idx = nr.first;
+		}
+	}
+}
+
+void CCSBot::LsIoTick()
+{
+	LS_PROF("LsIoTick");
+	if (!LsIoOn() || !LsIo::Ready() || !IsAlive())
+		return;
+	if (CSGameRules() && CSGameRules()->IsFreezePeriod())
+		return;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	Bot &b = s_bot[me];
+	float now = gpGlobals->time;
+	float rs = CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f;
+	if (b.roundStart != rs || b.life != m_iNumSpawns)
+	{
+		bool newRound = b.roundStart != rs;
+		int arena = b.arena;
+		b = Bot();
+		b.roundStart = rs;
+		b.life = m_iNumSpawns;
+		b.arena = newRound ? -1 : arena;
+		b.used.assign(s_equips.size(), 0);
+		// (a moment to take it in: the less skilled, longer)
+		b.reactAt = now + RANDOM_FLOAT(0.2f, 0.9f) + 1.0f * (1.0f - LsSkill()) * LsTrait(611);
+		if (newRound && s_roundStart != rs)
+			s_roundStart = rs;
+	}
+	if (now < b.reactAt)
+		return;
+	// (fighting: the fight's the thing)
+	if (IsAttacking() || m_isEnemyVisible)
+	{
+		b.task = T_NONE;
+		return;
+	}
+	// (through a strip or an equip it walked into: noted)
+	for (size_t q = 0; q < s_equips.size() && q < b.used.size(); q++)
+		if (!b.used[q] && LsIo::InBox(s_equips[q].box, pev->origin, 8.0f))
+			b.used[q] = 1;
+
+	// on with what it's doing between looks
+	if (b.task == T_PRESS || b.task == T_EQUIP || b.task == T_ARENA || b.task == T_ENEMY)
+	{
+		bool there = (pev->origin - b.goal).Make2D().IsLengthLessThan(40.0f);
+		if (b.task == T_EQUIP && b.what >= 0 && b.what < int(b.used.size()) && b.used[b.what])
+		{
+			b.task = T_NONE;
+			b.thinkAt = 0.0f;
+			LsWhy("fun: got it");
+		}
+		else if (b.task == T_EQUIP && b.what < 0 && (!b.thing.IsValid() || (((CBaseEntity *)b.thing)->pev->effects & EF_NODRAW)))
+		{
+			b.task = T_NONE;
+			b.thinkAt = 0.0f;
+		}
+		else if (b.task != T_PRESS && !there && (!IsMovingTo() || now - b.goalAt > 12.0f) && now - b.goalAt > 1.0f)
+		{
+			MoveTo(&b.goal, FASTEST_ROUTE);
+			b.goalAt = now;
+		}
+	}
+	if (now < b.thinkAt)
+		return;
+	b.thinkAt = now + RANDOM_FLOAT(0.6f, 1.1f);
+
+	int at = LsIo::Index(m_lastKnownArea);
+	if (at < 0)
+		return;
+	int myRegion = s_region[at];
+	LsIo::Flood(at, nullptr, this, s_seen, true);
+	int has = LsIoHas(this);
+	int rank = LsIo::Rank(has);
+
+	// 1. a gun: nothing worth fighting with and a place that hands one out within reach
+	if (rank < 2)
+	{
+		int best = -1;
+		float bestScore = 0.0f;
+		for (size_t q = 0; q < s_equips.size(); q++)
+		{
+			const Equip &e = s_equips[q];
+			if (e.strip || !e.guns || (q < b.used.size() && b.used[q]) || s_seen[e.idx] != 1)
+				continue;
+			// (a better gun than it has - or a knife, with nothing at all in hand)
+			if (LsIo::Rank(e.guns) <= rank && !((e.guns & G_KNIFE) && !(has & G_KNIFE)))
+				continue;
+			float d = (e.at - pev->origin).Length();
+			float score = (0.3f + LsIoTasteOf(this, e.guns)) / (1.0f + d / 1200.0f);
+			score *= 0.85f + 0.3f * LsTrait(640 + int(q) % 97);
+			if (score > bestScore)
+			{
+				bestScore = score;
+				best = int(q);
+			}
+		}
+		CBaseEntity *pBestArm = nullptr;
+		if (best < 0 && rank < 1)
+		{
+			// (lying about: the nearest it'd fight with, in reach)
+			float bestD = 2500.0f;
+			CBaseEntity *pArm = nullptr;
+			while ((pArm = UTIL_FindEntityByClassname(pArm, "armoury_entity")) != nullptr)
+			{
+				if (pArm->pev->effects & EF_NODRAW)
+					continue;
+				int g = LsIo::GunOfArmoury(static_cast<CArmoury *>(pArm)->m_iItem);
+				if (!LsIo::Rank(g))
+					continue;
+				int ai = LsIo::Index(LsIo::AreaAt(pArm->pev->origin, 200.0f));
+				if (ai < 0 || s_seen[ai] != 1)
+					continue;
+				float d = (pArm->pev->origin - pev->origin).Length();
+				if (d < bestD)
+				{
+					bestD = d;
+					pBestArm = pArm;
+				}
+			}
+		}
+		if (best >= 0 || pBestArm)
+		{
+			Vector goal = best >= 0 ? Vector(s_equips[best].at.x, s_equips[best].at.y, s_areas[s_equips[best].idx]->GetCenter()->z) : pBestArm->pev->origin;
+			if (b.task != T_EQUIP || (goal - b.goal).IsLengthGreaterThan(32.0f))
+			{
+				b.task = T_EQUIP;
+				b.what = best;
+				b.thing = pBestArm;
+				b.goal = goal;
+				MoveTo(&b.goal, FASTEST_ROUTE);
+				b.goalAt = now;
+				LsWhy(best >= 0 ? "fun: equip" : "fun: gun on the floor");
+			}
+			return;
+		}
+	}
+
+	// 2. a fight within reach: in this room the brain hunts as usual; through a teleport, it goes
+	int enemyRegion = -1;
+	if (LsIoEnemyIn(this, s_seen, &enemyRegion))
+	{
+		if (enemyRegion == myRegion)
+		{
+			b.task = T_NONE;
+			return;
+		}
+		// (the way in: the nearest place a teleport lands in that room)
+		int bestTo = -1;
+		float bestD = 1e9f;
+		for (const TLink &l : s_links)
+			if (s_region[l.to] == enemyRegion && s_seen[l.from] == 1 && LsIo::LinkLive(l, nullptr, this))
+			{
+				float d = (*s_areas[l.from]->GetCenter() - pev->origin).Length();
+				if (d < bestD)
+				{
+					bestD = d;
+					bestTo = l.to;
+				}
+			}
+		if (bestTo >= 0)
+		{
+			Vector goal = *s_areas[bestTo]->GetCenter();
+			if (b.task != T_ENEMY || (goal - b.goal).IsLengthGreaterThan(32.0f))
+			{
+				b.task = T_ENEMY;
+				b.goal = goal;
+				MoveTo(&b.goal, FASTEST_ROUTE);
+				b.goalAt = now;
+				LsWhy("fun: to the fight");
+			}
+			return;
+		}
+		b.task = T_NONE;
+		return;
+	}
+
+	// (in an arena already, nobody about: the brain's own look round)
+	if (myRegion >= 0 && s_arenaOf[myRegion] >= 0)
+	{
+		b.task = T_NONE;
+		return;
+	}
+
+	// 3. an arena open from here: the one it chose, or the one it likes best (where the others went
+	// counts most - that's where the game is)
+	{
+		int best = -1;
+		float bestScore = -1.0f;
+		for (size_t ai = 0; ai < s_arenas.size(); ai++)
+		{
+			const Arena &a = s_arenas[ai];
+			if (LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0)
+				continue;
+			int players = 0;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (p && p->IsAlive() && p != this)
+				{
+					int pa = LsIo::Index(LsIo::AreaAt(p->pev->origin, 200.0f));
+					if (pa >= 0 && s_region[pa] == a.region)
+						players++;
+				}
+			}
+			float score = LsIoTasteOf(this, a.guns) + 0.6f * players + (int(ai) == b.arena ? 1.0f : 0.0f) + 0.3f * LsTrait(660 + int(ai));
+			if (score > bestScore)
+			{
+				bestScore = score;
+				best = int(ai);
+			}
+		}
+		if (best >= 0)
+		{
+			b.arena = best;
+			int way = LsIoArenaWay(best, s_seen, pev->origin, this);
+			Vector goal = way >= 0 ? *s_areas[s_links[way].to]->GetCenter() : s_arenas[best].at;
+			if (b.task != T_ARENA || (goal - b.goal).IsLengthGreaterThan(32.0f))
+			{
+				b.task = T_ARENA;
+				b.what = best;
+				b.goal = goal;
+				MoveTo(&b.goal, FASTEST_ROUTE);
+				b.goalAt = now;
+				LsWhy("fun: to an arena");
+			}
+			return;
+		}
+	}
+
+	// 4. nothing open: a button (or trigger) that opens a way - to an arena, or to the other side - the
+	// one it likes the look of, near enough
+	if (b.task == T_PRESS && b.what >= 0 && b.what < int(s_switches.size()) && LsIo::SwitchReady(s_switches[b.what], this) && now - b.goalAt < 15.0f)
+		return;	// (on its way: LsIoPostUpdate presses it)
+	{
+		int best = -1, explore = -1, exploreGain = 3, bestIdx = -1, exploreIdx = -1;
+		bool claimed = false;
+		Vector bestSpot, exploreSpot;
+		float bestScore = 0.0f;
+		Fx fx;
+		for (size_t si = 0; si < s_switches.size(); si++)
+		{
+			const Switch &sw = s_switches[si];
+			if (sw.spotIdx < 0 || !LsIo::SwitchReady(sw, this))
+				continue;
+			// (someone nearer already on their way to it: one at a time - a crowd in an airlock or at a
+			// button only gets in the way; it hangs back)
+			if (LsIoClaimed(this, int(si)))
+			{
+				claimed = true;
+				continue;
+			}
+			bool reach = false;
+			for (auto &nr : sw.near)
+				if (LsIo::SpotReached(nr.first, sw.kind == SW_WALK ? Vector(sw.at.x, sw.at.y, nr.second.z) : nr.second, s_seen))
+					reach = true;
+			if (!reach)
+				continue;
+			LsIo::SwitchFx(sw, fx);
+			Sim sim;
+			for (CBaseEntity *pM : fx.movers)
+				for (size_t g = 0; g < s_gates.size(); g++)
+					if ((CBaseEntity *)s_gates[g].door == pM)
+						sim.open.push_back(int(g));
+			for (auto &c : fx.changes)
+				for (size_t t = 0; t < s_teles.size(); t++)
+				{
+					CBaseEntity *pT = s_teles[t].ent;
+					if (pT && !FStringNull(pT->pev->targetname) && !Q_strcmp(STRING(pT->pev->targetname), STRING(c.first)))
+						sim.retarget.push_back(std::make_pair(int(t), c.second));
+				}
+			if (sim.open.empty() && sim.retarget.empty())
+				continue;
+			LsIo::Flood(at, &sim, this, s_simSeen);
+			// what it'd open up: arenas, enemies, guns handed out
+			int guns = 0, arenas = 0;
+			bool enemy = LsIoEnemyIn(this, s_simSeen, nullptr);
+			for (size_t ai = 0; ai < s_arenas.size(); ai++)
+				if (LsIoArenaWay(int(ai), s_simSeen, pev->origin, this, &sim) >= 0 && LsIoArenaWay(int(ai), s_seen, pev->origin, this) < 0)
+				{
+					arenas++;
+					guns |= s_arenas[ai].guns;
+				}
+			for (const Equip &e : s_equips)
+				if (!e.strip && s_simSeen[e.idx] == 1 && s_seen[e.idx] != 1)
+					guns |= e.guns;
+			if (!arenas && !enemy)
+			{
+				// (no fight or arena behind it, but more of the map: a way on - an airlock, a door to
+				// the next room - pressed when nothing better turns up)
+				int gain = 0;
+				for (size_t k = 0; k < s_simSeen.size(); k++)
+					gain += (s_simSeen[k] == 1 && s_seen[k] != 1) ? 1 : 0;
+				if (gain > exploreGain + int(4.0f * LsTrait(720 + int(si) % 89)))
+				{
+					exploreGain = gain;
+					explore = int(si);
+					LsIoPressSpot(this, sw, &exploreSpot, &exploreIdx);
+				}
+				continue;
+			}
+			float d = (sw.spot - pev->origin).Length();
+			// (its own liking, and the mood of the round)
+			float score = (0.4f + LsIoTasteOf(this, guns) + (enemy ? 0.4f : 0.0f) + 0.4f * LsTrait(700 + int(si) % 101)
+				+ 0.4f * LsTrait(800 + (int(si) * 7 + LsRoundSerial() * 13) % 197)) / (1.0f + d / 2500.0f);
+			// (what people picked lately: a bit more likely)
+			if (sw.humanPresses > 0 && now - sw.lastHumanAt < 600.0f)
+				score *= 1.25f;
+			if (score > bestScore)
+			{
+				bestScore = score;
+				best = int(si);
+				LsIoPressSpot(this, sw, &bestSpot, &bestIdx);
+			}
+		}
+		if (best < 0)
+		{
+			best = explore;
+			bestSpot = exploreSpot;
+			bestIdx = exploreIdx;
+		}
+		if (best < 0 && claimed)
+		{
+			if (b.task != T_WAIT)
+				LsWhy("fun: lets one go first");
+			b.task = T_WAIT;
+			b.waitUntil = now + 1.5f;
+			b.waitAt = pev->origin;
+			b.thinkAt = now + 0.4f;
+			return;
+		}
+		if (best >= 0)
+		{
+			if (b.task != T_PRESS || b.what != best)
+			{
+				b.task = T_PRESS;
+				b.what = best;
+				b.goal = bestSpot;
+				b.pressSince = -1.0f;
+				b.goalIdx = bestIdx;
+				MoveTo(&b.goal, FASTEST_ROUTE);
+				b.goalAt = now;
+				LsWhy(best == explore ? "fun: to a button (a way on)" : "fun: to a button");
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					char nearTxt[160] = "";
+					for (auto &nr : s_switches[best].near)
+						Q_snprintf(nearTxt + Q_strlen(nearTxt), sizeof(nearTxt) - Q_strlen(nearTxt), " #%d:%d", s_areas[nr.first]->GetID(), s_seen[nr.first]);
+					CONSOLE_ECHO("ls_io: %.1f %s to switch %d%s from #%d at %.0f %.0f %.0f (near%s)\n", now, STRING(pev->netname), best, best == explore ? " (a way on)" : "",
+						bestIdx >= 0 ? s_areas[bestIdx]->GetID() : -1, bestSpot.x, bestSpot.y, bestSpot.z, nearTxt);
+				}
+			}
+			return;
+		}
+	}
+	// (just pressed something: stays put while it works, watching for the way to open)
+	b.task = now < b.waitUntil ? T_WAIT : T_NONE;
+	if (b.task == T_WAIT)
+		b.thinkAt = now + 0.2f;
+}
+
+// After the state machine: at a button, look at it and press (use, or shoot it)
+void CCSBot::LsIoPostUpdate()
+{
+	if (!LsIoOn() || !s_ready || !IsAlive() || IsAttacking())
+		return;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	Bot &b = s_bot[me];
+	if (b.task == T_WAIT)
+	{
+		if (gpGlobals->time >= b.waitUntil || (pev->origin - b.waitAt).Make2D().IsLengthGreaterThan(64.0f))
+			return;
+		ClearMovement();
+		ResetStuckMonitor();
+		return;
+	}
+	if (b.task != T_PRESS || b.what < 0 || b.what >= int(s_switches.size()))
+		return;
+	Switch &sw = s_switches[b.what];
+	CBaseEntity *pEnt = sw.ent;
+	if (!pEnt)
+		return;
+	float now = gpGlobals->time;
+	if (!LsIo::SwitchReady(sw, this))
+	{
+		// (pressed - by it, or someone else: a moment for what it does)
+		if ((pev->origin - b.goal).Make2D().IsLengthLessThan(80.0f))
+		{
+			b.waitUntil = now + RANDOM_FLOAT(2.5f, 4.0f);
+			b.waitAt = pev->origin;
+			LsWhy("fun: pressed");
+		}
+		b.task = T_NONE;
+		b.thinkAt = now + 0.3f;
+		return;
+	}
+	if (sw.kind == SW_WALK)
+	{
+		// (walked into: straight at its middle once close)
+		if ((pev->origin - b.goal).Make2D().IsLengthLessThan(150.0f))
+		{
+			Vector to(sw.at.x, sw.at.y, pev->origin.z);
+			MoveTowardsPosition(&to);
+		}
+		return;
+	}
+	float reach = sw.kind == SW_SHOOT ? 600.0f : 48.0f;
+	if ((pev->origin - b.goal).Make2D().IsLengthGreaterThan(reach) || Q_fabs(pev->origin.z - HalfHumanHeight - b.goal.z) > 60.0f)
+		return;
+	if (sw.kind == SW_SHOOT)
+	{
+		// (in sight of it: a shot or a slash)
+		TraceResult tr;
+		UTIL_TraceLine(pev->origin + pev->view_ofs, sw.at, ignore_monsters, edict(), &tr);
+		if (tr.flFraction < 1.0f && tr.pHit != pEnt->edict())
+			return;
+	}
+	ClearMovement();
+	ResetStuckMonitor();
+	Vector o = pev->origin, lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+	Vector gap(Q_max(Q_max(lo.x - o.x, 0.0f), o.x - hi.x), Q_max(Q_max(lo.y - o.y, 0.0f), o.y - hi.y), Q_max(Q_max(lo.z - o.z, 0.0f), o.z - hi.z));
+	if (sw.kind == SW_USE && gap.Length() > 52.0f)
+	{
+		Vector step(sw.at.x, sw.at.y, pev->origin.z);
+		MoveTowardsPosition(&step);
+	}
+	SetLookAt("Loner-Strike: a button", &sw.at, PRIORITY_HIGH, 0.5f, false, 3.0f);
+	if (b.pressSince < 0.0f)
+		b.pressSince = now;
+	UTIL_MakeVectors(pev->v_angle);
+	Vector to = (sw.at - (pev->origin + pev->view_ofs)).Normalize();
+	if (DotProduct(to, gpGlobals->v_forward) < 0.92f)
+		return;
+	// (from the very spot it chose - which side of an airlock it's on matters - unless it can't get there)
+	float off = (pev->origin - b.goal).Make2D().Length();
+	if (sw.kind == SW_USE && off > 16.0f && now - b.pressSince < 3.0f)
+	{
+		Vector step(b.goal.x, b.goal.y, pev->origin.z);
+		MoveTowardsPosition(&step);
+		return;
+	}
+	if (sw.kind == SW_USE && gap.Length() <= 60.0f)
+		UseEnvironment();
+	else if (sw.kind == SW_SHOOT)
+	{
+		if (!IsUsingKnife() || gap.Length() < 60.0f)
+			PrimaryAttack();
+	}
+	// (it won't go down: something else is needed - another for a while)
+	if (now - b.pressSince > 4.0f)
+	{
+		b.task = T_NONE;
+		b.thinkAt = now + 3.0f;
+		LsWhy("fun: button won't press");
+	}
+}
+
+// In path movement: the next stretch goes through a teleport (walk into its trigger), or a gate shut
+// since the path was made (another way)
+void CCSBot::LsIoPathTick()
+{
+	if (!LsIoOn() || !s_ready || m_pathLength < 2)
+		return;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	Bot &b = s_bot[me];
+	float now = gpGlobals->time;
+	for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 3; i++)
+	{
+		const CNavArea *A = m_path[i - 1].area, *B = m_path[i].area;
+		if (m_path[i].ladder || A == B)
+			continue;
+		if (m_lastKnownArea == B)
+			break;
+		int ib = LsIo::Index(B);
+		if (ib >= 0 && !(b.task == T_PRESS && ib == b.goalIdx) && !s_gateAt[ib].empty() && LsIo::Blocked(ib, nullptr) && now >= b.replanAt && (pev->origin - *B->GetCenter()).IsLengthLessThan(300.0f))
+		{
+			b.replanAt = now + 2.0f;
+			DestroyPath();
+			b.goalAt = -99.0f;
+			LsWhy("fun: gate shut");
+			return;
+		}
+		int k = LsIoLinkOf(B, A);
+		if (k >= 0)
+		{
+			m_goalPosition = s_links[k].at;
+			if ((pev->origin - s_links[k].at).Make2D().IsLengthLessThan(150.0f))
+			{
+				Vector to = s_links[k].at;
+				MoveTowardsPosition(&to);
+			}
+			return;
+		}
+	}
+}
+
+// Each frame: which switches went down, and who was by them (a person's pick counts next time)
+void LsIoStep()
+{
+	if (!LsIoOn() || !LsIo::Ready())
+		return;
+	for (Switch &sw : s_switches)
+	{
+		if (sw.kind == SW_WALK)
+			continue;
+		CBaseEntity *pEnt = sw.ent;
+		if (!pEnt)
+			continue;
+		bool down = static_cast<CBaseToggle *>(pEnt)->m_toggle_state != TS_AT_BOTTOM;
+		if (down && !sw.down)
+		{
+			sw.presses++;
+			CBasePlayer *pBy = nullptr;
+			float byD = 140.0f;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!p || !p->IsAlive())
+					continue;
+				float d = (p->pev->origin - sw.at).Length();
+				if (d < byD)
+				{
+					byD = d;
+					pBy = p;
+				}
+			}
+			if (pBy && !pBy->IsBot())
+			{
+				sw.humanPresses++;
+				sw.lastHumanAt = gpGlobals->time;
+			}
+			CBaseEntity *pEnt2 = sw.ent;
+			CONSOLE_ECHO("ls_io: %.1f switch %d '%s' -> '%s' pressed by %s (%s)\n", gpGlobals->time, int(&sw - &s_switches[0]),
+				STRING(pEnt2->pev->targetname), STRING(pEnt2->pev->target), pBy ? STRING(pBy->pev->netname) : "?", pBy ? (pBy->IsBot() ? "bot" : "person") : "-");
+		}
+		sw.down = down;
+	}
+	// who goes into which arena (the console, for tests)
+	static float s_lookAt = 0.0f;
+	static int s_was[MAX_CLIENTS + 1];
+	if (gpGlobals->time < s_lookAt && s_lookAt - gpGlobals->time < 1.0f)
+		return;
+	s_lookAt = gpGlobals->time + 0.5f;
+	for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		int r = -1;
+		if (p && p->IsAlive())
+		{
+			int a = LsIo::Index(LsIo::AreaAt(p->pev->origin, 200.0f));
+			r = LsIo::Region(a);
+		}
+		if (r >= 0 && r != s_was[i] && r < int(s_arenaOf.size()) && s_arenaOf[r] >= 0)
+		{
+			int has = 0;
+			for (int slot = PRIMARY_WEAPON_SLOT; slot <= GRENADE_SLOT; slot++)
+				for (CBasePlayerItem *pItem = p->m_rgpPlayerItems[slot]; pItem; pItem = pItem->m_pNext)
+					has |= LsIo::GunOf(STRING(pItem->pev->classname));
+			char guns[96] = "";
+			for (int k = 0; k < G_KINDS; k++)
+				if (has & (1 << k))
+				{
+					Q_strlcat(guns, " ");
+					Q_strlcat(guns, s_gName[k]);
+				}
+			CONSOLE_ECHO("ls_io: %.1f %s (%s, team %d) into arena %d '%s' with%s\n", gpGlobals->time, STRING(p->pev->netname), p->IsBot() ? "bot" : "person", p->m_iTeam,
+				s_arenaOf[r], s_arenas[s_arenaOf[r]].name, guns[0] ? guns : " nothing");
+		}
+		if (r >= 0 || !p || !p->IsAlive())
+			s_was[i] = r;
+	}
+}
+
+// Grenade arenas: a bot with HE grenades and nothing else throws as in Grenade War
+bool LsIoNadeArena()
+{
+	return LsIoOn() && s_ready;
+}
+
+// ---- ls_io --------------------------------------------------------------------------------------------
+
+void LsIoCommand()
+{
+	// (off: nothing read - reading it links the map's teleports in the nav)
+	if (!LsIoOn() || !LsIo::Ready())
+	{
+		CONSOLE_ECHO("ls_io: nothing read (bot_ls_mapio %s, nav areas %d)\n", cv_bot_ls_mapio.string, int(TheNavAreaList.size()));
+		return;
+	}
+	// ls_io way <x> <y> <z> <x2> <y2> <z2>: how the flood gets from one spot to another, area by area
+	if (CMD_ARGC() >= 8 && FStrEq(CMD_ARGV(1), "way"))
+	{
+		Vector p1(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4))), p2(Q_atof(CMD_ARGV(5)), Q_atof(CMD_ARGV(6)), Q_atof(CMD_ARGV(7)));
+		int from = LsIo::Index(LsIo::AreaAt(p1, 200.0f)), to = LsIo::Index(LsIo::AreaAt(p2, 200.0f));
+		if (from < 0 || to < 0)
+		{
+			CONSOLE_ECHO("ls_io way: no area (%d %d)\n", from, to);
+			return;
+		}
+		std::vector<int> parent(s_areas.size(), -2), how(s_areas.size(), 0);
+		std::vector<int> queue(1, from);
+		parent[from] = -1;
+		for (size_t qi = 0; qi < queue.size() && parent[to] == -2; qi++)
+		{
+			int i = queue[qi];
+			for (int j : s_out[i])
+				if (parent[j] == -2 && !s_deadly[j] && !(!s_gateAt[j].empty() && LsIo::Blocked(j, nullptr)))
+				{
+					parent[j] = i;
+					how[j] = 0;
+					queue.push_back(j);
+				}
+			for (int k : s_tOut[i])
+				if (parent[s_links[k].to] == -2 && LsIo::LinkLive(s_links[k], nullptr, nullptr))
+				{
+					parent[s_links[k].to] = i;
+					how[s_links[k].to] = 1;
+					queue.push_back(s_links[k].to);
+				}
+		}
+		if (parent[to] == -2)
+		{
+			CONSOLE_ECHO("ls_io way: no way from #%d to #%d\n", s_areas[from]->GetID(), s_areas[to]->GetID());
+			return;
+		}
+		for (int i = to; i >= 0; i = parent[i])
+		{
+			const Extent *e = s_areas[i]->GetExtent();
+			CONSOLE_ECHO("  #%d %.0f %.0f - %.0f %.0f z %.0f%s%s\n", s_areas[i]->GetID(), e->lo.x, e->lo.y, e->hi.x, e->hi.y, s_areas[i]->GetCenter()->z,
+				how[i] ? " (teleport)" : "", s_gateAt[i].empty() ? "" : " (a gate can stand here)");
+		}
+		return;
+	}
+	// ls_io bot <name part>: what that bot can get to now (switches, arenas)
+	if (CMD_ARGC() >= 3 && FStrEq(CMD_ARGV(1), "bot"))
+	{
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsBot() || !p->IsAlive() || !Q_strstr(STRING(p->pev->netname), CMD_ARGV(2)))
+				continue;
+			CCSBot *bot = static_cast<CCSBot *>(p);
+			int at = LsIo::Index(bot->GetLastKnownArea());
+			LsIo::Flood(at, nullptr, bot, s_seen);
+			const Bot &bt = s_bot[i];
+			CONSOLE_ECHO("ls_io bot %s: area #%d region %d, task %s %d goal %.0f %.0f %.0f; reaches %d areas\n", STRING(p->pev->netname), at >= 0 ? s_areas[at]->GetID() : -1,
+				LsIo::Region(at), s_taskName[bt.task], bt.what, bt.goal.x, bt.goal.y, bt.goal.z, int(std::count(s_seen.begin(), s_seen.end(), 1)));
+			for (size_t si = 0; si < s_switches.size(); si++)
+				if (s_switches[si].spotIdx >= 0 && s_seen[s_switches[si].spotIdx])
+					CONSOLE_ECHO("  switch %d (%s) seen %d\n", int(si), STRING(((CBaseEntity *)s_switches[si].ent)->pev->targetname), s_seen[s_switches[si].spotIdx]);
+			for (size_t ai = 0; ai < s_arenas.size(); ai++)
+				if (s_seen[s_arenas[ai].destIdx])
+					CONSOLE_ECHO("  arena %d (%s) seen %d\n", int(ai), s_arenas[ai].name, s_seen[s_arenas[ai].destIdx]);
+			break;
+		}
+		return;
+	}
+	bool all = CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "all");
+	CONSOLE_ECHO("ls_io: %d areas, %d regions (T spawn %d, CT spawn %d), %d gates, %d teleports, %d links\n", int(s_areas.size()), s_regions, s_home[0], s_home[1],
+		int(s_gates.size()), int(s_teles.size()), int(s_links.size()));
+	for (size_t i = 0; i < s_arenas.size(); i++)
+	{
+		const Arena &a = s_arenas[i];
+		char guns[128] = "";
+		for (int k = 0; k < G_KINDS; k++)
+			if (a.guns & (1 << k))
+			{
+				Q_strlcat(guns, " ");
+				Q_strlcat(guns, s_gName[k]);
+			}
+		CONSOLE_ECHO("  arena %d '%s': region %d at %.0f %.0f %.0f, guns:%s\n", int(i), a.name, a.region, a.at.x, a.at.y, a.at.z, guns[0] ? guns : " none");
+	}
+	Fx fx;
+	for (size_t i = 0; i < s_switches.size(); i++)
+	{
+		const Switch &sw = s_switches[i];
+		LsIo::SwitchFx(sw, fx);
+		if (!all && sw.kind == SW_WALK && fx.movers.empty() && fx.changes.empty())
+			continue;
+		CBaseEntity *pEnt = sw.ent;
+		char what[256] = "";
+		int gates = 0;
+		for (CBaseEntity *pM : fx.movers)
+			for (const Gate &g : s_gates)
+				gates += (CBaseEntity *)g.door == pM ? 1 : 0;
+		Q_snprintf(what, sizeof(what), "%d movers (%d gates), %d teleports, %d changes, %d equips%s", int(fx.movers.size()), gates, int(fx.teles.size()),
+			int(fx.changes.size()), int(fx.equips.size()), fx.strip ? ", strips" : "");
+		CONSOLE_ECHO("  switch %d %s '%s' -> '%s' at %.0f %.0f %.0f (%s) region %d%s: %s; pressed %d (people %d)\n", int(i), sw.kind == SW_USE ? "use" : sw.kind == SW_SHOOT ? "shoot" : "walk",
+			pEnt ? STRING(pEnt->pev->targetname) : "?", pEnt ? STRING(pEnt->pev->target) : "?", sw.at.x, sw.at.y, sw.at.z, pEnt ? STRING(pEnt->pev->classname) : "",
+			LsIo::Region(sw.spotIdx), LsIo::SwitchReady(sw, nullptr) ? "" : " (not ready)", what, sw.presses, sw.humanPresses);
+	}
+	for (size_t i = 0; i < s_teles.size(); i++)
+	{
+		CBaseEntity *pT = s_teles[i].ent;
+		char dests[256] = "";
+		for (string_t d : s_teles[i].dests)
+		{
+			Q_strlcat(dests, " ");
+			Q_strlcat(dests, STRING(d));
+		}
+		int links = 0;
+		for (const TLink &l : s_links)
+			links += l.tele == int(i) ? 1 : 0;
+		CONSOLE_ECHO("  teleport %d '%s' now -> '%s' (%d links), can go:%s\n", int(i), pT ? STRING(pT->pev->targetname) : "?", pT ? STRING(pT->pev->target) : "?", links, dests);
+	}
+	for (size_t i = 0; i < s_gates.size(); i++)
+	{
+		Gate &g = s_gates[i];
+		GateLook(g);
+		CBaseEntity *pD = g.door;
+		int across = int(std::count(g.across.begin(), g.across.end(), 1));
+		CONSOLE_ECHO("  gate %d %s '%s': across %d of %d areas it can stand in\n", int(i), pD ? STRING(pD->pev->classname) : "?", pD ? STRING(pD->pev->targetname) : "?",
+			across, int(g.cand.size()));
+	}
+	for (size_t i = 0; i < s_equips.size(); i++)
+	{
+		const Equip &q = s_equips[i];
+		if (!all && i > 40)
+			break;
+		CONSOLE_ECHO("  %s %d at %.0f %.0f %.0f region %d: %s\n", q.strip ? "strip" : "equip", int(i), q.at.x, q.at.y, q.at.z, q.region, q.what[0] ? q.what : "-");
+	}
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || !p->IsBot() || !p->IsAlive())
+			continue;
+		const Bot &bt = s_bot[i];
+		int a = LsIo::Index(LsIo::AreaAt(p->pev->origin, 200.0f));
+		CONSOLE_ECHO("  bot %s: region %d, task %s %d\n", STRING(p->pev->netname), LsIo::Region(a), s_taskName[bt.task], bt.what);
+	}
+}
+
+// (learning a nav: every place a teleport can send you is learned too)
+CNavNode *LsIoSeedSearch(std::vector<int> &seeded)
+{
+	if (!LsIoLearn())
+		return nullptr;
+	CBaseEntity *pDest = nullptr;
+	while ((pDest = UTIL_FindEntityByClassname(pDest, "info_teleport_destination")) != nullptr)
+	{
+		int idx = pDest->entindex();
+		if (std::find(seeded.begin(), seeded.end(), idx) != seeded.end())
+			continue;
+		seeded.push_back(idx);
+		Vector pos = pDest->pev->origin;
+		pos.x = floorf(pos.x / GenerationStepSize + 0.5f) * GenerationStepSize;
+		pos.y = floorf(pos.y / GenerationStepSize + 0.5f) * GenerationStepSize;
+		TraceResult tr;
+		UTIL_TraceLine(pos + Vector(0, 0, 8.0f), pos - Vector(0, 0, 400.0f), ignore_monsters, nullptr, &tr);
+		if (tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			continue;
+		pos.z = tr.vecEndPos.z;
+		if (CNavNode::GetNode(&pos) || TheNavAreaGrid.GetNavArea(&pos, HumanHeight))
+			continue;
+		Vector n = tr.vecPlaneNormal;
+		return new CNavNode(&pos, &n, nullptr);
+	}
+	return nullptr;
+}

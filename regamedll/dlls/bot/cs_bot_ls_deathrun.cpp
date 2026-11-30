@@ -35,6 +35,8 @@
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
 
+CNavNode *LsIoSeedSearch(std::vector<int> &seeded);	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
+
 // A deathrun map by its name (the plugins' own test: "deathrun" anywhere, or a dr_ prefix)
 static bool LsDrMapName()
 {
@@ -52,7 +54,8 @@ static bool LsDrMapName()
 bool LsNavCourse()
 {
 	float v = cv_bot_ls_nav_course.value;
-	return v >= 2.0f || (v >= 1.0f && LsDrMapName());
+	// (and with the map I/O on - the Fun mode: fun maps are built from teleports and doors too)
+	return v >= 2.0f || (v >= 1.0f && (LsDrMapName() || LsIoLearn()));
 }
 
 bool LsDrOn()
@@ -83,6 +86,11 @@ static bool LsFloorTop(const TraceResult &result)
 	if (FClassnameIs(pevHit, "func_door_rotating"))
 		return true;
 	return result.vecEndPos.z >= pevHit->absmax.z - 4.0f;
+}
+
+bool LsCourseLearning()
+{
+	return s_lsCourseLearning;
 }
 
 // (for the learner's ground search only: in play the ground search is the stock one)
@@ -139,6 +147,7 @@ static std::vector<Link> s_learnLinks;			// gaps found while learning (linked wh
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
 static std::vector<Box> s_learnHurts;
 static std::vector<int> s_teleSeeded;			// trigger_teleports whose destination has been seeded
+static std::vector<int> s_ioSeeded;			// teleport destinations seeded for the map I/O (bot_ls_mapio)
 static int s_gapSeeds = 0, s_teleSeeds = 0;
 
 // The ground under a point, by a trace down from it (doors that are floors count)
@@ -350,6 +359,7 @@ void LsCourseLearnStart()
 	s_learnLinks.clear();
 	s_scanned.clear();
 	s_teleSeeded.clear();
+	s_ioSeeded.clear();
 	s_gapSeeds = s_teleSeeds = 0;
 	s_lsCourseLearning = LsNavCourse();
 	if (s_lsCourseLearning)
@@ -388,6 +398,13 @@ CNavNode *LsCourseSeedSearch()
 			continue;
 		s_teleSeeds++;
 		return new CNavNode(&pos, &n, nullptr);
+	}
+
+	// (the map I/O on: every place a teleport can be rewired to send you, as well)
+	if (CNavNode *pIo = LsIoSeedSearch(s_ioSeeded))
+	{
+		s_teleSeeds++;
+		return pIo;
 	}
 
 	// across gaps: every node with no way on (or a big step down) one way gets a look across

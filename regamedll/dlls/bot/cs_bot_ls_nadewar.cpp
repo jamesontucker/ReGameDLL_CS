@@ -45,7 +45,8 @@ static LsNw s_lsNw[MAX_CLIENTS + 1];
 // Grenade War: grenades that come back after a throw, and nothing to shoot with
 bool CCSBot::LsNadeWar() const
 {
-	if (!LsFight() || cv_bot_ls_nadewar.value <= 0.0f || infiniteGrenades.value <= 0.0f)
+	// (or, with the map I/O on, a fun map's grenade arena: HE grenades and nothing else in hand)
+	if (!LsFight() || cv_bot_ls_nadewar.value <= 0.0f || (infiniteGrenades.value <= 0.0f && !LsIoNadeArena()))
 		return false;
 	// (2 or 3: the Terrorists or the CTs only - one side against stock, for tests)
 	if ((cv_bot_ls_nadewar.value == 2.0f && m_iTeam != TERRORIST) || (cv_bot_ls_nadewar.value == 3.0f && m_iTeam != CT))

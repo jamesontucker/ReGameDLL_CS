@@ -1389,6 +1389,8 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 
 	// Loner-Strike deathrun: a gap to jump, a teleport to walk into, a floor to wait for
 	LsDrPathTick();
+	// Loner-Strike map I/O: a teleport to walk into, a gate shut since
+	LsIoPathTick();
 
 	if (!IsUsingLadder())
 	{
