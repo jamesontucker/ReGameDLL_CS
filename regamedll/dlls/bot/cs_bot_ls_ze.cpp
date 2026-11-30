@@ -318,6 +318,18 @@ static void ZeRead()
 			s_zeZone.push_back(spared[i]);
 			mid = mid + *spared[i]->GetCenter();
 		}
+	// (every area under the hurt - one box over the whole map, the way out not walked when the nav
+	// was learned: behind the end's doors, on a train or a heli): the escape is held where the end
+	// goes off, the areas round its switch
+	if (s_zeZone.empty() && !ends.empty())
+	{
+		for (auto area : TheNavAreaList)
+			if ((*area->GetCenter() - ends[0]).IsLengthLessThan(500.0f))
+			{
+				s_zeZone.push_back(area);
+				mid = mid + *area->GetCenter();
+			}
+	}
 	if (!s_zeZone.empty())
 	{
 		mid = mid * (1.0f / float(s_zeZone.size()));
