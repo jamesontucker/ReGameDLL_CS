@@ -317,6 +317,12 @@ void CCSBot::Attack(CBasePlayer *victim)
 	if (LsModePeace() || LsModeLetsBe(victim))
 		return;
 
+	// Loner-Strike: someone a plugin said to leave alone (the bot API's ignore: Jailbreak's guards
+	// and obeying prisoners) isn't fought whatever the reason - a friend's killer, a bump, a shot
+	// that came its way - not only when it looks for enemies
+	if (LsApiThreat(this, victim) == 1)
+		return;
+
 	// zombies never attack
 	if (cv_bot_zombie.value != 0.0f)
 		return;
