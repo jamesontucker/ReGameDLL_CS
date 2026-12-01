@@ -766,6 +766,7 @@ struct RBot
 	Vector offset;				// where it stands on the mover (from the middle)
 	Vector useAt;				// a switch it's pressing from here
 	int press = -1;				// ...which
+	bool helper = false;		// pressing it for the riders, not riding
 	EntityHandle<CBaseEntity> pressDoor;	// ...the door it opens, shut across the way on (none: the ride's starter)
 	float gateCheckAt = 0.0f;
 	char lastHit[32] = "";		// (ls_ride: what the way on ran into last)
@@ -797,6 +798,9 @@ struct RBot
 	int stuckTimes = 0;			// backed out of going nowhere, without getting anywhere since
 	Vector stuckAt;
 	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
+	int nearPoint = -1;			// the route point it's closing on, and the nearest it's been to it
+	float nearDist = 0.0f;
+	float nearSince = 0.0f;
 	float driveUntil = 0.0f;	// a joyride's end
 	float useNext = 0.0f;
 	Vector lastVehAt;
@@ -873,6 +877,7 @@ static void SetPhase(CCSBot *me, RBot &b, int phase, const char *why)
 		b.joy = false;
 		b.stay = false;
 		b.press = -1;
+		b.helper = false;
 	}
 	if (why)
 	{
@@ -1497,7 +1502,39 @@ void CCSBot::LsRideTick()
 						bestSi = s2;
 					}
 				}
-				bool nearest = bestSi >= 0;
+				// (someone with nothing on near the starter sends them off - a rider gets off for it only
+				// with another aboard, or after a long wait)
+				int helper = 0;
+				float helperD = 2500.0f;
+				for (int i = 1; i <= gpGlobals->maxClients && bestSi >= 0; i++)
+				{
+					CBasePlayer *p2 = UTIL_PlayerByIndex(i);
+					if (!p2 || !p2->IsBot() || !p2->IsAlive() || s_bot[i].phase != P_NONE || static_cast<CCSBot *>(p2)->IsAttacking())
+						continue;
+					float d = (s_switches[bestSi].at - p2->pev->origin).Length();
+					if (d < helperD)
+					{
+						helperD = d;
+						helper = i;
+					}
+				}
+				if (helper)
+				{
+					RBot &h = s_bot[helper];
+					h.mover = b.mover;
+					h.from = b.from;
+					h.to = -1;
+					h.link = -1;
+					h.press = bestSi;
+					h.helper = true;
+					h.joy = false;
+					h.stay = false;
+					m.pressBy = helper;
+					m.pressUntil = now + 25.0f;
+					SetPhase(static_cast<CCSBot *>(UTIL_PlayerByIndex(helper)), h, P_PRESS, "ride: sending them off");
+					break;
+				}
+				bool nearest = bestSi >= 0 && (m.riders >= 2 || waited > 40.0f);
 				for (int i = 1; i <= gpGlobals->maxClients && nearest; i++)
 				{
 					CBasePlayer *p2 = UTIL_PlayerByIndex(i);
@@ -1671,7 +1708,8 @@ void CCSBot::LsRideTick()
 		}
 		b.move = !(on && v->OnControls(pev));
 		b.walk = d2 < 80.0f;
-		b.jump = !on && at.z > GetFeetZ() + 17.0f && d2 < 100.0f && (pev->flags & FL_ONGROUND);
+		// (up into it: a hop when it's higher than a step, or when walking at it gets nowhere - a kart's sides)
+		b.jump = !on && d2 < 100.0f && (pev->flags & FL_ONGROUND) && (at.z > GetFeetZ() + 17.0f || (now - b.since > 2.0f && int((now - b.since) * 2.0f) % 2 == 0));
 		// (on its controls: the use key, pressed and let go)
 		if (on && v->OnControls(pev) && now >= b.useNext)
 		{
@@ -1737,11 +1775,13 @@ void CCSBot::LsRideTick()
 		}
 		if (cv_bot_ls_trace.value > 0.0f && now >= b.traceAt && !b.route.empty())
 		{
-			b.traceAt = now + 2.0f;
+			b.traceAt = now + (cv_bot_ls_trace.value > 1.5f ? 0.5f : 2.0f);
 			int ri = Q_min(b.routeAt, int(b.route.size()) - 1);
-			CONSOLE_ECHO("ls_ride: %.1f %s drive: at %.0f %.0f speed %.0f wheel %d, point %d/%d %.0f off, err %.0f, goal %.0f off\n", now, STRING(pev->netname),
-				v->pev->origin.x, v->pev->origin.y, v->pev->speed, v->m_iTurnAngle, b.routeAt, int(b.route.size()), (b.route[ri] - v->pev->origin).Make2D().Length(), b.lastErr,
-				(b.driveGoal - v->pev->origin).Make2D().Length());
+			Vector2D nz = Nose(v);
+			CONSOLE_ECHO("ls_ride: %.1f %s drive: at %.0f %.0f speed %.0f wheel %d, point %d/%d %.0f off, err %.0f, goal %.0f off; yaw %.0f nose %.0f vel %.0f avel %.0f\n", now,
+				STRING(pev->netname), v->pev->origin.x, v->pev->origin.y, v->pev->speed, v->m_iTurnAngle, b.routeAt, int(b.route.size()),
+				(b.route[ri] - v->pev->origin).Make2D().Length(), b.lastErr, (b.driveGoal - v->pev->origin).Make2D().Length(), v->pev->angles.y,
+				atan2(nz.y, nz.x) * 180.0 / M_PI, atan2(v->pev->velocity.y, v->pev->velocity.x) * 180.0 / M_PI, v->pev->avelocity.y);
 		}
 		// (the way there: planned from where it is, again now and then or when it's strayed off it)
 		bool strayed = !b.route.empty() && b.routeAt < int(b.route.size()) && (b.route[b.routeAt] - v->pev->origin).Make2D().IsLengthGreaterThan(450.0f);
@@ -1811,6 +1851,12 @@ void CCSBot::LsRideTick()
 			if (m.pressBy == me)
 				m.pressBy = 0;
 			b.press = -1;
+			if (b.helper)
+			{
+				b.helper = false;
+				SetPhase(this, b, P_NONE, "ride: sent them off");
+				break;
+			}
 			SetPhase(this, b, P_WAIT, "ride: back to the stop");
 			break;
 		}
@@ -1934,7 +1980,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		b.lastErr = err;
 		// steering: the wheel turned in steps toward a lock that grows with the angle (a worse
 		// driver late and heavy-handed)
-		float gain = 0.22f + 0.1f * b.skill;
+		float gain = 0.35f + 0.2f * b.skill;
 		int lock = int(Q_max(-8.0f, Q_min(8.0f, err * gain)));
 		bool reversing = now < b.reverseUntil;
 		// (a vehicle here turns the same way backing up: the wheel toward where it wants to go)
@@ -1976,11 +2022,34 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				b.stuckTimes++;
 			}
 		}
-		// (the way on right behind and barely moving: a turn on the spot, backing up)
+		// (the way on right behind and barely moving: round on full lock - backing up if there's no room
+		// ahead; the wheel turns it the same way either way)
 		if (bend > 120.0f && speed < 120.0f && now > b.reverseUntil + 2.0f)
 		{
-			b.reverseUntil = now + RANDOM_FLOAT(0.8f, 1.2f);
-			b.reverseSteer = err;
+			TraceResult tr;
+			Vector eye = v->pev->origin + Vector(0, 0, 24.0f);
+			Vector ahead = eye + Vector(nose.x, nose.y, 0) * (v->m_length * 0.5f + 96.0f);
+			UTIL_TraceLine(eye, ahead, ignore_monsters, ignore_glass, v->edict(), &tr);
+			if (tr.flFraction < 1.0f)
+			{
+				b.reverseUntil = now + RANDOM_FLOAT(0.8f, 1.2f);
+				b.reverseSteer = err;
+			}
+		}
+		// (circling a point it can't get to - below a rail, past a wall: counts as wedged)
+		int ri = Q_min(b.routeAt, int(b.route.size()) - 1);
+		float dPoint = (b.route[ri].Make2D() - o).Length();
+		if (ri != b.nearPoint || dPoint < b.nearDist - 60.0f)
+		{
+			b.nearPoint = ri;
+			b.nearDist = dPoint;
+			b.nearSince = now;
+		}
+		else if (now - b.nearSince > 8.0f)
+		{
+			b.nearSince = now;
+			b.stuckTimes += 2;
+			b.planAt = now;	// (and the way planned again)
 		}
 		return true;
 	}
