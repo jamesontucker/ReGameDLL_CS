@@ -1029,7 +1029,7 @@ inline bool testJumpDown(const Vector *fromPos, const Vector *toPos)
 	float dz = fromPos->z - toPos->z;
 
 	// drop can't be too far, or too short (or nonexistant)
-	if (dz <= JumpCrouchHeight || dz >= DeathDrop)
+	if (dz <= JumpCrouchHeight || dz >= LsNavDrop())
 		return false;
 
 	//
@@ -1065,7 +1065,7 @@ inline CNavArea *findJumpDownArea(const Vector *fromPos, NavDirType dir)
 	AddDirectionVector(&start, dir, GenerationStepSize / 2.0f);
 
 	Vector toPos;
-	CNavArea *downArea = FindFirstAreaInDirection(&start, dir, 4.0f * GenerationStepSize, DeathDrop, nullptr, &toPos);
+	CNavArea *downArea = FindFirstAreaInDirection(&start, dir, 4.0f * GenerationStepSize, LsNavDrop(), nullptr, &toPos);
 
 	if (downArea && testJumpDown(fromPos, &toPos))
 		return downArea;

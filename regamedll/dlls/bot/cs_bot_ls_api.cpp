@@ -126,6 +126,19 @@ void LsApiMapStart()
 	s_lsApiAny = false;
 }
 
+// The brain's own modes: this one the bot's enemy first for a moment, whenever it's in view (Zombie
+// Escape's focused fire at a hold)
+void LsApiFocus(CBasePlayer *me, CBasePlayer *pTarget, float secs)
+{
+	LsApiBot *a = LsApiFor(me);
+	if (!a || !pTarget)
+		return;
+	a->enemy = pTarget->entindex();
+	a->enemyUid = LsApiUid(pTarget);
+	a->enemyUntil = LsApiUntil(secs);
+	a->enemyOnly = false;
+}
+
 // The enemy a plugin set, while it lasts and while they're that player and alive
 CBasePlayer *LsApiForcedEnemy(const CBasePlayer *me)
 {

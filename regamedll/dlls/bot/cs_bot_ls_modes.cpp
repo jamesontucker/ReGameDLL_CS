@@ -1476,6 +1476,30 @@ bool CCSBot::LsModeHeadedTo(const Vector &to) const
 		&& (m_lsModeMoveTo - to).IsLengthLessThan(48.0f);
 }
 
+// A door no path goes through till then (secs; 0 open again): ls_mode block, for the brain's own modes
+void LsModeBlockEnt(int ent, float secs)
+{
+	char tag[24];
+	Q_snprintf(tag, sizeof(tag), "block%d", ent);
+	edict_t *pEdict = ent > 0 ? INDEXENT(ent) : nullptr;
+	if (secs <= 0.0f || !pEdict || pEdict->free)
+	{
+		if (LsModeZone *z = LsModeFindTag(s_lsAvoid, tag, false))
+			*z = LsModeZone();
+		return;
+	}
+	LsModeZone *z = LsModeFindTag(s_lsAvoid, tag, true);
+	if (!z)
+		return;
+	z->box = true;
+	z->lo = pEdict->v.absmin;
+	z->hi = pEdict->v.absmax;
+	z->at = (z->lo + z->hi) * 0.5f;
+	z->value = -1.0f;
+	z->until = LsModeUntil(secs);
+	s_lsModeOn = true;
+}
+
 bool CCSBot::LsModeMove(const Vector &to, bool hurry)
 {
 	LS_PROF("LsModeMove");
@@ -3706,6 +3730,7 @@ void Bot_LsModeCommand()
 	// block <ent> <until>: the door's bounds are a no-go zone till then (0: open again)
 	if (FStrEq(what, "block"))
 	{
+		// (the same for the brain's own modes: LsModeBlockEnt)
 		int ent = Q_atoi(CMD_ARGV(2));
 		char tag[24];
 		Q_snprintf(tag, sizeof(tag), "block%d", ent);

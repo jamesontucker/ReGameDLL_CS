@@ -150,6 +150,8 @@ static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 	return tr.fStartSolid || tr.fAllSolid;
 }
 
+void LsModeBlockEnt(int ent, float secs);	// (cs_bot_ls_modes.cpp)
+
 static void ZeRead()
 {
 	s_zeHurts.clear();
@@ -353,6 +355,48 @@ static void ZeRead()
 	int endCount = 0;
 	for (auto &sw : s_zeSw)
 		endCount += sw.end ? 1 : 0;
+	// (a named door nothing ever opens - nothing targets its name: no trigger, button, manager or relay -
+	// is a wall, not a hold: the paths go round it. HTC's "impassable" doors had the humans waiting at
+	// them for the whole round)
+	{
+		std::vector<const char *> targeted;
+		edict_t *pEdict = INDEXENT(1);
+		for (int e = 1; e < gpGlobals->maxEntities; e++, pEdict++)
+		{
+			if (pEdict->free || !pEdict->pvPrivateData)
+				continue;
+			if (!FStringNull(pEdict->v.target))
+				targeted.push_back(STRING(pEdict->v.target));
+			if (FClassnameIs(&pEdict->v, "multi_manager"))
+			{
+				CMultiManager *pMM = static_cast<CMultiManager *>(CBaseEntity::Instance(pEdict));
+				for (int i = 0; pMM && i < pMM->m_cTargets && i < MAX_MM_TARGETS; i++)
+					targeted.push_back(STRING(pMM->m_iTargetName[i]));
+			}
+		}
+		int walls = 0;
+		const char *doors[] = { "func_door", "func_door_rotating" };
+		for (const char *cls : doors)
+		{
+			CBaseEntity *pDoor = nullptr;
+			while ((pDoor = UTIL_FindEntityByClassname(pDoor, cls)) != nullptr)
+			{
+				if (FStringNull(pDoor->pev->targetname))
+					continue;
+				const char *name = STRING(pDoor->pev->targetname);
+				bool opened = false;
+				for (const char *t : targeted)
+					opened = opened || FStrEq(t, name);
+				if (!opened)
+				{
+					LsModeBlockEnt(pDoor->entindex(), 1200.0f);
+					walls++;
+				}
+			}
+		}
+		if (walls)
+			CONSOLE_ECHO("ls_mode ze: %d named door(s) nothing opens, kept out of the way\n", walls);
+	}
 	// (no escape of its own on the nav - the end goes off on a train's or a heli's last stop: the
 	// escape is the ride, got on where it starts and stayed on; bot_ls_ride)
 	if ((s_zeLoose || !s_zeHaveZone) && !ends.empty())
@@ -399,6 +443,54 @@ static void ZeUpkeep()
 		s_zeEnd = false;
 		ZeRead();
 	}
+}
+
+// Focused fire: the humans holding (short of a shut way, at the escape, waiting for a ride) all shoot
+// the zombie nearest to them first - one pushed back by all of them, not each its own (knockback holds a
+// zombie off only while it's hit hard enough). Picked again every half second
+void LsApiFocus(CBasePlayer *me, CBasePlayer *pTarget, float secs);
+static int s_zeFocus = 0;
+static float s_zeFocusAt = -1.0f;
+
+static CBasePlayer *ZeFocus()
+{
+	float now = gpGlobals->time;
+	if (now - s_zeFocusAt < 0.5f && s_zeFocusAt <= now)
+	{
+		CBasePlayer *p = s_zeFocus ? UTIL_PlayerByIndex(s_zeFocus) : nullptr;
+		return p && p->IsAlive() ? p : nullptr;
+	}
+	s_zeFocusAt = now;
+	s_zeFocus = 0;
+	// (the humans' middle)
+	Vector mid(0, 0, 0);
+	int n = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_HUMAN)
+		{
+			mid = mid + p->pev->origin;
+			n++;
+		}
+	}
+	if (!n)
+		return nullptr;
+	mid = mid * (1.0f / float(n));
+	float best = 1100.0f;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_ZOMBIE)
+			continue;
+		float d = (p->pev->origin - mid).Length();
+		if (d < best)
+		{
+			best = d;
+			s_zeFocus = i;
+		}
+	}
+	return s_zeFocus ? UTIL_PlayerByIndex(s_zeFocus) : nullptr;
 }
 
 // ---- the command ----------------------------------------------------------------------------
@@ -625,6 +717,14 @@ bool CCSBot::LsZeHumanTick()
 	if (IsOnLadder() || !LsFree())
 		return true;
 	int me = entindex();
+
+	// holding, or waiting on a ride: fire on the zombie the others fire on
+	if (m_lsZeHoldFor != 0 || LsRidePhase(this) != 0)
+	{
+		CBasePlayer *pFoe = ZeFocus();
+		if (pFoe && IsVisible(&pFoe->pev->origin, false))
+			LsApiFocus(this, pFoe, 1.0f);
+	}
 
 	// the escape's a ride: to where it starts, on, and stay on (the ride's own moves do the rest)
 	Vector rideAt;

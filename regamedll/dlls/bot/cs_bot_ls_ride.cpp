@@ -1251,7 +1251,7 @@ void CCSBot::LsRideTick()
 	b.move = b.jump = b.use = false;
 	b.walk = false;
 	// (tests: ls_ride pathdump <name>: that bot's path every 5 s)
-	if (s_pathDump[0] && !Q_stricmp(s_pathDump, STRING(pev->netname)) && now >= s_pathDumpAt)
+	if (s_pathDump[0] && (!Q_stricmp(s_pathDump, STRING(pev->netname)) || (s_pathDump[0] == '#' && Q_atoi(s_pathDump + 1) == me)) && now >= s_pathDumpAt)
 	{
 		s_pathDumpAt = now + 5.0f;
 		CONSOLE_ECHO("ls_ride: %.1f path of %s at %.0f %.0f %.0f, %d points (at %d), goal %.0f %.0f %.0f:", now, STRING(pev->netname), pev->origin.x, pev->origin.y, pev->origin.z,
@@ -1407,7 +1407,8 @@ void CCSBot::LsRideTick()
 		if (!there)
 			b.since = Q_max(b.since, now - 1.0f);
 		float waited = now - b.since;
-		if (waited > 50.0f || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > 90.0f))
+		// (an escape's ride is waited for longer: it comes when the map says)
+		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > 90.0f))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);
@@ -2259,16 +2260,28 @@ int LsRideEscape(const Vector &end, float within, int *board)
 			float d = Dist2D(end, lo, hi) + Q_fabs(end.z - TopAt(m, m.stops[s].origin)) * 0.5f;
 			if (d < bestD)
 			{
-				// (got on at a stop with a way on that isn't this one)
+				// (got on at a stop with a way on that isn't this one: one it was seen landing at first - a
+				// heli comes down where it picks people up - else the one nearest the end)
+				int pick = -1;
+				float pickScore = 1.0e9f;
 				for (size_t t = 0; t < m.stops.size(); t++)
-					if (t != s && m.stops[t].rest && !m.stops[t].board.empty())
+				{
+					if (t == s || !m.stops[t].rest || m.stops[t].board.empty())
+						continue;
+					float score = (m.stops[t].origin - end).Length() - (m.stops[t].seen ? 100000.0f : 0.0f);
+					if (score < pickScore)
 					{
-						bestD = d;
-						best = int(i);
-						if (board)
-							*board = int(t);
-						break;
+						pickScore = score;
+						pick = int(t);
 					}
+				}
+				if (pick >= 0)
+				{
+					bestD = d;
+					best = int(i);
+					if (board)
+						*board = pick;
+				}
 			}
 		}
 	}

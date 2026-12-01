@@ -179,11 +179,13 @@ inline CNavNode *SpawnSeedSearchPass(bool report)
 static CNavNode *SeedBeside(CBaseEntity *pEnt, const Vector &mid, float halfX, float halfY, float floorZ, float topZ, int sides, const Vector &fwd)
 {
 	Vector right(fwd.y, -fwd.x, 0.0f);
-	for (int k = 0; k < sides; k++)
+	for (int kk = 0; kk < sides * 2; kk++)
 	{
+		int k = kk >> 1;
 		Vector off = k == 0 ? fwd * (halfX + 40.0f) : k == 1 ? fwd * -(halfX + 40.0f) : k == 2 ? right * (halfY + 40.0f) : right * -(halfY + 40.0f);
 		Vector pos = mid + off;
-		pos.z = topZ + 30.0f;
+		// (from about its floor, then from over its top: a cage's door level, a flatbed's platform)
+		pos.z = (kk & 1) ? topZ + 30.0f : floorZ + 60.0f;
 		pos.x = floorf(pos.x / GenerationStepSize + 0.5f) * GenerationStepSize;
 		pos.y = floorf(pos.y / GenerationStepSize + 0.5f) * GenerationStepSize;
 		Vector probe = pos;
@@ -206,7 +208,7 @@ static CNavNode *SeedBeside(CBaseEntity *pEnt, const Vector &mid, float halfX, f
 		if (why)
 		{
 			static int s_said = 0;
-			if (s_said++ < 40)
+			if (s_said++ < 80)
 				CONSOLE_ECHO("Loner-Strike: no nav seed by %s '%s' at %.0f %.0f %.0f: %s (ground %.0f, its floor %.0f)\n", STRING(pEnt->pev->classname), STRING(pEnt->pev->targetname),
 					probe.x, probe.y, probe.z, why, pos.z, floorZ);
 			continue;

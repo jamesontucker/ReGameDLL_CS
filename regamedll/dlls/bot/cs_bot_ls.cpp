@@ -76,7 +76,14 @@ extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
-extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;	// bot/cs_bot_ls_ride.cpp
+extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
+// (learning a nav: jump-down links up to this deep - a Zombie Escape map's drop out of the spawn; 0 the stock 200)
+cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", FCVAR_SERVER, 0.0f, nullptr };
+float LsNavDrop()
+{
+	return cv_bot_ls_nav_drop.value > DeathDrop ? cv_bot_ls_nav_drop.value : DeathDrop;
+}
+	// bot/cs_bot_ls_ride.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
 extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team;	// bot/cs_bot_ls_melee.cpp
 
@@ -105,6 +112,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ride);	// (cs_bot_ls_ride.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ride_joy);
 	CVAR_REGISTER(&cv_bot_ls_drive);
+	CVAR_REGISTER(&cv_bot_ls_nav_drop);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
