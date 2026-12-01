@@ -37,7 +37,7 @@
 
 #include "precompiled.h"
 
-cvar_t cv_ls_mode_ver = { "ls_mode_ver", "5", 0, 5.0f, nullptr };	// the plugins look for this before sending ls_mode (5: zp)
+cvar_t cv_ls_mode_ver = { "ls_mode_ver", "6", 0, 6.0f, nullptr };	// the plugins look for this before sending ls_mode (5: zp, 6: race)
 
 bool g_lsModeTies = false;	// any friend / foe set (BotRelationship checks it, bot.h)
 
@@ -526,6 +526,9 @@ bool CCSBot::LsModeLetsBe(CBasePlayer *pPlayer)
 	LS_PROF("LsModeLetsBe");
 	// (Zombie Plague: a zombie going round the side, the last human running to hide)
 	if (LsZpLetsBe(pPlayer))
+		return true;
+	// (a race: everyone left be, unless the race has fights on)
+	if (LsRaceLetsBe())
 		return true;
 	// (SoccerJam: the ball first - the carrier is fought, the rest mostly left be)
 	if (LsSjOn())
@@ -3426,6 +3429,12 @@ void Bot_LsModeCommand()
 	if (FStrEq(what, "ze"))
 	{
 		LsZeCommand();
+		return;
+	}
+	// race ...: a race to the finish, the course read from the map (cs_bot_ls_race.cpp)
+	if (FStrEq(what, "race"))
+	{
+		LsRaceCommand();
 		return;
 	}
 	if (FStrEq(what, "zp"))

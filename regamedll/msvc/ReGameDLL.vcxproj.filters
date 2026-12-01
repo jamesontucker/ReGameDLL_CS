@@ -402,6 +402,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_ride.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_race.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_deathrun.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>

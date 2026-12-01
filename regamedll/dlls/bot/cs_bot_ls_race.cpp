@@ -1,0 +1,429 @@
+/*
+*
+*   Loner-Strike additions to the CZ bots: Racing (the "race" mode, kit gm_race). The course is read
+*   from the map, nothing written for one map:
+*
+*   - the start: where the vehicles stand (a kart map), else where everyone spawns;
+*   - the finish: the trigger furthest from the start along the nav (a kart map's end, where its last
+*     sound or scene goes off), else the furthest point the nav reaches;
+*   - laps: a course that comes back to the start by another way than it went (a circuit) is raced
+*     in laps (gm_race_laps), the start line the finish; one way only, it's a run to the finish;
+*   - checkpoints: along the way, about every 700 units, written to maps/<map>.lsr for gm_race
+*     (its HUD, places and finish order) - each one a point and how close counts as through it.
+*   Each bot races itself: to its next checkpoint, at the wheel of a vehicle if the map has them
+*   (bot_ls_ride's driving: the nearest free one, a better driver quicker and smoother), on foot
+*   otherwise, shooting out what's breakable across the way (a spawn wall), leaving the others be
+*   (no fights in a race unless gm_race_pvp), a slower start for a weaker one.
+*
+*   ls_mode race on | off      (gm_race, each round)
+*   ls_mode race status
+*
+*/
+
+#include "precompiled.h"
+#include <vector>
+#include <queue>
+#include <functional>
+
+static bool s_raceOn = false;
+static int s_raceNavFor = -1;
+static float s_raceRoundAt = -2.0f;
+static bool s_raceRead = false;
+
+struct RaceCp
+{
+	Vector at;
+	float r;
+};
+static std::vector<RaceCp> s_cps;	// in order; a circuit's last one is the start line
+static bool s_loop = false;
+static float s_courseLen = 0.0f;
+static bool s_vehicles = false;
+static char s_finishWhy[48] = "";
+
+struct RaceBot
+{
+	int next = 0;
+	int lap = 0;
+	bool done = false;
+	int life = -1;
+	float goAt = 0.0f;			// starts moving (a reaction)
+	float thinkAt = 0.0f;
+	float shootUntil = 0.0f;
+};
+static RaceBot s_rb[MAX_CLIENTS + 1];
+static int s_finished = 0;
+
+extern cvar_t cv_bot_ls_ride;
+
+bool LsRaceOn()
+{
+	return s_raceOn && !TheNavAreaList.empty();
+}
+
+static int RaceLaps()
+{
+	if (!s_loop)
+		return 1;
+	float laps = CVAR_GET_FLOAT("gm_race_laps");
+	return laps >= 1.0f ? int(laps) : 3;
+}
+
+// Through a checkpoint: within its reach (a little height either way)
+static bool Through(const RaceCp &cp, const Vector &pos)
+{
+	return (cp.at - pos).Make2D().IsLengthLessThan(cp.r) && Q_fabs(cp.at.z - pos.z) < 220.0f;
+}
+
+static void RaceWrite()
+{
+	char gd[256], path[512];
+	GET_GAME_DIR(gd);
+	Q_snprintf(path, sizeof(path), "%s/maps/%s.lsr", gd, STRING(gpGlobals->mapname));
+	FILE *f = fopen(path, "wt");
+	if (!f)
+		return;
+	fprintf(f, "// Loner-Strike race course (bot brain): loop laps count, then a checkpoint a line: x y z reach\n");
+	fprintf(f, "%d %d %d\n", s_loop ? 1 : 0, RaceLaps(), int(s_cps.size()));
+	for (const RaceCp &cp : s_cps)
+		fprintf(f, "%.0f %.0f %.0f %.0f\n", cp.at.x, cp.at.y, cp.at.z, cp.r);
+	fclose(f);
+}
+
+// Nav distances from one area over every walkable link (blocked areas skipped); parents for the way back
+static void Dijkstra(const std::vector<CNavArea *> &areas, int from, const std::vector<char> &blocked, std::vector<float> &dist, std::vector<int> &parent)
+{
+	size_t n = areas.size();
+	dist.assign(n, 1.0e30f);
+	parent.assign(n, -1);
+	if (from < 0)
+		return;
+	std::vector<std::pair<unsigned int, int>> ids(n);
+	for (size_t i = 0; i < n; i++)
+		ids[i] = { areas[i]->GetID(), int(i) };
+	std::sort(ids.begin(), ids.end());
+	auto idx = [&](const CNavArea *a) -> int {
+		auto it = std::lower_bound(ids.begin(), ids.end(), std::make_pair(a->GetID(), -1));
+		return it != ids.end() && it->first == a->GetID() ? it->second : -1;
+	};
+	typedef std::pair<float, int> QE;
+	std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
+	dist[from] = 0.0f;
+	q.push({ 0.0f, from });
+	while (!q.empty())
+	{
+		QE e = q.top();
+		q.pop();
+		if (e.first > dist[e.second])
+			continue;
+		CNavArea *a = areas[e.second];
+		for (int d = 0; d < NUM_DIRECTIONS; d++)
+		{
+			int cnt = a->GetAdjacentCount(NavDirType(d));
+			for (int k = 0; k < cnt; k++)
+			{
+				CNavArea *b = a->GetAdjacentArea(NavDirType(d), k);
+				int j = b ? idx(b) : -1;
+				if (j < 0 || blocked[j])
+					continue;
+				float nd = e.first + (*b->GetCenter() - *a->GetCenter()).Length();
+				if (nd < dist[j])
+				{
+					dist[j] = nd;
+					parent[j] = e.second;
+					q.push({ nd, j });
+				}
+			}
+		}
+	}
+}
+
+static void RaceRead()
+{
+	s_cps.clear();
+	s_loop = false;
+	s_courseLen = 0.0f;
+	s_raceRead = true;
+	std::vector<CNavArea *> areas(TheNavAreaList.begin(), TheNavAreaList.end());
+	size_t n = areas.size();
+	if (n < 2)
+		return;
+	// the start: the vehicles, else the spawns
+	Vector sum(0, 0, 0);
+	int cnt = 0;
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_vehicle")) != nullptr)
+	{
+		sum = sum + (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f;
+		cnt++;
+	}
+	s_vehicles = cnt > 0;
+	if (!cnt)
+	{
+		const char *spawns[] = { "info_player_start", "info_player_deathmatch" };
+		for (const char *cls : spawns)
+		{
+			pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+			{
+				sum = sum + pEnt->pev->origin;
+				cnt++;
+			}
+		}
+	}
+	if (!cnt)
+		return;
+	Vector start = sum * (1.0f / float(cnt));
+	// (the floor under it: a spawn high in the sky over the karts drops onto it)
+	CNavArea *pStart = TheNavAreaGrid.GetNavArea(&start, 2000.0f);
+	if (!pStart)
+		pStart = TheNavAreaGrid.GetNearestNavArea(&start, true);
+	int si = -1;
+	for (size_t i = 0; i < n; i++)
+		if (areas[i] == pStart)
+			si = int(i);
+	if (si < 0)
+		return;
+	std::vector<char> blocked(n, 0);
+	std::vector<float> dist;
+	std::vector<int> parent;
+	Dijkstra(areas, si, blocked, dist, parent);
+	int far = si;
+	for (size_t i = 0; i < n; i++)
+		if (dist[i] < 1.0e29f && dist[i] > dist[far])
+			far = int(i);
+	// the finish: the trigger furthest along, if it's most of the way
+	int fin = far;
+	Q_strlcpy(s_finishWhy, "the furthest the nav goes");
+	float bestTrig = -1.0f;
+	const char *trigs[] = { "trigger_multiple", "trigger_once" };
+	for (const char *cls : trigs)
+	{
+		pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+		{
+			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+			for (size_t i = 0; i < n; i++)
+			{
+				const Vector *c = areas[i]->GetCenter();
+				if (c->x < lo.x || c->x > hi.x || c->y < lo.y || c->y > hi.y || c->z + 40.0f < lo.z || c->z > hi.z + 20.0f || dist[i] > 1.0e29f)
+					continue;
+				if (dist[i] > bestTrig)
+				{
+					bestTrig = dist[i];
+					if (dist[i] >= 0.6f * dist[far])
+					{
+						fin = int(i);
+						Q_snprintf(s_finishWhy, sizeof(s_finishWhy), "a %s at the end", cls);
+					}
+				}
+			}
+		}
+	}
+	// the way there
+	std::vector<int> way;
+	for (int i = fin; i >= 0; i = parent[i])
+		way.push_back(i);
+	std::reverse(way.begin(), way.end());
+	// a circuit: back from the far end to the start another way (the way out kept out of, bar its ends)
+	float out = dist[fin];
+	{
+		std::vector<char> block(n, 0);
+		for (size_t k = 3; k + 3 < way.size(); k++)
+			block[way[k]] = 1;
+		std::vector<float> d2;
+		std::vector<int> p2;
+		Dijkstra(areas, far, block, d2, p2);
+		float back = d2[si];
+		if (back < 1.0e29f && back > 0.5f * dist[far] && back < 2.5f * dist[far] && dist[far] > 1500.0f)
+		{
+			s_loop = true;
+			way.clear();
+			for (int i = far; i >= 0; i = parent[i])
+				way.push_back(i);
+			std::reverse(way.begin(), way.end());
+			std::vector<int> ret;
+			for (int i = si; i >= 0; i = p2[i])
+				ret.push_back(i);	// (parents point back toward the far end: si ... far)
+			std::reverse(ret.begin(), ret.end());	// far ... si
+			for (size_t k = 1; k < ret.size(); k++)
+				way.push_back(ret[k]);
+			out = dist[far] + back;
+			Q_strlcpy(s_finishWhy, "a circuit: back at the start");
+		}
+	}
+	// checkpoints along it
+	float step = 700.0f, run = 0.0f;
+	s_courseLen = out;
+	float reach = s_vehicles ? 300.0f : 220.0f;
+	for (size_t k = 1; k < way.size(); k++)
+	{
+		Vector a = *areas[way[k - 1]]->GetCenter(), b = *areas[way[k]]->GetCenter();
+		run += (b - a).Length();
+		if (run >= step || k + 1 == way.size())
+		{
+			RaceCp cp;
+			cp.at = b;
+			// (the area's width counts: a wide road's checkpoint is wider)
+			const Extent *e = areas[way[k]]->GetExtent();
+			cp.r = Q_max(reach, 0.5f * Q_min(e->SizeX(), e->SizeY()));
+			s_cps.push_back(cp);
+			run = 0.0f;
+		}
+	}
+	RaceWrite();
+	CONSOLE_ECHO("ls_mode race: %s course, %.0f units, %d checkpoints, the finish %s%s\n", s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), s_finishWhy,
+		s_vehicles ? ", in vehicles" : ", on foot");
+}
+
+static void RaceUpkeep()
+{
+	float roundAt = CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f;
+	if (s_raceNavFor != g_lsNavLoads || !s_raceRead)
+	{
+		s_raceNavFor = g_lsNavLoads;
+		RaceRead();
+	}
+	if (roundAt != s_raceRoundAt)
+	{
+		s_raceRoundAt = roundAt;
+		s_finished = 0;
+		for (int i = 0; i <= MAX_CLIENTS; i++)
+			s_rb[i] = RaceBot();
+	}
+}
+
+// The race leaves the others be (gm_race_pvp 0): no fights
+bool LsRaceLetsBe()
+{
+	return LsRaceOn() && CVAR_GET_FLOAT("gm_race_pvp") <= 0.0f;
+}
+
+// Each think: on to its next checkpoint (true: the race ran its think)
+bool CCSBot::LsRaceTick()
+{
+	if (!LsRaceOn() || !IsAlive())
+		return false;
+	RaceUpkeep();
+	if (s_cps.empty())
+		return false;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	RaceBot &r = s_rb[me];
+	float now = gpGlobals->time;
+	float skill = GetProfile() ? GetProfile()->GetSkill() : 0.5f;
+	if (r.life != m_iDeaths)
+	{
+		// (a new life: the race from where it is - the checkpoints it got through stand)
+		r.life = m_iDeaths;
+		r.goAt = now + RANDOM_FLOAT(0.15f, 0.4f) + (1.0f - skill) * RANDOM_FLOAT(0.2f, 1.0f);
+	}
+	if (now < r.goAt || IsOnLadder())
+		return true;
+	// through the next one (and any it skipped past, nearer the one after)
+	int n = int(s_cps.size());
+	if (!r.done)
+	{
+		Vector at = pev->origin;
+		while (!r.done && Through(s_cps[r.next], at))
+		{
+			r.next++;
+			if (r.next >= n)
+			{
+				r.lap++;
+				r.next = 0;
+				if (r.lap >= RaceLaps())
+				{
+					r.done = true;
+					s_finished++;
+					if (cv_bot_ls_trace.value > 0.0f)
+						CONSOLE_ECHO("ls_mode race: %.1f %s finished, %d%s\n", now, STRING(pev->netname), s_finished, s_finished == 1 ? "st" : s_finished == 2 ? "nd" : s_finished == 3 ? "rd" : "th");
+				}
+			}
+		}
+	}
+	if (r.done)
+	{
+		if (cv_bot_ls_ride.value > 0.0f)
+			LsDriveStop(this);
+		return false;	// (over the line: free to do as it likes)
+	}
+	if (now < r.thinkAt)
+		return true;
+	r.thinkAt = now + RANDOM_FLOAT(0.2f, 0.35f);
+	const RaceCp &cp = s_cps[r.next];
+	// at the wheel if there's a vehicle for it
+	if (s_vehicles && cv_bot_ls_ride.value > 0.0f)
+	{
+		LsDriveGoal(this, cp.at, true);
+		if (LsDriving(this))
+			return true;
+	}
+	// on foot: running for it, shooting out what's breakable across the way
+	if (now < r.shootUntil)
+		return true;
+	Vector eye = EyePosition();
+	Vector ahead = m_pathLength > 0 && m_pathIndex < m_pathLength ? m_path[m_pathIndex].pos : cp.at;
+	ahead.z = eye.z - 10.0f;
+	TraceResult tr;
+	UTIL_TraceLine(eye, eye + (ahead - eye).Normalize() * 160.0f, dont_ignore_monsters, ignore_glass, ENT(pev), &tr);
+	CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+	if (pHit && FClassnameIs(pHit->pev, "func_breakable") && pHit->pev->takedamage != DAMAGE_NO && pHit->pev->health < 3000.0f)
+	{
+		Vector at = tr.vecEndPos;
+		SetLookAt("Loner-Strike: race - shoot it out", &at, PRIORITY_HIGH, 0.6f);
+		if (IsUsingKnife() || IsUsingGrenade())
+			EquipBestWeapon(MUST_EQUIP);
+		if (IsUsingKnife())
+			PrimaryAttack();
+		else
+			PrimaryAttack();
+		r.shootUntil = now + 0.25f;
+		LsWhy("race: shooting the way open");
+		return true;
+	}
+	if (LsModeMove(cp.at, true))
+		LsWhy("race: on to the next checkpoint");
+	ForceRun(0.5f);
+	return true;
+}
+
+void LsRaceCommand()
+{
+	const char *what = CMD_ARGV(2);
+	if (FStrEq(what, "on"))
+	{
+		if (!s_raceOn)
+			s_raceRead = false;
+		s_raceOn = true;
+		if (!TheNavAreaList.empty())
+		{
+			s_raceNavFor = g_lsNavLoads;
+			RaceRead();
+		}
+		return;
+	}
+	if (FStrEq(what, "off"))
+	{
+		s_raceOn = false;
+		s_raceRead = false;
+		s_cps.clear();
+		return;
+	}
+	if (FStrEq(what, "status"))
+	{
+		CONSOLE_ECHO("ls_mode race: %s, %s course, %.0f units, %d checkpoints, %d laps, the finish %s, %d finished this round\n", s_raceOn ? "on" : "off",
+			s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), RaceLaps(), s_finishWhy, s_finished);
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsBot())
+				continue;
+			const RaceBot &r = s_rb[i];
+			CONSOLE_ECHO("  %s: lap %d, checkpoint %d%s\n", STRING(p->pev->netname), r.lap + 1, r.next, r.done ? " (finished)" : "");
+		}
+		return;
+	}
+	CONSOLE_ECHO("ls_mode race on | off | status\n");
+}

@@ -1912,6 +1912,8 @@ public:
 	// Loner-Strike rides (cs_bot_ls_ride.cpp, bot_ls_ride): trains and lifts to stand on, to where they stop
 	void LsRideTick();								// each think (cs_bot_update.cpp): a ride on its path ahead, waiting, on, off
 	void LsRidePostUpdate();						// after the state machine: nothing pulls it off the ride
+	// Loner-Strike racing (cs_bot_ls_race.cpp, ls_mode race): to the next checkpoint, driving or on foot
+	bool LsRaceTick();
 
 public:
 	// Loner-Strike SoccerJam (cs_bot_ls_soccer.cpp, bot_ls_soccer): roles, the ball, kicks, passes, the
@@ -2136,6 +2138,10 @@ int LsRidePhase(CCSBot *me);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
 void LsDriveStop(CCSBot *me);
 bool LsDriving(CCSBot *me);
+// Loner-Strike racing (bot/cs_bot_ls_race.cpp)
+bool LsRaceOn();
+bool LsRaceLetsBe();
+void LsRaceCommand();
 bool LsSightReady();
 bool LsSees(const CNavArea *a, const CNavArea *b);	// someone in one area could see into the other
 int LsSightQuality(const CNavArea *a, const CNavArea *b);	// 0-255, how much

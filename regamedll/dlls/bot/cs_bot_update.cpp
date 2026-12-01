@@ -262,6 +262,7 @@ void CCSBot::Update()
 	LsDrTick();	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
 	LsIoTick();	// Loner-Strike: a fun map's buttons, teleports, equips and arenas (bot_ls_mapio)
 	LsRideTick();	// Loner-Strike: trains and lifts to ride (bot_ls_ride)
+	LsRaceTick();	// Loner-Strike: a race, to the next checkpoint (ls_mode race)
 	LsSjTick();	// Loner-Strike: SoccerJam (bot_ls_soccer)
 	LsFlankCheck();	// Loner-Strike: shot from the side
 	// (Loner-Strike: a retake against the clock, or the Ts' push into a site, is run, not walked)
