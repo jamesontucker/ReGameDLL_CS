@@ -45,6 +45,9 @@ static std::vector<CNavArea *> s_zeZone;	// the escape's nav areas
 static Vector s_zeAt;						// ...the middle of it (on the mesh)
 static float s_zeRadius = 0.0f;
 static bool s_zeHaveZone = false;
+static bool s_zeLoose = false;				// the escape is only "round the end's switch" (no areas of its own)
+static int s_zeRide = -1;					// the escape is a ride (bot_ls_ride): the mover, and the stop to get on at
+static int s_zeRideBoard = -1;
 
 enum { ZE_SW_USE, ZE_SW_WALK, ZE_SW_SHOOT };
 struct ZeSwitch
@@ -153,6 +156,9 @@ static void ZeRead()
 	s_zeZone.clear();
 	s_zeSw.clear();
 	s_zeHaveZone = false;
+	s_zeLoose = false;
+	s_zeRide = -1;
+	s_zeRideBoard = -1;
 	s_zeRadius = 0.0f;
 
 	CBaseEntity *pEnt = nullptr;
@@ -323,6 +329,7 @@ static void ZeRead()
 	// goes off, the areas round its switch
 	if (s_zeZone.empty() && !ends.empty())
 	{
+		s_zeLoose = true;
 		for (auto area : TheNavAreaList)
 			if ((*area->GetCenter() - ends[0]).IsLengthLessThan(500.0f))
 			{
@@ -346,6 +353,12 @@ static void ZeRead()
 	int endCount = 0;
 	for (auto &sw : s_zeSw)
 		endCount += sw.end ? 1 : 0;
+	// (no escape of its own on the nav - the end goes off on a train's or a heli's last stop: the
+	// escape is the ride, got on where it starts and stayed on; bot_ls_ride)
+	if ((s_zeLoose || !s_zeHaveZone) && !ends.empty())
+		s_zeRide = LsRideEscape(ends[0], 900.0f, &s_zeRideBoard);
+	if (s_zeRide >= 0)
+		CONSOLE_ECHO("ls_mode ze: the escape is a ride (mover %d, on at stop %d)\n", s_zeRide, s_zeRideBoard);
 	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), %d areas in its box, %d of them spared; the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
 		int(s_zeHurts.size()), boxed, int(spared.size()), s_zeHaveZone ? "found" : "not found", int(s_zeZone.size()), s_zeRadius, s_zeAt.x, s_zeAt.y, s_zeAt.z,
 		int(s_zeSw.size()), endCount);
@@ -613,8 +626,18 @@ bool CCSBot::LsZeHumanTick()
 		return true;
 	int me = entindex();
 
+	// the escape's a ride: to where it starts, on, and stay on (the ride's own moves do the rest)
+	Vector rideAt;
+	bool riding = false;
+	if (s_zeRide >= 0 && LsRideJoin(this, s_zeRide, s_zeRideBoard))
+	{
+		if (LsRidePhase(this) != 1)
+			return true;
+		riding = LsRideWaitSpot(this, &rideAt);
+	}
+
 	// at the escape: hold it, inside
-	if (s_zeHaveZone && ZeInZone(pev->origin))
+	if (!riding && s_zeHaveZone && ZeInZone(pev->origin))
 	{
 		// the end's own switch in reach and the others near: it goes off
 		if (!s_zeEnd)
@@ -632,13 +655,13 @@ bool CCSBot::LsZeHumanTick()
 	}
 
 	// the end's switch on the way, the others near enough: pressed
-	if (!s_zeEnd)
+	if (!s_zeEnd && !riding)
 		for (size_t i = 0; i < s_zeSw.size(); i++)
 			if (s_zeSw[i].end && ZeReady(s_zeSw[i]) && LsZeEndTime(int(i)) && LsZePress(int(i)))
 				return true;
 
-	Vector goal = s_zeHaveZone ? s_zeAt : pev->origin;
-	if (!s_zeHaveZone)
+	Vector goal = riding ? rideAt : s_zeHaveZone ? s_zeAt : pev->origin;
+	if (!s_zeHaveZone && !riding)
 	{
 		// (no escape read: the end's switch is the goal)
 		for (auto &sw : s_zeSw)

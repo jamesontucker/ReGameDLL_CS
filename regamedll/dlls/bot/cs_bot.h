@@ -1909,6 +1909,9 @@ public:
 	void LsIoPostUpdate();							// after the state machine: pressing a button
 	bool LsIoDropMeant() const;					// its path goes down here on purpose (a drop the nav means), not off an edge by mistake
 	void LsIoPathTick();							// in path movement: walking into a teleport, a gate shut since
+	// Loner-Strike rides (cs_bot_ls_ride.cpp, bot_ls_ride): trains and lifts to stand on, to where they stop
+	void LsRideTick();								// each think (cs_bot_update.cpp): a ride on its path ahead, waiting, on, off
+	void LsRidePostUpdate();						// after the state machine: nothing pulls it off the ride
 
 public:
 	// Loner-Strike SoccerJam (cs_bot_ls_soccer.cpp, bot_ls_soccer): roles, the ball, kicks, passes, the
@@ -2118,6 +2121,21 @@ bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea);
 bool LsIoNadeArena();
 void LsIoStep();
 void LsIoCommand();
+// Loner-Strike rides (bot/cs_bot_ls_ride.cpp)
+bool LsRideOn();
+bool LsRideCosts();
+float LsRideCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
+bool LsRideLink(const CNavArea *area, const CNavArea *fromArea);
+void LsRideStep();
+void LsRideCommand();
+bool LsRideBusy(CBasePlayer *bot);
+int LsRideEscape(const Vector &end, float within, int *board);
+bool LsRideJoin(CCSBot *me, int mover, int stop);
+bool LsRideWaitSpot(CCSBot *me, Vector *at);
+int LsRidePhase(CCSBot *me);
+void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
+void LsDriveStop(CCSBot *me);
+bool LsDriving(CCSBot *me);
 bool LsSightReady();
 bool LsSees(const CNavArea *a, const CNavArea *b);	// someone in one area could see into the other
 int LsSightQuality(const CNavArea *a, const CNavArea *b);	// 0-255, how much
@@ -2775,6 +2793,8 @@ public:
 		m_lsHints = lsTaste && LsHintsCosts();
 		// Loner-Strike map I/O: shut gates, teleports that don't send you there now (bot_ls_mapio)
 		m_lsIo = lsTaste && LsIoCosts();
+		// Loner-Strike rides: trains and lifts linked in the nav, a mover's floor only where it is (bot_ls_ride)
+		m_lsRide = lsTaste && LsRideCosts();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -2860,6 +2880,12 @@ public:
 				if (dist < 0.0f)
 					return -1.0f;
 			}
+			if (m_lsRide)
+			{
+				dist = LsRideCost(m_bot, area, ladder ? nullptr : fromArea, dist);
+				if (dist < 0.0f)
+					return -1.0f;
+			}
 
 			// Loner-Strike map hints: round an avoid zone if there's another way, along a liked route
 			if (m_lsHints)
@@ -2885,7 +2911,7 @@ public:
 
 			// add cost of "jump down" pain unless we're jumping into water
 			// (Loner-Strike deathrun: nor through a teleport - a link one way, but no fall)
-			if (!area->IsConnected(fromArea, NUM_DIRECTIONS) && !(m_lsDr && LsDrTeleport(area, fromArea)) && !(m_lsIo && LsIoTeleport(area, fromArea)))
+			if (!area->IsConnected(fromArea, NUM_DIRECTIONS) && !(m_lsDr && LsDrTeleport(area, fromArea)) && !(m_lsIo && LsIoTeleport(area, fromArea)) && !(m_lsRide && LsRideLink(area, fromArea)))
 			{
 				// this is a "jump down" (one way drop) transition - estimate damage we will take to traverse it
 				float fallDistance = -fromArea->ComputeHeightChange(area);
@@ -2987,6 +3013,7 @@ private:
 	bool m_lsDr;
 	bool m_lsHints;
 	bool m_lsIo;
+	bool m_lsRide;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;

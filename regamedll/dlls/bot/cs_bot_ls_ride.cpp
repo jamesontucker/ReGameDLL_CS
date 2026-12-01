@@ -1,0 +1,2319 @@
+/*
+*
+*   Loner-Strike additions to the CZ bots: riding what moves - trains, lifts and track trains you
+*   stand on - read from the map's own entities, nothing written for one map:
+*
+*   - movers: every func_train, func_tracktrain, func_plat / func_platrot (and func_vehicle, driven:
+*     cs_bot_ls_drive.cpp) with a floor to stand on;
+*   - stops: where each one comes to rest - a func_train's path_corners with a wait (or a wait for a
+*     trigger), a track train's dead ends and the corners that stop it, a lift's top and bottom, and
+*     every place one is seen standing still (learned as the map plays);
+*   - boarding: the nav areas beside a stop (a step or a jump up, a short drop down) are where you get
+*     on and off; a ride from one stop to the next is linked in the nav like a walk, costing the
+*     ride's time and the wait for it, so a path takes it when it's the way (an escape train, a lift
+*     up to a ledge);
+*   - starters: the button or trigger whose chain (multi_managers, relays) reaches the mover: one
+*     waiting for a trigger is set going once most of the bots that want it are on, or someone waited
+*     long enough;
+*   - the ride: a bot walks to the stop, waits beside it (off the rails) till the mover's there and
+*     still, steps on (a jump up if it must), stands still in the middle, away from the edges, and
+*     gets off at the stop its path leaves from; one with nowhere to be may take a joyride now and
+*     then (bot_ls_ride_joy: Fun mode), getting off where it got on. A floor under the nav that's a
+*     mover gone elsewhere is no way across.
+*
+*   bot_ls_ride 1 (0, the default: off - modes with rides turn it on)
+*   bot_ls_ride_joy 0-1: how keen a bot with nothing to do is on a joyride
+*   ls_ride             what was read (movers, stops, boarding areas, starters) and the counts
+*   ls_ride stats       boardings, rides, right stops, falls, give-ups
+*
+*/
+
+#include "precompiled.h"
+#include <vector>
+#include <algorithm>
+
+cvar_t cv_bot_ls_ride = { "bot_ls_ride", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ride_joy = { "bot_ls_ride_joy", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drive = { "bot_ls_drive", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+#ifndef SF_TRAIN_WAIT_RETRIGGER
+#define SF_TRAIN_WAIT_RETRIGGER 1
+#endif
+
+bool LsRideOn()
+{
+	return cv_bot_ls_ride.value > 0.0f && !TheNavAreaList.empty() && gpGlobals->time >= 3.0f;
+}
+
+namespace LsRide
+{
+
+enum { K_TRAIN, K_TRACK, K_PLAT, K_VEHICLE };
+static const char *const s_kindName[] = { "train", "track train", "lift", "vehicle" };
+
+struct Stop
+{
+	Vector origin;				// the mover's origin when it's here
+	bool rest = false;			// it stops here
+	bool trig = false;			// ...till something sets it going again
+	bool seen = false;			// learned by watching it stand here
+	std::vector<int> board;		// areas beside it: getting on and off
+	std::vector<Vector> boardAt;	// ...the point on each nearest the mover
+	float floor = 0.0f;			// the floor it's boarded on (above its origin: a cage's floor, a flatbed's top)
+	float nearGap = -1.0f, nearDz = 0.0f;	// (ls_ride: the nearest area, when none fits)
+};
+
+struct Mover
+{
+	EntityHandle<CBaseEntity> ent;
+	int kind = K_TRAIN;
+	char name[48] = "";
+	std::vector<Stop> stops;	// in the order it goes
+	bool loop = false;			// back to the first after the last
+	std::vector<char> jump;		// per stop: getting to the next one is a teleport (no ride)
+	float speed = 100.0f;
+	Vector mins, maxs;			// its own box (about its origin)
+	std::vector<float> floors;	// heights above its origin you can stand at (room for a player over them)
+	std::vector<int> starters;	// switches whose chain reaches it
+	std::vector<int> ghost;		// areas on top of it where the nav was learned (only there while it is)
+	// live
+	Vector lastOrigin;
+	float stillSince = -1.0f;
+	int atStop = -1;			// resting at this stop now
+	int lastStop = -1;			// ...or last
+	float leftAt = -1.0f;		// when it last left a stop
+	float movedSince = 0.0f;	// how far it went since it last stood still
+	int riders = 0;
+	int heading = 0;			// bots on their way to ride it
+	int pressBy = 0;			// the bot gone to press its starter
+	float pressUntil = 0.0f;
+};
+
+enum { SW_USE, SW_SHOOT, SW_WALK };
+struct Switch
+{
+	EntityHandle<CBaseEntity> ent;
+	int kind = SW_USE;
+	Vector at;
+};
+
+struct Link
+{
+	int mover, from, to;		// stop indexes
+	int aFrom, aTo;				// area indexes
+	float cost;
+};
+
+static char s_map[64] = "";
+static int s_navFor = -1;
+static float s_roundFor = -2.0f;
+static bool s_ready = false;
+static std::vector<CNavArea *> s_areas;
+static std::vector<Mover> s_movers;
+static std::vector<Switch> s_switches;
+static std::vector<Link> s_links;
+static std::vector<std::vector<int>> s_linkFrom;	// per area: links out of it
+static std::vector<int> s_ghostOf;					// per area: the mover it's on top of (-1 none)
+static float s_rebuildAt = -1.0f;
+
+// counts (ls_ride stats)
+struct Counts { int boardings = 0, rides = 0, rightStop = 0, wrongStop = 0, falls = 0, giveUps = 0, joyrides = 0, starts = 0, waits = 0;
+	int getIns = 0, drives = 0, arrivals = 0, getOuts = 0, reversals = 0, driveFails = 0, thrownOff = 0, abandoned = 0; float driven = 0.0f; };
+static Counts s_count;
+
+static int Index(const CNavArea *area)
+{
+	if (!area)
+		return -1;
+	// (areas are numbered from 1 in the order they were read)
+	auto it = std::lower_bound(s_areas.begin(), s_areas.end(), area, [](const CNavArea *a, const CNavArea *b) { return a->GetID() < b->GetID(); });
+	if (it != s_areas.end() && *it == area)
+		return int(it - s_areas.begin());
+	return -1;
+}
+
+// The mover's box were its origin there
+static void BoxAt(const Mover &m, const Vector &origin, Vector *lo, Vector *hi)
+{
+	*lo = origin + m.mins;
+	*hi = origin + m.maxs;
+}
+
+static float TopAt(const Mover &m, const Vector &origin)
+{
+	return origin.z + m.maxs.z;
+}
+
+// Where you can stand on it: down through it from above, every surface with a player's height of
+// room over it (a flatbed's top; a cage's floor and its roof), found on at least two of nine spots
+static void ReadFloors(Mover &m, CBaseEntity *pEnt)
+{
+	m.floors.clear();
+	Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+	float ox = pEnt->pev->origin.z;
+	std::vector<std::pair<float, int>> found;
+	for (int ix = 0; ix < 3; ix++)
+		for (int iy = 0; iy < 3; iy++)
+		{
+			float x = lo.x + 12.0f + (hi.x - lo.x - 24.0f) * 0.5f * ix;
+			float y = lo.y + 12.0f + (hi.y - lo.y - 24.0f) * 0.5f * iy;
+			float z = hi.z + 2.0f;
+			for (int n = 0; n < 4 && z > lo.z; n++)
+			{
+				TraceResult tr;
+				TRACE_MODEL(Vector(x, y, z), Vector(x, y, lo.z - 2.0f), point_hull, pEnt->edict(), &tr);
+				if (tr.flFraction >= 1.0f || tr.fStartSolid)
+					break;
+				float hz = tr.vecEndPos.z;
+				TraceResult up;
+				TRACE_MODEL(Vector(x, y, hz + 1.0f), Vector(x, y, hz + 73.0f), point_hull, pEnt->edict(), &up);
+				if (up.flFraction >= 1.0f && !up.fStartSolid)
+				{
+					bool merged = false;
+					for (auto &f : found)
+						if (Q_fabs(f.first - (hz - ox)) < 8.0f)
+						{
+							f.second++;
+							merged = true;
+							break;
+						}
+					if (!merged)
+						found.push_back({ hz - ox, 1 });
+				}
+				// (on down, out the bottom of this brush)
+				float zz = hz - 1.0f;
+				int k = 0;
+				for (; k < 64 && zz > lo.z; k++, zz -= 2.0f)
+				{
+					TraceResult in;
+					TRACE_MODEL(Vector(x, y, zz), Vector(x, y, zz - 0.5f), point_hull, pEnt->edict(), &in);
+					if (!in.fStartSolid)
+						break;
+				}
+				if (k >= 64)
+					break;
+				z = zz;
+			}
+		}
+	for (auto &f : found)
+		if (f.second >= 2)
+			m.floors.push_back(f.first);
+	std::sort(m.floors.begin(), m.floors.end());
+	if (m.floors.empty())
+		m.floors.push_back(m.maxs.z);
+}
+
+// 2D distance from a point to a box (0 inside)
+static float Dist2D(const Vector &p, const Vector &lo, const Vector &hi)
+{
+	float dx = p.x < lo.x ? lo.x - p.x : (p.x > hi.x ? p.x - hi.x : 0.0f);
+	float dy = p.y < lo.y ? lo.y - p.y : (p.y > hi.y ? p.y - hi.y : 0.0f);
+	return sqrtf(dx * dx + dy * dy);
+}
+
+static bool Alive(const Mover &m)
+{
+	CBaseEntity *p = m.ent;
+	return p && p->pev->solid == SOLID_BSP && !(p->pev->effects & EF_NODRAW);
+}
+
+// ---- reading the map ---------------------------------------------------------------------------------
+
+// The names a switch's chain reaches: its target, through multi_managers and relays
+static void Reach(const char *name, int depth, std::vector<const char *> &out)
+{
+	if (!name || !name[0] || depth > 4 || out.size() > 64)
+		return;
+	for (const char *o : out)
+		if (!Q_strcmp(o, name))
+			return;
+	out.push_back(name);
+	edict_t *pEdict = nullptr;
+	while (!FNullEnt(pEdict = FIND_ENTITY_BY_TARGETNAME(pEdict, name)))
+	{
+		CBaseEntity *pEnt = CBaseEntity::Instance(pEdict);
+		if (!pEnt)
+			continue;
+		if (FClassnameIs(pEnt->pev, "multi_manager"))
+		{
+			CMultiManager *mm = static_cast<CMultiManager *>(pEnt);
+			for (int i = 0; i < mm->m_cTargets; i++)
+				Reach(STRING(mm->m_iTargetName[i]), depth + 1, out);
+		}
+		else if (FClassnameIs(pEnt->pev, "trigger_relay") || FClassnameIs(pEnt->pev, "trigger_auto") || FClassnameIs(pEnt->pev, "multisource"))
+			Reach(STRING(pEnt->pev->target), depth + 1, out);
+	}
+}
+
+static void ReadSwitches()
+{
+	s_switches.clear();
+	const char *classes[] = { "func_button", "func_rot_button", "trigger_once", "trigger_multiple", "func_breakable" };
+	for (const char *cls : classes)
+	{
+		edict_t *pEdict = nullptr;
+		while (!FNullEnt(pEdict = FIND_ENTITY_BY_CLASSNAME(pEdict, cls)))
+		{
+			CBaseEntity *pEnt = CBaseEntity::Instance(pEdict);
+			if (!pEnt || FStringNull(pEnt->pev->target))
+				continue;
+			Switch sw;
+			sw.ent = pEnt;
+			bool trig = !Q_strncmp(cls, "trigger_", 8);
+			sw.kind = trig ? SW_WALK : (FStrEq(cls, "func_breakable") || pEnt->pev->health > 0.0f) ? SW_SHOOT : SW_USE;
+			sw.at = (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f;
+			if (trig)
+				sw.at.z = pEnt->pev->absmin.z;
+			s_switches.push_back(sw);
+		}
+	}
+}
+
+static void AddStop(Mover &m, const Vector &origin, bool rest, bool trig)
+{
+	for (Stop &s : m.stops)
+		if ((s.origin - origin).IsLengthLessThan(24.0f))
+		{
+			s.rest |= rest;
+			s.trig |= trig;
+			return;
+		}
+	Stop s;
+	s.origin = origin;
+	s.rest = rest;
+	s.trig = trig;
+	m.stops.push_back(s);
+	m.jump.push_back(0);
+}
+
+// A func_train: its path_corners, the ones it waits at its stops
+static void ReadTrain(Mover &m, CFuncTrain *pTrain)
+{
+	entvars_t *cur = pTrain->m_pevCurrentTarget;
+	if (!cur)
+		return;
+	Vector half = (pTrain->pev->mins + pTrain->pev->maxs) * 0.5f;
+	std::vector<entvars_t *> seen;
+	entvars_t *c = cur;
+	bool started = !(pTrain->pev->spawnflags & SF_TRAIN_WAIT_RETRIGGER) && pTrain->pev->nextthink > 0.0f;
+	while (c && seen.size() < 64)
+	{
+		if (std::find(seen.begin(), seen.end(), c) != seen.end())
+		{
+			m.loop = c == cur;
+			break;
+		}
+		seen.push_back(c);
+		bool trig = (c->spawnflags & SF_TRAIN_WAIT_RETRIGGER) != 0;
+		CBaseEntity *pc = CBaseEntity::Instance(ENT(c));
+		float wait = pc ? pc->GetDelay() : 0.0f;
+		bool first = c == cur;
+		// (where it starts: a stop if it waits there for a trigger, a named train waits there too)
+		bool rest = trig || wait != 0.0f || (first && !started);
+		Vector at = c->origin - half;
+		size_t before = m.stops.size();
+		if (rest)
+			AddStop(m, at, true, trig || (first && !started));
+		else
+			AddStop(m, at, false, false);	// (a corner it passes: kept for the order, not a stop)
+		(void)before;
+		edict_t *pNext = FStringNull(c->target) ? nullptr : FIND_ENTITY_BY_TARGETNAME(nullptr, STRING(c->target));
+		entvars_t *n = FNullEnt(pNext) ? nullptr : VARS(pNext);
+		// (a teleport to the next: no ride across it)
+		if (n && (n->spawnflags & SF_CORNER_TELEPORT) && !m.jump.empty())
+			m.jump.back() = 1;
+		c = n;
+	}
+	if (pTrain->pev->speed > 0.0f)
+		m.speed = pTrain->pev->speed;
+}
+
+// A track train: its path_tracks - dead ends and the ones that stop it - and where it stands now
+static void ReadTrack(Mover &m, CFuncTrackTrain *pTrain)
+{
+	CPathTrack *start = pTrain->m_ppath;
+	m.speed = Q_max(50.0f, pTrain->m_speed);
+	Vector up(0, 0, pTrain->m_height);
+	if (!start)
+		return;
+	// (forward from where it is: the way it goes when started)
+	std::vector<CPathTrack *> seen;
+	CPathTrack *p = start;
+	while (p && seen.size() < 128)
+	{
+		if (std::find(seen.begin(), seen.end(), p) != seen.end())
+		{
+			m.loop = p == start;
+			break;
+		}
+		seen.push_back(p);
+		bool end = !p->m_pnext;
+		bool stops = (p->pev->spawnflags & SF_PATH_DISABLE_TRAIN) != 0;
+		bool first = p == start;
+		AddStop(m, p->pev->origin + up, end || stops || first, end || stops || first);
+		p = p->m_pnext;
+	}
+}
+
+static void ReadPlat(Mover &m, CFuncPlat *pPlat)
+{
+	m.speed = Q_max(50.0f, pPlat->pev->speed);
+	AddStop(m, pPlat->m_vecPosition1, true, false);	// top
+	AddStop(m, pPlat->m_vecPosition2, true, false);	// bottom
+	m.loop = true;
+}
+
+// The surface to stand on at a point of it: down from its top, the first with a player's height of
+// room over it (under a car's roof, its floor)
+static float FloorAt(CBaseEntity *pEnt, float x, float y)
+{
+	Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+	float z = hi.z + 2.0f;
+	for (int n = 0; n < 4 && z > lo.z; n++)
+	{
+		TraceResult tr;
+		TRACE_MODEL(Vector(x, y, z), Vector(x, y, lo.z - 2.0f), point_hull, pEnt->edict(), &tr);
+		if (tr.flFraction >= 1.0f || tr.fStartSolid)
+			break;
+		float hz = tr.vecEndPos.z;
+		TraceResult up;
+		TRACE_MODEL(Vector(x, y, hz + 1.0f), Vector(x, y, hz + 73.0f), point_hull, pEnt->edict(), &up);
+		if (up.flFraction >= 1.0f && !up.fStartSolid)
+			return hz;
+		float zz = hz - 1.0f;
+		int k = 0;
+		for (; k < 64 && zz > lo.z; k++, zz -= 2.0f)
+		{
+			TraceResult in;
+			TRACE_MODEL(Vector(x, y, zz), Vector(x, y, zz - 0.5f), point_hull, pEnt->edict(), &in);
+			if (!in.fStartSolid)
+				break;
+		}
+		if (k >= 64)
+			break;
+		z = zz;
+	}
+	return hi.z;
+}
+
+// The areas beside a stop: where you step on from (and off to)
+static void FindBoarding(Mover &m, Stop &s)
+{
+	s.board.clear();
+	s.boardAt.clear();
+	Vector lo, hi;
+	BoxAt(m, s.origin, &lo, &hi);
+	// (each floor in turn, from the lowest: the one most areas fit)
+	std::vector<std::pair<float, int>> cand;
+	float bestFloor = m.floors.empty() ? m.maxs.z : m.floors[0];
+	s.nearGap = -1.0f;
+	for (float fl : m.floors)
+	{
+	float top = s.origin.z + fl;
+	Vector mid = (lo + hi) * 0.5f;
+	mid.z = top;
+	std::vector<std::pair<float, int>> got;
+	for (size_t i = 0; i < s_areas.size(); i++)
+	{
+		CNavArea *a = s_areas[i];
+		if (s_ghostOf[i] >= 0)
+			continue;
+		const Extent *e = a->GetExtent();
+		// (2D gap between the area and the mover's box)
+		float gx = Q_max(0.0f, Q_max(lo.x - e->hi.x, e->lo.x - hi.x));
+		float gy = Q_max(0.0f, Q_max(lo.y - e->hi.y, e->lo.y - hi.y));
+		float gap = sqrtf(gx * gx + gy * gy);
+		if (gap > 56.0f)
+			continue;
+		Vector close;
+		a->GetClosestPointOnArea(&mid, &close);
+		// (under it: where it goes, not beside it)
+		Vector c2 = *a->GetCenter();
+		if (c2.x > lo.x + 8.0f && c2.x < hi.x - 8.0f && c2.y > lo.y + 8.0f && c2.y < hi.y - 8.0f)
+			continue;
+		float dz = top - close.z;	// up onto it (+) or down onto it (-)
+		if (s.nearGap < 0.0f || gap + Q_fabs(dz) < s.nearGap + Q_fabs(s.nearDz))
+		{
+			s.nearGap = gap;
+			s.nearDz = dz;
+		}
+		if (dz > 44.0f || dz < -90.0f)
+			continue;
+		got.push_back({ gap + Q_fabs(dz) * 0.5f, int(i) });
+	}
+	if (got.size() > cand.size())
+	{
+		cand = got;
+		bestFloor = fl;
+	}
+	}
+	s.floor = bestFloor;
+	std::sort(cand.begin(), cand.end());
+	Vector mid = (lo + hi) * 0.5f;
+	mid.z = s.origin.z + bestFloor;
+	for (size_t k = 0; k < cand.size() && k < 3; k++)
+	{
+		s.board.push_back(cand[k].second);
+		Vector close;
+		s_areas[cand[k].second]->GetClosestPointOnArea(&mid, &close);
+		s.boardAt.push_back(close);
+	}
+}
+
+static void Link2(int mi, int from, int to)
+{
+	Mover &m = s_movers[mi];
+	const Stop &a = m.stops[from], &b = m.stops[to];
+	if (a.board.empty() || b.board.empty())
+		return;
+	// (the ride's length along its stops, at its speed)
+	float len = 0.0f;
+	int n = int(m.stops.size());
+	for (int i = from; i != to; i = (i + 1) % n)
+		len += (m.stops[(i + 1) % n].origin - m.stops[i].origin).Length();
+	if (from > to && !m.loop && m.kind != K_PLAT)
+		return;
+	float secs = len / Q_max(20.0f, m.speed);
+	for (int fa : a.board)
+		for (int ta : b.board)
+		{
+			if (fa == ta)
+				continue;
+			CNavArea *pFrom = s_areas[fa], *pTo = s_areas[ta];
+			Link l;
+			l.mover = mi;
+			l.from = from;
+			l.to = to;
+			l.aFrom = fa;
+			l.aTo = ta;
+			// (a ride costs its time as a run would, and a little for the getting on and off)
+			l.cost = 150.0f + secs * 250.0f;
+			Vector d = *pTo->GetCenter() - *pFrom->GetCenter();
+			NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+			if (!pFrom->IsConnected(pTo, NUM_DIRECTIONS))
+				pFrom->ConnectTo(pTo, dir);
+			s_linkFrom[fa].push_back(int(s_links.size()));
+			s_links.push_back(l);
+		}
+}
+
+static void BuildLinks()
+{
+	s_links.clear();
+	s_linkFrom.assign(s_areas.size(), std::vector<int>());
+	for (size_t mi = 0; mi < s_movers.size(); mi++)
+	{
+		Mover &m = s_movers[mi];
+		if (m.kind == K_VEHICLE)
+			continue;
+		for (Stop &s : m.stops)
+			if (s.rest)
+				FindBoarding(m, s);
+		// (from each stop it rests at to the next it rests at)
+		int n = int(m.stops.size());
+		std::vector<int> rests;
+		for (int i = 0; i < n; i++)
+			if (m.stops[i].rest)
+				rests.push_back(i);
+		for (size_t k = 0; k < rests.size(); k++)
+		{
+			int from = rests[k];
+			int to = k + 1 < rests.size() ? rests[k + 1] : (m.loop ? rests[0] : -1);
+			if (to < 0 || to == from)
+				continue;
+			// (a teleport on the way: no ride)
+			bool tele = false;
+			for (int i = from; i != to; i = (i + 1) % n)
+				tele |= m.jump[i] != 0;
+			if (tele)
+				continue;
+			Link2(int(mi), from, to);
+			if (m.kind == K_PLAT)
+				Link2(int(mi), to, from);
+		}
+	}
+}
+
+static void Build()
+{
+	s_ready = false;
+	s_areas.clear();
+	for (auto area : TheNavAreaList)
+		s_areas.push_back(area);
+	std::sort(s_areas.begin(), s_areas.end(), [](const CNavArea *a, const CNavArea *b) { return a->GetID() < b->GetID(); });
+	s_ghostOf.assign(s_areas.size(), -1);
+	s_movers.clear();
+	ReadSwitches();
+	const char *classes[] = { "func_train", "func_tracktrain", "func_plat", "func_platrot", "func_vehicle" };
+	for (const char *cls : classes)
+	{
+		edict_t *pEdict = nullptr;
+		while (!FNullEnt(pEdict = FIND_ENTITY_BY_CLASSNAME(pEdict, cls)))
+		{
+			CBaseEntity *pEnt = CBaseEntity::Instance(pEdict);
+			if (!pEnt || pEnt->pev->solid != SOLID_BSP)
+				continue;
+			Vector size = pEnt->pev->maxs - pEnt->pev->mins;
+			// (a floor to stand on: not a thin pole or a wall)
+			if (size.x < 40.0f || size.y < 40.0f)
+				continue;
+			Mover m;
+			m.ent = pEnt;
+			m.mins = pEnt->pev->mins;
+			m.maxs = pEnt->pev->maxs;
+			ReadFloors(m, pEnt);
+			Q_strlcpy(m.name, FStringNull(pEnt->pev->targetname) ? "" : STRING(pEnt->pev->targetname));
+			if (FStrEq(cls, "func_train"))
+			{
+				m.kind = K_TRAIN;
+				ReadTrain(m, static_cast<CFuncTrain *>(pEnt));
+			}
+			else if (FStrEq(cls, "func_tracktrain"))
+			{
+				m.kind = K_TRACK;
+				ReadTrack(m, static_cast<CFuncTrackTrain *>(pEnt));
+			}
+			else if (FStrEq(cls, "func_vehicle"))
+				m.kind = K_VEHICLE;
+			else
+			{
+				m.kind = K_PLAT;
+				ReadPlat(m, static_cast<CFuncPlat *>(pEnt));
+			}
+			// (one that never stops anywhere it was read: where it stands now is one)
+			bool anyRest = false;
+			for (const Stop &s : m.stops)
+				anyRest |= s.rest;
+			if (!anyRest && m.kind != K_VEHICLE)
+				AddStop(m, pEnt->pev->origin, true, false);
+			m.lastOrigin = pEnt->pev->origin;
+			// starters: switches whose chain reaches its name
+			if (m.name[0])
+				for (size_t si = 0; si < s_switches.size(); si++)
+				{
+					CBaseEntity *pSw = s_switches[si].ent;
+					if (!pSw)
+						continue;
+					std::vector<const char *> names;
+					Reach(STRING(pSw->pev->target), 0, names);
+					for (const char *n : names)
+						if (!Q_strcmp(n, m.name))
+						{
+							m.starters.push_back(int(si));
+							break;
+						}
+				}
+			int mi = int(s_movers.size());
+			// ghost areas: nav learned on top of it where it stood
+			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+			for (size_t i = 0; i < s_areas.size(); i++)
+			{
+				const Vector *c = s_areas[i]->GetCenter();
+				bool onFloor = false;
+				for (float fl : m.floors)
+					onFloor |= Q_fabs(c->z - (pEnt->pev->origin.z + fl)) < 20.0f;
+				if (c->x > lo.x && c->x < hi.x && c->y > lo.y && c->y < hi.y && onFloor)
+				{
+					s_ghostOf[i] = mi;
+					m.ghost.push_back(int(i));
+				}
+			}
+			s_movers.push_back(m);
+		}
+	}
+	BuildLinks();
+	s_ready = true;
+	int stops = 0, rests = 0, boards = 0;
+	for (const Mover &m : s_movers)
+		for (const Stop &s : m.stops)
+		{
+			stops++;
+			rests += s.rest ? 1 : 0;
+			boards += s.rest && !s.board.empty() ? 1 : 0;
+		}
+	CONSOLE_ECHO("ls_ride: %d movers, %d stops (%d rest, %d with a way on), %d ride links, %d switches\n", int(s_movers.size()), stops, rests, boards,
+		int(s_links.size()), int(s_switches.size()));
+}
+
+bool Ready()
+{
+	if (TheNavAreaList.empty())
+		return false;
+	const char *map = STRING(gpGlobals->mapname);
+	float roundAt = CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f;
+	if (Q_strcmp(s_map, map) || s_navFor != g_lsNavLoads || roundAt != s_roundFor)
+	{
+		bool sameMap = !Q_strcmp(s_map, map) && s_navFor == g_lsNavLoads;
+		// (a new round: movers are back where they started, their entities the same - stops seen
+		// standing still are kept)
+		std::vector<std::vector<Vector>> seen;
+		if (sameMap)
+			for (const Mover &m : s_movers)
+			{
+				seen.push_back(std::vector<Vector>());
+				for (const Stop &s : m.stops)
+					if (s.seen)
+						seen.back().push_back(s.origin);
+			}
+		Q_strlcpy(s_map, map);
+		s_navFor = g_lsNavLoads;
+		s_roundFor = roundAt;
+		Build();
+		if (sameMap && seen.size() == s_movers.size())
+		{
+			for (size_t i = 0; i < s_movers.size(); i++)
+				for (const Vector &v : seen[i])
+				{
+					AddStop(s_movers[i], v, true, false);
+					for (Stop &s : s_movers[i].stops)
+						if ((s.origin - v).IsLengthLessThan(24.0f))
+							s.seen = true;
+				}
+			BuildLinks();
+		}
+	}
+	if (s_rebuildAt > 0.0f && gpGlobals->time >= s_rebuildAt)
+	{
+		s_rebuildAt = -1.0f;
+		BuildLinks();
+	}
+	return s_ready;
+}
+
+// The mover is at that stop now, standing still (or near enough to step on)
+static bool AtStop(const Mover &m, int stop, float slack = 20.0f)
+{
+	CBaseEntity *p = m.ent;
+	if (!p || stop < 0 || stop >= int(m.stops.size()))
+		return false;
+	return (p->pev->origin - m.stops[stop].origin).IsLengthLessThan(slack) && p->pev->velocity.IsLengthLessThan(8.0f) && p->pev->avelocity.IsLengthLessThan(1.0f);
+}
+
+} // namespace LsRide
+
+using namespace LsRide;
+
+// ---- path costs ---------------------------------------------------------------------------------------
+
+bool LsRideCosts()
+{
+	return LsRideOn() && s_ready;
+}
+
+static int LinkOf(const CNavArea *area, const CNavArea *fromArea)
+{
+	int ia = Index(fromArea), ib = Index(area);
+	if (ia < 0 || ib < 0 || ia >= int(s_linkFrom.size()))
+		return -1;
+	for (int k : s_linkFrom[ia])
+		if (s_links[k].aTo == ib)
+			return k;
+	return -1;
+}
+
+bool LsRideLink(const CNavArea *area, const CNavArea *fromArea)
+{
+	return fromArea && LinkOf(area, fromArea) >= 0;
+}
+
+struct RBot;
+static float LinkCost(CCSBot *bot, int k);
+
+// -1 no way: a ride on something gone, or a floor that's a mover now elsewhere
+float LsRideCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
+{
+	int i = Index(area);
+	if (i < 0)
+		return dist;
+	// (nav learned on top of a mover: there only while it is)
+	if (s_ghostOf[i] >= 0)
+	{
+		const Mover &m = s_movers[s_ghostOf[i]];
+		CBaseEntity *p = m.ent;
+		const Vector *c = area->GetCenter();
+		bool onFloor = false;
+		if (p)
+			for (float fl : m.floors)
+				onFloor |= Q_fabs(c->z - (p->pev->origin.z + fl)) < 24.0f;
+		if (!p || c->x < p->pev->absmin.x || c->x > p->pev->absmax.x || c->y < p->pev->absmin.y || c->y > p->pev->absmax.y || !onFloor)
+			return -1.0f;
+	}
+	if (fromArea)
+	{
+		int k = LinkOf(area, fromArea);
+		if (k >= 0)
+			return LinkCost(bot, k);
+	}
+	return dist;
+}
+
+// ---- each bot -----------------------------------------------------------------------------------------
+
+enum { P_NONE, P_WAIT, P_BOARD, P_RIDE, P_EXIT, P_PRESS, P_GETIN, P_DRIVE, P_GETOUT };
+static const char *const s_phaseName[] = { "none", "waiting", "boarding", "riding", "getting off", "pressing", "getting in", "driving", "getting out" };
+
+struct RBot
+{
+	int phase = P_NONE;
+	int mover = -1;
+	int link = -1;				// the ride it's taking (-1 a joyride or one it found itself on)
+	int from = -1, to = -1;		// stops
+	float since = 0.0f;			// in this phase since
+	float startedAt = 0.0f;		// the ride
+	Vector boardFrom;			// where it waits
+	Vector spot;				// the point it's moving to now (command level)
+	bool move = false, jump = false, use = false, walk = false;
+	Vector offset;				// where it stands on the mover (from the middle)
+	Vector useAt;				// a switch it's pressing from here
+	int press = -1;				// ...which
+	EntityHandle<CBaseEntity> pressDoor;	// ...the door it opens, shut across the way on (none: the ride's starter)
+	float gateCheckAt = 0.0f;
+	char lastHit[32] = "";		// (ls_ride: what the way on ran into last)
+	float lastOn = -1.0f;		// last stood on it
+	float rodeDist = 0.0f;		// how far it's been carried this ride
+	Vector lastAt;
+	float fromZ = 0.0f;
+	float noJoyUntil = 0.0f;
+	float noDriveUntil = 0.0f;
+	bool joy = false;
+	bool stay = false;			// stays on (an escape: the ride is the goal)
+	int life = -1;
+	float badUntil[8] = {};		// per link slot (hashed): failed lately, costs more
+	int badLink[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+	Vector exitAt;
+	int exitArea = -1;
+	// driving
+	std::vector<Vector> route;	// the way to the goal (path positions)
+	int routeAt = 0;
+	Vector driveGoal;
+	bool driveStay = false;		// a mode's drive: never gets out
+	bool haveGoal = false;
+	float planAt = -1.0f;
+	float slowSince = -1.0f;	// barely moving, on the gas
+	float reverseUntil = 0.0f;
+	float reverseSteer = 0.0f;
+	Vector progressAt;			// where it was when last checked for going nowhere
+	float progressCheck = 0.0f;
+	int stuckTimes = 0;			// backed out of going nowhere, without getting anywhere since
+	Vector stuckAt;
+	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
+	float driveUntil = 0.0f;	// a joyride's end
+	float useNext = 0.0f;
+	Vector lastVehAt;
+	float skill = 0.5f;
+	float traceAt = 0.0f;
+	float lastErr = 0.0f;
+};
+static RBot s_bot[MAX_CLIENTS + 1];
+
+static float LinkCost(CCSBot *bot, int k)
+{
+	const Link &l = s_links[k];
+	const Mover &m = s_movers[l.mover];
+	if (!Alive(m))
+		return -1.0f;
+	float cost = l.cost;
+	// (the wait: there now, still - none; one waiting for a trigger nothing we know sets off - long)
+	if (!AtStop(m, l.from, 32.0f))
+		cost += 300.0f;
+	const Stop &s = m.stops[l.from];
+	if (s.trig && m.starters.empty())
+		cost += 1500.0f;
+	int me = bot ? bot->entindex() : 0;
+	if (me >= 1 && me <= MAX_CLIENTS)
+		for (int j = 0; j < 8; j++)
+			if (s_bot[me].badLink[j] == k && gpGlobals->time < s_bot[me].badUntil[j])
+				cost += 4000.0f;
+	return cost;
+}
+
+static void MarkBad(int me, int k)
+{
+	if (k < 0)
+		return;
+	RBot &b = s_bot[me];
+	int j = k % 8;
+	b.badLink[j] = k;
+	b.badUntil[j] = gpGlobals->time + 60.0f;
+}
+
+static void SetPhase(CCSBot *me, RBot &b, int phase, const char *why)
+{
+	if (b.phase == phase)
+		return;
+	if (phase == P_NONE && b.mover >= 0 && b.mover < int(s_movers.size()))
+	{
+		Mover &m = s_movers[b.mover];
+		if (b.phase == P_RIDE)
+			m.riders = Q_max(0, m.riders - 1);
+		else if (b.phase != P_NONE)
+			m.heading = Q_max(0, m.heading - 1);
+	}
+	else if (b.phase == P_NONE && phase != P_NONE && b.mover >= 0)
+		s_movers[b.mover].heading++;
+	if (phase == P_RIDE && b.mover >= 0)
+	{
+		Mover &m = s_movers[b.mover];
+		m.heading = Q_max(0, m.heading - 1);
+		m.riders++;
+	}
+	else if (b.phase == P_RIDE && phase != P_NONE && b.mover >= 0)
+	{
+		Mover &m = s_movers[b.mover];
+		m.riders = Q_max(0, m.riders - 1);
+		m.heading++;
+	}
+	b.phase = phase;
+	b.since = gpGlobals->time;
+	b.move = b.jump = b.use = false;
+	if (phase == P_NONE)
+	{
+		b.mover = -1;
+		b.link = -1;
+		b.joy = false;
+		b.stay = false;
+		b.press = -1;
+	}
+	if (why)
+	{
+		me->LsWhy(why);
+		if (cv_bot_ls_trace.value > 0.0f)
+			CONSOLE_ECHO("ls_ride: %.1f %s %s\n", gpGlobals->time, STRING(me->pev->netname), why);
+	}
+}
+
+// Standing on that mover now
+static bool OnMover(CBasePlayer *p, const Mover &m)
+{
+	CBaseEntity *pm = m.ent;
+	return pm && p->pev->groundentity && p->pev->groundentity == pm->edict();
+}
+
+static int MoverUnder(CBasePlayer *p)
+{
+	if (!p->pev->groundentity)
+		return -1;
+	for (size_t i = 0; i < s_movers.size(); i++)
+	{
+		CBaseEntity *pm = s_movers[i].ent;
+		if (pm && p->pev->groundentity == pm->edict())
+			return int(i);
+	}
+	return -1;
+}
+
+// A free spot on it: the middle, spread along its longer side for the others on it
+static Vector RideOffset(const Mover &m, int me)
+{
+	Vector size = m.maxs - m.mins;
+	int n = 0;
+	for (int i = 1; i < me && i <= gpGlobals->maxClients; i++)
+		if (s_bot[i].phase != P_NONE && s_bot[i].mover == int(&m - &s_movers[0]))
+			n++;
+	float along = Q_max(0.0f, (Q_max(size.x, size.y) - 48.0f) * 0.5f);
+	float across = Q_max(0.0f, (Q_min(size.x, size.y) - 48.0f) * 0.5f);
+	float k = (n % 2 ? -1.0f : 1.0f) * Q_min(along, 36.0f * float((n + 1) / 2));
+	float j = Q_min(across, 20.0f) * ((n / 2) % 2 ? -1.0f : 1.0f) * (n > 1 ? 1.0f : 0.0f);
+	return size.x >= size.y ? Vector(k, j, 0) : Vector(j, k, 0);
+}
+
+static Vector MoverMid(const Mover &m)
+{
+	CBaseEntity *p = m.ent;
+	if (!p)
+		return Vector(0, 0, 0);
+	Vector mid = (p->pev->absmin + p->pev->absmax) * 0.5f;
+	mid.z = p->pev->absmax.z;
+	return mid;
+}
+
+// Starting a ride: the link it's taking
+static void Begin(CCSBot *me, RBot &b, int k)
+{
+	const Link &l = s_links[k];
+	b.link = k;
+	b.mover = l.mover;
+	b.from = l.from;
+	b.to = l.to;
+	b.joy = false;
+	b.stay = false;
+	b.boardFrom = s_movers[l.mover].stops[l.from].boardAt[0];
+	for (size_t j = 0; j < s_movers[l.mover].stops[l.from].board.size(); j++)
+		if (s_movers[l.mover].stops[l.from].board[j] == l.aFrom)
+			b.boardFrom = s_movers[l.mover].stops[l.from].boardAt[j];
+	b.offset = RideOffset(s_movers[l.mover], me->entindex());
+	b.startedAt = gpGlobals->time;
+	b.exitArea = l.aTo;
+	SetPhase(me, b, P_WAIT, "ride: to the stop");
+}
+
+// A joyride: on at a stop it rests at, off at the same one after a lap (or the next it rests at)
+static bool JoyPick(CCSBot *me, RBot &b)
+{
+	int best = -1, bestStop = -1;
+	float bestD = 2500.0f;
+	for (size_t i = 0; i < s_movers.size(); i++)
+	{
+		const Mover &m = s_movers[i];
+		if (m.kind == K_VEHICLE || !Alive(m) || m.riders + m.heading >= 2)
+			continue;
+		for (size_t s = 0; s < m.stops.size(); s++)
+		{
+			const Stop &st = m.stops[s];
+			if (!st.rest || st.board.empty() || !AtStop(m, int(s), 32.0f))
+				continue;
+			float d = (st.boardAt[0] - me->pev->origin).Length();
+			if (d < bestD)
+			{
+				bestD = d;
+				best = int(i);
+				bestStop = int(s);
+			}
+		}
+	}
+	if (best < 0)
+		return false;
+	const Mover &m = s_movers[best];
+	b.link = -1;
+	b.mover = best;
+	b.from = bestStop;
+	b.to = bestStop;
+	b.joy = true;
+	b.boardFrom = m.stops[bestStop].boardAt[0];
+	b.offset = RideOffset(m, me->entindex());
+	b.startedAt = gpGlobals->time;
+	b.exitArea = m.stops[bestStop].board[0];
+	SetPhase(me, b, P_WAIT, "ride: a joyride");
+	return true;
+}
+
+// The mover's going nowhere till its starter goes: pressed, by one aboard if it's in reach, else
+// the one waiting nearest it - once most of those heading for it are on, or the wait's been long
+static int StarterInReach(const Mover &m, const Vector &eye, float reach)
+{
+	for (int si : m.starters)
+	{
+		const Switch &sw = s_switches[si];
+		CBaseEntity *p = sw.ent;
+		if (!p || sw.kind == SW_WALK)
+			continue;
+		if ((sw.at - eye).IsLengthLessThan(reach))
+			return si;
+	}
+	return -1;
+}
+
+// A switch whose chain reaches that door (-1 none): the nearest to the point
+static int OpenerOf(CBaseEntity *pDoor, const Vector &from)
+{
+	if (!pDoor || FStringNull(pDoor->pev->targetname))
+		return -1;
+	const char *name = STRING(pDoor->pev->targetname);
+	int best = -1;
+	float bestD = 4000.0f;
+	for (size_t si = 0; si < s_switches.size(); si++)
+	{
+		const Switch &sw = s_switches[si];
+		CBaseEntity *p = sw.ent;
+		if (!p || sw.kind == SW_WALK)
+			continue;
+		std::vector<const char *> names;
+		Reach(STRING(p->pev->target), 0, names);
+		for (const char *n : names)
+			if (!Q_strcmp(n, name))
+			{
+				float d = (sw.at - from).Length();
+				if (d < bestD)
+				{
+					bestD = d;
+					best = int(si);
+				}
+				break;
+			}
+	}
+	return best;
+}
+
+static bool TimeToGo(const Mover &m, float waited)
+{
+	int want = m.riders + m.heading;
+	return (want > 0 && m.riders * 10 >= want * 7) || waited > 25.0f;
+}
+
+// ---- driving ------------------------------------------------------------------------------------------
+
+static CFuncVehicle *VehOf(const Mover &m)
+{
+	CBaseEntity *p = m.ent;
+	return p && m.kind == K_VEHICLE ? static_cast<CFuncVehicle *>(p) : nullptr;
+}
+
+// Where a driver stands: the middle of its controls, in the world
+static Vector ControlsSpot(CFuncVehicle *v)
+{
+	UTIL_MakeVectors(v->pev->angles);
+	Vector local = (v->m_controlMins + v->m_controlMaxs) * 0.5f;
+	Vector at = v->pev->origin + gpGlobals->v_forward * local.x - gpGlobals->v_right * local.y;
+	at.z = FloorAt(v, at.x, at.y);
+	return at;
+}
+
+// The way the vehicle goes (forward gas): its nose
+static Vector2D Nose(CFuncVehicle *v)
+{
+	Vector2D d = v->m_vVehicleDirection.Make2D();
+	if (d.IsLengthLessThan(0.1f))
+	{
+		UTIL_MakeVectors(v->pev->angles);
+		d = (gpGlobals->v_forward * -1.0f).Make2D();
+	}
+	return d.Normalize();
+}
+
+static bool Taken(int mi, int me)
+{
+	CFuncVehicle *v = VehOf(s_movers[mi]);
+	if (!v)
+		return true;
+	if (v->m_pDriver && v->m_pDriver->entindex() != me)
+		return true;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+		if (i != me && s_bot[i].mover == mi && s_bot[i].phase >= P_GETIN)
+			return true;
+	return false;
+}
+
+// A free vehicle near: the one it stands on, else the nearest no one has (-1 none)
+static int FreeVehicle(CBasePlayer *p, float within)
+{
+	int me = p->entindex();
+	int under = MoverUnder(p);
+	if (under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me))
+		return under;
+	int best = -1;
+	float bestD = within;
+	for (size_t i = 0; i < s_movers.size(); i++)
+	{
+		const Mover &m = s_movers[i];
+		CBaseEntity *pe = m.ent;
+		if (m.kind != K_VEHICLE || !pe || Taken(int(i), me))
+			continue;
+		float d = (pe->pev->origin - p->pev->origin).Length();
+		if (d < bestD)
+		{
+			bestD = d;
+			best = int(i);
+		}
+	}
+	return best;
+}
+
+// How wide the way is through an area, at a car's height: the narrower of its two spans
+// (worked out once an area, the first time a drive asks)
+static std::vector<float> s_clear;
+
+static float Clearance(int i)
+{
+	if (s_clear.size() != s_areas.size())
+		s_clear.assign(s_areas.size(), -1.0f);
+	if (s_clear[i] >= 0.0f)
+		return s_clear[i];
+	Vector c = *s_areas[i]->GetCenter() + Vector(0, 0, 30.0f);
+	float span[4];
+	static const float dirs[4][2] = { { 1, 0 }, { 0, 1 }, { 0.7071f, 0.7071f }, { 0.7071f, -0.7071f } };
+	for (int d = 0; d < 4; d++)
+	{
+		float sum = 0.0f;
+		for (int sgn = -1; sgn <= 1; sgn += 2)
+		{
+			Vector to = c + Vector(dirs[d][0] * sgn, dirs[d][1] * sgn, 0) * 300.0f;
+			TraceResult tr;
+			UTIL_TraceLine(c, to, ignore_monsters, ignore_glass, nullptr, &tr);
+			sum += 300.0f * tr.flFraction;
+		}
+		span[d] = sum;
+	}
+	s_clear[i] = Q_min(Q_min(span[0], span[1]), Q_max(span[2], span[3]));
+	return s_clear[i];
+}
+
+// A drive's way: no ladders, no steps a wheel won't take, narrow ways (narrower than the vehicle)
+// kept to when there's nothing else
+class LsDriveCost
+{
+public:
+	float m_width;
+	LsDriveCost(float width) : m_width(width) {}
+	float operator()(CNavArea *area, CNavArea *fromArea, const CNavLadder *ladder)
+	{
+		if (!fromArea)
+			return 0.0f;
+		if (ladder)
+			return -1.0f;
+		int i = Index(area);
+		if (i < 0 || s_ghostOf[i] >= 0)
+			return -1.0f;
+		float dz = area->GetCenter()->z - fromArea->GetCenter()->z;
+		if (dz > 22.0f && area->GetExtent()->SizeZ() < 4.0f && fromArea->GetExtent()->SizeZ() < 4.0f)
+			return -1.0f;
+		float dist = (*area->GetCenter() - *fromArea->GetCenter()).Length();
+		float w = Clearance(i);
+		if (w < m_width + 8.0f)
+			dist *= 25.0f;
+		else if (w < m_width * 1.6f)
+			dist *= 2.5f;
+		return fromArea->GetCostSoFar() + dist;
+	}
+};
+
+// The way from the vehicle to the goal, as points (area middles)
+static bool PlanDrive(CFuncVehicle *v, const Vector &goal, std::vector<Vector> &route)
+{
+	Vector from = v->pev->origin;
+	CNavArea *start = TheNavAreaGrid.GetNavArea(&from, 200.0f);
+	if (!start)
+		start = TheNavAreaGrid.GetNearestNavArea(&from, true);
+	CNavArea *end = TheNavAreaGrid.GetNearestNavArea(&goal, true);
+	if (!start || !end)
+		return false;
+	LsDriveCost cost(Q_max(v->m_width, 48.0f));
+	CNavArea *closest = nullptr;
+	NavAreaBuildPath(start, end, &goal, cost, &closest);
+	CNavArea *last = closest ? closest : end;
+	std::vector<Vector> rev;
+	for (CNavArea *a = last; a && rev.size() < 512; a = a->GetParent())
+	{
+		rev.push_back(*a->GetCenter());
+		if (a == start)
+			break;
+	}
+	if (rev.empty())
+		return false;
+	route.assign(rev.rbegin(), rev.rend());
+	if (last == end)
+		route.push_back(goal);
+	return true;
+}
+
+static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
+{
+	b.mover = mi;
+	b.link = -1;
+	b.route.clear();
+	b.routeAt = 0;
+	b.planAt = -1.0f;
+	b.slowSince = -1.0f;
+	b.reverseUntil = 0.0f;
+	b.stuckTimes = 0;
+	b.progressCheck = 0.0f;
+	b.skill = me->GetProfile() ? me->GetProfile()->GetSkill() : 0.5f;
+	s_movers[mi].heading++;
+	b.phase = P_NONE;
+	SetPhase(me, b, P_GETIN, why);
+}
+
+void CCSBot::LsRideTick()
+{
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	RBot &b = s_bot[me];
+	if (!LsRideOn() || !Ready() || !IsAlive())
+	{
+		if (b.phase != P_NONE && s_ready)
+			SetPhase(this, b, P_NONE, nullptr);
+		b.phase = P_NONE;
+		return;
+	}
+	float now = gpGlobals->time;
+	// (a new life: a fresh start)
+	if (b.life != m_iDeaths)
+	{
+		if (b.phase == P_RIDE && b.life >= 0)
+			s_count.falls++;	// (died on it)
+		b.life = m_iDeaths;
+		if (b.phase != P_NONE)
+			SetPhase(this, b, P_NONE, nullptr);
+		b.noJoyUntil = now + RANDOM_FLOAT(10.0f, 30.0f);
+	}
+	if (b.mover >= int(s_movers.size()))
+		SetPhase(this, b, P_NONE, nullptr);
+	b.move = b.jump = b.use = false;
+	b.walk = false;
+
+	if (b.phase == P_NONE)
+	{
+		if (IsOnLadder())
+			return;
+		// (a mode wants it driving, or it's standing in a kart, or it fancies a drive: in, and off it goes)
+		if (b.haveGoal || cv_bot_ls_drive.value > 0.0f)
+		{
+			int under = MoverUnder(this);
+			bool inKart = under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me);
+			int vi = -1;
+			if (b.haveGoal && now >= b.noKartUntil)
+				vi = inKart ? under : FreeVehicle(this, 1500.0f);
+			else if (now >= b.noDriveUntil)
+			{
+				b.noDriveUntil = now + RANDOM_FLOAT(10.0f, 25.0f);
+				bool test = cv_bot_ls_drive.value >= 1.0f;
+				if (inKart || (!IsAttacking() && (test || (!m_isEnemyVisible && GetTimeSinceLastSawEnemy() > 6.0f && RANDOM_FLOAT(0, 1) < cv_bot_ls_drive.value))))
+					vi = inKart ? under : FreeVehicle(this, 1500.0f);
+			}
+			if (vi >= 0)
+			{
+				if (!b.haveGoal)
+				{
+					// (a drive of its own: somewhere far, for a while)
+					CNavArea *far = nullptr;
+					for (int tries = 0; tries < 12 && !far; tries++)
+					{
+						CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
+						if ((*a->GetCenter() - pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+							far = a;
+					}
+					if (!far)
+						return;
+					b.driveGoal = *far->GetCenter();
+					b.driveStay = false;
+					b.driveUntil = now + RANDOM_FLOAT(40.0f, 90.0f);
+					b.haveGoal = true;
+				}
+				StartDrive(this, b, vi, inKart ? "drive: in the kart, off" : "drive: taking a vehicle");
+				return;
+			}
+		}
+		// (on one already: it rides it, off at the next stop with a way off)
+		int under = MoverUnder(this);
+		CBaseEntity *pUnder = under >= 0 ? (CBaseEntity *)s_movers[under].ent : nullptr;
+		if (under >= 0 && s_movers[under].kind != K_VEHICLE && pUnder && pUnder->pev->velocity.IsLengthGreaterThan(20.0f))
+		{
+			b.mover = under;
+			b.link = -1;
+			b.from = s_movers[under].lastStop;
+			b.to = -1;
+			b.offset = RideOffset(s_movers[under], me);
+			b.startedAt = now;
+			b.fromZ = pev->origin.z;
+			b.stay = false;
+			s_movers[under].heading++;
+			SetPhase(this, b, P_RIDE, "ride: found itself on one");
+			return;
+		}
+		// a ride on its path ahead
+		if (m_pathLength >= 2)
+			for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 4; i++)
+			{
+				const CNavArea *A = m_path[i - 1].area, *B = m_path[i].area;
+				if (m_path[i].ladder || A == B)
+					continue;
+				int k = LinkOf(B, A);
+				if (k < 0)
+					continue;
+				const Stop &s = s_movers[s_links[k].mover].stops[s_links[k].from];
+				if ((pev->origin - s.boardAt[0]).IsLengthLessThan(900.0f))
+				{
+					Begin(this, b, k);
+					return;
+				}
+				break;
+			}
+		// a joyride, now and then, with nothing better to do
+		if (cv_bot_ls_ride_joy.value > 0.0f && now >= b.noJoyUntil)
+		{
+			b.noJoyUntil = now + RANDOM_FLOAT(8.0f, 20.0f);
+			// (1 or more: a test - every free moment)
+			bool test = cv_bot_ls_ride_joy.value >= 1.0f;
+			if (!IsAttacking() && (test || (!m_isEnemyVisible && GetTimeSinceLastSawEnemy() > 8.0f && RANDOM_FLOAT(0, 1) < cv_bot_ls_ride_joy.value * 0.5f)))
+				JoyPick(this, b);
+		}
+		return;
+	}
+
+	Mover &m = s_movers[b.mover];
+	CBaseEntity *pM = m.ent;
+	if (!pM || !Alive(m))
+	{
+		SetPhase(this, b, P_NONE, "ride: it's gone");
+		return;
+	}
+	bool on = OnMover(this, m);
+	if (on)
+	{
+		if (b.lastOn > 0.0f && now - b.lastOn < 1.0f)
+			b.rodeDist += (pM->pev->origin - b.lastAt).Length();
+		b.lastAt = pM->pev->origin;
+		b.lastOn = now;
+	}
+	Vector mid = MoverMid(m);
+
+	switch (b.phase)
+	{
+	case P_WAIT:
+	{
+		bool there = (pev->origin - b.boardFrom).Make2D().IsLengthLessThan(260.0f) && Q_fabs(pev->origin.z - b.boardFrom.z) < 120.0f;
+		if (there && AtStop(m, b.from, 24.0f))
+		{
+			SetPhase(this, b, P_BOARD, "ride: it's here, on");
+			s_count.waits++;
+			break;
+		}
+		if (on)
+		{
+			SetPhase(this, b, P_RIDE, "ride: on");
+			break;
+		}
+		// (beside the stop, off its rails: a step back from where it comes)
+		Vector lo, hi;
+		BoxAt(m, m.stops[b.from].origin, &lo, &hi);
+		Vector wait = b.boardFrom;
+		Vector c = (lo + hi) * 0.5f;
+		Vector away = (wait - c);
+		away.z = 0;
+		if (away.IsLengthGreaterThan(1.0f))
+			wait = wait + away.Normalize() * 24.0f;
+		b.spot = wait;
+		b.move = (pev->origin - wait).Make2D().IsLengthGreaterThan(20.0f);
+		// (far off: walked there on its own path)
+		if ((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f))
+			LsModeMove(wait, true);
+		if (!b.move)
+		{
+			Vector look = mid;
+			SetLookAt("Loner-Strike: waiting for the ride", &look, PRIORITY_LOW, 0.5f);
+		}
+		// (it waits at another stop for a trigger: someone sets it going)
+		// (the wait counts from getting there)
+		if (!there)
+			b.since = Q_max(b.since, now - 1.0f);
+		float waited = now - b.since;
+		if (waited > 50.0f || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > 90.0f))
+		{
+			s_count.giveUps++;
+			MarkBad(me, b.link);
+			SetPhase(this, b, P_NONE, "ride: it isn't coming");
+			DestroyPath();
+		}
+		break;
+	}
+	case P_BOARD:
+	{
+		if (on)
+		{
+			s_count.boardings++;
+			b.fromZ = pev->origin.z;
+			b.startedAt = now;
+			if (b.joy)
+				s_count.joyrides++;
+			b.rodeDist = 0.0f;
+			SetPhase(this, b, P_RIDE, "ride: on board");
+			break;
+		}
+		// (it left without us)
+		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f))
+		{
+			SetPhase(this, b, P_WAIT, "ride: missed it");
+			break;
+		}
+		b.spot = mid + b.offset;
+		b.move = true;
+		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
+		if (now >= b.gateCheckAt && now - b.since > 1.5f)
+		{
+			b.gateCheckAt = now + 1.0f;
+			Vector to = mid + b.offset;
+			to.z = pM->pev->origin.z + m.stops[b.from].floor + 36.0f;
+			TraceResult tr;
+			UTIL_TraceLine(EyePosition(), to, ignore_monsters, ENT(pev), &tr);
+			CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			Q_snprintf(b.lastHit, sizeof(b.lastHit), "%s %.2f", pHit ? STRING(pHit->pev->classname) : "-", tr.flFraction);
+			if (pHit && !Q_strncmp(STRING(pHit->pev->classname), "func_door", 9) && static_cast<CBaseToggle *>(pHit)->m_toggle_state == TS_AT_BOTTOM)
+			{
+				int si = OpenerOf(pHit, pev->origin);
+				if (si >= 0 && (m.pressBy == 0 || m.pressBy == me || now > m.pressUntil))
+				{
+					m.pressBy = me;
+					m.pressUntil = now + 20.0f;
+					b.press = si;
+					b.pressDoor = pHit;
+					SetPhase(this, b, P_PRESS, "ride: a door shut in the way, opening it");
+					break;
+				}
+			}
+		}
+		float top = pM->pev->origin.z + m.stops[b.from].floor;
+		float d2 = (pev->origin - b.spot).Make2D().Length();
+		b.jump = top > GetFeetZ() + 17.0f && d2 < 110.0f && (pev->flags & FL_ONGROUND);
+		if (now - b.since > 8.0f && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
+		{
+			s_count.giveUps++;
+			MarkBad(me, b.link);
+			SetPhase(this, b, P_NONE, "ride: can't get on");
+			DestroyPath();
+		}
+		break;
+	}
+	case P_RIDE:
+	{
+		if (!on)
+		{
+			// (in the air a moment - a bump, a jump: fine; off it for longer: fell off, or got off)
+			if (now - b.lastOn > 0.6f)
+			{
+				Vector lo = pM->pev->absmin, hi = pM->pev->absmax;
+				bool beside = Dist2D(pev->origin, lo, hi) < 40.0f && Q_fabs(pev->origin.z - b.fromZ) < 40.0f;
+				if (!beside)
+					s_count.falls++;
+				SetPhase(this, b, P_NONE, beside ? "ride: stepped off" : "ride: fell off");
+			}
+			break;
+		}
+		// standing still in the middle, away from the edges
+		b.spot = mid + b.offset;
+		b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(14.0f);
+		b.walk = true;
+		ResetStuckMonitor();
+		// (it waits here for a trigger: the starter, if it's in reach and it's time)
+		int at = -1;
+		for (size_t s = 0; s < m.stops.size(); s++)
+			if (AtStop(m, int(s), 24.0f))
+				at = int(s);
+		if (at >= 0 && m.stops[at].trig && (b.link >= 0 || b.joy || b.stay) && at == b.from)
+		{
+			float waited = now - b.startedAt;
+			int si = StarterInReach(m, EyePosition(), 150.0f);
+			// (none in reach: the one aboard nearest a starter off to press it, once it's time)
+			if (si < 0 && TimeToGo(m, waited) && waited > 8.0f && (m.pressBy == 0 || now > m.pressUntil))
+			{
+				int bestSi = -1;
+				float bestD = 3000.0f;
+				for (int s2 : m.starters)
+				{
+					const Switch &sw2 = s_switches[s2];
+					float d = (sw2.at - pev->origin).Length();
+					if (sw2.ent && sw2.kind != SW_WALK && d < bestD)
+					{
+						bestD = d;
+						bestSi = s2;
+					}
+				}
+				bool nearest = bestSi >= 0;
+				for (int i = 1; i <= gpGlobals->maxClients && nearest; i++)
+				{
+					CBasePlayer *p2 = UTIL_PlayerByIndex(i);
+					if (i != me && p2 && p2->IsAlive() && s_bot[i].phase == P_RIDE && s_bot[i].mover == b.mover
+						&& (s_switches[bestSi].at - p2->pev->origin).IsLengthLessThan(bestD))
+						nearest = false;
+				}
+				if (nearest)
+				{
+					m.pressBy = me;
+					m.pressUntil = now + 25.0f;
+					b.press = bestSi;
+					SetPhase(this, b, P_PRESS, "ride: off to set it going");
+					break;
+				}
+			}
+			if (si >= 0 && TimeToGo(m, waited))
+			{
+				const Switch &sw = s_switches[si];
+				Vector at2 = sw.at;
+				SetLookAt("Loner-Strike: starting the ride", &at2, PRIORITY_HIGH, 0.5f);
+				Vector dir = (sw.at - EyePosition()).Normalize();
+				UTIL_MakeVectors(pev->v_angle);
+				if (DotProduct(dir, gpGlobals->v_forward) > 0.97f)
+				{
+					if (sw.kind == SW_USE)
+						b.use = true;
+					else if (sw.kind == SW_SHOOT)
+					{
+						if (IsUsingKnife() || IsUsingGrenade())
+							EquipBestWeapon(MUST_EQUIP);
+						PrimaryAttack();
+					}
+				}
+			}
+		}
+		// getting off: at the stop it's going to, still (or passing it, for one that never stops)
+		if (b.stay)
+			break;
+		float rode = now - b.startedAt;
+		if (b.link >= 0 && at == b.to)
+		{
+			SetPhase(this, b, P_EXIT, "ride: our stop, off");
+			break;
+		}
+		if (b.link < 0 && !b.joy && at >= 0 && at != b.from && rode > 1.0f && !m.stops[at].board.empty())
+		{
+			b.to = at;
+			b.exitArea = m.stops[at].board[0];
+			SetPhase(this, b, P_EXIT, "ride: a stop, off");
+			break;
+		}
+		if (b.joy && b.rodeDist > 300.0f && at == b.to)
+		{
+			SetPhase(this, b, P_EXIT, "ride: round again, off");
+			break;
+		}
+		// (one that never stops: off as it goes past the stop, moving; a joyride after a lap or so)
+		if (b.joy && b.rodeDist > 1500.0f && b.to >= 0 && !m.stops[b.to].board.empty())
+		{
+			Vector lo, hi;
+			BoxAt(m, m.stops[b.to].origin, &lo, &hi);
+			const Vector &ex = m.stops[b.to].boardAt[0];
+			if (Dist2D(ex, pM->pev->absmin, pM->pev->absmax) < 64.0f && Q_fabs(ex.z - GetFeetZ()) < 40.0f)
+			{
+				SetPhase(this, b, P_EXIT, "ride: passing the stop, off");
+				break;
+			}
+		}
+		// (a joyride that never got going)
+		if (b.joy && b.rodeDist < 50.0f && rode > 45.0f)
+		{
+			SetPhase(this, b, P_EXIT, "ride: it never went, off");
+			break;
+		}
+		// (on one that's going nowhere - found standing on it, or the ride never came to its stop)
+		bool still = pM->pev->velocity.IsLengthLessThan(5.0f);
+		if ((!b.joy && !b.stay && b.link < 0 && still && now - b.since > 4.0f && (m.stops.empty() || at < 0 || !m.stops[at].trig || m.starters.empty()))
+			|| (rode > 120.0f && !b.joy))
+		{
+			if (rode > 120.0f)
+			{
+				s_count.giveUps++;
+				MarkBad(me, b.link);
+			}
+			SetPhase(this, b, P_NONE, "ride: it's going nowhere, off");
+			break;
+		}
+		break;
+	}
+	case P_EXIT:
+	{
+		int ea = b.exitArea;
+		if (ea < 0 || ea >= int(s_areas.size()))
+		{
+			SetPhase(this, b, P_NONE, nullptr);
+			break;
+		}
+		Vector close;
+		s_areas[ea]->GetClosestPointOnArea(&pev->origin, &close);
+		// (a step into the area, not its very edge)
+		Vector in = *s_areas[ea]->GetCenter() - close;
+		in.z = 0;
+		if (in.IsLengthGreaterThan(24.0f))
+			close = close + in.Normalize() * 24.0f;
+		b.spot = close;
+		b.move = true;
+		b.jump = false;
+		if (!on && (pev->flags & FL_ONGROUND))
+		{
+			bool right = Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) < 48.0f;
+			if (right || (pev->origin - close).IsLengthLessThan(120.0f))
+			{
+				s_count.rides++;
+				s_count.rightStop++;
+			}
+			else
+				s_count.wrongStop++;
+			SetPhase(this, b, P_NONE, "ride: off");
+			if (b.joy)
+				b.noJoyUntil = now + RANDOM_FLOAT(30.0f, 60.0f);
+			break;
+		}
+		if (now - b.since > 5.0f)
+		{
+			// (couldn't step off: back on, and the next stop)
+			SetPhase(this, b, P_RIDE, "ride: couldn't get off");
+			b.link = -1;
+			b.joy = false;
+			b.startedAt = now;
+		}
+		break;
+	}
+	case P_GETIN:
+	{
+		CFuncVehicle *v = VehOf(m);
+		if (!v || (v->m_pDriver && v->m_pDriver != this) || now - b.since > 15.0f)
+		{
+			if (v && cv_bot_ls_trace.value > 0.0f)
+			{
+				Vector at = ControlsSpot(v);
+				CONSOLE_ECHO("ls_ride: %.1f %s drive: couldn't get in - %s, %.0f off the controls, feet %.0f vs floor %.0f, on it %d, on its controls %d\n", now,
+					STRING(pev->netname), v->m_pDriver && v->m_pDriver != this ? "someone's driving it" : "timed out", (pev->origin - at).Make2D().Length(), GetFeetZ(), at.z,
+					int(on), int(v->OnControls(pev)));
+			}
+			s_count.driveFails++;
+			SetPhase(this, b, P_NONE, "drive: couldn't get in");
+			b.haveGoal = false;
+			b.noDriveUntil = now + 20.0f;
+			break;
+		}
+		if (m_afPhysicsFlags & PFLAG_ONTRAIN)
+		{
+			s_count.getIns++;
+			s_count.drives++;
+			b.lastVehAt = v->pev->origin;
+			SetPhase(this, b, P_DRIVE, "drive: at the wheel");
+			break;
+		}
+		Vector at = ControlsSpot(v);
+		b.spot = at;
+		float d2 = (pev->origin - at).Make2D().Length();
+		if (d2 > 250.0f)
+		{
+			Vector go = at;
+			CNavArea *ga = TheNavAreaGrid.GetNearestNavArea(&at, true);
+			if (ga)
+				ga->GetClosestPointOnArea(&at, &go);
+			LsModeMove(go, true);
+			break;
+		}
+		b.move = !(on && v->OnControls(pev));
+		b.walk = d2 < 80.0f;
+		b.jump = !on && at.z > GetFeetZ() + 17.0f && d2 < 100.0f && (pev->flags & FL_ONGROUND);
+		// (on its controls: the use key, pressed and let go)
+		if (on && v->OnControls(pev) && now >= b.useNext)
+		{
+			b.use = true;
+			b.useNext = now + 0.4f;
+		}
+		break;
+	}
+	case P_DRIVE:
+	{
+		CFuncVehicle *v = VehOf(m);
+		if (!v)
+		{
+			SetPhase(this, b, P_NONE, "drive: it's gone");
+			break;
+		}
+		ResetStuckMonitor();
+		s_count.driven += (v->pev->origin - b.lastVehAt).Length();
+		b.lastVehAt = v->pev->origin;
+		if (!(m_afPhysicsFlags & PFLAG_ONTRAIN))
+		{
+			// (bumped off the wheel - a jump, a knock: back on it, or off it altogether)
+			if (now - b.lastOn > 1.0f)
+			{
+				s_count.thrownOff++;
+				SetPhase(this, b, P_NONE, "drive: thrown out");
+				break;
+			}
+			if (on)
+			{
+				b.phase = P_GETIN;
+				b.since = now;
+			}
+			break;
+		}
+		// (wedged: backing out over and over without getting anywhere - out, on foot for a while)
+		if (b.stuckTimes >= 5)
+		{
+			b.stuckTimes = 0;
+			b.noKartUntil = now + RANDOM_FLOAT(20.0f, 35.0f);
+			s_count.abandoned++;
+			SetPhase(this, b, P_GETOUT, "drive: wedged, out and on foot");
+			break;
+		}
+		bool arrived = b.haveGoal && (b.driveGoal - v->pev->origin).Make2D().IsLengthLessThan(160.0f);
+		if (arrived && !b.driveStay)
+		{
+			s_count.arrivals++;
+			b.haveGoal = false;
+			SetPhase(this, b, P_GETOUT, "drive: there, out");
+			break;
+		}
+		if (!b.driveStay && b.driveUntil > 0.0f && now > b.driveUntil)
+		{
+			b.haveGoal = false;
+			SetPhase(this, b, P_GETOUT, "drive: enough, out");
+			break;
+		}
+		if (!b.haveGoal)
+		{
+			SetPhase(this, b, P_GETOUT, "drive: nowhere to go");
+			break;
+		}
+		if (cv_bot_ls_trace.value > 0.0f && now >= b.traceAt && !b.route.empty())
+		{
+			b.traceAt = now + 2.0f;
+			int ri = Q_min(b.routeAt, int(b.route.size()) - 1);
+			CONSOLE_ECHO("ls_ride: %.1f %s drive: at %.0f %.0f speed %.0f wheel %d, point %d/%d %.0f off, err %.0f, goal %.0f off\n", now, STRING(pev->netname),
+				v->pev->origin.x, v->pev->origin.y, v->pev->speed, v->m_iTurnAngle, b.routeAt, int(b.route.size()), (b.route[ri] - v->pev->origin).Make2D().Length(), b.lastErr,
+				(b.driveGoal - v->pev->origin).Make2D().Length());
+		}
+		// (the way there: planned from where it is, again now and then or when it's strayed off it)
+		bool strayed = !b.route.empty() && b.routeAt < int(b.route.size()) && (b.route[b.routeAt] - v->pev->origin).Make2D().IsLengthGreaterThan(450.0f);
+		if (b.route.empty() || now >= b.planAt || strayed)
+		{
+			b.planAt = now + (strayed ? 1.0f : 6.0f);
+			if (PlanDrive(v, b.driveGoal, b.route))
+			{
+				b.routeAt = 0;
+				// (a drive of its own to somewhere it can't drive to: as near as it gets)
+				if (!b.driveStay && (b.route.back() - b.driveGoal).IsLengthGreaterThan(200.0f))
+					b.driveGoal = b.route.back();
+			}
+			else if (b.route.empty())
+			{
+				b.route.push_back(b.driveGoal);
+				b.routeAt = 0;
+			}
+		}
+		break;
+	}
+	case P_GETOUT:
+	{
+		CFuncVehicle *v = VehOf(m);
+		if (!v || now - b.since > 6.0f)
+		{
+			if (v && (m_afPhysicsFlags & PFLAG_ONTRAIN))
+				s_count.driveFails++;
+			SetPhase(this, b, P_NONE, nullptr);
+			b.noDriveUntil = now + RANDOM_FLOAT(30.0f, 60.0f);
+			break;
+		}
+		if (m_afPhysicsFlags & PFLAG_ONTRAIN)
+		{
+			if (Q_fabs(v->pev->speed) < 60.0f && now >= b.useNext)
+			{
+				b.use = true;
+				b.useNext = now + 0.4f;
+			}
+			break;
+		}
+		if (!on)
+		{
+			s_count.getOuts++;
+			SetPhase(this, b, P_NONE, "drive: out");
+			b.noDriveUntil = now + RANDOM_FLOAT(30.0f, 60.0f);
+			break;
+		}
+		// (off the side, onto the ground)
+		UTIL_MakeVectors(v->pev->angles);
+		Vector side = v->pev->origin + gpGlobals->v_right * (Q_max(v->m_width, 48.0f) * 0.5f + 48.0f);
+		CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&side, true);
+		Vector to = side;
+		if (a)
+			a->GetClosestPointOnArea(&side, &to);
+		b.spot = to;
+		b.move = true;
+		break;
+	}
+	case P_PRESS:
+	{
+		CBaseEntity *pDoor = b.pressDoor;
+		bool doorOpen = pDoor && static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_BOTTOM;
+		if (b.press < 0 || b.press >= int(s_switches.size()) || !AtStop(m, b.from, 48.0f) || now - b.since > 25.0f || doorOpen)
+		{
+			b.pressDoor = nullptr;
+			if (m.pressBy == me)
+				m.pressBy = 0;
+			b.press = -1;
+			SetPhase(this, b, P_WAIT, "ride: back to the stop");
+			break;
+		}
+		const Switch &sw = s_switches[b.press];
+		Vector at = sw.at;
+		float d = (at - EyePosition()).Length();
+		if (d > 140.0f)
+		{
+			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at, true);
+			Vector go = at;
+			if (area)
+				area->GetClosestPointOnArea(&at, &go);
+			LsModeMove(go, true);
+			break;
+		}
+		SetLookAt("Loner-Strike: setting the ride going", &at, PRIORITY_HIGH, 0.5f);
+		b.spot = at;
+		b.move = d > 60.0f;
+		Vector dir = (at - EyePosition()).Normalize();
+		UTIL_MakeVectors(pev->v_angle);
+		if (DotProduct(dir, gpGlobals->v_forward) > 0.97f)
+		{
+			if (sw.kind == SW_USE)
+				b.use = true;
+			else
+			{
+				if (IsUsingKnife() || IsUsingGrenade())
+					EquipBestWeapon(MUST_EQUIP);
+				PrimaryAttack();
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+// After the state machine: nothing pulls it off the ride (stuck checks, path following - the
+// moves are set each command, LsRideDrive)
+void CCSBot::LsRidePostUpdate()
+{
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS || s_bot[me].phase == P_NONE)
+		return;
+	ResetStuckMonitor();
+}
+
+bool LsRideBusy(CBasePlayer *bot)
+{
+	int me = bot->entindex();
+	return me >= 1 && me <= MAX_CLIENTS && s_bot[me].phase != P_NONE && LsRideOn();
+}
+
+// Each command: the moves of a ride - to the stop, on, standing still, off (true: done here)
+bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (!bot->IsBot() || !bot->IsAlive() || !LsRideOn())
+		return false;
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	RBot &b = s_bot[me];
+	if (b.phase == P_NONE)
+		return false;
+	CCSBot *pBot = static_cast<CCSBot *>(bot);
+	// (waiting off at the stop, or walking there: the path's own moves, unless it's by the stop)
+	if ((b.phase == P_WAIT && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(200.0f))
+		|| (b.phase == P_PRESS && (bot->EyePosition() - b.spot).IsLengthGreaterThan(140.0f))
+		|| (b.phase == P_GETIN && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(250.0f)))
+		return false;
+	*buttons &= ~(IN_JUMP | IN_DUCK | IN_USE);
+	*forward = 0.0f;
+	*strafe = 0.0f;
+	if (b.phase == P_DRIVE || (b.phase == P_GETOUT && (bot->m_afPhysicsFlags & PFLAG_ONTRAIN)))
+	{
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		CFuncVehicle *v = b.mover >= 0 && b.mover < int(s_movers.size()) ? VehOf(s_movers[b.mover]) : nullptr;
+		if (!v)
+			return true;
+		if (b.phase == P_GETOUT || b.route.empty())
+		{
+			if (v->pev->speed > 30.0f)
+				*buttons |= IN_BACK;
+			if (b.use)
+				*buttons |= IN_USE;
+			return true;
+		}
+		float now = gpGlobals->time;
+		Vector2D o = v->pev->origin.Make2D();
+		float speed = v->pev->speed;
+		// (the point ahead on the way: past the ones it's reached, then as far along as it looks)
+		while (b.routeAt < int(b.route.size()) - 1 && (b.route[b.routeAt].Make2D() - o).IsLengthLessThan(110.0f + Q_fabs(speed) * 0.15f))
+			b.routeAt++;
+		float look = 140.0f + Q_fabs(speed) * 0.4f;
+		Vector2D target = b.route[b.routeAt].Make2D();
+		float left = look - (target - o).Length();
+		for (int i = b.routeAt; i + 1 < int(b.route.size()) && left > 0.0f; i++)
+		{
+			Vector2D seg = b.route[i + 1].Make2D() - b.route[i].Make2D();
+			float len = seg.Length();
+			if (len < 1.0f)
+				continue;
+			if (len >= left)
+			{
+				target = b.route[i].Make2D() + seg * (left / len);
+				break;
+			}
+			target = b.route[i + 1].Make2D();
+			left -= len;
+		}
+		Vector2D nose = Nose(v);
+		Vector2D want = target - o;
+		float wantLen = want.Length();
+		float err = 0.0f;
+		if (wantLen > 1.0f)
+		{
+			want = want / wantLen;
+			err = float(atan2(nose.x * want.y - nose.y * want.x, nose.x * want.x + nose.y * want.y) * (180.0 / M_PI));	// + : to the left
+		}
+		b.lastErr = err;
+		// steering: the wheel turned in steps toward a lock that grows with the angle (a worse
+		// driver late and heavy-handed)
+		float gain = 0.22f + 0.1f * b.skill;
+		int lock = int(Q_max(-8.0f, Q_min(8.0f, err * gain)));
+		bool reversing = now < b.reverseUntil;
+		// (a vehicle here turns the same way backing up: the wheel toward where it wants to go)
+		if (reversing)
+			lock = b.reverseSteer > 0.0f ? 8 : -8;
+		if (lock > v->m_iTurnAngle)
+			*buttons |= IN_MOVELEFT;
+		else if (lock < v->m_iTurnAngle)
+			*buttons |= IN_MOVERIGHT;
+		// gas: flat out on the straights, eased into a bend (a good driver later and less)
+		float top = Q_max(100.0f, v->m_speed) * (0.78f + 0.22f * b.skill);
+		float bend = Q_fabs(err);
+		float pace = top * Q_max(0.3f, 1.0f - bend / (90.0f + 60.0f * b.skill));
+		if (reversing)
+		{
+			*buttons |= IN_BACK;
+			return true;
+		}
+		if (speed < pace)
+			*buttons |= IN_FORWARD;
+		else if (speed > pace + 120.0f)
+			*buttons |= IN_BACK;
+		// going nowhere on the gas (against a wall, a corner): back out a moment, turning toward the way on
+		if (now >= b.progressCheck)
+		{
+			bool stuck = (v->pev->origin - b.progressAt).Make2D().IsLengthLessThan(40.0f) && b.progressCheck > 0.0f && now > b.reverseUntil + 1.0f;
+			b.progressAt = v->pev->origin;
+			b.progressCheck = now + 1.5f;
+			if (stuck)
+			{
+				b.reverseUntil = now + RANDOM_FLOAT(0.9f, 1.5f);
+				b.reverseSteer = err;
+				s_count.reversals++;
+				if (b.stuckTimes == 0 || (v->pev->origin - b.stuckAt).Make2D().IsLengthGreaterThan(200.0f))
+				{
+					b.stuckTimes = 0;
+					b.stuckAt = v->pev->origin;
+				}
+				b.stuckTimes++;
+			}
+		}
+		// (the way on right behind and barely moving: a turn on the spot, backing up)
+		if (bend > 120.0f && speed < 120.0f && now > b.reverseUntil + 2.0f)
+		{
+			b.reverseUntil = now + RANDOM_FLOAT(0.8f, 1.2f);
+			b.reverseSteer = err;
+		}
+		return true;
+	}
+	if (b.move)
+	{
+		Vector2D wish = (b.spot - bot->pev->origin).Make2D();
+		float len = wish.Length();
+		if (len > 1.0f)
+		{
+			wish = wish / len;
+			float speed = b.walk ? Q_min(130.0f, 40.0f + len * 3.0f) : 250.0f;
+			float yaw = bot->pev->v_angle.y * (M_PI / 180.0f);
+			Vector2D fwd(cosf(yaw), sinf(yaw)), right(sinf(yaw), -cosf(yaw));
+			*forward = DotProduct(wish, fwd) * speed;
+			*strafe = DotProduct(wish, right) * speed;
+		}
+	}
+	if (b.jump)
+		*buttons |= IN_JUMP;
+	if (b.use)
+		*buttons |= IN_USE;
+	(void)pBot;
+	return true;
+}
+
+// Each frame: where the movers stand still (a stop learned), who's on them
+void LsRideStep()
+{
+	if (!LsRideOn() || !Ready())
+		return;
+	float now = gpGlobals->time;
+	for (Mover &m : s_movers)
+	{
+		CBaseEntity *p = m.ent;
+		if (!p || m.kind == K_VEHICLE)
+			continue;
+		bool still = p->pev->velocity.IsLengthLessThan(1.0f) && p->pev->avelocity.IsLengthLessThan(0.5f);
+		m.movedSince += (p->pev->origin - m.lastOrigin).Length();
+		m.lastOrigin = p->pev->origin;
+		if (!still)
+		{
+			if (m.atStop >= 0)
+			{
+				m.leftAt = now;
+				if (m.riders > 0)
+				{
+					s_count.starts++;
+					if (cv_bot_ls_trace.value > 0.0f)
+						CONSOLE_ECHO("ls_ride: %.1f %s '%s' leaves stop %d with %d aboard\n", now, s_kindName[m.kind], m.name, m.atStop, m.riders);
+				}
+			}
+			m.atStop = -1;
+			m.stillSince = -1.0f;
+			continue;
+		}
+		if (m.stillSince < 0.0f)
+			m.stillSince = now;
+		if (now - m.stillSince < 0.5f || m.atStop >= 0)
+			continue;
+		int at = -1;
+		for (size_t s = 0; s < m.stops.size(); s++)
+			if ((m.stops[s].origin - p->pev->origin).IsLengthLessThan(24.0f))
+				at = int(s);
+		if (at >= 0 && !m.stops[at].rest)
+		{
+			// (a corner it was meant to pass, standing there: a stop after all)
+			m.stops[at].rest = true;
+			m.stops[at].seen = true;
+			s_rebuildAt = now + 1.0f;
+		}
+		if (at < 0 && m.movedSince > 64.0f)
+		{
+			Stop s;
+			s.origin = p->pev->origin;
+			s.rest = true;
+			s.seen = true;
+			// (in its order: after the last stop it was at)
+			int after = m.lastStop >= 0 ? m.lastStop + 1 : int(m.stops.size());
+			m.stops.insert(m.stops.begin() + Q_min(after, int(m.stops.size())), s);
+			m.jump.insert(m.jump.begin() + Q_min(after, int(m.jump.size())), 0);
+			at = Q_min(after, int(m.stops.size()) - 1);
+			s_rebuildAt = now + 1.0f;
+			// (the bots' stop numbers past it moved up one)
+			int mi = int(&m - &s_movers[0]);
+			for (int i = 1; i <= MAX_CLIENTS; i++)
+				if (s_bot[i].mover == mi)
+				{
+					if (s_bot[i].from >= at)
+						s_bot[i].from++;
+					if (s_bot[i].to >= at)
+						s_bot[i].to++;
+				}
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_ride: %.1f %s '%s' stands still at %.0f %.0f %.0f: a stop\n", now, s_kindName[m.kind], m.name, p->pev->origin.x, p->pev->origin.y, p->pev->origin.z);
+		}
+		m.atStop = at;
+		if (at >= 0)
+			m.lastStop = at;
+		m.movedSince = 0.0f;
+	}
+}
+
+// ---- for the modes ------------------------------------------------------------------------------------
+
+// Zombie Escape: the escape is a ride (a train, a heli) whose last stop is by the end - the mover
+// with a stop it rests at within that of the point (-1 none); *board: the stop to get on at
+int LsRideEscape(const Vector &end, float within, int *board)
+{
+	if (!LsRideOn() || !Ready())
+		return -1;
+	int best = -1;
+	float bestD = within;
+	for (size_t i = 0; i < s_movers.size(); i++)
+	{
+		const Mover &m = s_movers[i];
+		if (m.kind == K_VEHICLE || !Alive(m))
+			continue;
+		for (size_t s = 0; s < m.stops.size(); s++)
+		{
+			Vector lo, hi;
+			BoxAt(m, m.stops[s].origin, &lo, &hi);
+			float d = Dist2D(end, lo, hi) + Q_fabs(end.z - TopAt(m, m.stops[s].origin)) * 0.5f;
+			if (d < bestD)
+			{
+				// (got on at a stop with a way on that isn't this one)
+				for (size_t t = 0; t < m.stops.size(); t++)
+					if (t != s && m.stops[t].rest && !m.stops[t].board.empty())
+					{
+						bestD = d;
+						best = int(i);
+						if (board)
+							*board = int(t);
+						break;
+					}
+			}
+		}
+	}
+	return best;
+}
+
+// Off to ride it and stay on (an escape): true while it's on its way or on
+bool LsRideJoin(CCSBot *me, int mover, int stop)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS || mover < 0 || mover >= int(s_movers.size()))
+		return false;
+	RBot &b = s_bot[idx];
+	if (b.phase != P_NONE && b.mover == mover)
+	{
+		b.stay = true;
+		return true;
+	}
+	if (b.phase != P_NONE)
+		return true;
+	Mover &m = s_movers[mover];
+	if (stop < 0 || stop >= int(m.stops.size()) || m.stops[stop].board.empty())
+		return false;
+	b.link = -1;
+	b.mover = mover;
+	b.from = stop;
+	b.to = -1;
+	b.joy = false;
+	b.stay = true;
+	b.boardFrom = m.stops[stop].boardAt[0];
+	b.offset = RideOffset(m, idx);
+	b.startedAt = gpGlobals->time;
+	b.exitArea = -1;
+	SetPhase(me, b, P_WAIT, "ride: for the escape");
+	return true;
+}
+
+// Where the bot waits for the ride (a mode moves it there by its own path)
+bool LsRideWaitSpot(CCSBot *me, Vector *at)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS || s_bot[idx].phase == P_NONE)
+		return false;
+	*at = s_bot[idx].boardFrom;
+	return true;
+}
+
+// A mode's drive (a race): to there in a vehicle - the one it's in, or the nearest free one; stay
+// at the wheel (true) or get out there
+void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	RBot &b = s_bot[idx];
+	b.driveGoal = goal;
+	b.driveStay = stay;
+	if (!b.haveGoal || (b.route.size() && (b.route.back() - goal).IsLengthGreaterThan(64.0f)))
+		b.planAt = -1.0f;
+	b.haveGoal = true;
+	b.driveUntil = 0.0f;
+}
+
+void LsDriveStop(CCSBot *me)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	s_bot[idx].haveGoal = false;
+}
+
+// In a vehicle at the wheel (or on its way into one)
+bool LsDriving(CCSBot *me)
+{
+	int idx = me->entindex();
+	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() && s_bot[idx].phase >= P_GETIN && s_bot[idx].phase <= P_GETOUT;
+}
+
+int LsRidePhase(CCSBot *me)
+{
+	int idx = me->entindex();
+	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() ? s_bot[idx].phase : 0;
+}
+
+// ---- ls_ride ------------------------------------------------------------------------------------------
+
+void LsRideCommand()
+{
+	const char *what = CMD_ARGC() > 1 ? CMD_ARGV(1) : "";
+	if (!LsRideOn() || !Ready())
+	{
+		CONSOLE_ECHO("ls_ride: off (bot_ls_ride 0, or no nav)\n");
+		return;
+	}
+	if (FStrEq(what, "stats"))
+	{
+		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u\n", s_count.getIns,
+			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven);
+		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
+			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
+		return;
+	}
+	// (tests) ls_ride go <mover> [stop] [bots]: the nearest bots off to ride it from that stop to its next
+	if (FStrEq(what, "go") && CMD_ARGC() > 2)
+	{
+		int mi = Q_atoi(CMD_ARGV(2));
+		int st = CMD_ARGC() > 3 ? Q_atoi(CMD_ARGV(3)) : -1;
+		int n = CMD_ARGC() > 4 ? Q_atoi(CMD_ARGV(4)) : 99;
+		int sent = 0;
+		for (int pass = 0; pass < 2 && sent < n; pass++)
+			for (size_t k = 0; k < s_links.size() && sent < n; k++)
+			{
+				const Link &l = s_links[k];
+				if (l.mover != mi || (st >= 0 && l.from != st))
+					continue;
+				for (int i = 1; i <= gpGlobals->maxClients && sent < n; i++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(i);
+					if (!p || !p->IsBot() || !p->IsAlive() || s_bot[i].phase != P_NONE)
+						continue;
+					Begin(static_cast<CCSBot *>(p), s_bot[i], int(k));
+					sent++;
+				}
+			}
+		CONSOLE_ECHO("ls_ride: %d bots sent to ride mover %d\n", sent, mi);
+		return;
+	}
+	// (tests) ls_ride drive [bots]: bots off for a drive in the nearest free vehicles
+	if (FStrEq(what, "drive"))
+	{
+		int n = CMD_ARGC() > 2 ? Q_atoi(CMD_ARGV(2)) : 99;
+		int sent = 0;
+		for (int i = 1; i <= gpGlobals->maxClients && sent < n; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsBot() || !p->IsAlive() || s_bot[i].phase != P_NONE)
+				continue;
+			int vi = FreeVehicle(p, 4000.0f);
+			if (vi < 0)
+				break;
+			CNavArea *far = nullptr;
+			for (int tries = 0; tries < 16 && !far; tries++)
+			{
+				CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
+				if ((*a->GetCenter() - p->pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+					far = a;
+			}
+			if (!far)
+				continue;
+			s_bot[i].driveGoal = *far->GetCenter();
+			s_bot[i].driveStay = false;
+			s_bot[i].haveGoal = true;
+			s_bot[i].driveUntil = gpGlobals->time + 90.0f;
+			StartDrive(static_cast<CCSBot *>(p), s_bot[i], vi, "drive: sent (ls_ride drive)");
+			sent++;
+		}
+		CONSOLE_ECHO("ls_ride: %d bots sent for a drive\n", sent);
+		return;
+	}
+	if (FStrEq(what, "reset"))
+	{
+		s_count = Counts();
+		CONSOLE_ECHO("ls_ride: counts reset\n");
+		return;
+	}
+	for (size_t i = 0; i < s_movers.size(); i++)
+	{
+		const Mover &m = s_movers[i];
+		CBaseEntity *p = m.ent;
+		char fl[64] = "";
+		for (size_t f = 0; f < m.floors.size() && f < 4; f++)
+			Q_snprintf(fl + Q_strlen(fl), sizeof(fl) - Q_strlen(fl), " %+.0f", m.floors[f]);
+		CONSOLE_ECHO("mover %d: %s '%s' at %.0f %.0f %.0f speed %.0f, box %.0f %.0f %.0f - %.0f %.0f %.0f, floors%s, %d stops%s, %d starters, %d ghost areas, riders %d heading %d%s\n", int(i),
+			s_kindName[m.kind], m.name, p ? p->pev->origin.x : 0.0f, p ? p->pev->origin.y : 0.0f, p ? p->pev->origin.z : 0.0f, m.speed, m.mins.x, m.mins.y, m.mins.z,
+			m.maxs.x, m.maxs.y, m.maxs.z, fl, int(m.stops.size()), m.loop ? " (a loop)" : "", int(m.starters.size()), int(m.ghost.size()), m.riders, m.heading, Alive(m) ? "" : " (gone)");
+		for (size_t s = 0; s < m.stops.size(); s++)
+		{
+			const Stop &st = m.stops[s];
+			if (!st.rest)
+				continue;
+			CONSOLE_ECHO("  stop %d: %.0f %.0f %.0f%s%s%s, %d areas beside it (floor +%.0f; nearest area %.0f off, %.0f below)%s\n", int(s), st.origin.x, st.origin.y, st.origin.z,
+				st.trig ? " waits for a trigger" : "", st.seen ? " (seen)" : "", m.jump[s] ? " (teleports on)" : "", int(st.board.size()), st.floor, st.nearGap, st.nearDz,
+				m.atStop == int(s) ? " - there now" : "");
+		}
+		for (int si : m.starters)
+		{
+			CBaseEntity *pSw = s_switches[si].ent;
+			CONSOLE_ECHO("  starter: %s '%s' at %.0f %.0f %.0f\n", pSw ? STRING(pSw->pev->classname) : "?", pSw ? STRING(pSw->pev->target) : "", s_switches[si].at.x,
+				s_switches[si].at.y, s_switches[si].at.z);
+		}
+	}
+	CONSOLE_ECHO("%d ride links\n", int(s_links.size()));
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		const RBot &b = s_bot[i];
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || b.phase == P_NONE)
+			continue;
+		CONSOLE_ECHO("  %s: %s mover %d stop %d -> %d%s%s at %.0f %.0f %.0f, to %.0f %.0f %.0f, hit %s\n", STRING(p->pev->netname), s_phaseName[b.phase], b.mover, b.from, b.to,
+			b.joy ? " (joyride)" : "", b.stay ? " (staying on)" : "", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, b.spot.x, b.spot.y, b.spot.z, b.lastHit);
+	}
+}

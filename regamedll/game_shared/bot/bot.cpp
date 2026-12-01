@@ -264,6 +264,7 @@ bool LsHackDrive(CBasePlayer *bot, Vector *angles, float *forward, float *strafe
 void LsNoSidestep(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 
 void CBot::ExecuteCommand()
 {
@@ -288,6 +289,9 @@ void CBot::ExecuteCommand()
 
 	// Loner-Strike: a surf bot's movement, when the brain steers surf (bot_ls_surf, bot/cs_bot_surf.cpp)
 	LsSurfDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+
+	// Loner-Strike: on a train or a lift - getting on, standing still, getting off (bot/cs_bot_ls_ride.cpp)
+	LsRideDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present

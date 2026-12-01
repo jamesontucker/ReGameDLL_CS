@@ -171,6 +171,54 @@ inline CNavNode *SpawnSeedSearchPass(bool report)
 	return nullptr;
 }
 
+// Loner-Strike: the ground in front of and behind each vehicle (func_vehicle) nothing reached - a
+// kart map drops its players into the karts from chutes far above (too far a fall for the search),
+// so the track they race on is only reached from the karts themselves
+inline CNavNode *VehicleSeedSearch()
+{
+	CBaseEntity *pVeh = nullptr;
+	while ((pVeh = UTIL_FindEntityByClassname(pVeh, "func_vehicle")) != nullptr)
+	{
+		UTIL_MakeVectors(pVeh->pev->angles);
+		Vector mid = (pVeh->pev->absmin + pVeh->pev->absmax) * 0.5f;
+		float half = Q_max(pVeh->pev->absmax.x - pVeh->pev->absmin.x, pVeh->pev->absmax.y - pVeh->pev->absmin.y) * 0.5f;
+		for (int k = 0; k < 2; k++)
+		{
+			Vector pos = mid + gpGlobals->v_forward * ((k ? -1.0f : 1.0f) * (half + 40.0f));
+			pos.z = pVeh->pev->absmax.z + 20.0f;
+			pos.x = floorf(pos.x / GenerationStepSize + 0.5f) * GenerationStepSize;
+			pos.y = floorf(pos.y / GenerationStepSize + 0.5f) * GenerationStepSize;
+			Vector normal;
+			Vector probe = pos;
+			const char *why = nullptr;
+			if (!GetGroundHeight(&pos, &pos.z, &normal) || normal.z < 0.7f)
+				why = "no floor";
+			// (the ground by it, not the top of another kart or a wall)
+			else if (pos.z > pVeh->pev->origin.z + 16.0f || pVeh->pev->origin.z - pos.z > 160.0f)
+				why = "not the ground it stands on";
+			else if (CNavNode::GetNode(&pos))
+				continue;
+			else
+			{
+				TraceResult tr;
+				UTIL_TraceLine(pos + Vector(0, 0, 10.0f), pos + Vector(0, 0, 60.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
+				if (tr.flFraction < 1.0f || tr.fStartSolid)
+					why = "no room";
+			}
+			if (why)
+			{
+				static int s_said = 0;
+				if (s_said++ < 40)
+					CONSOLE_ECHO("Loner-Strike: no nav seed by %s at %.0f %.0f %.0f: %s (ground %.0f, its origin %.0f)\n", STRING(pVeh->pev->targetname), probe.x, probe.y, probe.z, why,
+						pos.z, pVeh->pev->origin.z);
+				continue;
+			}
+			return new CNavNode(&pos, &normal, nullptr);
+		}
+	}
+	return nullptr;
+}
+
 inline CNavNode *SpawnSeedSearch()
 {
 	CNavNode *node = SpawnSeedSearchPass(false);
@@ -319,6 +367,10 @@ bool CCSBot::LearnStep()
 			// then from spawn points nothing reached (Loner-Strike)
 			if (!m_currentNode)
 				m_currentNode = SpawnSeedSearch();
+
+			// then beside vehicles nothing reached: a kart map's track (Loner-Strike)
+			if (!m_currentNode)
+				m_currentNode = VehicleSeedSearch();
 
 			// then past gaps a running jump clears, and where teleports go (Loner-Strike: obstacle
 			// courses, bot_ls_nav_course)

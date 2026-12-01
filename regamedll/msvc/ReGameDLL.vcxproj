@@ -139,6 +139,7 @@
     <ClCompile Include="..\dlls\bot\cs_bot_surf.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_zombie.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_ze.cpp" />
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_ride.cpp" />
     <ClCompile Include="..\dlls\creature\creature.cpp" />
     <ClCompile Include="..\dlls\creature\creature_improv.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_radio.cpp">
