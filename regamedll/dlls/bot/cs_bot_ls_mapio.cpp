@@ -130,6 +130,8 @@ struct TLink
 	int from, to;				// area indexes
 	string_t dest;				// the target name that sends you there
 	Vector at;					// walked to, in the trigger over the from area
+	float extra = 0.0f;			// on top of a short walk: a detour through a room that only sends you back
+	int detour = 0;				// (ls_io) 1 walks back, 2 something worth it there, 3 no way out, 4 a way out elsewhere, 5 a detour
 };
 
 // where one of a teleport's destinations puts you, and whether it's a way on
@@ -196,6 +198,15 @@ static std::vector<TLink> s_trapLinks;			// teleport links into a trap (not in t
 static std::vector<char> s_teleIn;
 static std::vector<char> s_noReturn;			// areas with no way back to a spawn and nothing worth it (a trap on foot)
 static int s_pits = 0;
+static int s_detours = 0;						// teleport links into a room that only sends you back
+struct Pit
+{
+	int areas = 0, entries = 0;	// areas in it; ways in on foot
+	float minDrop = 0.0f, maxDrop = 0.0f;	// how far down those ways in go
+	Vector at;
+	bool kept = false;			// a fall in, every way: a pit (else the nav missing a way out)
+};
+static std::vector<Pit> s_pitList;				// rooms with no way back and nothing worth it
 static bool s_teleMap = false;					// any teleport linked, or kept out of
 static std::vector<Tele> s_teles;
 static std::vector<Gate> s_gates;
@@ -759,7 +770,9 @@ static void Build()
 	s_trapLinks.clear();
 	s_teleIn.clear();
 	s_noReturn.clear();
+	s_pitList.clear();
 	s_pits = 0;
+	s_detours = 0;
 	s_teleMap = false;
 	s_teles.clear();
 	s_gates.clear();
@@ -1289,13 +1302,61 @@ static void Build()
 			for (size_t i = 0; i < n; i++)
 				homes += home[i] ? 1 : 0;
 			s_noReturn.assign(n, 0);
+			s_pitList.clear();
 			if (homes * 2 >= int(n))
-				for (size_t i = 0; i < n; i++)
-					if (!home[i] && !reachWorth[i])
+			{
+				// each such room on its own, and how it's got into on foot: only a fall in (a drop too high to
+				// jump back up) makes it a pit - one walked into on the level is the nav missing the way
+				// back (a jump or a ladder it didn't learn), not the map
+				std::vector<int> comp(n, -1);
+				for (size_t s0 = 0; s0 < n; s0++)
+				{
+					if (home[s0] || reachWorth[s0] || comp[s0] >= 0)
+						continue;
+					Pit pit;
+					int c = int(s_pitList.size());
+					std::vector<int> members(1, int(s0));
+					comp[s0] = c;
+					for (size_t mi = 0; mi < members.size(); mi++)
 					{
-						s_noReturn[i] = 1;
-						pits++;
+						int i = members[mi];
+						for (int j : s_out[i])
+							if (comp[j] < 0 && !home[j] && !reachWorth[j])
+							{
+								comp[j] = c;
+								members.push_back(j);
+							}
+						for (int j : in[i])
+							if (comp[j] < 0 && !home[j] && !reachWorth[j])
+							{
+								comp[j] = c;
+								members.push_back(j);
+							}
 					}
+					pit.areas = int(members.size());
+					pit.at = *s_areas[s0]->GetCenter();
+					for (int i : members)
+						for (int j : in[i])
+						{
+							if (comp[j] == c || std::find(s_out[j].begin(), s_out[j].end(), i) == s_out[j].end())
+								continue;	// (inside it, or a teleport in)
+							float drop = s_areas[j]->GetCenter()->z - s_areas[i]->GetCenter()->z;
+							if (!pit.entries || drop < pit.minDrop)
+								pit.minDrop = drop;
+							if (!pit.entries || drop > pit.maxDrop)
+								pit.maxDrop = drop;
+							pit.entries++;
+						}
+					pit.kept = pit.entries > 0 && pit.minDrop >= 60.0f;
+					if (pit.kept)
+						for (int i : members)
+						{
+							s_noReturn[i] = 1;
+							pits++;
+						}
+					s_pitList.push_back(pit);
+				}
+			}
 			s_pits = pits;
 		}
 		// each landing: back to a spawn from there, or something worth it in the room (one look per area)
@@ -1376,6 +1437,69 @@ static void Build()
 				pFrom->ConnectTo(pTo, dir);
 			s_tOut[l.from].push_back(int(s_links.size()));
 			s_links.push_back(l);
+		}
+		// not progress: a teleport that puts you somewhere you walk back from to where you took it (a
+		// shortcut on the same floor - huhhh's seizure room and its exit through the sky), or into a room
+		// with nothing in it whose every way out comes back there (a detour), costs at least the straight
+		// walk to where it comes out: no cheap hop, taken round and round
+		{
+			auto Walk = [&](int from, std::vector<char> &out)
+			{
+				out.assign(n, 0);
+				std::vector<int> st(1, from);
+				out[from] = 1;
+				while (!st.empty())
+				{
+					int i = st.back();
+					st.pop_back();
+					for (int j : s_out[i])
+						if (!out[j] && !s_deadly[j])
+						{
+							out[j] = 1;
+							st.push_back(j);
+						}
+				}
+			};
+			std::vector<char> room, back;
+			int detours = 0;
+			for (TLink &l : s_links)
+			{
+				Walk(l.to, room);
+				l.detour = 1;
+				if (room[l.from])
+				{
+					l.extra = (*s_areas[l.to]->GetCenter() - *s_areas[l.from]->GetCenter()).Length();
+					detours++;
+					continue;
+				}
+				bool any = false, ok = true;
+				float best = 1e9f;
+				for (size_t i = 0; i < n && ok; i++)
+					ok = !(room[i] && worth[i]);
+				l.detour = ok ? 3 : 2;
+				for (size_t m = 0; m < s_links.size() && ok; m++)
+				{
+					const TLink &x = s_links[m];
+					if (!room[x.from] || room[x.to])
+						continue;
+					any = true;
+					Walk(x.to, back);
+					if (!back[l.from])
+					{
+						ok = false;
+						l.detour = 4;
+					}
+					else
+						best = Q_min(best, (*s_areas[x.to]->GetCenter() - *s_areas[l.from]->GetCenter()).Length());
+				}
+				if (any && ok)
+				{
+					l.detour = 5;
+					l.extra = best;
+					detours++;
+				}
+			}
+			s_detours = detours;
 		}
 		// kept out of: the trigger of a teleport that sends you (now) into a trap, or somewhere off the
 		// nav - a trap's that fills the area, never
@@ -1501,8 +1625,8 @@ static void Build()
 		}
 	CONSOLE_ECHO("Loner-Strike map I/O: %d switches, %d teleports (%d links), %d gates (%d open), %d equip/strip spots, %d walking regions, %d arenas\n",
 		int(s_switches.size()), int(s_teles.size()), int(s_links.size()), int(s_gates.size()), open, int(s_equips.size()), s_regions, int(s_arenas.size()));
-	CONSOLE_ECHO("Loner-Strike map I/O teleports%s: %d destinations - %d linked, %d traps, %d unusable (off the nav), %d not reached from any floor; %d areas a trap on foot\n",
-		LsIoTelesOnly() ? " (teleports only)" : "", dests, linkedTo, traps, off, dests - linkedTo - traps - off, s_pits);
+	CONSOLE_ECHO("Loner-Strike map I/O teleports%s: %d destinations - %d linked, %d traps, %d unusable (off the nav), %d not reached from any floor; %d areas a trap on foot, %d detour links\n",
+		LsIoTelesOnly() ? " (teleports only)" : "", dests, linkedTo, traps, off, dests - linkedTo - traps - off, s_pits, s_detours);
 }
 
 static bool Ready()
@@ -1546,15 +1670,20 @@ struct Bot
 	Vector waitAt;
 	float huntUntil = 0.0f;
 	float teleAt = -99.0f;		// walking (or running off a ledge) into a teleport its path goes through
+	int teleLink = -1;			// ...which link
 		// in an arena, the last few apart: on to where it's going till then
 };
 static Bot s_bot[MAX_CLIENTS + 1];
+static std::vector<float> s_teleUsed[MAX_CLIENTS + 1];	// when each bot last came through each teleport
 static std::vector<char> s_seen, s_simSeen;
 
 static void ResetBots()
 {
 	for (int i = 0; i <= MAX_CLIENTS; i++)
+	{
 		s_bot[i] = Bot();
+		s_teleUsed[i].clear();
+	}
 }
 
 static int Region(int idx)
@@ -1586,6 +1715,18 @@ static int LsIoLinkOf(const CNavArea *area, const CNavArea *fromArea)
 	return -1;
 }
 
+// A teleport link: a short walk, plus the straight walk it saves if it isn't progress, plus more if this
+// bot came through the same one in the last 45 s (not round and round)
+static float LsIoLinkCost(CCSBot *bot, int k)
+{
+	float cost = 60.0f + s_links[k].extra;
+	int me = bot->entindex();
+	int t = s_links[k].tele;
+	if (me >= 1 && me <= MAX_CLIENTS && t < int(s_teleUsed[me].size()) && gpGlobals->time - s_teleUsed[me][t] < 45.0f)
+		cost += 2000.0f;
+	return cost;
+}
+
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
 {
 	return LsIoLinkOf(area, fromArea) >= 0;
@@ -1615,7 +1756,7 @@ float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, floa
 		{
 			int k = LsIoLinkOf(area, fromArea);
 			if (k >= 0)
-				return LsIo::LinkLive(s_links[k], nullptr, bot) ? 60.0f : -1.0f;
+				return LsIo::LinkLive(s_links[k], nullptr, bot) ? LsIoLinkCost(bot, k) : -1.0f;
 			if (ia >= 0 && !s_tOut[i].empty() && s_tOut[ia].empty())
 				dist += 300.0f;
 		}
@@ -1634,7 +1775,7 @@ float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, floa
 	{
 		int k = LsIoLinkOf(area, fromArea);
 		if (k >= 0)
-			return LsIo::LinkLive(s_links[k], nullptr, bot) ? 60.0f : -1.0f;
+			return LsIo::LinkLive(s_links[k], nullptr, bot) ? LsIoLinkCost(bot, k) : -1.0f;
 		// (a drop that hurts - down off a sniper tower to the floor below: a person takes the stairs,
 		// or stays up; one it wouldn't live through is no way at all)
 		float drop = fromArea->GetCenter()->z - area->GetCenter()->z;
@@ -2420,13 +2561,22 @@ void CCSBot::LsIoPostUpdate()
 // since the path was made (another way)
 void CCSBot::LsIoPathTick()
 {
-	if (!LsIoOn() || !s_ready || m_pathLength < 2)
+	if (!LsIoOn() || !s_ready)
 		return;
 	int me = entindex();
 	if (me < 1 || me > MAX_CLIENTS)
 		return;
 	Bot &b = s_bot[me];
 	float now = gpGlobals->time;
+	// (came out of the one it was walking into: noted - the same one again soon costs more)
+	if (b.teleLink >= 0 && b.teleLink < int(s_links.size()) && now - b.teleAt < 3.0f && m_lastKnownArea == s_areas[s_links[b.teleLink].to])
+	{
+		s_teleUsed[me].resize(s_teles.size(), -999.0f);
+		s_teleUsed[me][s_links[b.teleLink].tele] = now;
+		b.teleLink = -1;
+	}
+	if (m_pathLength < 2)
+		return;
 	for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 3; i++)
 	{
 		const CNavArea *A = m_path[i - 1].area, *B = m_path[i].area;
@@ -2452,6 +2602,7 @@ void CCSBot::LsIoPathTick()
 			if (drop || (pev->origin - s_links[k].at).Make2D().IsLengthLessThan(150.0f))
 			{
 				b.teleAt = now;
+				b.teleLink = k;
 				Vector to = s_links[k].at;
 				MoveTowardsPosition(&to);
 			}
@@ -2709,6 +2860,44 @@ void LsIoCommand()
 		}
 		return;
 	}
+	// ls_io deadly: each trigger_hurt that kills, and whether it's a deadly floor (old rule: unnamed
+	// only; now: named too unless the map switches it), with the areas it covers
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "deadly"))
+	{
+		CBaseEntity *pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
+		{
+			if (pEnt->pev->dmg < 50.0f)
+				continue;
+			bool named = !FStringNull(pEnt->pev->targetname), off = (pEnt->pev->spawnflags & 2) != 0;
+			bool switched = named && LsIo::Targeted(STRING(pEnt->pev->targetname));
+			bool oldRule = !named && !off, newRule = !off && pEnt->pev->solid != SOLID_NOT && !switched;
+			Vector lo = pEnt->pev->origin + pEnt->pev->mins, hi = pEnt->pev->origin + pEnt->pev->maxs;
+			int areas = 0;
+			for (size_t i = 0; i < s_areas.size(); i++)
+			{
+				const Vector *c = s_areas[i]->GetCenter();
+				areas += (c->x >= lo.x && c->x <= hi.x && c->y >= lo.y && c->y <= hi.y && c->z <= hi.z + 2.0f && c->z + HumanHeight >= lo.z - 2.0f) ? 1 : 0;
+			}
+			CONSOLE_ECHO("  hurt '%s' dmg %.0f%s%s%s box %.0f %.0f %.0f - %.0f %.0f %.0f: %d areas; deadly floor: old %s, now %s\n", STRING(pEnt->pev->targetname), pEnt->pev->dmg,
+				off ? " (starts off)" : "", switched ? " (switched by the map)" : "", pEnt->pev->solid == SOLID_NOT ? " (off now)" : "", lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, areas,
+				oldRule ? "yes" : "no", newRule ? "yes" : "no");
+		}
+		CONSOLE_ECHO("ls_io deadly: %d areas deadly now\n", int(std::count(s_deadly.begin(), s_deadly.end(), 1)));
+		return;
+	}
+	// ls_io pits: rooms with no way back to a spawn and nothing worth it, how they're got into on foot
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "pits"))
+	{
+		for (size_t k = 0; k < s_pitList.size(); k++)
+		{
+			const Pit &pt = s_pitList[k];
+			CONSOLE_ECHO("  pit %d: %d areas at %.0f %.0f %.0f, %d ways in on foot (drop %.0f to %.0f): %s\n", int(k), pt.areas, pt.at.x, pt.at.y, pt.at.z, pt.entries,
+				pt.minDrop, pt.maxDrop, pt.kept ? "a pit, kept out of" : pt.entries ? "walked in on the level - the nav missing a way out, left alone" : "no way in on foot");
+		}
+		CONSOLE_ECHO("ls_io pits: %d rooms, %d areas kept out of\n", int(s_pitList.size()), s_pits);
+		return;
+	}
 	bool all = CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "all");
 	CONSOLE_ECHO("ls_io: %d areas, %d regions (T spawn %d, CT spawn %d), %d gates, %d teleports, %d links (%d into traps, left out), %d areas a trap on foot%s\n", int(s_areas.size()), s_regions,
 		s_home[0], s_home[1], int(s_gates.size()), int(s_teles.size()), int(s_links.size()), int(s_trapLinks.size()), s_pits, LsIoTelesOnly() ? " - teleports only" : "");
@@ -2759,6 +2948,10 @@ void LsIoCommand()
 		CONSOLE_ECHO("  teleport %d '%s' now -> '%s' (%d links), can go:%s; at %.0f %.0f %.0f%s%s, %d areas under it\n", int(i), pT ? STRING(pT->pev->targetname) : "?",
 			pT ? STRING(pT->pev->target) : "?", links, dests, pT ? pT->Center().x : 0.0f, pT ? pT->Center().y : 0.0f, pT ? pT->Center().z : 0.0f, t.thin ? " (thin)" : t.dropIn ? " (fallen into)" : "",
 			t.picked ? " (picked by the map)" : "", int(t.under.size()));
+		for (const TLink &l : s_links)
+			if (l.tele == int(i))
+				CONSOLE_ECHO("    link #%d -> #%d: %s, costs %.0f\n", s_areas[l.from]->GetID(), s_areas[l.to]->GetID(),
+					l.detour == 1 ? "same floor (walks back)" : l.detour == 2 ? "something there" : l.detour == 3 ? "no way out" : l.detour == 4 ? "a way out elsewhere" : l.detour == 5 ? "a detour" : "-", 60.0f + l.extra);
 		for (size_t k = 0; k < t.dests.size(); k++)
 		{
 			char why[96] = "";
