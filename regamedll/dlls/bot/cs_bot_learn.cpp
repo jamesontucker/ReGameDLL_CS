@@ -171,49 +171,99 @@ inline CNavNode *SpawnSeedSearchPass(bool report)
 	return nullptr;
 }
 
-// Loner-Strike: the ground in front of and behind each vehicle (func_vehicle) nothing reached - a
-// kart map drops its players into the karts from chutes far above (too far a fall for the search),
-// so the track they race on is only reached from the karts themselves
+// Loner-Strike: the ground beside what moves, that nothing reached - a kart map drops its players into
+// the karts from chutes far above (too far a fall for the search), so the track is only reached from the
+// karts; a train's or a lift's platform may only be reached by riding it (a Zombie Escape's escape train).
+// Each vehicle's front and back; each train's, track train's and lift's four sides, where it stands and
+// at each corner a func_train waits at
+static CNavNode *SeedBeside(CBaseEntity *pEnt, const Vector &mid, float halfX, float halfY, float floorZ, float topZ, int sides, const Vector &fwd)
+{
+	Vector right(fwd.y, -fwd.x, 0.0f);
+	for (int k = 0; k < sides; k++)
+	{
+		Vector off = k == 0 ? fwd * (halfX + 40.0f) : k == 1 ? fwd * -(halfX + 40.0f) : k == 2 ? right * (halfY + 40.0f) : right * -(halfY + 40.0f);
+		Vector pos = mid + off;
+		pos.z = topZ + 30.0f;
+		pos.x = floorf(pos.x / GenerationStepSize + 0.5f) * GenerationStepSize;
+		pos.y = floorf(pos.y / GenerationStepSize + 0.5f) * GenerationStepSize;
+		Vector probe = pos;
+		Vector normal;
+		const char *why = nullptr;
+		if (!GetGroundHeight(&pos, &pos.z, &normal) || normal.z < 0.7f)
+			why = "no floor";
+		// (the ground beside it, about where its floor is: not a wall top, not the pit under it)
+		else if (pos.z > topZ + 20.0f || floorZ - pos.z > 160.0f)
+			why = "not ground beside it";
+		else if (CNavNode::GetNode(&pos))
+			continue;
+		else
+		{
+			TraceResult tr;
+			UTIL_TraceLine(pos + Vector(0, 0, 10.0f), pos + Vector(0, 0, 60.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
+			if (tr.flFraction < 1.0f || tr.fStartSolid)
+				why = "no room";
+		}
+		if (why)
+		{
+			static int s_said = 0;
+			if (s_said++ < 40)
+				CONSOLE_ECHO("Loner-Strike: no nav seed by %s '%s' at %.0f %.0f %.0f: %s (ground %.0f, its floor %.0f)\n", STRING(pEnt->pev->classname), STRING(pEnt->pev->targetname),
+					probe.x, probe.y, probe.z, why, pos.z, floorZ);
+			continue;
+		}
+		return new CNavNode(&pos, &normal, nullptr);
+	}
+	return nullptr;
+}
+
 inline CNavNode *VehicleSeedSearch()
 {
-	CBaseEntity *pVeh = nullptr;
-	while ((pVeh = UTIL_FindEntityByClassname(pVeh, "func_vehicle")) != nullptr)
+	static const char *const classes[] = { "func_vehicle", "func_train", "func_tracktrain", "func_plat", "func_platrot" };
+	for (const char *cls : classes)
 	{
-		UTIL_MakeVectors(pVeh->pev->angles);
-		Vector mid = (pVeh->pev->absmin + pVeh->pev->absmax) * 0.5f;
-		float half = Q_max(pVeh->pev->absmax.x - pVeh->pev->absmin.x, pVeh->pev->absmax.y - pVeh->pev->absmin.y) * 0.5f;
-		for (int k = 0; k < 2; k++)
+		bool vehicle = FStrEq(cls, "func_vehicle");
+		CBaseEntity *pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
 		{
-			Vector pos = mid + gpGlobals->v_forward * ((k ? -1.0f : 1.0f) * (half + 40.0f));
-			pos.z = pVeh->pev->absmax.z + 20.0f;
-			pos.x = floorf(pos.x / GenerationStepSize + 0.5f) * GenerationStepSize;
-			pos.y = floorf(pos.y / GenerationStepSize + 0.5f) * GenerationStepSize;
-			Vector normal;
-			Vector probe = pos;
-			const char *why = nullptr;
-			if (!GetGroundHeight(&pos, &pos.z, &normal) || normal.z < 0.7f)
-				why = "no floor";
-			// (the ground by it, not the top of another kart or a wall)
-			else if (pos.z > pVeh->pev->origin.z + 16.0f || pVeh->pev->origin.z - pos.z > 160.0f)
-				why = "not the ground it stands on";
-			else if (CNavNode::GetNode(&pos))
+			if (pEnt->pev->solid != SOLID_BSP)
 				continue;
-			else
-			{
-				TraceResult tr;
-				UTIL_TraceLine(pos + Vector(0, 0, 10.0f), pos + Vector(0, 0, 60.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
-				if (tr.flFraction < 1.0f || tr.fStartSolid)
-					why = "no room";
-			}
-			if (why)
-			{
-				static int s_said = 0;
-				if (s_said++ < 40)
-					CONSOLE_ECHO("Loner-Strike: no nav seed by %s at %.0f %.0f %.0f: %s (ground %.0f, its origin %.0f)\n", STRING(pVeh->pev->targetname), probe.x, probe.y, probe.z, why,
-						pos.z, pVeh->pev->origin.z);
+			Vector size = pEnt->pev->maxs - pEnt->pev->mins;
+			if (size.x < 40.0f || size.y < 40.0f)
 				continue;
+			UTIL_MakeVectors(pEnt->pev->angles);
+			Vector fwd = gpGlobals->v_forward;
+			fwd.z = 0.0f;
+			fwd = fwd.Normalize();
+			Vector mid = (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f;
+			float hx = vehicle ? Q_max(pEnt->pev->absmax.x - pEnt->pev->absmin.x, pEnt->pev->absmax.y - pEnt->pev->absmin.y) * 0.5f : size.x * 0.5f;
+			float hy = vehicle ? hx : size.y * 0.5f;
+			if (!vehicle)
+				fwd = Vector(1, 0, 0);
+			// (a vehicle's ground is under it; a train's or a lift's floor is about its bottom)
+			float floorZ = vehicle ? pEnt->pev->origin.z : pEnt->pev->absmin.z;
+			CNavNode *node = SeedBeside(pEnt, mid, hx, hy, floorZ, vehicle ? floorZ : pEnt->pev->absmax.z, vehicle ? 2 : 4, fwd);
+			if (node)
+				return node;
+			// (a func_train: also beside each corner it waits at)
+			if (FClassnameIs(pEnt->pev, "func_train"))
+			{
+				CFuncTrain *pTrain = static_cast<CFuncTrain *>(pEnt);
+				entvars_t *c = pTrain->m_pevCurrentTarget;
+				for (int n = 0; c && n < 32; n++)
+				{
+					CBaseEntity *pc = CBaseEntity::Instance(ENT(c));
+					if (pc && ((c->spawnflags & 1) || pc->GetDelay() != 0.0f))
+					{
+						node = SeedBeside(pEnt, c->origin, hx, hy, c->origin.z - size.z * 0.5f, c->origin.z + size.z * 0.5f, 4, fwd);
+						if (node)
+							return node;
+					}
+					edict_t *pNext = FStringNull(c->target) ? nullptr : FIND_ENTITY_BY_TARGETNAME(nullptr, STRING(c->target));
+					c = FNullEnt(pNext) ? nullptr : VARS(pNext);
+					if (c == pTrain->m_pevCurrentTarget)
+						break;
+				}
 			}
-			return new CNavNode(&pos, &normal, nullptr);
 		}
 	}
 	return nullptr;
