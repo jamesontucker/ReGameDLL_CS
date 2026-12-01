@@ -541,6 +541,9 @@ static bool ZeGate(CBaseEntity *pHit)
 	if (!pHit || pHit->IsPlayer() || FClassnameIs(pHit->pev, "worldspawn"))
 		return false;
 	const char *cls = STRING(pHit->pev->classname);
+	// (a door with no name opens to a touch or a use - walked through, not waited at)
+	if (!Q_strncmp(cls, "func_door", 9) && FStringNull(pHit->pev->targetname))
+		return false;
 	return !Q_strncmp(cls, "func_door", 9) || FStrEq(cls, "func_wall_toggle") || FStrEq(cls, "func_breakable") || FStrEq(cls, "func_train")
 		|| FStrEq(cls, "func_tracktrain") || FStrEq(cls, "func_plat");
 }
