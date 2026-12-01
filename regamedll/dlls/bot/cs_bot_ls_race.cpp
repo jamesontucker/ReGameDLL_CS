@@ -421,7 +421,8 @@ void LsRaceCommand()
 			if (!p || !p->IsBot())
 				continue;
 			const RaceBot &r = s_rb[i];
-			CONSOLE_ECHO("  %s: lap %d, checkpoint %d%s\n", STRING(p->pev->netname), r.lap + 1, r.next, r.done ? " (finished)" : "");
+			CONSOLE_ECHO("  %s: lap %d, checkpoint %d%s, %s at %.0f %.0f %.0f, ride phase %d, deaths %d\n", STRING(p->pev->netname), r.lap + 1, r.next, r.done ? " (finished)" : "",
+				p->IsAlive() ? "alive" : "dead", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, LsRidePhase(static_cast<CCSBot *>(p)), p->m_iDeaths);
 		}
 		return;
 	}

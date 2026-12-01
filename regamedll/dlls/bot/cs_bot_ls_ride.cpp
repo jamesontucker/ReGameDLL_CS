@@ -809,6 +809,8 @@ struct RBot
 	float lastErr = 0.0f;
 };
 static RBot s_bot[MAX_CLIENTS + 1];
+static char s_pathDump[32] = "";
+static float s_pathDumpAt = 0.0f;
 
 static float LinkCost(CCSBot *bot, int k)
 {
@@ -1104,6 +1106,9 @@ static int FreeVehicle(CBasePlayer *p, float within)
 		if (m.kind != K_VEHICLE || !pe || Taken(int(i), me))
 			continue;
 		float d = (pe->pev->origin - p->pev->origin).Length();
+		// (one far above or below - a kart map's drop still to come: not yet)
+		if (Q_fabs(pe->pev->absmax.z - (p->pev->origin.z - 36.0f)) > 120.0f)
+			continue;
 		if (d < bestD)
 		{
 			bestD = d;
@@ -1245,6 +1250,16 @@ void CCSBot::LsRideTick()
 		SetPhase(this, b, P_NONE, nullptr);
 	b.move = b.jump = b.use = false;
 	b.walk = false;
+	// (tests: ls_ride pathdump <name>: that bot's path every 5 s)
+	if (s_pathDump[0] && !Q_stricmp(s_pathDump, STRING(pev->netname)) && now >= s_pathDumpAt)
+	{
+		s_pathDumpAt = now + 5.0f;
+		CONSOLE_ECHO("ls_ride: %.1f path of %s at %.0f %.0f %.0f, %d points (at %d), goal %.0f %.0f %.0f:", now, STRING(pev->netname), pev->origin.x, pev->origin.y, pev->origin.z,
+			m_pathLength, m_pathIndex, m_goalPosition.x, m_goalPosition.y, m_goalPosition.z);
+		for (int i = 0; i < m_pathLength && i < 40; i++)
+			CONSOLE_ECHO(" %.0f,%.0f,%.0f", m_path[i].pos.x, m_path[i].pos.y, m_path[i].pos.z);
+		CONSOLE_ECHO("\n");
+	}
 
 	if (b.phase == P_NONE)
 	{
@@ -1257,7 +1272,7 @@ void CCSBot::LsRideTick()
 			bool inKart = under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me);
 			int vi = -1;
 			if (b.haveGoal && now >= b.noKartUntil)
-				vi = inKart ? under : FreeVehicle(this, 1500.0f);
+				vi = inKart ? under : FreeVehicle(this, 700.0f);
 			else if (now >= b.noDriveUntil)
 			{
 				b.noDriveUntil = now + RANDOM_FLOAT(10.0f, 25.0f);
@@ -1694,6 +1709,18 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_DRIVE, "drive: at the wheel");
 			break;
 		}
+		// (landed in another free one on the way - a kart map's drop: that one)
+		{
+			int under = MoverUnder(this);
+			if (under >= 0 && under != b.mover && s_movers[under].kind == K_VEHICLE && !Taken(under, me))
+			{
+				s_movers[b.mover].heading = Q_max(0, s_movers[b.mover].heading - 1);
+				b.mover = under;
+				s_movers[under].heading++;
+				b.since = now;
+				break;
+			}
+		}
 		Vector at = ControlsSpot(v);
 		b.spot = at;
 		float d2 = (pev->origin - at).Make2D().Length();
@@ -1746,7 +1773,7 @@ void CCSBot::LsRideTick()
 			break;
 		}
 		// (wedged: backing out over and over without getting anywhere - out, on foot for a while)
-		if (b.stuckTimes >= 5)
+		if (b.stuckTimes >= 8)
 		{
 			b.stuckTimes = 0;
 			b.noKartUntil = now + RANDOM_FLOAT(20.0f, 35.0f);
@@ -1969,6 +1996,34 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			left -= len;
 		}
 		Vector2D nose = Nose(v);
+		Vector2D side(-nose.y, nose.x);	// (to the left)
+		// other vehicles ahead are moving obstacles: round the side of one there's room on, or behind
+		// it at its pace when there's none
+		float behindPace = 1.0e9f;
+		for (size_t mi = 0; mi < s_movers.size(); mi++)
+		{
+			const Mover &om = s_movers[mi];
+			CBaseEntity *pe = om.ent;
+			if (int(mi) == b.mover || om.kind != K_VEHICLE || !pe)
+				continue;
+			Vector2D rel = pe->pev->origin.Make2D() - o;
+			float ahead = DotProduct(rel, nose), lat = DotProduct(rel, side);
+			float reach = v->m_length * 0.5f + 60.0f + Q_max(0.0f, speed) * 0.6f;
+			float half = Q_max(v->m_width, 48.0f) * 0.5f + Q_max(static_cast<CFuncVehicle *>(pe)->m_width, 48.0f) * 0.5f + 12.0f;
+			if (ahead < 20.0f || ahead > reach || Q_fabs(lat) > half)
+				continue;
+			float its = DotProduct(pe->pev->velocity.Make2D(), nose);
+			// (past it on the side away from it, if the way is clear there)
+			float dir = lat > 0.0f ? -1.0f : 1.0f;
+			TraceResult tr;
+			Vector eye = v->pev->origin + Vector(0, 0, 24.0f);
+			Vector by = eye + Vector(nose.x, nose.y, 0) * ahead + Vector(side.x, side.y, 0) * (dir * half * 1.3f);
+			UTIL_TraceLine(eye, by, ignore_monsters, ignore_glass, v->edict(), &tr);
+			if (tr.flFraction >= 1.0f)
+				target = target + side * (dir * half * 1.2f);
+			else
+				behindPace = Q_min(behindPace, its + 40.0f * b.skill);
+		}
 		Vector2D want = target - o;
 		float wantLen = want.Length();
 		float err = 0.0f;
@@ -1994,6 +2049,33 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		float top = Q_max(100.0f, v->m_speed) * (0.78f + 0.22f * b.skill);
 		float bend = Q_fabs(err);
 		float pace = top * Q_max(0.3f, 1.0f - bend / (90.0f + 60.0f * b.skill));
+		// (a point it can turn onto: a turn rate of about 75 a second reaches one d away at an angle off
+		// only below w d / (2 sin) - faster, and it circles it)
+		if (bend > 10.0f && wantLen > 1.0f)
+			pace = Q_min(pace, Q_max(90.0f, 1.3f * wantLen / (2.0f * sinf(Q_min(bend, 90.0f) * float(M_PI / 180.0)))));
+		// (the bend coming up, further along the way: eased into before it, a better driver later)
+		{
+			float far = 250.0f + Q_max(0.0f, speed) * (1.1f - 0.4f * b.skill);
+			Vector2D p2 = b.route.back().Make2D();
+			float run = (b.route[b.routeAt].Make2D() - o).Length();
+			for (int i = b.routeAt; i + 1 < int(b.route.size()); i++)
+			{
+				if (run >= far)
+				{
+					p2 = b.route[i].Make2D();
+					break;
+				}
+				run += (b.route[i + 1].Make2D() - b.route[i].Make2D()).Length();
+			}
+			Vector2D w2 = p2 - o;
+			if (w2.Length() > 60.0f)
+			{
+				w2 = w2.Normalize();
+				float errFar = Q_fabs(float(atan2(nose.x * w2.y - nose.y * w2.x, nose.x * w2.x + nose.y * w2.y) * (180.0 / M_PI)));
+				pace = Q_min(pace, top * Q_max(0.35f, 1.0f - errFar / (140.0f + 70.0f * b.skill)));
+			}
+		}
+		pace = Q_min(pace, behindPace);
 		if (reversing)
 		{
 			*buttons |= IN_BACK;
@@ -2048,8 +2130,11 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		else if (now - b.nearSince > 8.0f)
 		{
 			b.nearSince = now;
-			b.stuckTimes += 2;
+			b.stuckTimes += 1;
 			b.planAt = now;	// (and the way planned again)
+			// (backed off and round again)
+			b.reverseUntil = now + RANDOM_FLOAT(0.7f, 1.1f);
+			b.reverseSteer = -b.lastErr;
 		}
 		return true;
 	}
@@ -2341,6 +2426,11 @@ void LsRideCommand()
 			sent++;
 		}
 		CONSOLE_ECHO("ls_ride: %d bots sent for a drive\n", sent);
+		return;
+	}
+	if (FStrEq(what, "pathdump"))
+	{
+		Q_strlcpy(s_pathDump, CMD_ARGC() > 2 ? CMD_ARGV(2) : "");
 		return;
 	}
 	if (FStrEq(what, "reset"))
