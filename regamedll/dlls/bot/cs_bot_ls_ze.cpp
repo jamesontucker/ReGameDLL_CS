@@ -1483,9 +1483,10 @@ static void ZeBoostRead()
 				A->GetClosestPointOnArea(B->GetCenter(), &pa);
 				B->GetClosestPointOnArea(&pa, &pb);
 				float rise = pb.z - pa.z;
-				// (no more than a crouched base gives: 36 + a crouch-jump's ~63. A base can't stand up under a climber
-				// in this engine - the player on its head blocks it, tried on ze_safe_base4: 391 tries, 1 up)
-				if (rise <= JumpCrouchHeight + 4.0f || rise > 100.0f || (pb - pa).Make2D().IsLengthGreaterThan(72.0f))
+				// (a base can't stand up under a climber in this engine - the player on its head blocks it - but the
+				// higher ledges were climbed anyway on ze_moon_palace_b3 (175 up in a run, the nav's heights a little
+				// high): capped at 100, both maps did worse - kept to 132)
+				if (rise <= JumpCrouchHeight + 4.0f || rise > 132.0f || (pb - pa).Make2D().IsLengthGreaterThan(72.0f))
 					continue;
 				ZeBoost zb;
 				zb.from = A->GetID();
