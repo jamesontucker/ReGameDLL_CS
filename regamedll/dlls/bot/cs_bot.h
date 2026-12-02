@@ -1958,6 +1958,7 @@ public:
 	Vector m_lsZeRunGoal;							// on its way to the escape (no hold, no press, no ride): there, kept to mid-fight
 	float m_lsZeRunUntil = 0.0f;
 	float m_lsZeFightPathAt = 0.0f;
+	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 private:
 	void LsZpZombieTick();
@@ -2141,6 +2142,7 @@ int LsRideEscape(const Vector &end, float within, int *board);
 bool LsRideJoin(CCSBot *me, int mover, int stop);
 bool LsRideWaitSpot(CCSBot *me, Vector *at);
 int LsRidePhase(CCSBot *me);
+bool LsRideArrived(CCSBot *me);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
 void LsDriveStop(CCSBot *me);
 bool LsDriving(CCSBot *me);

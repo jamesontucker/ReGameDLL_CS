@@ -506,9 +506,10 @@ static void BuildLinks()
 		Mover &m = s_movers[mi];
 		if (m.kind == K_VEHICLE)
 			continue;
+		// (every stop: one it only passes is got on as it goes - an escape's heli, a cloud turning back - though
+		// no ride link runs from it)
 		for (Stop &s : m.stops)
-			if (s.rest)
-				FindBoarding(m, s);
+			FindBoarding(m, s);
 		// (from each stop it rests at to the next it rests at)
 		int n = int(m.stops.size());
 		std::vector<int> rests;
@@ -894,6 +895,19 @@ static bool OnMover(CBasePlayer *p, const Mover &m)
 {
 	CBaseEntity *pm = m.ent;
 	return pm && p->pev->groundentity && p->pev->groundentity == pm->edict();
+}
+
+// Passing within reach, slow enough to get on as it goes: its floor a jump up or a drop down from the bot's feet,
+// its side within a stride (a heli over a roof, a cloud turning back)
+static bool PassingBy(CCSBot *me, const Mover &m, int stop, float reach = 48.0f)
+{
+	CBaseEntity *p = m.ent;
+	if (!p || stop < 0 || stop >= int(m.stops.size()) || p->pev->velocity.IsLengthGreaterThan(220.0f))
+		return false;
+	Vector lo = p->pev->absmin, hi = p->pev->absmax;
+	float gap = Q_max(Q_max(lo.x - me->pev->origin.x, me->pev->origin.x - hi.x), Q_max(lo.y - me->pev->origin.y, me->pev->origin.y - hi.y));
+	float floor = p->pev->origin.z + m.stops[stop].floor, feet = me->GetFeetZ();
+	return gap <= reach && floor <= feet + 44.0f && floor >= feet - 90.0f;
 }
 
 static int MoverUnder(CBasePlayer *p)
@@ -1372,7 +1386,7 @@ void CCSBot::LsRideTick()
 	case P_WAIT:
 	{
 		bool there = (pev->origin - b.boardFrom).Make2D().IsLengthLessThan(260.0f) && Q_fabs(pev->origin.z - b.boardFrom.z) < 120.0f;
-		if (there && AtStop(m, b.from, 24.0f))
+		if (there && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
 		{
 			SetPhase(this, b, P_BOARD, "ride: it's here, on");
 			s_count.waits++;
@@ -1431,7 +1445,7 @@ void CCSBot::LsRideTick()
 			break;
 		}
 		// (it left without us)
-		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f))
+		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f))
 		{
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
@@ -2266,9 +2280,11 @@ int LsRideEscape(const Vector &end, float within, int *board)
 				float pickScore = 1.0e9f;
 				for (size_t t = 0; t < m.stops.size(); t++)
 				{
-					if (t == s || !m.stops[t].rest || m.stops[t].board.empty())
+					if (t == s || m.stops[t].board.empty())
 						continue;
-					float score = (m.stops[t].origin - end).Length() - (m.stops[t].seen ? 100000.0f : 0.0f);
+					// (a stop it only passes - a heli that never lands, a cloud that turns back - is got on on the
+					// move: a rest stop first)
+					float score = (m.stops[t].origin - end).Length() - (m.stops[t].seen ? 100000.0f : 0.0f) + (m.stops[t].rest ? 0.0f : 50000.0f);
 					if (score < pickScore)
 					{
 						pickScore = score;
@@ -2358,6 +2374,24 @@ bool LsDriving(CCSBot *me)
 {
 	int idx = me->entindex();
 	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() && s_bot[idx].phase >= P_GETIN && s_bot[idx].phase <= P_GETOUT;
+}
+
+// Off the ride it's staying on (an escape ride that got there): true when it was on one standing still
+bool LsRideArrived(CCSBot *me)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS || !LsRideOn())
+		return false;
+	RBot &b = s_bot[idx];
+	if (b.phase != P_RIDE || b.mover < 0 || b.mover >= int(s_movers.size()))
+		return false;
+	CBaseEntity *pM = s_movers[b.mover].ent;
+	// (stood still a moment after going a way)
+	if (!pM || pM->pev->velocity.IsLengthGreaterThan(8.0f) || b.rodeDist < 300.0f)
+		return false;
+	b.stay = false;
+	SetPhase(me, b, P_NONE, "ride: there, off");
+	return true;
 }
 
 int LsRidePhase(CCSBot *me)
@@ -2465,10 +2499,10 @@ void LsRideCommand()
 		for (size_t s = 0; s < m.stops.size(); s++)
 		{
 			const Stop &st = m.stops[s];
-			if (!st.rest)
+			if (!st.rest && st.board.empty())
 				continue;
-			CONSOLE_ECHO("  stop %d: %.0f %.0f %.0f%s%s%s, %d areas beside it (floor +%.0f; nearest area %.0f off, %.0f below)%s\n", int(s), st.origin.x, st.origin.y, st.origin.z,
-				st.trig ? " waits for a trigger" : "", st.seen ? " (seen)" : "", m.jump[s] ? " (teleports on)" : "", int(st.board.size()), st.floor, st.nearGap, st.nearDz,
+			CONSOLE_ECHO("  stop %d: %.0f %.0f %.0f%s%s%s%s, %d areas beside it (floor +%.0f; nearest area %.0f off, %.0f below)%s\n", int(s), st.origin.x, st.origin.y, st.origin.z,
+				st.rest ? "" : " (passes)", st.trig ? " waits for a trigger" : "", st.seen ? " (seen)" : "", m.jump[s] ? " (teleports on)" : "", int(st.board.size()), st.floor, st.nearGap, st.nearDz,
 				m.atStop == int(s) ? " - there now" : "");
 		}
 		for (int si : m.starters)

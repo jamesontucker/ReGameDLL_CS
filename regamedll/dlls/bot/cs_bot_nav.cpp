@@ -214,7 +214,7 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 		// Loner-Strike: a gap the deathrun brain has a jump armed for is jumped by it, timed at the edge (a
 		// jump far short of it lands in the pit: deathrun_death's runners jumped 40-100 units early off this
 		// look). Then here only jumps up, and the last-moment one before a fall; other gaps as stock
-		bool drRunner = m_iTeam == CT && LsDrOn() && LsDrJumpArmed();
+		bool drRunner = m_iTeam == CT && LsDrJumpArmed();
 
 		if (IsRunning() && !drRunner)
 		{

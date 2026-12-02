@@ -159,6 +159,7 @@ static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 
 void LsModeBlockEnt(int ent, float secs);	// (cs_bot_ls_modes.cpp)
 void LsZeNavRepair();	// (cs_bot_ls_deathrun.cpp)
+static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in);
 
 static void ZeReachReport(const Vector &goal, bool frontier)
 {
@@ -518,8 +519,45 @@ static void ZeRead()
 	}
 	// (no escape of its own on the nav - the end goes off on a train's or a heli's last stop: the
 	// escape is the ride, got on where it starts and stayed on; bot_ls_ride)
-	if ((s_zeLoose || !s_zeHaveZone) && !ends.empty())
-		s_zeRide = LsRideEscape(ends[0], 900.0f, &s_zeRideBoard);
+	// (and when the escape's floor isn't walked to from the spawn - past a gap only a ride crosses: a cloud,
+	// a train, a heli whose last stop is a teleport into the end's room - the ride that gets there: one with a
+	// stop near the escape, the end's switch, or a teleport into the escape)
+	bool walkedTo = false;
+	if (s_zeHaveZone && !s_zeLoose)
+	{
+		std::vector<CNavArea *> all(TheNavAreaList.begin(), TheNavAreaList.end());
+		std::sort(all.begin(), all.end());
+		std::vector<char> in;
+		ZeWalked(all, in);
+		for (CNavArea *z : s_zeZone)
+		{
+			auto it = std::lower_bound(all.begin(), all.end(), z);
+			walkedTo = walkedTo || (it != all.end() && *it == z && in[it - all.begin()]);
+		}
+	}
+	if (((s_zeLoose || !s_zeHaveZone) || !walkedTo) && (!ends.empty() || s_zeHaveZone))
+	{
+		std::vector<Vector> near;
+		if (s_zeHaveZone)
+			near.push_back(s_zeAt);
+		for (const Vector &e : ends)
+			near.push_back(e);
+		for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByClassname(pT, "trigger_teleport")) != nullptr;)
+		{
+			CBaseEntity *pD = FStringNull(pT->pev->target) ? nullptr : UTIL_FindEntityByTargetname(nullptr, STRING(pT->pev->target));
+			if (!pD)
+				continue;
+			for (size_t k = 0; k < (s_zeHaveZone ? 1u : 0u) + ends.size() && k < 4; k++)
+				if ((pD->pev->origin - near[k]).IsLengthLessThan(800.0f))
+				{
+					near.push_back((pT->pev->absmin + pT->pev->absmax) * 0.5f);
+					break;
+				}
+		}
+		for (const Vector &v : near)
+			if (s_zeRide < 0)
+				s_zeRide = LsRideEscape(v, 900.0f, &s_zeRideBoard);
+	}
 	if (s_zeRide >= 0)
 		CONSOLE_ECHO("ls_mode ze: the escape is a ride (mover %d, on at stop %d)\n", s_zeRide, s_zeRideBoard);
 	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), %d areas in its box, %d of them spared; the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
@@ -866,6 +904,7 @@ static CBasePlayer *ZeFocus()
 // to 56, drops down to 250 (water: any), crouching where standing doesn't fit - player clips count, as in play.
 // Prints how far it got and the reached spot nearest the given point: what the nav learner missed, or a map no
 // player gets through either
+static bool s_floodBoost = false;	// (tests: a teammate's boost - onto one crouched (92 up) or standing (128 up))
 bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch)
 {
 	TraceResult tr;
@@ -874,7 +913,7 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *c
 		const int hull = pass ? head_hull : human_hull;
 		float half = pass ? 18.0f : HalfHumanHeight;
 		Vector a(from.x, from.y, from.z - HalfHumanHeight + half);	// (origin for this hull, feet where they were)
-		for (float up : { 0.0f, StepHeight, 56.0f })
+		for (float up : { 0.0f, StepHeight, 56.0f, s_floodBoost ? 92.0f : 56.0f, s_floodBoost ? 128.0f : 56.0f })
 		{
 			Vector a2 = a + Vector(0, 0, up);
 			if (up > 0.0f)
@@ -978,6 +1017,34 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 			bool cr;
 			if (LsBodyFloodMove(p, to2, &out, &cr))
 				add(out, ip, cr);
+			// (a running jump across a gap: 2-8 steps on, a little up at most, where there's no floor between - a
+			// platformer's way across)
+			if (d < 4)
+				for (int k = 2; k <= 8; k++)
+				{
+					Vector far(p.x + dx[d] * G * k, p.y + dy[d] * G * k, p.z);
+					float rise = k <= 4 ? 40.0f : 20.0f;
+					TraceResult tj;
+					Vector up = p + Vector(0, 0, rise + 8.0f);
+					UTIL_TraceHull(p, up, ignore_monsters, human_hull, nullptr, &tj);
+					if (tj.fStartSolid || tj.flFraction < 1.0f)
+						break;
+					Vector over(far.x, far.y, up.z);
+					UTIL_TraceHull(up, over, ignore_monsters, human_hull, nullptr, &tj);
+					if (tj.fStartSolid || tj.flFraction < 1.0f)
+						break;
+					UTIL_TraceHull(over, over - Vector(0, 0, rise + 8.0f + 200.0f), ignore_monsters, human_hull, nullptr, &tj);
+					if (tj.fStartSolid || tj.flFraction >= 1.0f || tj.vecPlaneNormal.z < 0.7f)
+						continue;
+					// (only past a gap: the step before it has no floor under it)
+					Vector before(p.x + dx[d] * G * (k - 1), p.y + dy[d] * G * (k - 1), up.z);
+					TraceResult tb;
+					UTIL_TraceHull(before, before - Vector(0, 0, rise + 8.0f + 120.0f), ignore_monsters, human_hull, nullptr, &tb);
+					if (tb.flFraction < 1.0f && k == 2)
+						break;	// (floor right there: walked, not jumped)
+					add(tj.vecEndPos, ip, false);
+					break;
+				}
 		}
 		for (auto &t : teles)
 		{
@@ -1135,9 +1202,11 @@ void LsZeCommand()
 		}
 		return;
 	}
-	if (FStrEq(what, "flood") && CMD_ARGC() >= 6)
+	if ((FStrEq(what, "flood") || FStrEq(what, "floodboost")) && CMD_ARGC() >= 6)
 	{
+		s_floodBoost = FStrEq(what, "floodboost");
 		ZeFlood(Vector(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5))), CMD_ARGC() >= 7 ? Q_atoi(CMD_ARGV(6)) : 40000);
+		s_floodBoost = false;
 		return;
 	}
 	if (FStrEq(what, "hurtat") && CMD_ARGC() >= 6)
@@ -1379,7 +1448,10 @@ bool CCSBot::LsZeHumanTick()
 	// the escape's a ride: to where it starts, on, and stay on (the ride's own moves do the rest)
 	Vector rideAt;
 	bool riding = false;
-	if (s_zeRide >= 0 && LsRideJoin(this, s_zeRide, s_zeRideBoard))
+	// (got there - the ride stood still at the far end: off, on foot again for the rest, the end's switch)
+	if (s_zeRide >= 0 && LsRideArrived(this))
+		m_lsZeRodeFor = s_zeRoundAt;
+	if (s_zeRide >= 0 && m_lsZeRodeFor != s_zeRoundAt && LsRideJoin(this, s_zeRide, s_zeRideBoard))
 	{
 		if (LsRidePhase(this) != 1)
 			return true;

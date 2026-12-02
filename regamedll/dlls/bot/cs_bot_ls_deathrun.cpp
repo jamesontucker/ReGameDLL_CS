@@ -63,6 +63,11 @@ bool LsNavCourse()
 	return v >= 2.0f || (v >= 1.0f && (LsDrMapName() || LsIoLearn()));
 }
 
+bool LsZeOn();	// (cs_bot_ls_ze.cpp)
+// The runner's jumps over the nav's gap links (LsDrPathTick, LsDrDrive): deathrun, and Zombie Escape's humans
+// on a nav its repairs indexed (a platformer's way across: ze_mario_tower_lg)
+static bool LsDrJumps();
+
 bool LsDrOn()
 {
 	return cv_bot_ls_deathrun.value > 0.0f && LsDrMapName() && !TheNavAreaList.empty();
@@ -1568,8 +1573,10 @@ static CBasePlayer *TheActivator()
 // Each frame: who died where, and which buttons went down (to tell a trap's death from a fall)
 // Zombie Escape (cs_bot_ls_ze.cpp): the same repairs on a ze_ map's nav, once a nav - its way out of the
 // spawn is often up crates, a spiral stair or across a gap the generation left unlinked
+static bool s_zeIndexed = false;
 void LsZeNavRepair()
 {
+	s_zeIndexed = false;
 	using namespace LsDr;
 	if (LsDrOn())
 		return;
@@ -1578,11 +1585,23 @@ void LsZeNavRepair()
 	s_areas.clear();
 	s_idx.clear();
 	s_out.clear();
+	s_teles.clear();
+	s_doorLinks.clear();
 	size_t n = IndexNav();
 	if (!n)
 		return;
 	DeadlyHurts(s_hurts);
 	RepairLinks(n, "zombie escape");
+	s_deadly.assign(n, 0);
+	for (size_t i = 0; i < n; i++)
+		s_deadly[i] = DeadlyAt(s_hurts, *s_areas[i]->GetCenter()) ? 1 : 0;
+	// (the runner's gap jumps use these tables - LsDrJumps)
+	s_zeIndexed = true;
+}
+
+static bool LsDrJumps()
+{
+	return (LsDrOn() && LsDr::s_ready) || (LsZeOn() && s_zeIndexed && !LsDrOn());
 }
 
 void LsDrStep()
@@ -2390,7 +2409,7 @@ void CCSBot::LsDrPathTick()
 		return;
 	Runner &r = s_run[idx];
 	float now = gpGlobals->time;
-	if (!LsDrOn() || !s_ready || m_pathLength < 2)
+	if (!LsDrJumps() || m_pathLength < 2)
 	{
 		r.gapArmed = false;
 		return;
@@ -2781,7 +2800,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
 	Runner &r = s_run[idx];
-	if (!r.gapArmed || !LsDrOn())
+	if (!r.gapArmed || !LsDrJumps())
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	float now = gpGlobals->time;
