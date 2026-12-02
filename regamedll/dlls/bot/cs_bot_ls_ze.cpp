@@ -1776,7 +1776,8 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		return false;
 	Vector target;
 	bool toPack = false;
-	bool onRun = now < m_lsZeRunUntil && m_lsZeHoldFor == 0;
+	// (the run goal is only refreshed while it isn't fighting - LsZeHumanTick waits for it: the run it was on, kept)
+	bool onRun = now < m_lsZeRunUntil + 30.0f && m_lsZeHoldFor == 0;
 	if (onRun)
 	{
 		Vector toGoal = m_lsZeRunGoal - pev->origin;
