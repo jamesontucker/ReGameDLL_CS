@@ -1711,29 +1711,114 @@ bool CCSBot::LsZeHumanTick()
 // Mid-fight on the run for the escape (no hold, no press, no ride): it keeps running its way with the
 // zombie behind or beside it, shooting as it goes - stopping to fight is how a human is caught. Not with
 // one in the way ahead (that one is fought, backing off). True: it moved this think
+// Humans just infected (a zombie rising where a human fell, in the middle of the others): where and when
+static int s_zeSideWas[MAX_CLIENTS + 1];
+static float s_zeFlipAt[MAX_CLIENTS + 1];
+static Vector s_zeFlipPos[MAX_CLIENTS + 1];
+static float s_zeFlipsAt = -1.0f;
+static void ZeTrackFlips()
+{
+	float now = gpGlobals->time;
+	if (now == s_zeFlipsAt)
+		return;
+	if (now < s_zeFlipsAt)
+		Q_memset(s_zeFlipAt, 0, sizeof(s_zeFlipAt));	// (a new map)
+	s_zeFlipsAt = now;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		int side = (UTIL_IsValidPlayer(p) && p->IsAlive()) ? LsZpSide(i) : -1;
+		if (s_zeSideWas[i] == LS_ZP_HUMAN && side == LS_ZP_ZOMBIE)
+		{
+			s_zeFlipAt[i] = now;
+			s_zeFlipPos[i] = p->pev->origin;
+		}
+		s_zeSideWas[i] = side;
+	}
+}
+
+// Mid-fight on the run for the escape: a human doesn't stand and trade with a zombie unless it has others with it
+// (a crowd at a hold, or two or more within reach). Otherwise it keeps moving, shooting as it goes: on along its way
+// with the zombie behind or beside it, back toward the others with one in the way ahead or someone just infected
+// near it. True: it moved this think
 bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 {
 	float now = gpGlobals->time;
-	if (!s_zeOn || now >= m_lsZeRunUntil || m_lsZeHoldFor != 0 || LsRidePhase(this) != 0 || !pEnemy || IsOnLadder())
+	if (!s_zeOn || LsRidePhase(this) != 0 || !pEnemy || IsOnLadder())
 		return false;
-	Vector toGoal = m_lsZeRunGoal - pev->origin, toEnemy = pEnemy->pev->origin - pev->origin;
-	toGoal.z = toEnemy.z = 0.0f;
-	if (toGoal.IsLengthLessThan(150.0f) || toEnemy.IsLengthLessThan(1.0f))
+	ZeTrackFlips();
+	// (the others: how many with it, and where the pack is)
+	int mates = 0, others = 0;
+	Vector pack(0, 0, 0);
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p == this || !UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
+			continue;
+		others++;
+		pack = pack + p->pev->origin;
+		if ((p->pev->origin - pev->origin).IsLengthLessThan(450.0f))
+			mates++;
+	}
+	if (others)
+		pack = pack * (1.0f / float(others));
+	bool crowd = mates >= 2;
+	// (a hold with others at it is where it stands; alone at one, it goes back to them)
+	if (m_lsZeHoldFor != 0 && (crowd || !others))
 		return false;
-	float ahead = DotProduct(toGoal.Normalize(), toEnemy.Normalize());
-	// (in the way, near: fought; far ahead, still run toward and shot)
-	if (ahead > 0.5f && toEnemy.IsLengthLessThan(500.0f))
+	bool infectedNear = false;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+		if (now - s_zeFlipAt[i] < 3.0f && (s_zeFlipPos[i] - pev->origin).IsLengthLessThan(600.0f))
+			infectedNear = true;
+	Vector toEnemy = pEnemy->pev->origin - pev->origin;
+	toEnemy.z = 0.0f;
+	if (toEnemy.IsLengthLessThan(1.0f))
 		return false;
-	if (!HasPath() || now >= m_lsZeFightPathAt)
+	Vector target;
+	bool toPack = false;
+	bool onRun = now < m_lsZeRunUntil && m_lsZeHoldFor == 0;
+	if (onRun)
+	{
+		Vector toGoal = m_lsZeRunGoal - pev->origin;
+		toGoal.z = 0.0f;
+		if (toGoal.IsLengthLessThan(150.0f))
+			return false;
+		float ahead = DotProduct(toGoal.Normalize(), toEnemy.Normalize());
+		if (ahead > 0.5f && toEnemy.IsLengthLessThan(500.0f))
+		{
+			if (crowd)
+				return false;	// (in the way, with others: fought together)
+			toPack = true;
+		}
+		else
+			target = m_lsZeRunGoal;
+	}
+	else
+		toPack = true;
+	if (infectedNear && !crowd)
+		toPack = true;
+	if (toPack)
+	{
+		// (back to the others - not when it's with them already, or alone)
+		if (!others || (pack - pev->origin).IsLengthLessThan(250.0f))
+			return false;
+		target = pack;
+	}
+	if (!HasPath() || now >= m_lsZeFightPathAt || (m_goalPosition - target).IsLengthGreaterThan(200.0f))
 	{
 		m_lsZeFightPathAt = now + 1.0f;
-		ComputePath(TheNavAreaGrid.GetNearestNavArea(&m_lsZeRunGoal), &m_lsZeRunGoal, FASTEST_ROUTE);
+		ComputePath(TheNavAreaGrid.GetNearestNavArea(&target), &target, FASTEST_ROUTE);
 	}
 	if (!HasPath())
 		return false;
 	Run();
 	if (UpdatePathMovement(NO_SPEED_CHANGE) != PROGRESSING)
 		DestroyPath();
+	if (toPack && m_lsZeWhy != 5)
+	{
+		m_lsZeWhy = 5;
+		LsWhy(infectedNear ? "ze: someone turned by me: back to the others" : "ze: alone with one in the way: back to the others");
+	}
 	return true;
 }
 

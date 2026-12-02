@@ -829,7 +829,8 @@ void CCSBot::ReloadCheck()
 	// (Loner-Strike: in deathmatch people reload where they are, or on the move, and get on
 	// with it; elsewhere fewer run off to hide, only straight after a fight, and they don't
 	// sit there long after. Hiding at the same few safe spots kept teammates bunched up)
-	if (GetNearbyEnemyCount() && !(LsFight() && LsSolo()))
+	// (and in Zombie Escape a human reloads on the run: hiding is standing where the zombie gets to it)
+	if (GetNearbyEnemyCount() && !(LsFight() && LsSolo()) && !(LsZeOn() && !LsZpZombie()))
 	{
 		// avoid enemies while reloading (above 0.75 skill always hide to reload)
 		// (Loner-Strike: by skill and personality: cs_bot_ls.cpp LsReloadCoverChance)

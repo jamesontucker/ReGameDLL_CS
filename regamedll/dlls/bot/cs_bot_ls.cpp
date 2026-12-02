@@ -2237,6 +2237,9 @@ bool CCSBot::LsSpaceOut()
 	}
 	if (now < m_lsSpaceCheckAt)
 		return false;
+	// (Zombie Escape: a human keeps its line on the run - the pack is the point, not a step out of it)
+	if (LsZeOn() && !LsZpZombie())
+		return false;
 	m_lsSpaceCheckAt = now + RANDOM_FLOAT(0.4f, 0.7f);
 	CBasePlayer *pMate = nullptr;
 	float best = 110.0f;
