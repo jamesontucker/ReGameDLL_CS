@@ -1612,6 +1612,53 @@ void BuildLadders()
 				ladder->m_dir = other;
 		}
 
+		// Loner-Strike: a square one (an 8x8 brush on a shaft's wall) says nothing by its shape - the test
+		// above only ever picks east or west for it. All four ways looked at: the wall is the side blocked
+		// most, the ladder faces away from it (ze_blackmesa_cave's pool shaft: its wall to the north, the
+		// bots climbed it faced east, slid off sideways halfway up)
+		if (Q_fabs(xSize - ySize) < 4.0f)
+		{
+			int blocked[NUM_DIRECTIONS] = {};
+			for (int d = 0; d < NUM_DIRECTIONS; d++)
+				for (int k = 1; k <= 3; k++)
+				{
+					Vector at = ladder->m_bottom + Vector(0.0f, 0.0f, (ladder->m_top.z - ladder->m_bottom.z) * 0.25f * k);
+					Vector to = at;
+					AddDirectionVector(&to, (NavDirType)d, 16.0f);
+					UTIL_TraceLine(at, to, ignore_monsters, ENT(pEntity->pev), &result);
+					if (result.flFraction < 1.0f || result.fStartSolid)
+						blocked[d]++;
+				}
+			int wall = 0;
+			for (int d = 1; d < NUM_DIRECTIONS; d++)
+				if (blocked[d] > blocked[wall])
+					wall = d;
+			NavDirType away = OppositeDirection((NavDirType)wall);
+			if (blocked[wall] >= 2 && blocked[away] == 0)
+				ladder->m_dir = away;
+			else
+			{
+				// (no wall behind it - a post in a shaft: the face whose climb has room for a player all the way up,
+				// with floor beyond the top on the far side to step off onto)
+				for (int d = 0; d < NUM_DIRECTIONS; d++)
+				{
+					Vector c = ladder->m_top;
+					Vector col = c;
+					AddDirectionVector(&col, (NavDirType)d, 20.0f);
+					UTIL_TraceHull(Vector(col.x, col.y, ladder->m_bottom.z + HalfHumanHeight + 2.0f), Vector(col.x, col.y, c.z + 2.0f), ignore_monsters, human_hull, nullptr, &result);
+					if (result.fStartSolid || result.flFraction < 1.0f)
+						continue;
+					Vector off = c;
+					AddDirectionVector(&off, OppositeDirection((NavDirType)d), 24.0f);
+					UTIL_TraceLine(Vector(off.x, off.y, c.z + 40.0f), Vector(off.x, off.y, c.z - 30.0f), ignore_monsters, ENT(pEntity->pev), &result);
+					if (result.fStartSolid || result.flFraction >= 1.0f)
+						continue;
+					ladder->m_dir = (NavDirType)d;
+					break;
+				}
+			}
+		}
+
 		// adjust top and bottom of ladder to make sure they are reachable
 		// (cs_office has a crate right in front of the base of a ladder)
 		Vector along = ladder->m_top - ladder->m_bottom;
