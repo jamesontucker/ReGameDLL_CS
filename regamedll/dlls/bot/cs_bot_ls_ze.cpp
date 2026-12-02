@@ -1246,6 +1246,24 @@ static void ZeBoostRead()
 				zb.foot.z = A->GetZ(&zb.foot);
 				zb.land = pb + d * 24.0f;
 				zb.land.z = B->GetZ(&zb.land);
+				// (the ledge standing on the floor's own patch - a crate, a raised block in the middle of a big floor area:
+				// the nearest point is under it. The foot goes outside its nearest side instead - ze_safe_base4's humans
+				// queued at a base standing inside a block, 0 climbs in a run)
+				const Extent *e = B->GetExtent();
+				if (pa.x > e->lo.x && pa.x < e->hi.x && pa.y > e->lo.y && pa.y < e->hi.y)
+				{
+					float side[4] = { pa.x - e->lo.x, e->hi.x - pa.x, pa.y - e->lo.y, e->hi.y - pa.y };
+					Vector out[4] = { Vector(-1, 0, 0), Vector(1, 0, 0), Vector(0, -1, 0), Vector(0, 1, 0) };
+					int best = 0;
+					for (int q = 1; q < 4; q++)
+						if (side[q] < side[best])
+							best = q;
+					Vector edge = pa + out[best] * side[best];
+					zb.foot = edge + out[best] * 20.0f;
+					zb.foot.z = A->GetZ(&zb.foot);
+					zb.land = edge - out[best] * 24.0f;
+					zb.land.z = B->GetZ(&zb.land);
+				}
 				s_zeBoosts.push_back(zb);
 			}
 	if (!s_zeBoosts.empty())
