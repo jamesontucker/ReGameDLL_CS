@@ -1334,6 +1334,9 @@ void CCSBot::LsZpHumanTick()
 			LsModeClearGoals(LS_GOAL_DEFEND, 0);
 			m_lsZpBaseFor = -1.0f;
 		}
+		// (bot_ls_trace: its shooting, as the holdouts' - zpdbg h)
+		if (anyZombie)
+			LsZpTraceHuman(nullptr);
 		return;
 	}
 
