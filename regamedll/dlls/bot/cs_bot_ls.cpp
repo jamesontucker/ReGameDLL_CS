@@ -77,6 +77,7 @@ extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
 extern cvar_t cv_bot_ls_ze_safe;
+extern cvar_t cv_bot_ls_learn_dbg;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
 // (learning a nav: jump-down links up to this deep - a Zombie Escape map's drop out of the spawn; 0 the stock 200)
 cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", FCVAR_SERVER, 0.0f, nullptr };
@@ -126,6 +127,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ride_joy);
 	CVAR_REGISTER(&cv_bot_ls_drive);
 	CVAR_REGISTER(&cv_bot_ls_nav_drop);
+	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
