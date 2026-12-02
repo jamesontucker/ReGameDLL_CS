@@ -953,6 +953,14 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 			if (!tr.fStartSolid)
 				add(tr.vecEndPos, -1, false);
 		}
+	// (teleports: a body in one's trigger is sent where it points - a start of its own, no walk between)
+	std::vector<std::pair<std::pair<Vector, Vector>, Vector>> teles;
+	for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByClassname(pT, "trigger_teleport")) != nullptr;)
+	{
+		CBaseEntity *pD = FStringNull(pT->pev->target) ? nullptr : UTIL_FindEntityByTargetname(nullptr, STRING(pT->pev->target));
+		if (pD)
+			teles.push_back(std::make_pair(std::make_pair(pT->pev->absmin, pT->pev->absmax), pD->pev->origin));
+	}
 	// (ladders: from the foot to standing at the top, and back)
 	std::vector<std::pair<Vector, Vector>> ladders;
 	for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
@@ -970,6 +978,16 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 			bool cr;
 			if (LsBodyFloodMove(p, to2, &out, &cr))
 				add(out, ip, cr);
+		}
+		for (auto &t : teles)
+		{
+			const Vector &lo = t.first.first, &hi = t.first.second;
+			if (p.x + 16.0f < lo.x || p.x - 16.0f > hi.x || p.y + 16.0f < lo.y || p.y - 16.0f > hi.y || p.z + HalfHumanHeight < lo.z || p.z - HalfHumanHeight > hi.z)
+				continue;
+			Vector dst(floorf(t.second.x / G + 0.5f) * G, floorf(t.second.y / G + 0.5f) * G, t.second.z);
+			UTIL_TraceHull(dst + Vector(0, 0, 8), dst - Vector(0, 0, 500.0f), ignore_monsters, human_hull, nullptr, &tr);
+			if (!tr.fStartSolid && tr.flFraction < 1.0f)
+				add(tr.vecEndPos, -1, false);
 		}
 		for (auto &l : ladders)
 		{
