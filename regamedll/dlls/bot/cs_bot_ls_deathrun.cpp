@@ -143,6 +143,8 @@ static bool InBoxes(const std::vector<Box> &boxes, const Vector &p, float pad = 
 // ---- learning --------------------------------------------------------------------------------
 
 struct Link { Vector from, to; int dir; };
+static std::vector<unsigned char> s_slid;		// nodes looked down a slope from (each way)
+static int s_slideSeeds = 0;
 static std::vector<Link> s_learnLinks;			// gaps found while learning (linked when the areas are made)
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
 static std::vector<Box> s_learnHurts;
@@ -360,7 +362,8 @@ void LsCourseLearnStart()
 	s_scanned.clear();
 	s_teleSeeded.clear();
 	s_ioSeeded.clear();
-	s_gapSeeds = s_teleSeeds = 0;
+	s_gapSeeds = s_teleSeeds = s_slideSeeds = 0;
+	s_slid.clear();
 	s_lsCourseLearning = LsNavCourse();
 	if (s_lsCourseLearning)
 		DeadlyHurts(s_learnHurts);
@@ -405,6 +408,83 @@ CNavNode *LsCourseSeedSearch()
 	{
 		s_teleSeeds++;
 		return pIo;
+	}
+
+	// down a slope too steep to stand on: off an edge onto one, a player slides to where it levels out (a
+	// canyon side, a chute, a bank into water - ze_jurassicpark4's spawn is left down one): where that lands,
+	// lower, on floor or in water, is learned too and linked from the edge, one way
+	for (CNavNode *node = CNavNode::GetFirst(); node; node = node->GetNext())
+	{
+		unsigned int id = node->GetID();
+		if (id >= s_slid.size())
+			s_slid.resize(id + 1024, 0);
+		if (s_slid[id] == 0x0f)
+			continue;
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+		{
+			if (s_slid[id] & (1 << dir))
+				continue;
+			s_slid[id] |= (1 << dir);
+			if (node->GetConnectedNode((NavDirType)dir))
+				continue;
+			Vector2D dv;
+			DirectionToVector2D((NavDirType)dir, &dv);
+			const Vector *at = node->GetPosition();
+			if (DeadlyAt(s_learnHurts, *at))
+				continue;
+			// (the next step that way: a steep slope going down, not a wall)
+			Vector p(at->x + dv.x * GenerationStepSize, at->y + dv.y * GenerationStepSize, at->z + StepHeight);
+			TraceResult tr;
+			UTIL_TraceHull(Vector(at->x, at->y, at->z + HalfHumanHeight + 2.0f), Vector(p.x, p.y, at->z + HalfHumanHeight + 2.0f), ignore_monsters, human_hull, nullptr, &tr);
+			if (tr.fStartSolid || tr.flFraction < 1.0f)
+				continue;
+			float gz;
+			Vector n;
+			if (!GroundBelow(p, 2000.0f, &gz, &n) || n.z >= 0.7f || gz > at->z - StepHeight)
+				continue;
+			// (down it, 16 units at a time, till the ground levels out)
+			bool landed = false;
+			for (int k = 0; k < 80; k++)
+			{
+				p.x += dv.x * 16.0f;
+				p.y += dv.y * 16.0f;
+				p.z = gz + StepHeight;
+				float g2;
+				Vector n2;
+				if (!GroundBelow(p, 400.0f, &g2, &n2) || g2 > gz + 4.0f)
+					break;	// (a wall, or up again: no landing this way)
+				gz = g2;
+				if (n2.z >= 0.7f)
+				{
+					n = n2;
+					landed = true;
+					break;
+				}
+			}
+			if (!landed)
+				continue;
+			Vector land(floorf(p.x / GenerationStepSize + 0.5f) * GenerationStepSize, floorf(p.y / GenerationStepSize + 0.5f) * GenerationStepSize, gz);
+			float lz;
+			Vector ln;
+			if (!GroundBelow(Vector(land.x, land.y, gz + StepHeight), 2.0f * StepHeight, &lz, &ln) || ln.z < 0.7f)
+				continue;
+			land.z = lz;
+			bool water = POINT_CONTENTS(land + Vector(0, 0, 8)) == CONTENTS_WATER;
+			if ((at->z - land.z > LsNavDrop() && !water) || DeadlyAt(s_learnHurts, land))
+				continue;
+			Link link;
+			link.from = *at;
+			link.to = land;
+			link.dir = dir;
+			if (CNavNode::GetNode(&land) || TheNavAreaGrid.GetNavArea(&land, HumanHeight))
+			{
+				s_learnLinks.push_back(link);
+				continue;
+			}
+			s_learnLinks.push_back(link);
+			s_slideSeeds++;
+			return new CNavNode(&land, &ln, nullptr);
+		}
 	}
 
 	// across gaps: every node with no way on (or a big step down) one way gets a look across
@@ -497,8 +577,8 @@ void LsCourseLinkAreas()
 		from->ConnectTo(to, (NavDirType)l.dir);
 		made++;
 	}
-	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across\n",
-		s_gapSeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })));
+	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across\n",
+		s_gapSeeds, s_slideSeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })));
 	s_learnLinks.clear();
 	s_scanned.clear();
 }

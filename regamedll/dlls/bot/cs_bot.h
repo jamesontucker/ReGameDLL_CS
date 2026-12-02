@@ -2935,6 +2935,9 @@ public:
 				//}
 
 				float fallDamage = m_bot->GetApproximateFallDamage(fallDistance);
+				// (Loner-Strike: none into water - the stock comment above says so, the check was never there)
+				if (fallDamage > 0.0f && POINT_CONTENTS(*area->GetCenter() + Vector(0, 0, 8)) == CONTENTS_WATER)
+					fallDamage = 0.0f;
 
 				if (fallDamage > 0.0f)
 				{
