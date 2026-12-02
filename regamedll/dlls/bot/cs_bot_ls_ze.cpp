@@ -735,6 +735,7 @@ static bool ZeHop(CNavArea *A, CNavArea *B)
 // taken back the other way): ze_blackmesa_cave had two dozen up the 350-unit wall under its balcony, and its humans
 // ran at it instead of taking the stairs round. Cut one way (the drop down stays). A floor the nav set too low (a
 // grate over a pit: the area at the pit's floor) is found by the hull and kept
+extern cvar_t cv_bot_ls_learn_dbg;
 static void ZeCutClimbs()
 {
 	int cut = 0;
@@ -765,11 +766,18 @@ static void ZeCutClimbs()
 				UTIL_TraceHull(Vector(b.x, b.y, zb + 40.0f + HalfHumanHeight), Vector(b.x, b.y, zb - 40.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
 				if (!tr.fStartSolid && tr.flFraction < 1.0f)
 					zb = tr.vecEndPos.z - HalfHumanHeight;
-				if (zb - za > 132.0f)
+				// (out of water a player swims up: not a climb - ze_keep_surviving_dp_v2's pool)
+				bool water = false;
+				for (float h = 4.0f; h <= 200.0f && !water; h += 24.0f)
+					water = POINT_CONTENTS(Vector(a.x, a.y, za + h)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, za + h)) == CONTENTS_WATER;
+				if (zb - za > 132.0f && !water)
 					out.push_back(std::make_pair(A, B));
 			}
 	for (auto &l : out)
 	{
+		if (cut < 24 && cv_bot_ls_learn_dbg.value > 0.0f)
+			CONSOLE_ECHO("ls_mode ze:   cut %d (%.0f %.0f %.0f) -> %d (%.0f %.0f %.0f)\n", int(l.first->GetID()), l.first->GetCenter()->x, l.first->GetCenter()->y,
+				l.first->GetCenter()->z, int(l.second->GetID()), l.second->GetCenter()->x, l.second->GetCenter()->y, l.second->GetCenter()->z);
 		l.first->Disconnect(l.second);
 		cut++;
 	}
