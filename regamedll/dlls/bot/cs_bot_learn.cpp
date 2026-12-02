@@ -500,7 +500,8 @@ bool CCSBot::LearnStep()
 					float epsilon = 0.1f;
 
 					// check if ledge is too high to reach or will cause us to fall to our death
-					if (toGround - fromGround > JumpCrouchHeight + epsilon || fromGround - toGround > DeathDrop)
+					// (Loner-Strike: deeper with bot_ls_nav_drop - a Zombie Escape's way on is often a drop, into water too)
+					if (toGround - fromGround > JumpCrouchHeight + epsilon || fromGround - toGround > LsNavDropTo(to))
 					{
 						walkable = false;
 					}

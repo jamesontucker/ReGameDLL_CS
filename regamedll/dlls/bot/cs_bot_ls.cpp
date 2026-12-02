@@ -76,12 +76,25 @@ extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
+extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
 // (learning a nav: jump-down links up to this deep - a Zombie Escape map's drop out of the spawn; 0 the stock 200)
 cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", FCVAR_SERVER, 0.0f, nullptr };
 float LsNavDrop()
 {
 	return cv_bot_ls_nav_drop.value > DeathDrop ? cv_bot_ls_nav_drop.value : DeathDrop;
+}
+// (...and down to there, from the learner's walk: with bot_ls_nav_drop set, a landing in water is
+// no fall at all - any depth)
+float LsNavDropTo(const Vector &to)
+{
+	if (cv_bot_ls_nav_drop.value > 0.0f && POINT_CONTENTS(to + Vector(0, 0, 8)) == CONTENTS_WATER)
+		return 4096.0f;
+	return LsNavDrop();
+}
+float LsNavDropSearch()
+{
+	return cv_bot_ls_nav_drop.value > 0.0f ? 4096.0f : LsNavDrop();
 }
 	// bot/cs_bot_ls_ride.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
@@ -113,6 +126,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ride_joy);
 	CVAR_REGISTER(&cv_bot_ls_drive);
 	CVAR_REGISTER(&cv_bot_ls_nav_drop);
+	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)

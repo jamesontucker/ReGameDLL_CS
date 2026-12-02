@@ -1953,6 +1953,8 @@ public:
 	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape
 	Vector m_lsZeHoldAt;
 	int m_lsZeWhy = 0;
+	int m_lsZePressSi = -1;						// the switch it went to press (kept to, not dropped for the run each think)
+	float m_lsZePressUntil = 0.0f;
 private:
 	void LsZpZombieTick();
 	void LsZpHumanTick();

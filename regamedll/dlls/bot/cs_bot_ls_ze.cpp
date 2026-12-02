@@ -29,6 +29,12 @@
 
 #include "precompiled.h"
 #include <vector>
+#include <algorithm>
+
+// What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
+// kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
+// missing "copter"); -1 not read yet
+cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
 
 static bool s_zeOn = false;
 static bool s_zeEnd = false;
@@ -151,6 +157,86 @@ static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 }
 
 void LsModeBlockEnt(int ent, float secs);	// (cs_bot_ls_modes.cpp)
+void LsZeNavRepair();	// (cs_bot_ls_deathrun.cpp)
+
+static void ZeReachReport(const Vector &goal, bool frontier)
+{
+	// (for the sims: how much of the nav a human walks to from its spawn, and how near the escape - or the
+	// end's switch - that gets)
+	CBaseEntity *pStart = UTIL_FindEntityByClassname(nullptr, "info_player_start");
+	CNavArea *from = pStart ? TheNavAreaGrid.GetNearestNavArea(&pStart->pev->origin) : nullptr;
+	if (from)
+	{
+		std::vector<CNavArea *> todo(1, from), seen(1, from);
+		float best = 1.0e9f;
+		Vector bestAt = *from->GetCenter();
+		while (!todo.empty())
+		{
+			CNavArea *a = todo.back();
+			todo.pop_back();
+			float d = (*a->GetCenter() - goal).Length();
+			if (d < best)
+			{
+				best = d;
+				bestAt = *a->GetCenter();
+			}
+			std::vector<CNavArea *> next;
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < a->GetAdjacentCount((NavDirType)dir); k++)
+					next.push_back(a->GetAdjacentArea((NavDirType)dir, k));
+			const NavLadderList *up = a->GetLadderList(LADDER_UP);
+			for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
+			{
+				CNavArea *tops[4] = { (*it)->m_topForwardArea, (*it)->m_topLeftArea, (*it)->m_topRightArea, (*it)->m_topBehindArea };
+				for (CNavArea *t : tops)
+					next.push_back(t);
+			}
+			const NavLadderList *down = a->GetLadderList(LADDER_DOWN);
+			for (NavLadderList::const_iterator it = down->begin(); it != down->end(); it++)
+				next.push_back((*it)->m_bottomArea);
+			for (CNavArea *b : next)
+				if (b && std::find(seen.begin(), seen.end(), b) == seen.end())
+				{
+					seen.push_back(b);
+					todo.push_back(b);
+				}
+		}
+		CONSOLE_ECHO("ls_mode ze: from the human spawn %d of %d areas walked to (links, ladders); nearest the escape %.0f away at %.0f %.0f %.0f\n",
+			int(seen.size()), int(TheNavAreaList.size()), best, bestAt.x, bestAt.y, bestAt.z);
+		// (where the walk stops: areas walked to beside ones that aren't, those nearest the escape first)
+		if (frontier && int(seen.size()) < int(TheNavAreaList.size()))
+		{
+			std::vector<char> in(TheNavAreaList.size(), 0);
+			std::vector<CNavArea *> all(TheNavAreaList.begin(), TheNavAreaList.end());
+			std::sort(all.begin(), all.end());
+			for (CNavArea *a : seen)
+				in[std::lower_bound(all.begin(), all.end(), a) - all.begin()] = 1;
+			std::vector<std::pair<float, std::pair<CNavArea *, CNavArea *>>> edge;
+			for (CNavArea *a : seen)
+			{
+				const Extent *ea = a->GetExtent();
+				for (size_t j = 0; j < all.size(); j++)
+				{
+					if (in[j])
+						continue;
+					CNavArea *b = all[j];
+					const Extent *eb = b->GetExtent();
+					float gap = Q_max(Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
+					if (gap > 64.0f || Q_fabs(b->GetCenter()->z - a->GetCenter()->z) > 140.0f)
+						continue;
+					edge.push_back(std::make_pair((*b->GetCenter() - goal).Length(), std::make_pair(a, b)));
+				}
+			}
+			std::sort(edge.begin(), edge.end(), [](const std::pair<float, std::pair<CNavArea *, CNavArea *>> &x, const std::pair<float, std::pair<CNavArea *, CNavArea *>> &y) { return x.first < y.first; });
+			for (size_t k = 0; k < edge.size() && k < 10; k++)
+			{
+				const Vector *ca = edge[k].second.first->GetCenter(), *cb = edge[k].second.second->GetCenter();
+				CONSOLE_ECHO("ls_mode ze:   walk stops: #%d (%.0f %.0f %.0f) beside #%d (%.0f %.0f %.0f), that one %.0f from the escape\n", edge[k].second.first->GetID(),
+					ca->x, ca->y, ca->z, edge[k].second.second->GetID(), cb->x, cb->y, cb->z, edge[k].first);
+			}
+		}
+	}
+}
 
 static void ZeRead()
 {
@@ -226,7 +312,11 @@ static void ZeRead()
 		}
 		// (outside its box counts too: ze_glacial_facility_dp's hurt is one box over the whole
 		// facility, the way out above it)
-		if (!inBrush)
+		// (but not under it: a pit below the map is no way out - a deeper-learned nav has floor there)
+		bool under = false;
+		for (auto &h : s_zeHurts)
+			under = under || (c->x >= h.lo.x && c->x <= h.hi.x && c->y >= h.lo.y && c->y <= h.hi.y && c->z + 36.0f < h.lo.z - 8.0f);
+		if (!inBrush && !under)
 			spared.push_back(area);
 		boxed += inBox ? 1 : 0;
 	}
@@ -311,7 +401,25 @@ static void ZeRead()
 			for (auto &e : ends)
 				near = Q_min(near, (*spared[i]->GetCenter() - e).LengthSquared());
 		}
-		float score = ends.empty() ? -size : near;
+		// (floor the end spares beats the end trigger's own floor, which it may well kill - ze_keep_surviving's
+		// trigger is in the kill, the room beside it isn't)
+		float score = ends.empty() ? -size : near + (id >= 1000000 ? 2000.0f * 2000.0f : 0.0f);
+		{
+			Vector c(0, 0, 0);
+			int cnt = 0;
+			for (size_t i = 0; i < spared.size(); i++)
+				if (patch[i] == id)
+				{
+					c = c + *spared[i]->GetCenter();
+					cnt++;
+				}
+			if (cnt)
+				c = c * (1.0f / float(cnt));
+			CONSOLE_ECHO("ls_mode ze:   spared patch%s: %d areas, %.0f sq u, round %.0f %.0f %.0f, %.0f from the end\n", id >= 1000000 ? " (the end trigger's)" : "", cnt, size, c.x, c.y, c.z, sqrtf(near));
+		}
+		// (a scrap of floor - a ledge, a sill - isn't somewhere a group holds out)
+		if (size < 64.0f * 64.0f && id < 1000000)
+			continue;
 		if (score < bestScore || (score == bestScore && size > bestSize))
 		{
 			bestScore = score;
@@ -326,6 +434,7 @@ static void ZeRead()
 			s_zeZone.push_back(spared[i]);
 			mid = mid + *spared[i]->GetCenter();
 		}
+	CVAR_SET_FLOAT("bot_ls_ze_safe", (best >= 0 && best < 1000000 && !s_zeZone.empty()) ? 1.0f : 0.0f);
 	// (every area under the hurt - one box over the whole map, the way out not walked when the nav
 	// was learned: behind the end's doors, on a train or a heli): the escape is held where the end
 	// goes off, the areas round its switch
@@ -406,9 +515,114 @@ static void ZeRead()
 	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), %d areas in its box, %d of them spared; the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
 		int(s_zeHurts.size()), boxed, int(spared.size()), s_zeHaveZone ? "found" : "not found", int(s_zeZone.size()), s_zeRadius, s_zeAt.x, s_zeAt.y, s_zeAt.z,
 		int(s_zeSw.size()), endCount);
+	{
+		static int s_frontierFor = -1;
+		CBaseEntity *pS = UTIL_FindEntityByClassname(nullptr, "info_player_start");
+		Vector goal = s_zeHaveZone ? s_zeAt : !ends.empty() ? ends[0] : pS ? pS->pev->origin : Vector(0, 0, 0);
+		ZeReachReport(goal, s_frontierFor != g_lsNavLoads);
+		s_frontierFor = g_lsNavLoads;
+	}
 }
 
 Vector LsZpOnMeshPublic(const Vector &pos);	// (cs_bot_ls_zombie.cpp)
+
+// Floors either side of a door, a wall the map breaks or a toggled wall, left unjoined by the nav's
+// generation (it walks through them, but a thick one leaves no areas meeting across it -
+// ze_blackmesa_cave's wall a trigger blows open): joined both ways, once a nav. Shut, it's a hold or
+// shot out like any other (LsZeGateAhead)
+static void ZeLinkAcross()
+{
+	int made = 0;
+	const char *classes[] = { "func_door", "func_door_rotating", "func_breakable", "func_wall_toggle" };
+	for (const char *cls : classes)
+	{
+		CBaseEntity *pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+		{
+			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax, size = hi - lo;
+			if (size.z < 48.0f)
+				continue;	// (a floor or a step)
+			if (FClassnameIs(pEnt->pev, "func_breakable") && pEnt->pev->takedamage == DAMAGE_NO && FStringNull(pEnt->pev->targetname))
+				continue;	// (one that never goes)
+			bool thinX = size.x < size.y;
+			float thick = thinX ? size.x : size.y, w = thinX ? size.y : size.x;
+			if (thick > 256.0f || w < 32.0f)
+				continue;
+			Vector mid = (lo + hi) * 0.5f;
+			for (float frac : { 0.0f, -0.3f, 0.3f })
+			{
+				Vector a = mid, b = mid;
+				float off = frac * w;
+				CNavArea *A = nullptr, *B = nullptr;
+				// (the first floor out from each face)
+				for (float out = 8.0f; out <= 64.0f && (!A || !B); out += 14.0f)
+				{
+					float half = thick * 0.5f + out;
+					if (thinX) { a = Vector(mid.x - half, mid.y + off, lo.z + 24.0f); b = Vector(mid.x + half, mid.y + off, lo.z + 24.0f); }
+					else { a = Vector(mid.x + off, mid.y - half, lo.z + 24.0f); b = Vector(mid.x + off, mid.y + half, lo.z + 24.0f); }
+					if (!A)
+						A = TheNavAreaGrid.GetNavArea(&a, 60.0f);
+					if (!B)
+						B = TheNavAreaGrid.GetNavArea(&b, 60.0f);
+				}
+				if (!A || !B || A == B || Q_fabs(A->GetZ(&a) - B->GetZ(&b)) > 24.0f)
+					continue;
+				// (nothing but it between: a hull a step up, from one to the other, meets only this)
+				TraceResult tr;
+				Vector ha(a.x, a.y, Q_max(A->GetZ(&a), B->GetZ(&b)) + HalfHumanHeight + StepHeight), hb(b.x, b.y, ha.z);
+				UTIL_TraceHull(ha, hb, ignore_monsters, human_hull, pEnt->edict(), &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+				{
+					// (through the entity itself is fine: ignoring it, the way must be clear)
+					continue;
+				}
+				NavDirType ab = thinX ? EAST : SOUTH, ba = thinX ? WEST : NORTH;
+				if (!A->IsConnected(B, NUM_DIRECTIONS)) { A->ConnectTo(B, ab); made++; }
+				if (!B->IsConnected(A, NUM_DIRECTIONS)) { B->ConnectTo(A, ba); made++; }
+				break;
+			}
+		}
+	}
+	if (made)
+		CONSOLE_ECHO("ls_mode ze: %d links made across doors and walls the map opens\n", made);
+
+	// a drop with no way back up that a jump climbs (the generation links a jump down one way only, but a
+	// rise of a crouch-jump or less is climbed): linked back, the hull's way up clear
+	int ups = 0;
+	for (CNavArea *B : TheNavAreaList)
+	{
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < B->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *A = B->GetAdjacentArea((NavDirType)dir, k);
+				if (!A || A == B || A->IsConnected(B, NUM_DIRECTIONS))
+					continue;
+				Vector pa, pb;
+				A->GetClosestPointOnArea(B->GetCenter(), &pa);
+				B->GetClosestPointOnArea(&pa, &pb);
+				float rise = pb.z - pa.z;
+				if (rise <= StepHeight || rise > 54.0f || (pb - pa).Make2D().IsLengthGreaterThan(48.0f))
+					continue;
+				Vector d = (pb - pa).Make2D().IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : (pb - pa);
+				d.z = 0.0f;
+				d = d.Normalize();
+				Vector land = pb + d * 20.0f;
+				land.z = B->GetZ(&land);
+				TraceResult tr;
+				Vector up(pa.x, pa.y, pb.z + HalfHumanHeight * 0.5f + 2.0f), top(land.x, land.y, land.z + HalfHumanHeight * 0.5f + 2.0f);
+				UTIL_TraceHull(Vector(pa.x, pa.y, pa.z + HalfHumanHeight * 0.5f + 2.0f), up, ignore_monsters, head_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+					continue;
+				UTIL_TraceHull(up, top, ignore_monsters, head_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+					continue;
+				A->ConnectTo(B, OppositeDirection((NavDirType)dir));
+				ups++;
+			}
+	}
+	if (ups)
+		CONSOLE_ECHO("ls_mode ze: %d jump-downs a jump climbs back up linked\n", ups);
+}
 
 static bool ZeFacing(CCSBot *me, const Vector &at, float degrees)
 {
@@ -438,6 +652,13 @@ static void ZeUpkeep()
 	float roundAt = CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f;
 	if (roundAt != s_zeRoundAt || s_zeNavFor != g_lsNavLoads)
 	{
+		// (a nav new to it: the links its generation left out - crates and ledges a jump climbs, seams,
+		// gaps a running jump clears - made first, as on a deathrun course)
+		if (s_zeNavFor != g_lsNavLoads)
+		{
+			LsZeNavRepair();
+			ZeLinkAcross();
+		}
 		s_zeRoundAt = roundAt;
 		s_zeNavFor = g_lsNavLoads;
 		s_zeEnd = false;
@@ -515,6 +736,61 @@ void LsZeCommand()
 		s_zeEnd = true;
 		return;
 	}
+	// (tests: fire a name as the map would; put every live human at a spot)
+	if (FStrEq(what, "fire") && CMD_ARGC() >= 4)
+	{
+		FireTargets(CMD_ARGV(3), nullptr, nullptr, USE_TOGGLE, 0.0f);
+		return;
+	}
+	if (FStrEq(what, "put") && CMD_ARGC() >= 6)
+	{
+		Vector p(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		int k = 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *pl = UTIL_PlayerByIndex(i);
+			if (UTIL_IsValidPlayer(pl) && pl->IsAlive() && LsZpSide(i) == LS_ZP_HUMAN)
+			{
+				pl->pev->velocity = g_vecZero;
+				UTIL_SetOrigin(pl->pev, p + Vector(float(k % 3) * 40.0f, float(k / 3) * 40.0f, 0.0f));
+				k++;
+			}
+		}
+		CONSOLE_ECHO("ls_mode ze: %d humans put there\n", k);
+		return;
+	}
+	// (tests: the ground along a line, every 32 units: ls_mode ze ground x1 y1 x2 y2 z)
+	if (FStrEq(what, "ground") && CMD_ARGC() >= 8)
+	{
+		Vector a(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(7))), b(Q_atof(CMD_ARGV(5)), Q_atof(CMD_ARGV(6)), a.z);
+		float len = (b - a).Length();
+		for (float t = 0.0f; t <= len + 0.1f; t += 32.0f)
+		{
+			Vector p = a + (b - a) * (len > 0.0f ? t / len : 0.0f);
+			TraceResult tr;
+			UTIL_TraceLine(p, p - Vector(0, 0, 2000.0f), ignore_monsters, nullptr, &tr);
+			CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			CONSOLE_ECHO("ls_mode ze ground %.0f %.0f: %.0f (%s%s), contents %d\n", p.x, p.y, tr.vecEndPos.z, pHit ? STRING(pHit->pev->classname) : "-",
+				tr.fStartSolid ? ", started solid" : "", POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 2)));
+		}
+		return;
+	}
+	if (FStrEq(what, "hurtat") && CMD_ARGC() >= 6)
+	{
+		Vector p(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		for (auto &h : s_zeHurts)
+		{
+			CBaseEntity *pH = h.ent;
+			if (pH)
+				CONSOLE_ECHO("ls_mode ze: %s at %.0f %.0f %.0f: in its brush %d\n", STRING(pH->pev->targetname), p.x, p.y, p.z, int(ZeInBrush(pH, p)));
+		}
+		return;
+	}
+	if (FStrEq(what, "reach") && CMD_ARGC() >= 6)
+	{
+		ZeReachReport(Vector(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5))), true);
+		return;
+	}
 	if (FStrEq(what, "status"))
 	{
 		CONSOLE_ECHO("ls_mode ze: %s%s, %d end hurt(s), the escape %s (%d areas, r %.0f at %.0f %.0f %.0f)\n", s_zeOn ? "on" : "off",
@@ -531,7 +807,7 @@ void LsZeCommand()
 		}
 		return;
 	}
-	CONSOLE_ECHO("ls_mode ze on | off | end | status\n");
+	CONSOLE_ECHO("ls_mode ze on | off | end | status | reach <x> <y> <z>\n");
 }
 
 // ---- the humans -----------------------------------------------------------------------------
@@ -565,7 +841,11 @@ CBaseEntity *CCSBot::LsZeGateAhead(float within, float back, Vector *hold)
 		for (float h : { 24.0f, 54.0f })
 		{
 			UTIL_TraceLine(a + Vector(0, 0, h), b + Vector(0, 0, h), ignore_monsters, ENT(pev), &tr);
-			if (tr.flFraction < 1.0f && tr.pHit && ZeGate(CBaseEntity::Instance(tr.pHit)))
+			CBaseEntity *pHit = tr.flFraction < 1.0f && tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			// (a crate the path steps up onto is a step, not something to shoot out of the way)
+			if (pHit && FClassnameIs(pHit->pev, "func_breakable") && Q_max(a.z, b.z) >= pHit->pev->absmax.z - 8.0f)
+				continue;
+			if (pHit && ZeGate(pHit))
 			{
 				hit = true;
 				break;
@@ -661,6 +941,8 @@ bool CCSBot::LsZePress(int si)
 		sw.since = now;
 	sw.claim = me;
 	sw.claimUntil = now + 2.0f;
+	m_lsZePressSi = si;
+	m_lsZePressUntil = now + 1.5f;
 	// (at it for long without it going: out of reach, for now)
 	if (now - sw.since > 25.0f)
 	{
@@ -756,6 +1038,13 @@ bool CCSBot::LsZeHumanTick()
 		}
 		return true;
 	}
+
+	// on its way to a press: kept to (going back to the run each think and to the switch the next had it
+	// turning on the spot - ze_glacial_facility's humans by the trigger that opens its first door)
+	if (m_lsZePressSi >= 0 && m_lsZePressSi < int(s_zeSw.size()) && now < m_lsZePressUntil && ZeReady(s_zeSw[m_lsZePressSi])
+		&& (!s_zeSw[m_lsZePressSi].end || LsZeEndTime(m_lsZePressSi)) && LsZePress(m_lsZePressSi))
+		return true;
+	m_lsZePressSi = -1;
 
 	// the end's switch on the way, the others near enough: pressed
 	if (!s_zeEnd && !riding)

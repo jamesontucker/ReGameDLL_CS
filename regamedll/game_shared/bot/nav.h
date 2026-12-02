@@ -141,6 +141,8 @@ const float MaxUnitZSlope = 0.7f;
 const float BotRadius = 10.0f;  // circular extent that contains bot
 const float DeathDrop = 200.0f;
 float LsNavDrop();	// Loner-Strike: the deepest drop a generated nav joins with a jump down (bot_ls_nav_drop, else DeathDrop)
+float LsNavDropTo(const Vector &to);	// (...that deep down to there: water is no fall, with bot_ls_nav_drop set)
+float LsNavDropSearch();	// (how far down to look for the area below a ledge)
  // (300) distance at which we will die if we fall - should be about 600, and pay attention to fall damage during pathfind
 
 const float HalfHumanWidth  = 16.0f;

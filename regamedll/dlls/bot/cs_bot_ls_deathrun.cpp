@@ -778,21 +778,9 @@ static bool InTrap(const Trap &t, const Vector &p, float pad)
 static bool s_btnDown[160];
 static void ResetBots();
 
-static void Build()
+// The nav's areas, indexed, with where each leads (s_areas, s_idx, s_out)
+static size_t IndexNav()
 {
-	s_ready = false;
-	// (indexes into the last nav's tables are no good now)
-	ResetBots();
-	Q_memset(s_btnDown, 0, sizeof(s_btnDown));
-	s_areas.clear();
-	s_idx.clear();
-	s_out.clear();
-	s_traps.clear();
-	s_teles.clear();
-	s_doorLinks.clear();
-	s_endIdx = s_startIdx = s_tStartIdx = -1;
-	s_course = 0.0f;
-
 	unsigned int maxId = 0;
 	for (CNavArea *area : TheNavAreaList)
 	{
@@ -801,7 +789,7 @@ static void Build()
 	}
 	size_t n = s_areas.size();
 	if (!n)
-		return;
+		return 0;
 	s_idx.assign(maxId + 1, -1);
 	for (size_t i = 0; i < n; i++)
 		s_idx[s_areas[i]->GetID()] = int(i);
@@ -830,6 +818,132 @@ static void Build()
 			if (Index((*it)->m_bottomArea) >= 0)
 				s_out[i].push_back(Index((*it)->m_bottomArea));
 	}
+	return n;
+}
+
+// Links the nav generation left out: ledges a jump climbs, walkable seams, gaps a running jump clears
+static void RepairLinks(size_t n, const char *who)
+{
+	// ledges a jump climbs: touching areas the next one 20-56 units up (over a step, within a duck-jump),
+	// the arc's hull clear - nav generation leaves them unlinked and the course stopped below them
+	// (starwars' start corridor: a channel, then a 36-48 unit ledge)
+	{
+		int made = 0, seams = 0;
+		for (size_t i = 0; i < n; i++)
+		{
+			CNavArea *A = s_areas[i];
+			const Extent *ea = A->GetExtent();
+			if (DeadlyAt(s_hurts, *A->GetCenter()))
+				continue;
+			for (size_t j = 0; j < n; j++)
+			{
+				if (i == j)
+					continue;
+				CNavArea *B = s_areas[j];
+				const Extent *eb = B->GetExtent();
+				float dx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), dy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+				if (dx > 4.0f || dy > 4.0f)
+					continue;	// (touching: side by side, or corner to corner for a seam)
+				Vector dir2;
+				if (LedgeClimb(A, B, &dir2, nullptr) != 0)
+				{
+					if (SeamWalk(A, B))
+					{
+						Vector d = *B->GetCenter() - *A->GetCenter();
+						A->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
+						s_out[i].push_back(int(j));
+						seams++;
+					}
+					continue;
+				}
+				NavDirType dir = Q_fabs(dir2.x) > Q_fabs(dir2.y) ? (dir2.x > 0 ? EAST : WEST) : (dir2.y > 0 ? SOUTH : NORTH);
+				A->ConnectTo(B, dir);
+				s_out[i].push_back(int(j));
+				made++;
+			}
+		}
+		if (made || seams)
+			CONSOLE_ECHO("Loner-Strike deathrun: %d ledges a jump climbs and %d walkable seams linked\n", made, seams);
+	}
+
+	// gaps a running jump clears, linked on this nav too (a nav learned without course learning -
+	// or by hand - has none): from every edge of every area, every step along it, the jump check
+	// the learner uses; a landing on another area not linked yet gets a one-way link
+	{
+		s_learnHurts = s_hurts;
+		int made = 0;
+		for (size_t i = 0; i < n && made < 2000; i++)
+		{
+			CNavArea *area = s_areas[i];
+			if (DeadlyAt(s_hurts, *area->GetCenter()))
+				continue;
+			const Extent *e = area->GetExtent();
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			{
+				bool ns = dir == NORTH || dir == SOUTH;
+				// (a run-up: the area's depth that way)
+				float depth = ns ? e->hi.y - e->lo.y : e->hi.x - e->lo.x;
+				if (depth < 2.0f * GenerationStepSize - 1.0f)
+					continue;
+				float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
+				CNavArea *lastTo = nullptr;
+				for (float t = from + 0.5f * GenerationStepSize; t < to; t += GenerationStepSize)
+				{
+					Vector p;
+					p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x) - (dir == EAST ? 1.0f : -1.0f) * 0.5f * GenerationStepSize;
+					p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) - (dir == SOUTH ? 1.0f : -1.0f) * 0.5f * GenerationStepSize : t;
+					p.z = area->GetZ(&p);
+					Vector land, nrm;
+					// (floor just past the edge: no gap here)
+					Vector2D dv;
+					DirectionToVector2D((NavDirType)dir, &dv);
+					float gz;
+					Vector past(p.x + dv.x * GenerationStepSize, p.y + dv.y * GenerationStepSize, p.z + 24.0f);
+					if (GroundBelow(past, 84.0f, &gz, &nrm) && !DeadlyAt(s_hurts, Vector(past.x, past.y, gz)))
+						continue;
+					if (!GapJumpAt(p, dir, true, &land, &nrm, false))
+						continue;
+					Vector at = land + Vector(0, 0, 8.0f);
+					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
+						continue;
+					// (only across a real gap: the areas don't touch)
+					const Extent *f = dest->GetExtent();
+					float sep = Q_max(Q_max(f->lo.x - e->hi.x, e->lo.x - f->hi.x), Q_max(f->lo.y - e->hi.y, e->lo.y - f->hi.y));
+					if (sep <= 10.0f)
+						continue;
+					area->ConnectTo(dest, (NavDirType)dir);
+					int j = Index(dest);
+					if (j >= 0)
+						s_out[i].push_back(j);
+					lastTo = dest;
+					made++;
+				}
+			}
+		}
+		if (made)
+			CONSOLE_ECHO("Loner-Strike deathrun: %d gap links made on this nav\n", made);
+	}
+}
+
+static void Build()
+{
+	s_ready = false;
+	// (indexes into the last nav's tables are no good now)
+	ResetBots();
+	Q_memset(s_btnDown, 0, sizeof(s_btnDown));
+	s_areas.clear();
+	s_idx.clear();
+	s_out.clear();
+	s_traps.clear();
+	s_teles.clear();
+	s_doorLinks.clear();
+	s_endIdx = s_startIdx = s_tStartIdx = -1;
+	s_course = 0.0f;
+
+	size_t n = IndexNav();
+	if (!n)
+		return;
 
 	// teleports: from the areas under the trigger to where it sends you (a link in the nav too,
 	// so paths go through them)
@@ -944,106 +1058,7 @@ static void Build()
 			CONSOLE_ECHO("Loner-Strike deathrun: %d doors linked across\n", int(s_doorLinks.size() / 2));
 	}
 
-	// ledges a jump climbs: touching areas the next one 20-56 units up (over a step, within a duck-jump),
-	// the arc's hull clear - nav generation leaves them unlinked and the course stopped below them
-	// (starwars' start corridor: a channel, then a 36-48 unit ledge)
-	{
-		int made = 0, seams = 0;
-		for (size_t i = 0; i < n; i++)
-		{
-			CNavArea *A = s_areas[i];
-			const Extent *ea = A->GetExtent();
-			if (DeadlyAt(s_hurts, *A->GetCenter()))
-				continue;
-			for (size_t j = 0; j < n; j++)
-			{
-				if (i == j)
-					continue;
-				CNavArea *B = s_areas[j];
-				const Extent *eb = B->GetExtent();
-				float dx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), dy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
-				if (dx > 4.0f || dy > 4.0f)
-					continue;	// (touching: side by side, or corner to corner for a seam)
-				Vector dir2;
-				if (LedgeClimb(A, B, &dir2, nullptr) != 0)
-				{
-					if (SeamWalk(A, B))
-					{
-						Vector d = *B->GetCenter() - *A->GetCenter();
-						A->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
-						s_out[i].push_back(int(j));
-						seams++;
-					}
-					continue;
-				}
-				NavDirType dir = Q_fabs(dir2.x) > Q_fabs(dir2.y) ? (dir2.x > 0 ? EAST : WEST) : (dir2.y > 0 ? SOUTH : NORTH);
-				A->ConnectTo(B, dir);
-				s_out[i].push_back(int(j));
-				made++;
-			}
-		}
-		if (made || seams)
-			CONSOLE_ECHO("Loner-Strike deathrun: %d ledges a jump climbs and %d walkable seams linked\n", made, seams);
-	}
-
-	// gaps a running jump clears, linked on this nav too (a nav learned without course learning -
-	// or by hand - has none): from every edge of every area, every step along it, the jump check
-	// the learner uses; a landing on another area not linked yet gets a one-way link
-	{
-		s_learnHurts = s_hurts;
-		int made = 0;
-		for (size_t i = 0; i < n && made < 2000; i++)
-		{
-			CNavArea *area = s_areas[i];
-			if (DeadlyAt(s_hurts, *area->GetCenter()))
-				continue;
-			const Extent *e = area->GetExtent();
-			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
-			{
-				bool ns = dir == NORTH || dir == SOUTH;
-				// (a run-up: the area's depth that way)
-				float depth = ns ? e->hi.y - e->lo.y : e->hi.x - e->lo.x;
-				if (depth < 2.0f * GenerationStepSize - 1.0f)
-					continue;
-				float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
-				CNavArea *lastTo = nullptr;
-				for (float t = from + 0.5f * GenerationStepSize; t < to; t += GenerationStepSize)
-				{
-					Vector p;
-					p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x) - (dir == EAST ? 1.0f : -1.0f) * 0.5f * GenerationStepSize;
-					p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) - (dir == SOUTH ? 1.0f : -1.0f) * 0.5f * GenerationStepSize : t;
-					p.z = area->GetZ(&p);
-					Vector land, nrm;
-					// (floor just past the edge: no gap here)
-					Vector2D dv;
-					DirectionToVector2D((NavDirType)dir, &dv);
-					float gz;
-					Vector past(p.x + dv.x * GenerationStepSize, p.y + dv.y * GenerationStepSize, p.z + 24.0f);
-					if (GroundBelow(past, 84.0f, &gz, &nrm) && !DeadlyAt(s_hurts, Vector(past.x, past.y, gz)))
-						continue;
-					if (!GapJumpAt(p, dir, true, &land, &nrm, false))
-						continue;
-					Vector at = land + Vector(0, 0, 8.0f);
-					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
-					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
-						continue;
-					// (only across a real gap: the areas don't touch)
-					const Extent *f = dest->GetExtent();
-					float sep = Q_max(Q_max(f->lo.x - e->hi.x, e->lo.x - f->hi.x), Q_max(f->lo.y - e->hi.y, e->lo.y - f->hi.y));
-					if (sep <= 10.0f)
-						continue;
-					area->ConnectTo(dest, (NavDirType)dir);
-					int j = Index(dest);
-					if (j >= 0)
-						s_out[i].push_back(j);
-					lastTo = dest;
-					made++;
-				}
-			}
-		}
-		if (made)
-			CONSOLE_ECHO("Loner-Strike deathrun: %d gap links made on this nav\n", made);
-	}
+	RepairLinks(n, "deathrun");
 
 	s_deadly.assign(n, 0);
 	for (size_t i = 0; i < n; i++)
@@ -1388,6 +1403,25 @@ static CBasePlayer *TheActivator()
 } // namespace LsDr
 
 // Each frame: who died where, and which buttons went down (to tell a trap's death from a fall)
+// Zombie Escape (cs_bot_ls_ze.cpp): the same repairs on a ze_ map's nav, once a nav - its way out of the
+// spawn is often up crates, a spiral stair or across a gap the generation left unlinked
+void LsZeNavRepair()
+{
+	using namespace LsDr;
+	if (LsDrOn())
+		return;
+	s_ready = false;
+	s_map[0] = 0;	// (deathrun builds its own when it comes on)
+	s_areas.clear();
+	s_idx.clear();
+	s_out.clear();
+	size_t n = IndexNav();
+	if (!n)
+		return;
+	DeadlyHurts(s_hurts);
+	RepairLinks(n, "zombie escape");
+}
+
 void LsDrStep()
 {
 	LS_PROF("LsDrStep");
