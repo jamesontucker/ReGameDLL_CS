@@ -42,6 +42,8 @@ cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullpt
 
 static bool s_zeOn = false;
 static bool s_zeEnd = false;
+static float s_zeRideCalledAt = -100.0f;
+static float s_zeRideNearSince = -1.0f;	// (the escape ride's button pressed then: not again for a while)
 static float s_zeRoundAt = -2.0f;		// the round the map's reading is for (its start)
 static int s_zeNavFor = -1;				// ...and the nav
 
@@ -306,6 +308,12 @@ static void ZeRead()
 			add(pEnt, ZE_SW_SHOOT);
 
 	// the escape: nav areas outside the hurt's brushes (holes in its box, or beyond it), the patch the end's switch is in or nearest
+	// (and not in a hurt that kills already - the pit under ze_moon_palace_b3's escape train is outside the end's hurt
+	// and inside one of its own: the humans were sent to the train's pit, not onto the train)
+	std::vector<CBaseEntity *> killers;
+	for (CBaseEntity *pH = nullptr; (pH = UTIL_FindEntityByClassname(pH, "trigger_hurt")) != nullptr;)
+		if (pH->pev->solid != SOLID_NOT && pH->pev->dmg >= 100.0f)
+			killers.push_back(pH);
 	std::vector<CNavArea *> spared;
 	int boxed = 0;
 	for (auto area : TheNavAreaList)
@@ -330,7 +338,10 @@ static void ZeRead()
 		bool under = false;
 		for (auto &h : s_zeHurts)
 			under = under || (c->x >= h.lo.x && c->x <= h.hi.x && c->y >= h.lo.y && c->y <= h.hi.y && c->z + 36.0f < h.lo.z - 8.0f);
-		if (!inBrush && !under)
+		bool killed = false;
+		for (CBaseEntity *pK : killers)
+			killed = killed || ZeInBrush(pK, *c + Vector(0, 0, 20)) || ZeInBrush(pK, *c + Vector(0, 0, 4));
+		if (!inBrush && !under && !killed)
 			spared.push_back(area);
 		boxed += inBox ? 1 : 0;
 	}
@@ -561,6 +572,26 @@ static void ZeRead()
 			if (s_zeRide < 0)
 				s_zeRide = LsRideEscape(v, 900.0f, &s_zeRideBoard);
 	}
+	// (or the ride the end's own switch sets going - ze_moon_palace_b3's train: its button sets it off and the end
+	// after it, the train the way out; got on where it stands)
+	if (s_zeRide < 0 && (s_zeLoose || !s_zeHaveZone || !walkedTo))
+		for (int r = 0; r < LsRideCount() && s_zeRide < 0; r++)
+		{
+			CBaseEntity *pR = LsRideEntity(r);
+			if (!pR || FStringNull(pR->pev->targetname))
+				continue;
+			for (auto &sw : s_zeSw)
+				if (sw.end && ZeReaches(sw, pR->pev->targetname))
+				{
+					int st = LsRideBoardNear(r, pR->pev->origin);
+					if (st >= 0)
+					{
+						s_zeRide = r;
+						s_zeRideBoard = st;
+					}
+					break;
+				}
+		}
 	if (s_zeRide >= 0)
 		CONSOLE_ECHO("ls_mode ze: the escape is a ride (mover %d, on at stop %d)\n", s_zeRide, s_zeRideBoard);
 	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), %d areas in its box, %d of them spared; the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",
@@ -791,8 +822,8 @@ static void ZeHopsFromSpawn()
 		CONSOLE_ECHO("ls_mode ze: %d hops (sills, kerbs, low walls) linked out from the humans' spawn\n", made);
 }
 
-// Links across something only the map opens (a breakable only a trigger breaks, a wall that toggles): no way while
-// it stands - ze_blackmesa_cave's blast wall goes when someone walks onto its balcony, and its humans stood at the
+// Links across something only the map opens (a breakable only a trigger breaks, a wall that toggles): very dear
+// while it stands - ze_blackmesa_cave's blast wall goes when someone walks onto its balcony, and its humans stood at the
 // wall, on the shortest way, instead of taking the stairs up to that balcony
 struct ZeGateLink { unsigned int from, to; EHANDLE gate; };
 static std::vector<ZeGateLink> s_zeGateLinks;
@@ -923,7 +954,7 @@ static void ZeLinkAcross()
 		}
 	}
 	if (!s_zeGateLinks.empty())
-		CONSOLE_ECHO("ls_mode ze: %d links through walls only the map opens (no way while they stand)\n", int(s_zeGateLinks.size()));
+		CONSOLE_ECHO("ls_mode ze: %d links through walls only the map opens (dear while they stand)\n", int(s_zeGateLinks.size()));
 
 	// a drop with no way back up that a jump climbs (the generation links a jump down one way only, but a
 	// rise of a crouch-jump or less is climbed): linked back, the hull's way up clear
@@ -1057,6 +1088,8 @@ static void ZeUpkeep()
 			LsIoNavChanged();	// (the teleports' ways on looked at again with the new links)
 		}
 		s_zeRoundAt = roundAt;
+		s_zeRideCalledAt = -100.0f;
+		s_zeRideNearSince = -1.0f;
 		s_zeNavFor = g_lsNavLoads;
 		s_zeEnd = false;
 		ZeRead();
@@ -1534,8 +1567,12 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 {
 	if (!s_zeOn || !fromArea)
 		return dist;
-	if (ZeBadLinkOut(fromArea, area) || ZeGateLinkShut(fromArea, area))
+	if (ZeBadLinkOut(fromArea, area))
 		return -1.0f;
+	// (through a wall only the map opens, still standing: the long way round if there is one - 6000 dearer - else
+	// to it, to hold there and press what opens it; ze_safe_base4's walls a trigger breaks are its only ways on)
+	if (ZeGateLinkShut(fromArea, area))
+		dist += 6000.0f;
 	if (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads || ZeBoostOf(fromArea, area) < 0)
 		return dist;
 	if (LsZpSide(bot->entindex()) != LS_ZP_HUMAN)
@@ -2159,6 +2196,54 @@ bool CCSBot::LsZePress(int si)
 }
 
 // Each think, a human: true when this ran its play (Zombie Plague's holdouts stand aside)
+// How long after its button the ride sets off: the delay a multi_manager the button sets off gives it (0: at once, or
+// not known)
+static float ZeStarterDelay(const ZeSwitch &sw, string_t ride)
+{
+	CBaseEntity *pSw = sw.ent;
+	if (!pSw || FStringNull(pSw->pev->target))
+		return 0.0f;
+	float delay = 0.0f;
+	for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByTargetname(p, STRING(pSw->pev->target))) != nullptr;)
+		if (FClassnameIs(p->pev, "multi_manager"))
+		{
+			CMultiManager *mm = static_cast<CMultiManager *>(p);
+			for (int k = 0; k < mm->m_cTargets && k < MAX_MM_TARGETS; k++)
+				if (FStrEq(STRING(mm->m_iTargetName[k]), STRING(ride)))
+					delay = Q_max(delay, mm->m_flTargetDelay[k]);
+		}
+	return delay;
+}
+
+// Time to press the ride's button: most of the humans are near enough to be on it before it goes (the walk left to
+// its stop, at a run, inside the delay), or one has waited by it long enough, or the clock is short
+static bool ZeRideGoTime(int si, CBaseEntity *pRide)
+{
+	float now = gpGlobals->time;
+	float delay = ZeStarterDelay(s_zeSw[si], pRide->pev->targetname);
+	Vector at = pRide->pev->origin;
+	float reach = Q_min(1500.0f, Q_max(350.0f, 0.5f * 240.0f * delay));
+	int humans = 0, near = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
+			continue;
+		humans++;
+		if ((p->pev->origin - at).IsLengthLessThan(reach))
+			near++;
+	}
+	if (!humans || !near)
+	{
+		s_zeRideNearSince = -1.0f;
+		return false;
+	}
+	if (s_zeRideNearSince < 0.0f || now < s_zeRideNearSince)
+		s_zeRideNearSince = now;
+	float left = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
+	return near * 10 >= humans * 7 || now - s_zeRideNearSince > 20.0f || left < delay + 40.0f;
+}
+
 bool CCSBot::LsZeHumanTick()
 {
 	if (!s_zeOn)
@@ -2193,18 +2278,45 @@ bool CCSBot::LsZeHumanTick()
 	// (got there - the ride stood still at the far end: off, on foot again for the rest, the end's switch)
 	if (s_zeRide >= 0 && LsRideArrived(this))
 		m_lsZeRodeFor = s_zeRoundAt;
+	// (the ride that's the escape stands still till a button sets it going, a while after - blackmesa's heli 40 s,
+	// moon_palace's train 22.5 s: pressed once the humans are near enough to be on it by then, by the one nearest
+	// the button - off the ride a moment if it's on, back on in the time the button gives)
+	if (s_zeRide >= 0 && m_lsZeRodeFor != s_zeRoundAt)
+	{
+		int si = -1;
+		CBaseEntity *pRide = LsRideEntity(s_zeRide);
+		if (pRide && !FStringNull(pRide->pev->targetname) && pRide->pev->velocity.IsLengthLessThan(8.0f) && now - s_zeRideCalledAt > 60.0f)
+			for (size_t i = 0; i < s_zeSw.size() && si < 0; i++)
+				if (s_zeSw[i].ent && ZeReaches(s_zeSw[i], pRide->pev->targetname))
+					si = int(i);
+		// (pressed: it's going - not again; a switch only given up on for now isn't pressed)
+		bool pressed = false;
+		if (si >= 0)
+		{
+			CBaseEntity *pSw = s_zeSw[si].ent;
+			if (s_zeSw[si].kind == ZE_SW_WALK)
+				pressed = pSw->pev->nextthink > now;
+			else if (s_zeSw[si].kind == ZE_SW_SHOOT)
+				pressed = pSw->pev->solid == SOLID_NOT || pSw->pev->health <= 0.0f;
+			else
+				pressed = static_cast<CBaseToggle *>(pSw)->m_toggle_state != TS_AT_BOTTOM;
+		}
+		if (pressed)
+			s_zeRideCalledAt = now;
+		else if (si >= 0 && ZeRideGoTime(si, pRide))
+		{
+			Vector at = ZeSwitchAt(s_zeSw[si]);
+			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
+				LsRideLeave(this, 8.0f);
+			if (LsRidePhase(this) == 0 && LsZePress(si))
+				return true;
+		}
+	}
 	if (s_zeRide >= 0 && m_lsZeRodeFor != s_zeRoundAt && LsRideJoin(this, s_zeRide, s_zeRideBoard))
 	{
 		if (LsRidePhase(this) != 1)
 			return true;
 		riding = LsRideWaitSpot(this, &rideAt);
-		// (the ride stands somewhere else till something sets it going - a cloud called by a button: pressed, by
-		// the nearest; the rest wait for it where they get on)
-		CBaseEntity *pRide = LsRideEntity(s_zeRide);
-		if (pRide && !FStringNull(pRide->pev->targetname) && pRide->pev->velocity.IsLengthLessThan(8.0f))
-			for (size_t i = 0; i < s_zeSw.size(); i++)
-				if (!s_zeSw[i].end && ZeReady(s_zeSw[i]) && ZeReaches(s_zeSw[i], pRide->pev->targetname) && LsZePress(int(i)))
-					return true;
 	}
 
 	// at the escape: hold it, inside
@@ -2503,6 +2615,15 @@ void LsZePackReport()
 		known += f >= 0.0f;
 	Vector g = s_zeLeftFor;
 	CNavArea *pGoal = TheNavAreaGrid.GetNearestNavArea(&g);
+	if (s_zeRide >= 0)
+	{
+		CBaseEntity *pRide = LsRideEntity(s_zeRide);
+		for (size_t i = 0; pRide && i < s_zeSw.size(); i++)
+			if (s_zeSw[i].ent && !FStringNull(pRide->pev->targetname) && ZeReaches(s_zeSw[i], pRide->pev->targetname))
+				CONSOLE_ECHO("ls_mode ze pack: ride %d (%s, speed %.0f) starter %d at %.0f %.0f %.0f: ready %d, delay %.1f, go %d, called %.0f s ago, claim %d\n",
+					s_zeRide, STRING(pRide->pev->targetname), pRide->pev->velocity.Length(), int(i), ZeSwitchAt(s_zeSw[i]).x, ZeSwitchAt(s_zeSw[i]).y, ZeSwitchAt(s_zeSw[i]).z,
+					int(ZeReady(s_zeSw[i])), ZeStarterDelay(s_zeSw[i], pRide->pev->targetname), int(ZeRideGoTime(int(i), pRide)), gpGlobals->time - s_zeRideCalledAt, s_zeSw[i].claim);
+	}
 	CBaseEntity *pBreak = s_zeBreak;
 	CONSOLE_ECHO("ls_mode ze pack: barricade %d, health %.0f, seen %.1f s ago, %d shots at it\n", pBreak ? pBreak->entindex() : -1,
 		pBreak ? pBreak->pev->health : 0.0f, gpGlobals->time - s_zeBreakAt, s_zeBreakShots);
