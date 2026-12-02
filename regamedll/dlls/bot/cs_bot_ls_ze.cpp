@@ -1456,6 +1456,13 @@ bool CCSBot::LsZeHumanTick()
 		if (LsRidePhase(this) != 1)
 			return true;
 		riding = LsRideWaitSpot(this, &rideAt);
+		// (the ride stands somewhere else till something sets it going - a cloud called by a button: pressed, by
+		// the nearest; the rest wait for it where they get on)
+		CBaseEntity *pRide = LsRideEntity(s_zeRide);
+		if (pRide && !FStringNull(pRide->pev->targetname) && pRide->pev->velocity.IsLengthLessThan(8.0f))
+			for (size_t i = 0; i < s_zeSw.size(); i++)
+				if (!s_zeSw[i].end && ZeReady(s_zeSw[i]) && ZeReaches(s_zeSw[i], pRide->pev->targetname) && LsZePress(int(i)))
+					return true;
 	}
 
 	// at the escape: hold it, inside

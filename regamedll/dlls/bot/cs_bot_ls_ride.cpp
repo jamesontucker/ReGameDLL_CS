@@ -2394,6 +2394,14 @@ bool LsRideArrived(CCSBot *me)
 	return true;
 }
 
+// The ride's entity (a mode working out what sets it going)
+CBaseEntity *LsRideEntity(int mover)
+{
+	if (mover < 0 || mover >= int(s_movers.size()))
+		return nullptr;
+	return s_movers[mover].ent;
+}
+
 int LsRidePhase(CCSBot *me)
 {
 	int idx = me->entindex();

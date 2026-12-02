@@ -2143,6 +2143,7 @@ bool LsRideJoin(CCSBot *me, int mover, int stop);
 bool LsRideWaitSpot(CCSBot *me, Vector *at);
 int LsRidePhase(CCSBot *me);
 bool LsRideArrived(CCSBot *me);
+CBaseEntity *LsRideEntity(int mover);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
 void LsDriveStop(CCSBot *me);
 bool LsDriving(CCSBot *me);
