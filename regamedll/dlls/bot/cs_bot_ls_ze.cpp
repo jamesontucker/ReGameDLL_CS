@@ -905,7 +905,8 @@ static CBasePlayer *ZeFocus()
 // to 56, drops down to 450 (a fall a player lives through; water: any), crouching where standing doesn't fit - player clips count, as in play.
 // Prints how far it got and the reached spot nearest the given point: what the nav learner missed, or a map no
 // player gets through either
-static bool s_floodBoost = false;	// (tests: a teammate's boost - onto one crouched (92 up) or standing (128 up))
+static bool s_floodBoost = false;	// (a teammate's boost - onto one crouched (92 up) or standing (128 up): tests, and learning with bot_ls_nav_boost)
+cvar_t cv_bot_ls_nav_boost = { "bot_ls_nav_boost", "0", FCVAR_SERVER, 0.0f, nullptr };
 bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch)
 {
 	TraceResult tr;
@@ -956,6 +957,9 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *c
 // learner's (bot_ls_nav_drop set): where it reaches and the nav walk didn't, it seeds (cs_bot_ls_deathrun.cpp)
 void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from)
 {
+	bool boostWas = s_floodBoost;
+	if (cv_bot_ls_nav_boost.value > 0.0f)
+		s_floodBoost = true;
 	cells.clear();
 	parent.clear();
 	crouch.clear();
@@ -1101,6 +1105,7 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 		g.first->pev->solid = g.second;
 		UTIL_SetOrigin(g.first->pev, g.first->pev->origin);
 	}
+	s_floodBoost = boostWas;
 }
 
 static void ZeFlood(const Vector &target, int maxCells)
@@ -1140,6 +1145,237 @@ static void ZeFlood(const Vector &target, int maxCells)
 	}
 	CONSOLE_ECHO("ls_mode ze flood: %d spots a player's body gets to from the spawns%s (%d crouched, %d with no nav), box %.0f %.0f %.0f .. %.0f %.0f %.0f; nearest %.0f %.0f %.0f, %.0f from the point\n",
 		int(cells.size()), int(cells.size()) >= maxCells ? " (stopped at the limit)" : "", crouched, noNav, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, best.x, best.y, best.z, bestD);
+}
+
+
+// ---- boosts: a ledge one human climbs off another's head -------------------------------------------------
+// A nav link up more than a crouch-jump (learned where a player's body gets with a boost: bot_ls_nav_boost) is
+// a boost link. At its foot the first human there crouches as the base; the next walks on, jumps onto its head
+// and crouch-jumps up. The base stays (someone has to). ze_moon_palace_b3's spawn hall is left this way
+struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; };
+static std::vector<ZeBoost> s_zeBoosts;
+static int s_zeBoostFor = -1;
+struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; };	// role 1 base, 2 climber
+static ZeBoostBot s_zeBoostBot[MAX_CLIENTS + 1];
+
+static void ZeBoostRead()
+{
+	if (s_zeBoostFor == g_lsNavLoads)
+		return;
+	s_zeBoostFor = g_lsNavLoads;
+	s_zeBoosts.clear();
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_zeBoostBot[i] = ZeBoostBot();
+	for (CNavArea *A : TheNavAreaList)
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+				if (!B)
+					continue;
+				Vector pa, pb;
+				A->GetClosestPointOnArea(B->GetCenter(), &pa);
+				B->GetClosestPointOnArea(&pa, &pb);
+				float rise = pb.z - pa.z;
+				if (rise <= JumpCrouchHeight + 4.0f || rise > 132.0f || (pb - pa).Make2D().IsLengthGreaterThan(72.0f))
+					continue;
+				ZeBoost zb;
+				zb.from = A->GetID();
+				zb.to = B->GetID();
+				Vector d = (pb - pa).Make2D().IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : (pb - pa);
+				d.z = 0.0f;
+				d = d.Normalize();
+				zb.foot = pa - d * 20.0f;
+				zb.foot.z = A->GetZ(&zb.foot);
+				zb.land = pb + d * 24.0f;
+				zb.land.z = B->GetZ(&zb.land);
+				s_zeBoosts.push_back(zb);
+			}
+	if (!s_zeBoosts.empty())
+		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another)\n", int(s_zeBoosts.size()));
+}
+
+static int ZeBoostOf(const CNavArea *from, const CNavArea *to)
+{
+	if (!from || !to)
+		return -1;
+	for (size_t i = 0; i < s_zeBoosts.size(); i++)
+		if (s_zeBoosts[i].from == from->GetID() && s_zeBoosts[i].to == to->GetID())
+			return int(i);
+	return -1;
+}
+
+// Path cost: a boost takes two - dear, and no way at all for a zombie or a human with nobody else left
+float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
+{
+	if (!s_zeOn || s_zeBoosts.empty() || !fromArea || s_zeBoostFor != g_lsNavLoads)
+		return dist;
+	if (ZeBoostOf(fromArea, area) < 0)
+		return dist;
+	if (LsZpSide(bot->entindex()) != LS_ZP_HUMAN)
+		return -1.0f;
+	int humans = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_HUMAN)
+			humans++;
+	}
+	return humans >= 2 ? dist + 600.0f : -1.0f;
+}
+
+bool LsZeBoostCosts()
+{
+	return s_zeOn && !s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads;
+}
+
+// Each think, a human with a boost link a little way along its path: base or climber
+void CCSBot::LsZeBoostTick()
+{
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	ZeBoostBot &zb = s_zeBoostBot[me];
+	float now = gpGlobals->time;
+	ZeBoostRead();
+	if (s_zeBoosts.empty() || LsZpSide(me) != LS_ZP_HUMAN || !IsAlive())
+	{
+		if (zb.link >= 0 && zb.link < int(s_zeBoosts.size()) && s_zeBoosts[zb.link].base == me)
+			s_zeBoosts[zb.link].base = 0;
+		zb = ZeBoostBot();
+		return;
+	}
+	// (still at one: done once it's up there, or given up)
+	if (zb.link >= 0 && zb.link < int(s_zeBoosts.size()))
+	{
+		ZeBoost &b = s_zeBoosts[zb.link];
+		if (zb.role == 2 && (pev->origin.z - HalfHumanHeight > b.land.z - 12.0f) && (pev->flags & FL_ONGROUND) && (pev->origin - b.land).Make2D().IsLengthLessThan(140.0f))
+		{
+			LsWhy("ze: up, off the boost");
+			zb = ZeBoostBot();
+			return;
+		}
+		// (a base waits for climbers a while; a climber with no base for long, or 25 s at it, gives up for now)
+		bool baseHere = b.base && b.base != me && UTIL_PlayerByIndex(b.base) && UTIL_PlayerByIndex(b.base)->IsAlive();
+		if ((zb.role == 1 && now - b.lastUse > 30.0f && now - zb.since > 30.0f) || (zb.role == 2 && (now - zb.since > 25.0f || (!baseHere && now - zb.since > 12.0f))))
+		{
+			if (b.base == me)
+				b.base = 0;
+			zb = ZeBoostBot();
+		}
+		return;
+	}
+	// a boost link just ahead on its path
+	if (!HasPath())
+		return;
+	for (int i = Q_max(1, m_pathIndex); i < m_pathLength && i <= m_pathIndex + 6; i++)
+	{
+		int k = ZeBoostOf(m_path[i - 1].area, m_path[i].area);
+		if (k < 0)
+			continue;
+		ZeBoost &b = s_zeBoosts[k];
+		if ((pev->origin - b.foot).Make2D().IsLengthGreaterThan(500.0f))
+			return;
+		CBasePlayer *pBase = b.base ? UTIL_PlayerByIndex(b.base) : nullptr;
+		bool baseOk = pBase && pBase->IsAlive() && LsZpSide(b.base) == LS_ZP_HUMAN;
+		zb.link = k;
+		zb.since = now;
+		if (!baseOk)
+		{
+			b.base = me;
+			b.baseSince = now;
+			b.lastUse = now;
+			zb.role = 1;
+			LsWhy("ze: the base for a boost");
+		}
+		else
+		{
+			zb.role = 2;
+			b.lastUse = now;
+			LsWhy("ze: climbing off a boost");
+		}
+		return;
+	}
+}
+
+bool LsZeBoosting(CBasePlayer *bot)
+{
+	int me = bot->entindex();
+	return me >= 1 && me <= MAX_CLIENTS && s_zeBoostBot[me].link >= 0;
+}
+
+// The moves (game_shared/bot/bot.cpp, after the path's): the base to the foot and down; the climber onto its head and up
+void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS || !s_zeOn)
+		return;
+	ZeBoostBot &zb = s_zeBoostBot[me];
+	if (zb.link < 0 || zb.link >= int(s_zeBoosts.size()) || !bot->IsAlive())
+		return;
+	ZeBoost &b = s_zeBoosts[zb.link];
+	float now = gpGlobals->time;
+	Vector2D wish(0, 0);
+	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	if (zb.role == 1)
+	{
+		Vector2D to = (b.foot - bot->pev->origin).Make2D();
+		if (to.IsLengthGreaterThan(10.0f))
+			wish = to.Normalize();
+		*buttons |= IN_DUCK;
+	}
+	else
+	{
+		CBasePlayer *pBase = b.base ? UTIL_PlayerByIndex(b.base) : nullptr;
+		if (!pBase || !pBase->IsAlive())
+			return;
+		bool onBase = bot->pev->groundentity == pBase->edict();
+		if (onBase)
+		{
+			// (up: a crouch-jump toward where it lands)
+			wish = (b.land - bot->pev->origin).Make2D().Normalize();
+			if (ground && now - zb.jumpedAt > 0.6f)
+			{
+				*buttons |= IN_JUMP;
+				zb.jumpedAt = now;
+			}
+			if (!ground)
+				*buttons |= IN_DUCK;
+		}
+		else
+		{
+			// (onto its head: right at it, a jump at a stride off, tucked in the air)
+			Vector2D to = (pBase->pev->origin - bot->pev->origin).Make2D();
+			float d = to.Length();
+			wish = d > 1.0f ? to * (1.0f / d) : Vector2D(0, 0);
+			// (the base only crouches once it's at the foot)
+			bool baseReady = (pBase->pev->flags & FL_DUCKING) && (pBase->pev->origin - b.foot).Make2D().IsLengthLessThan(24.0f);
+			if (!baseReady && d < 80.0f)
+				wish = Vector2D(0, 0);
+			else if (baseReady && ground && d < 44.0f && now - zb.jumpedAt > 0.6f)
+			{
+				*buttons |= IN_JUMP;
+				zb.jumpedAt = now;
+			}
+			if (!ground)
+				*buttons |= IN_DUCK;
+		}
+	}
+	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+	float c = cosf(yaw), s = sinf(yaw);
+	float speed = zb.role == 1 ? 120.0f : 200.0f;
+	float wx = wish.x * speed, wy = wish.y * speed;
+	*forward = wx * c + wy * s;
+	*strafe = wx * s - wy * c;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+	if (*forward > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (*forward < -1.0f)
+		*buttons |= IN_BACK;
+	if (*strafe > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (*strafe < -1.0f)
+		*buttons |= IN_MOVELEFT;
 }
 
 // ---- the command ----------------------------------------------------------------------------
@@ -1516,6 +1752,10 @@ bool CCSBot::LsZeHumanTick()
 	if (now < m_lsZeThinkAt)
 		return true;
 	m_lsZeThinkAt = now + RANDOM_FLOAT(0.35f, 0.6f);
+	LsZeBoostTick();
+	// (at a boost - the base holding, the climber going up: the moves are LsZeBoostDrive's)
+	if (LsZeBoosting(this))
+		return true;
 	if (IsOnLadder() || !LsFree())
 		return true;
 	int me = entindex();

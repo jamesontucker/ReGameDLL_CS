@@ -1962,6 +1962,7 @@ public:
 	float m_lsZeWaitUntil = 0.0f;					// waiting for the pack till then (m_lsZeHoldFor 3)
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
+	void LsZeBoostTick();
 private:
 	void LsZpZombieTick();
 	void LsZpHumanTick();
@@ -2145,6 +2146,9 @@ bool LsRideJoin(CCSBot *me, int mover, int stop);
 bool LsRideWaitSpot(CCSBot *me, Vector *at);
 int LsRidePhase(CCSBot *me);
 bool LsRideArrived(CCSBot *me);
+float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
+bool LsZeBoostCosts();
+bool LsZeBoosting(CBasePlayer *bot);
 CBaseEntity *LsRideEntity(int mover);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
 void LsDriveStop(CCSBot *me);
@@ -2816,6 +2820,7 @@ public:
 		m_lsIo = lsTaste && LsIoCosts();
 		// Loner-Strike rides: trains and lifts linked in the nav, a mover's floor only where it is (bot_ls_ride)
 		m_lsRide = lsTaste && LsRideCosts();
+		m_lsBoost = LsZeBoostCosts();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -2907,6 +2912,13 @@ public:
 			if (m_lsRide)
 			{
 				dist = LsRideCost(m_bot, area, ladder ? nullptr : fromArea, dist);
+				if (dist < 0.0f)
+					return -1.0f;
+			}
+			// (Zombie Escape: a boost takes two)
+			if (m_lsBoost)
+			{
+				dist = LsZeBoostCost(m_bot, area, ladder ? nullptr : fromArea, dist);
 				if (dist < 0.0f)
 					return -1.0f;
 			}
@@ -3041,6 +3053,7 @@ private:
 	bool m_lsHints;
 	bool m_lsIo;
 	bool m_lsRide;
+	bool m_lsBoost;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;
