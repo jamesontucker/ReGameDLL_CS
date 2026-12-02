@@ -929,6 +929,9 @@ void DestroyNavigationMap()
 {
 	CNavArea::m_isReset = true;
 
+	// Loner-Strike: links opened through broken breakables point at these areas (cs_bot_ls.cpp)
+	LsNavBreakLinksClear();
+
 	// the open list may still reference areas that are about to be deleted
 	CNavArea::ClearSearchLists();
 
@@ -1581,6 +1584,32 @@ void BuildLadders()
 				ladder->m_dir = WEST;
 			else
 				ladder->m_dir = EAST;
+		}
+
+		// Loner-Strike: the test above looks only one way: a ladder on a thin wall with open space
+		// behind that wall (jail_healbrake's control room: the ladder on a 2-unit wall, the room's
+		// hollow underside behind it) got faced into the wall, its foot and top on the wrong side and
+		// the room unreachable. Level traces both ways at a quarter, half and three quarters up: the
+		// side blocked right away is the wall's, the ladder faces the other
+		{
+			NavDirType facing = ladder->m_dir;
+			NavDirType other = OppositeDirection(facing);
+			int blockedFacing = 0, blockedOther = 0;
+			for (int k = 1; k <= 3; k++)
+			{
+				Vector at = ladder->m_bottom + Vector(0.0f, 0.0f, (ladder->m_top.z - ladder->m_bottom.z) * 0.25f * k);
+				Vector toFacing = at, toOther = at;
+				AddDirectionVector(&toFacing, facing, 16.0f);
+				AddDirectionVector(&toOther, other, 16.0f);
+				UTIL_TraceLine(at, toFacing, ignore_monsters, ENT(pEntity->pev), &result);
+				if (result.flFraction < 1.0f || result.fStartSolid)
+					blockedFacing++;
+				UTIL_TraceLine(at, toOther, ignore_monsters, ENT(pEntity->pev), &result);
+				if (result.flFraction < 1.0f || result.fStartSolid)
+					blockedOther++;
+			}
+			if (blockedFacing >= 2 && blockedOther == 0)
+				ladder->m_dir = other;
 		}
 
 		// adjust top and bottom of ladder to make sure they are reachable
