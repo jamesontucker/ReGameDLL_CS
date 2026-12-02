@@ -766,6 +766,8 @@ struct RBot
 	Vector spot;				// the point it's moving to now (command level)
 	bool move = false, jump = false, use = false, walk = false;
 	bool duck = false;			// (a ride a player only fits on crouched - a heli's low cabin)
+	bool airDuck = false;		// (tucked in the air over a sill)
+	float hopAt = -10.0f;
 	float duckCheckAt = 0.0f;
 	Vector offset;				// where it stands on the mover (from the middle)
 	Vector useAt;				// a switch it's pressing from here
@@ -1490,6 +1492,20 @@ void CCSBot::LsRideTick()
 		{
 			b.duckCheckAt = now + 0.5f;
 			TraceResult tr;
+			// (the floor of it got onto from where it stands - a heli's cabin floor, not its roof)
+			float onTop = top;
+			float bestDz = 1.0e9f;
+			for (float fl : m.floors)
+			{
+				float z = pM->pev->origin.z + fl;
+				float dz = Q_fabs(z - GetFeetZ());
+				if (dz < bestDz && z - GetFeetZ() < 44.0f)
+				{
+					bestDz = dz;
+					onTop = z;
+				}
+			}
+			top = onTop;
 			Vector at(b.spot.x, b.spot.y, top + HalfHumanHeight + 1.0f);
 			UTIL_TraceHull(at, at, ignore_monsters, human_hull, ENT(pev), &tr);
 			bool standNo = tr.fStartSolid || tr.fAllSolid;
@@ -1504,6 +1520,14 @@ void CCSBot::LsRideTick()
 			if (b.duck && d2 < 110.0f)
 				b.jump = false;
 		}
+		// (held at its side - a sill, a heli's door lip half a man high: a crouch-jump over it)
+		if (!b.jump && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
+			&& now - b.hopAt > 1.2f)
+		{
+			b.jump = true;
+			b.hopAt = now;
+		}
+		b.airDuck = !(pev->flags & FL_ONGROUND) && now - b.hopAt < 1.0f;
 		if (now - b.since > 8.0f && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
 		{
 			s_count.giveUps++;
@@ -2194,7 +2218,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	}
 	if (b.jump)
 		*buttons |= IN_JUMP;
-	if (b.duck && (b.phase == P_BOARD || b.phase == P_RIDE))
+	if ((b.duck && (b.phase == P_BOARD || b.phase == P_RIDE)) || (b.airDuck && b.phase == P_BOARD))
 		*buttons |= IN_DUCK;
 	if (b.use)
 		*buttons |= IN_USE;

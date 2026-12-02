@@ -153,6 +153,40 @@ static Vector ZeSwitchAt(const ZeSwitch &sw)
 	return pEnt ? (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f : Vector(0, 0, 0);
 }
 
+// Where a player stands to walk into a trigger: a nav spot under it whose standing body reaches into it (its floor up
+// to 72 below the trigger's bottom), nearest its middle - not the floor far below one that hangs over a drop or a
+// ledge (ze_safe_base4's wall trigger hangs at 208-400 over the ground at 0; its humans stood under it)
+Vector LsZpOnMeshPublic(const Vector &pos);	// (cs_bot_ls_zombie.cpp)
+static Vector ZeWalkSpot(const ZeSwitch &sw)
+{
+	CBaseEntity *pEnt = sw.ent;
+	Vector mid = ZeSwitchAt(sw);
+	if (!pEnt)
+		return LsZpOnMeshPublic(mid);
+	Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+	float best = 1.0e9f;
+	Vector at = mid;
+	bool found = false;
+	for (CNavArea *A : TheNavAreaList)
+	{
+		const Extent *e = A->GetExtent();
+		if (e->hi.x < lo.x - 16.0f || e->lo.x > hi.x + 16.0f || e->hi.y < lo.y - 16.0f || e->lo.y > hi.y + 16.0f)
+			continue;
+		Vector p(Q_min(Q_max(mid.x, e->lo.x), e->hi.x), Q_min(Q_max(mid.y, e->lo.y), e->hi.y), 0.0f);
+		p.z = A->GetZ(&p);
+		if (p.z + HumanHeight < lo.z || p.z > hi.z)
+			continue;
+		float d = (p - mid).Length();
+		if (d < best)
+		{
+			best = d;
+			at = p;
+			found = true;
+		}
+	}
+	return found ? at : LsZpOnMeshPublic(mid);
+}
+
 // a point inside one of the entity's own brushes (a hurt's box is mostly air round the escape)
 static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 {
@@ -2189,7 +2223,7 @@ bool CCSBot::LsZePress(int si)
 	}
 	if (sw.kind == ZE_SW_WALK)
 	{
-		Vector to = LsZpOnMeshPublic(at);
+		Vector to = ZeWalkSpot(sw);
 		if (LsModeMove(to, true))
 			LsWhy("ze: into the trigger");
 		return true;
@@ -2251,6 +2285,9 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	float left = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
 	return near * 10 >= humans * 7 || now - s_zeRideNearSince > 20.0f || left < delay + 40.0f;
 }
+
+static void ZeLeftEnsure(const Vector &goal);
+static float ZeLeftOf(const Vector &pos);
 
 bool CCSBot::LsZeHumanTick()
 {
@@ -2388,8 +2425,13 @@ bool CCSBot::LsZeHumanTick()
 	// caught were caught alone)
 	if (runs)
 	{
+		// (by the walk left to the goal, not the straight line; and only the others not hopelessly far back - stuck
+		// at a boost or behind a teleport they haven't found: ze_moon_palace_b3's humans across its portal waited on
+		// the rest at the spawn hall's ledges till the clock ran out)
+		ZeLeftEnsure(goal);
 		std::vector<float> ds;
-		float mine = (goal - pev->origin).Length();
+		float mineLeft = ZeLeftOf(pev->origin);
+		float mine = mineLeft >= 0.0f ? mineLeft : (goal - pev->origin).Length();
 		bool zombieNear = false;
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
@@ -2397,12 +2439,17 @@ bool CCSBot::LsZeHumanTick()
 			if (!UTIL_IsValidPlayer(p) || !p->IsAlive())
 				continue;
 			if (LsZpSide(i) == LS_ZP_HUMAN)
-				ds.push_back((goal - p->pev->origin).Length());
+			{
+				float l = mineLeft >= 0.0f ? ZeLeftOf(p->pev->origin) : (goal - p->pev->origin).Length();
+				if (l >= 0.0f && l - mine < 3000.0f)
+					ds.push_back(l);
+			}
 			else if (LsZpSide(i) == LS_ZP_ZOMBIE && (p->pev->origin - pev->origin).IsLengthLessThan(900.0f))
 				zombieNear = true;
 		}
 		bool ahead = false;
-		if (ds.size() >= 3)
+		float leftTime = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
+		if (ds.size() >= 3 && leftTime > 150.0f)
 		{
 			std::sort(ds.begin(), ds.end());
 			ahead = mine < ds[ds.size() / 2] - 700.0f;
@@ -2654,6 +2701,17 @@ void LsZePackReport()
 				x.foot.x, x.foot.y, x.foot.z, x.land.x, x.land.y, x.land.z, x.base, x.climber, p->pev->groundentity ? ENTINDEX(p->pev->groundentity) : -1);
 		}
 	}
+}
+
+static void ZeLeftEnsure(const Vector &goal)
+{
+	if (s_zeLeftNav != g_lsNavLoads || (s_zeLeftFor - goal).IsLengthGreaterThan(300.0f))
+		ZeLeftBuild(goal);
+}
+
+static float ZeLeftOf(const Vector &pos)
+{
+	return ZeLeft(pos);
 }
 
 // The back of the pack covers the rest: on a long run with zombies coming up behind, the humans at the back
