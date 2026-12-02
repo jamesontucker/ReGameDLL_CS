@@ -1483,7 +1483,9 @@ static void ZeBoostRead()
 				A->GetClosestPointOnArea(B->GetCenter(), &pa);
 				B->GetClosestPointOnArea(&pa, &pb);
 				float rise = pb.z - pa.z;
-				if (rise <= JumpCrouchHeight + 4.0f || rise > 132.0f || (pb - pa).Make2D().IsLengthGreaterThan(72.0f))
+				// (no more than a crouched base gives: 36 + a crouch-jump's ~63. A base can't stand up under a climber
+				// in this engine - the player on its head blocks it, tried on ze_safe_base4: 391 tries, 1 up)
+				if (rise <= JumpCrouchHeight + 4.0f || rise > 100.0f || (pb - pa).Make2D().IsLengthGreaterThan(72.0f))
 					continue;
 				ZeBoost zb;
 				zb.from = A->GetID();
@@ -1762,7 +1764,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	// (a ledge higher than a climber gets off a crouched base, 94: the base stands up under it once it's on -
 	// the boost players do, crouch, the other jumps on, stand. Always crouched, ze_safe_base4's 128-unit blocks
 	// were never climbed: 400 tries, 1 up)
-	bool tall = b.land.z - b.foot.z > 94.0f;
+	bool tall = b.land.z - b.foot.z > 100.0f;	// (never, with boosts to 100: kept for a stack of three)
 	if (zb.role == 1)
 	{
 		Vector2D to = (b.foot - bot->pev->origin).Make2D();
@@ -2289,6 +2291,27 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 static void ZeLeftEnsure(const Vector &goal);
 static float ZeLeftOf(const Vector &pos);
 
+// Each frame: the path's next spot a step too high to walk onto (a stair of jump-high steps, a sill - a hop link
+// the nav got after it was read, which no jump of the stock path-following knows): jumped. ze_moon_palace_b3's
+// humans stood at its far side's 30-unit steps till the clock ran out
+static void ZeClimbJump(CCSBot *me)
+{
+	if (!me->HasPath() || !(me->pev->flags & FL_ONGROUND) || me->IsOnLadder() || me->IsJumping())
+		return;
+	int i = me->LsPathIndex();
+	if (i < 0 || i >= me->LsPathLength())
+		return;
+	Vector next = me->LsPathPos(i);
+	Vector d = next - me->pev->origin;
+	d.z = 0.0f;
+	if (d.IsLengthGreaterThan(80.0f) || d.IsLengthLessThan(8.0f))
+		return;
+	float floor = ZeHullFloor(next, next.z);
+	float rise = floor - me->GetFeetZ();
+	if (rise > StepHeight + 2.0f && rise < JumpCrouchHeight + 2.0f)
+		me->Jump(MUST_JUMP);
+}
+
 bool CCSBot::LsZeHumanTick()
 {
 	if (!s_zeOn)
@@ -2297,6 +2320,7 @@ bool CCSBot::LsZeHumanTick()
 	if (s_zeHurts.empty() && s_zeSw.empty())
 		return false;
 	ZeBreakFire(this);
+	ZeClimbJump(this);
 	float now = gpGlobals->time;
 	if (now < m_lsZeThinkAt)
 		return true;

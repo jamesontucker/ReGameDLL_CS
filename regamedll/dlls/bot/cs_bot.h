@@ -1965,6 +1965,9 @@ public:
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 	int LsZeHoldFor() const { return m_lsZeHoldFor; }
+	int LsPathIndex() const { return m_pathIndex; }
+	int LsPathLength() const { return m_pathLength; }
+	Vector LsPathPos(int i) const { return m_path[i].pos; }
 	bool LsZeCover(const Vector &goal);			// the back of the pack holding a moment for the rest (m_lsZeHoldFor 4)
 	void LsZeBoostTick();
 private:
