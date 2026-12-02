@@ -1211,6 +1211,25 @@ void LsZeCommand()
 		return;
 	}
 	// (tests: where the spawns' side and a point's side come closest - the gap no body gets across)
+	// (tests: the shortest walk from the human spawn to a point, every 8th area along it)
+	if (FStrEq(what, "route") && CMD_ARGC() >= 6)
+	{
+		Vector to(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		CBaseEntity *pS = UTIL_FindEntityByClassname(nullptr, "info_player_start");
+		CNavArea *a = pS ? TheNavAreaGrid.GetNearestNavArea(&pS->pev->origin) : nullptr, *b = TheNavAreaGrid.GetNearestNavArea(&to);
+		if (!a || !b)
+			return;
+		CNavArea *closest = nullptr;
+		ShortestPathCost cost;
+		bool ok = NavAreaBuildPath(a, b, &to, cost, &closest);
+		std::vector<CNavArea *> way;
+		for (CNavArea *x = ok ? b : closest; x; x = x->GetParent())
+			way.push_back(x);
+		CONSOLE_ECHO("ls_mode ze route: %s, %d areas, length %.0f\n", ok ? "found" : "not found (to the nearest)", int(way.size()), b->GetCostSoFar());
+		for (int k = int(way.size()) - 1; k >= 0; k -= 8)
+			CONSOLE_ECHO("ls_mode ze route:   %.0f %.0f %.0f\n", way[k]->GetCenter()->x, way[k]->GetCenter()->y, way[k]->GetCenter()->z);
+		return;
+	}
 	if (FStrEq(what, "gap") && CMD_ARGC() >= 6)
 	{
 		Vector at(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
