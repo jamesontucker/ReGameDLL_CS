@@ -7559,3 +7559,101 @@ bool CCSBot::LsStepOutCheck()
 	}
 	return false;
 }
+
+// Loner-Strike: a breakable that breaks opens a way through it in the nav - a vent's grate, boards over
+// a crawlspace, a pane low in a wall. A learn walks into it as a wall, so the areas on its two sides
+// aren't linked; once it's gone they are (a wall-like one: both ways, floors level with its foot; a grate
+// in the floor: down only), till it's whole again. Jailbreak's rebels break out of a cell through its
+// vent; any bot can use a way somebody broke open.
+// (by area ID, looked up again before a link's undone: never a pointer into a nav that's gone)
+struct LsBreakLink
+{
+	EntityHandle<CBaseEntity> ent;
+	unsigned int from;
+	unsigned int to;
+	int navLoad;
+};
+static std::vector<LsBreakLink> s_lsBreakLinks;
+
+static NavDirType LsDirTo(const CNavArea *from, const CNavArea *to)
+{
+	Vector d = *to->GetCenter() - *from->GetCenter();
+	if (Q_fabs(d.x) >= Q_fabs(d.y))
+		return d.x >= 0.0f ? EAST : WEST;
+	return d.y >= 0.0f ? SOUTH : NORTH;
+}
+
+static void LsBreakLinkAdd(CBaseEntity *pBreak, CNavArea *from, CNavArea *to, NavDirType dir)
+{
+	if (!from || !to || from == to || from->IsConnected(to, NUM_DIRECTIONS))
+		return;
+	from->ConnectTo(to, dir);
+	LsBreakLink l;
+	l.ent = pBreak;
+	l.from = from->GetID();
+	l.to = to->GetID();
+	l.navLoad = g_lsNavLoads;
+	s_lsBreakLinks.push_back(l);
+}
+
+void LsNavBreakableOpened(CBaseEntity *pBreak)
+{
+	if (!pBreak || TheNavAreaList.empty())
+		return;
+	Vector lo = pBreak->pev->absmin, hi = pBreak->pev->absmax, size = hi - lo, mid = (lo + hi) * 0.5f;
+	if (size.x > 256.0f || size.y > 256.0f || size.z > 256.0f)
+		return;
+	if (size.z <= 16.0f && size.x >= 24.0f && size.y >= 24.0f)
+	{
+		// a grate in the floor: from the floor it's in down to the one under it
+		Vector above(mid.x, mid.y, hi.z + 8.0f), below(mid.x, mid.y, lo.z - 2.0f);
+		CNavArea *A = TheNavAreaGrid.GetNavArea(&above, 24.0f);
+		CNavArea *B = TheNavAreaGrid.GetNavArea(&below, 400.0f);
+		if (A && B && A->GetZ(&above) - B->GetZ(&below) > 24.0f)
+			LsBreakLinkAdd(pBreak, A, B, LsDirTo(A, B));
+		return;
+	}
+	bool thinX = size.x <= 40.0f && size.x < size.y, thinY = !thinX && size.y <= 40.0f && size.y < size.x;
+	if ((!thinX && !thinY) || size.z < 24.0f)
+		return;
+	// a wall-like one: the floors either side, level with its foot (a crawl through, not a climb)
+	float half = (thinX ? size.x : size.y) * 0.5f + 20.0f;
+	Vector a = mid, b = mid;
+	if (thinX) { a.x -= half; b.x += half; }
+	else { a.y -= half; b.y += half; }
+	a.z = b.z = lo.z + 8.0f;
+	CNavArea *A = TheNavAreaGrid.GetNavArea(&a, 48.0f), *B = TheNavAreaGrid.GetNavArea(&b, 48.0f);
+	if (!A || !B)
+		return;
+	float za = A->GetZ(&a), zb = B->GetZ(&b);
+	if (Q_fabs(za - zb) > 24.0f || za < lo.z - 20.0f || zb < lo.z - 20.0f)
+		return;
+	LsBreakLinkAdd(pBreak, A, B, thinX ? EAST : SOUTH);
+	LsBreakLinkAdd(pBreak, B, A, thinX ? WEST : NORTH);
+}
+
+void LsNavBreakableShut(CBaseEntity *pBreak)
+{
+	for (size_t i = 0; i < s_lsBreakLinks.size();)
+	{
+		LsBreakLink &l = s_lsBreakLinks[i];
+		bool stale = l.navLoad != g_lsNavLoads;
+		if (stale || !l.ent.IsValid() || l.ent == pBreak)
+		{
+			// (a link of an older nav: its areas are gone, nothing to undo)
+			CNavArea *from = stale ? nullptr : TheNavAreaGrid.GetNavAreaByID(l.from);
+			CNavArea *to = stale ? nullptr : TheNavAreaGrid.GetNavAreaByID(l.to);
+			if (from && to)
+				from->Disconnect(to);
+			s_lsBreakLinks[i] = s_lsBreakLinks.back();
+			s_lsBreakLinks.pop_back();
+			continue;
+		}
+		i++;
+	}
+}
+
+void LsNavBreakLinksClear()
+{
+	s_lsBreakLinks.clear();
+}

@@ -2153,6 +2153,9 @@ bool LsExposureReady();
 enum { LSMAP_OBJECTIVE, LSMAP_AIM, LSMAP_FY, LSMAP_AWP, LSMAP_KNIFE, LSMAP_OTHER };
 int LsMapKind();
 extern int g_lsNavLoads;					// navs loaded so far (a same-name reload is a new nav)
+void LsNavBreakableOpened(CBaseEntity *pBreak);	// a breakable broke: a way through it in the nav (cs_bot_ls.cpp)
+void LsNavBreakableShut(CBaseEntity *pBreak);	// ...and it's back (a new round): the way gone again
+void LsNavBreakLinksClear();				// the nav's going away: forget those links (DestroyNavigationMap)
 const Vector *LsEnemySpawn(int team);	// the middle of the other team's spawn (null if none)
 float LsArrival(const CNavArea *area, int team);	// seconds that team needs, running from its spawn, to get there (-1 unknown)
 enum { LSG_NONE, LSG_PISTOL, LSG_DEAGLE, LSG_SMG, LSG_SHOTGUN, LSG_RIFLE, LSG_SNIPER, LSG_MG };
@@ -2207,6 +2210,7 @@ bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
 float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team);	// 1 plain, more inside an avoid or outside the zone, -1 never
 bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team);	// false: built walls shut the way from one area into the next
+bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team);	// true: the walk crosses a blocked door's box
 void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos);	// a path point moved into the walls' gap
 
 // Loner-Strike plugin API (cs_bot_ls_api.cpp): a plugin's per-bot overrides
@@ -2870,6 +2874,9 @@ public:
 					return -1.0f;
 				// (a doorway walled up with built blocks: shut unless a gap is left)
 				if (!ladder && !LsModeLinkOpen(area, fromArea, m_lsModeTeam))
+					return -1.0f;
+				// (nor across a blocked door: a shut cell door between two areas)
+				if (!ladder && LsModeBlockCrossed(area, fromArea, m_lsModeInside, m_lsModeTeam))
 					return -1.0f;
 				dist *= modeCost;
 			}

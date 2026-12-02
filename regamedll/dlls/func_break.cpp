@@ -131,6 +131,7 @@ void CBreakable::Spawn()
 
 void CBreakable::Restart()
 {
+	LsNavBreakableShut(this);	// Loner-Strike: whole again, no way through
 	pev->solid = SOLID_BSP;
 	pev->movetype = MOVETYPE_PUSH;
 	pev->deadflag = DEAD_NO;
@@ -826,6 +827,7 @@ void CBreakable::Die()
 	}
 
 	pev->solid = SOLID_NOT;
+	LsNavBreakableOpened(this);	// Loner-Strike: a way through it for the bots (a vent, boards over a crawlspace)
 	SUB_UseTargets(nullptr, USE_TOGGLE, 0);
 	SetThink(nullptr);
 
