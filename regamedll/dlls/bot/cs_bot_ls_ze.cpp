@@ -162,7 +162,7 @@ static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 
 void LsModeBlockEnt(int ent, float secs);	// (cs_bot_ls_modes.cpp)
 void LsZeNavRepair();	// (cs_bot_ls_deathrun.cpp)
-static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in);
+static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in, bool teleports);
 
 static void ZeReachReport(const Vector &goal, bool frontier)
 {
@@ -531,7 +531,7 @@ static void ZeRead()
 		std::vector<CNavArea *> all(TheNavAreaList.begin(), TheNavAreaList.end());
 		std::sort(all.begin(), all.end());
 		std::vector<char> in;
-		ZeWalked(all, in);
+		ZeWalked(all, in, false);
 		for (CNavArea *z : s_zeZone)
 		{
 			auto it = std::lower_bound(all.begin(), all.end(), z);
@@ -583,7 +583,9 @@ Vector LsZpOnMeshPublic(const Vector &pos);	// (cs_bot_ls_zombie.cpp)
 // shot out like any other (LsZeGateAhead)
 
 // What the humans walk to from their spawn over the nav's links and ladders (by area index into all)
-static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in)
+// (teleports: from where each teleport sends you too - the walk there is the map's business, the hops on from
+// it ours: ze_moon_palace_b3's portal lands on a far side whose stair of jump-high steps the nav left unlinked)
+static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in, bool teleports)
 {
 	in.assign(all.size(), 0);
 	CBaseEntity *pStart = UTIL_FindEntityByClassname(nullptr, "info_player_start");
@@ -596,6 +598,18 @@ static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in)
 	};
 	std::vector<CNavArea *> todo(1, from);
 	in[idx(from)] = 1;
+	if (teleports)
+		for (CBaseEntity *pD = nullptr; (pD = UTIL_FindEntityByClassname(pD, "info_teleport_destination")) != nullptr;)
+		{
+			Vector at = pD->pev->origin;
+			CNavArea *d = TheNavAreaGrid.GetNearestNavArea(&at);
+			int k = d ? idx(d) : -1;
+			if (k >= 0 && !in[k])
+			{
+				in[k] = 1;
+				todo.push_back(d);
+			}
+		}
 	while (!todo.empty())
 	{
 		CNavArea *a = todo.back();
@@ -630,6 +644,18 @@ static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in)
 // gap a step wide - with a jump at most (the hull clear that high), and floor under the way (no pit). The nav
 // generation steps from node to node a step at a time and never over these, so a spawn behind one was cut
 // off from the map (ze_jurassicpark4's spawn sill)
+// Where a player's hull really stands near a nav spot (a nav area's height can be off by a step - a stair of
+// jump-high steps generated as one slab at its foot): the hull dropped from a little above; the nav's z if none
+static float ZeHullFloor(const Vector &p, float navZ)
+{
+	TraceResult tr;
+	Vector top(p.x, p.y, navZ + 40.0f + HalfHumanHeight), bottom(p.x, p.y, navZ - 40.0f + HalfHumanHeight);
+	UTIL_TraceHull(top, bottom, ignore_monsters, human_hull, nullptr, &tr);
+	if (tr.fStartSolid || tr.flFraction >= 1.0f)
+		return navZ;
+	return tr.vecEndPos.z - HalfHumanHeight;
+}
+
 static bool ZeHop(CNavArea *A, CNavArea *B)
 {
 	Vector pa, pb;
@@ -638,14 +664,16 @@ static bool ZeHop(CNavArea *A, CNavArea *B)
 	Vector d = (pb - pa);
 	d.z = 0.0f;
 	float len = d.Length();
-	if (len > 128.0f || pb.z - pa.z > 54.0f || pa.z - pb.z > 150.0f)
+	if (len > 128.0f || pb.z - pa.z > 54.0f + 40.0f || pa.z - pb.z > 150.0f)
 		return false;
 	Vector dir = len > 1.0f ? d * (1.0f / len) : (*B->GetCenter() - *A->GetCenter()).Normalize();
 	dir.z = 0.0f;
 	// (a little way into each area: the edge itself can be the wall's foot)
 	Vector a = pa - dir * 12.0f, b = pb + dir * 12.0f;
-	a.z = A->GetZ(&a);
-	b.z = B->GetZ(&b);
+	a.z = ZeHullFloor(a, A->GetZ(&a));
+	b.z = ZeHullFloor(b, B->GetZ(&b));
+	if (b.z - a.z > 54.0f)
+		return false;
 	float top = Q_max(a.z, b.z);
 	TraceResult tr;
 	for (float raise : { StepHeight, 36.0f, 54.0f })
@@ -671,6 +699,53 @@ static bool ZeHop(CNavArea *A, CNavArea *B)
 	return false;
 }
 
+// Links up a wall nobody climbs: a nav link rising more than a boost reaches (132) where a player's hull, set down
+// at each end, still has more than that to go - no ladder, teleport or ride. A learned nav can carry them (a fall
+// taken back the other way): ze_blackmesa_cave had two dozen up the 350-unit wall under its balcony, and its humans
+// ran at it instead of taking the stairs round. Cut one way (the drop down stays). A floor the nav set too low (a
+// grate over a pit: the area at the pit's floor) is found by the hull and kept
+static void ZeCutClimbs()
+{
+	int cut = 0;
+	std::vector<std::pair<CNavArea *, CNavArea *>> out;
+	for (CNavArea *A : TheNavAreaList)
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+				if (!B)
+					continue;
+				Vector pa, pb;
+				A->GetClosestPointOnArea(B->GetCenter(), &pa);
+				B->GetClosestPointOnArea(&pa, &pb);
+				if (pb.z - pa.z <= 132.0f || LsIoTeleport(B, A) || LsRideLink(B, A))
+					continue;
+				Vector d = (pb - pa);
+				d.z = 0.0f;
+				Vector dd = d.IsLengthGreaterThan(1.0f) ? d.Normalize() : (*B->GetCenter() - *A->GetCenter()).Normalize();
+				dd.z = 0.0f;
+				Vector a = pa - dd * 12.0f, b = pb + dd * 12.0f;
+				// (the hull's floor at each end: from up to 200 above the nav's height down)
+				TraceResult tr;
+				float za = A->GetZ(&a), zb = B->GetZ(&b);
+				UTIL_TraceHull(Vector(a.x, a.y, za + 200.0f + HalfHumanHeight), Vector(a.x, a.y, za - 40.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
+				if (!tr.fStartSolid && tr.flFraction < 1.0f)
+					za = tr.vecEndPos.z - HalfHumanHeight;
+				UTIL_TraceHull(Vector(b.x, b.y, zb + 40.0f + HalfHumanHeight), Vector(b.x, b.y, zb - 40.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
+				if (!tr.fStartSolid && tr.flFraction < 1.0f)
+					zb = tr.vecEndPos.z - HalfHumanHeight;
+				if (zb - za > 132.0f)
+					out.push_back(std::make_pair(A, B));
+			}
+	for (auto &l : out)
+	{
+		l.first->Disconnect(l.second);
+		cut++;
+	}
+	if (cut)
+		CONSOLE_ECHO("ls_mode ze: %d links up walls nobody climbs cut (more than a boost, no ladder)\n", cut);
+}
+
 // Out from the humans' spawn: where the walk stops beside floor it can't get to, a hop over to it is looked
 // for and linked (both ways when the way back is one too), and the walk goes on from there - a few rounds
 static void ZeHopsFromSpawn()
@@ -681,7 +756,7 @@ static void ZeHopsFromSpawn()
 	for (int round = 0; round < 8; round++)
 	{
 		std::vector<char> in;
-		ZeWalked(all, in);
+		ZeWalked(all, in, true);
 		int now = 0;
 		for (size_t i = 0; i < all.size(); i++)
 		{
@@ -716,9 +791,30 @@ static void ZeHopsFromSpawn()
 		CONSOLE_ECHO("ls_mode ze: %d hops (sills, kerbs, low walls) linked out from the humans' spawn\n", made);
 }
 
+// Links across something only the map opens (a breakable only a trigger breaks, a wall that toggles): no way while
+// it stands - ze_blackmesa_cave's blast wall goes when someone walks onto its balcony, and its humans stood at the
+// wall, on the shortest way, instead of taking the stairs up to that balcony
+struct ZeGateLink { unsigned int from, to; EHANDLE gate; };
+static std::vector<ZeGateLink> s_zeGateLinks;
+static int s_zeGateLinksFor = -1;
+static bool ZeGateLinkShut(const CNavArea *from, const CNavArea *to)
+{
+	if (s_zeGateLinksFor != g_lsNavLoads)
+		return false;
+	for (auto &g : s_zeGateLinks)
+		if (g.from == from->GetID() && g.to == to->GetID())
+		{
+			CBaseEntity *p = g.gate;
+			return p && p->pev->solid != SOLID_NOT && !(p->pev->effects & EF_NODRAW);
+		}
+	return false;
+}
+
 static void ZeLinkAcross()
 {
 	int made = 0;
+	s_zeGateLinks.clear();
+	s_zeGateLinksFor = g_lsNavLoads;
 	const char *classes[] = { "func_door", "func_door_rotating", "func_breakable", "func_wall_toggle" };
 	for (const char *cls : classes)
 	{
@@ -765,12 +861,69 @@ static void ZeLinkAcross()
 				NavDirType ab = thinX ? EAST : SOUTH, ba = thinX ? WEST : NORTH;
 				if (!A->IsConnected(B, NUM_DIRECTIONS)) { A->ConnectTo(B, ab); made++; }
 				if (!B->IsConnected(A, NUM_DIRECTIONS)) { B->ConnectTo(A, ba); made++; }
+				if ((FClassnameIs(pEnt->pev, "func_breakable") && (pEnt->pev->spawnflags & SF_BREAK_TRIGGER_ONLY)) || FClassnameIs(pEnt->pev, "func_wall_toggle"))
+				{
+					ZeGateLink g1, g2;
+					g1.from = A->GetID(); g1.to = B->GetID(); g1.gate = pEnt;
+					g2.from = B->GetID(); g2.to = A->GetID(); g2.gate = pEnt;
+					s_zeGateLinks.push_back(g1);
+					s_zeGateLinks.push_back(g2);
+				}
 				break;
 			}
 		}
 	}
 	if (made)
 		CONSOLE_ECHO("ls_mode ze: %d links made across doors and walls the map opens\n", made);
+	// (and the nav's own links through one - learned while it was gone)
+	for (const char *cls : { "func_breakable", "func_wall_toggle" })
+	{
+		CBaseEntity *pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+		{
+			if (FClassnameIs(pEnt->pev, "func_breakable") && !(pEnt->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+				continue;
+			Vector lo = pEnt->pev->absmin - Vector(2, 2, 0), hi = pEnt->pev->absmax + Vector(2, 2, 0);
+			Vector mid = (lo + hi) * 0.5f;
+			for (CNavArea *A : TheNavAreaList)
+			{
+				if ((*A->GetCenter() - mid).Make2D().IsLengthGreaterThan(400.0f))
+					continue;
+				for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+					for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+					{
+						CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+						if (!B)
+							continue;
+						Vector p0 = *A->GetCenter() + Vector(0, 0, 36.0f), p1 = *B->GetCenter() + Vector(0, 0, 36.0f);
+						// (the segment through the box: slab test)
+						float t0 = 0.0f, t1 = 1.0f;
+						bool hit = true;
+						for (int ax = 0; ax < 3 && hit; ax++)
+						{
+							float d = p1[ax] - p0[ax];
+							if (Q_fabs(d) < 0.001f)
+							{
+								hit = p0[ax] >= lo[ax] && p0[ax] <= hi[ax];
+								continue;
+							}
+							float ta = (lo[ax] - p0[ax]) / d, tb = (hi[ax] - p0[ax]) / d;
+							if (ta > tb) { float x = ta; ta = tb; tb = x; }
+							t0 = Q_max(t0, ta);
+							t1 = Q_min(t1, tb);
+							hit = t0 <= t1;
+						}
+						if (!hit)
+							continue;
+						ZeGateLink g;
+						g.from = A->GetID(); g.to = B->GetID(); g.gate = pEnt;
+						s_zeGateLinks.push_back(g);
+					}
+			}
+		}
+	}
+	if (!s_zeGateLinks.empty())
+		CONSOLE_ECHO("ls_mode ze: %d links through walls only the map opens (no way while they stand)\n", int(s_zeGateLinks.size()));
 
 	// a drop with no way back up that a jump climbs (the generation links a jump down one way only, but a
 	// rise of a crouch-jump or less is climbed): linked back, the hull's way up clear
@@ -899,7 +1052,9 @@ static void ZeUpkeep()
 		{
 			LsZeNavRepair();
 			ZeLinkAcross();
+			ZeCutClimbs();
 			ZeHopsFromSpawn();
+			LsIoNavChanged();	// (the teleports' ways on looked at again with the new links)
 		}
 		s_zeRoundAt = roundAt;
 		s_zeNavFor = g_lsNavLoads;
@@ -1200,6 +1355,25 @@ static void ZeFlood(const Vector &target, int maxCells)
 			CONSOLE_ECHO("ls_mode ze flood:   no nav at %.0f %.0f %.0f (reached from %.0f %.0f %.0f)\n", feet.x, feet.y, feet.z,
 				parent[i] >= 0 ? cells[parent[i]].x : 0.0f, parent[i] >= 0 ? cells[parent[i]].y : 0.0f, parent[i] >= 0 ? cells[parent[i]].z - HalfHumanHeight : 0.0f);
 	}
+	// (the way the body got to the nearest spot, from it back toward the spawn: every 16th spot and every climb or drop)
+	{
+		int bi = -1;
+		for (size_t i = 0; i < cells.size(); i++)
+			if (cells[i] == best)
+				bi = int(i);
+		int shown = 0, k = 0;
+		for (int i = bi; i >= 0 && shown < 40; i = parent[i], k++)
+		{
+			int pi = parent[i];
+			bool step = pi >= 0 && Q_fabs(cells[i].z - cells[pi].z) > 20.0f;
+			if (step || k % 16 == 0)
+			{
+				CONSOLE_ECHO("ls_mode ze flood:   way %.0f %.0f %.0f%s\n", cells[i].x, cells[i].y, cells[i].z - HalfHumanHeight,
+					step ? (cells[i].z > cells[pi].z ? " (up)" : " (down)") : "");
+				shown++;
+			}
+		}
+	}
 	CONSOLE_ECHO("ls_mode ze flood: %d spots a player's body gets to from the spawns%s (%d crouched, %d with no nav), box %.0f %.0f %.0f .. %.0f %.0f %.0f; nearest %.0f %.0f %.0f, %.0f from the point\n",
 		int(cells.size()), int(cells.size()) >= maxCells ? " (stopped at the limit)" : "", crouched, noNav, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, best.x, best.y, best.z, bestD);
 }
@@ -1360,7 +1534,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 {
 	if (!s_zeOn || !fromArea)
 		return dist;
-	if (ZeBadLinkOut(fromArea, area))
+	if (ZeBadLinkOut(fromArea, area) || ZeGateLinkShut(fromArea, area))
 		return -1.0f;
 	if (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads || ZeBoostOf(fromArea, area) < 0)
 		return dist;
@@ -1378,7 +1552,8 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 
 bool LsZeBoostCosts()
 {
-	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || (!s_zeBadLinks.empty() && s_zeBadLinksFor == g_lsNavLoads));
+	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || (!s_zeBadLinks.empty() && s_zeBadLinksFor == g_lsNavLoads)
+		|| (!s_zeGateLinks.empty() && s_zeGateLinksFor == g_lsNavLoads));
 }
 
 // Each think, a human with a boost link a little way along its path: base or climber
@@ -1505,12 +1680,28 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	float now = gpGlobals->time;
 	Vector2D wish(0, 0);
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	// (a ledge higher than a climber gets off a crouched base, 94: the base stands up under it once it's on -
+	// the boost players do, crouch, the other jumps on, stand. Always crouched, ze_safe_base4's 128-unit blocks
+	// were never climbed: 400 tries, 1 up)
+	bool tall = b.land.z - b.foot.z > 94.0f;
 	if (zb.role == 1)
 	{
 		Vector2D to = (b.foot - bot->pev->origin).Make2D();
 		if (to.IsLengthGreaterThan(10.0f))
 			wish = to.Normalize();
-		*buttons |= IN_DUCK;
+		bool carrying = false;
+		for (int i = 1; i <= gpGlobals->maxClients && !carrying; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			carrying = p && p != bot && p->IsAlive() && p->pev->groundentity == bot->edict();
+		}
+		// (to the foot upright and running - crouched it crawled there at 40 a second while the zombies came;
+		// down once it's there)
+		bool atFoot = to.IsLengthLessThan(28.0f);
+		if (!(tall && carrying) && atFoot)
+			*buttons |= IN_DUCK;
+		if (tall && carrying)
+			wish = Vector2D(0, 0);
 	}
 	else
 	{
@@ -1530,9 +1721,12 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 		}
 		else if (onBase)
 		{
-			// (up: a crouch-jump toward where it lands)
+			// (up: a crouch-jump toward where it lands - off a base standing up first, for a tall one)
 			wish = (b.land - bot->pev->origin).Make2D().Normalize();
-			if (ground && now - zb.jumpedAt > 0.6f)
+			bool risen = !tall || !(pBase->pev->flags & FL_DUCKING);
+			if (!risen)
+				wish = Vector2D(0, 0);
+			if (ground && risen && now - zb.jumpedAt > 0.6f)
 			{
 				*buttons |= IN_JUMP;
 				zb.jumpedAt = now;
@@ -1561,7 +1755,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	}
 	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
 	float c = cosf(yaw), s = sinf(yaw);
-	float speed = zb.role == 1 ? 120.0f : 200.0f;
+	float speed = zb.role == 1 ? ((b.foot - bot->pev->origin).Make2D().IsLengthLessThan(60.0f) ? 120.0f : 250.0f) : 200.0f;
 	float wx = wish.x * speed, wy = wish.y * speed;
 	*forward = wx * c + wy * s;
 	*strafe = wx * s - wy * c;
@@ -1662,6 +1856,14 @@ void LsZeCommand()
 	}
 	// (tests: where the spawns' side and a point's side come closest - the gap no body gets across)
 	// (tests: the shortest walk from the human spawn to a point, every 8th area along it)
+	// (tests: a hop from one area to another, by id)
+	if (FStrEq(what, "hop") && CMD_ARGC() >= 5)
+	{
+		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(4)));
+		if (A && B)
+			CONSOLE_ECHO("ls_mode ze hop %d -> %d: %s (linked %d)\n", int(A->GetID()), int(B->GetID()), ZeHop(A, B) ? "yes" : "no", int(A->IsConnected(B, NUM_DIRECTIONS)));
+		return;
+	}
 	if (FStrEq(what, "route") && CMD_ARGC() >= 6)
 	{
 		Vector to(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
@@ -2312,8 +2514,16 @@ void LsZePackReport()
 		if (!UTIL_IsValidPlayer(p) || !p->IsAlive())
 			continue;
 		CCSBot *b = p->IsBot() ? static_cast<CCSBot *>(p) : nullptr;
-		CONSOLE_ECHO("  %d %s at %.0f %.0f %.0f: left %.0f, hold %d, ride phase %d\n", i, LsZpSide(i) == LS_ZP_HUMAN ? "human" : "zombie",
-			p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, ZeLeft(p->pev->origin), b ? b->LsZeHoldFor() : -1, b ? LsRidePhase(b) : -1);
+		CONSOLE_ECHO("  %d %s at %.0f %.0f %.0f: left %.0f, hold %d, ride phase %d%s\n", i, LsZpSide(i) == LS_ZP_HUMAN ? "human" : "zombie",
+			p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, ZeLeft(p->pev->origin), b ? b->LsZeHoldFor() : -1, b ? LsRidePhase(b) : -1,
+			(p->pev->flags & FL_DUCKING) ? ", ducking" : "");
+		const ZeBoostBot &zb = s_zeBoostBot[i];
+		if (zb.link >= 0 && zb.link < int(s_zeBoosts.size()))
+		{
+			const ZeBoost &x = s_zeBoosts[zb.link];
+			CONSOLE_ECHO("    boost %d %s: foot %.0f %.0f %.0f, land %.0f %.0f %.0f, base %d, climber %d, on ground of %d\n", zb.link, zb.role == 1 ? "base" : "climber",
+				x.foot.x, x.foot.y, x.foot.z, x.land.x, x.land.y, x.land.z, x.base, x.climber, p->pev->groundentity ? ENTINDEX(p->pev->groundentity) : -1);
+		}
 	}
 }
 

@@ -1730,6 +1730,13 @@ static float LsIoLinkCost(CCSBot *bot, int k)
 	return cost;
 }
 
+// The nav got links after it was read (Zombie Escape's hops): its teleports' ways on and traps are worked
+// out again at the next look
+void LsIoNavChanged()
+{
+	s_navLoads = -1;
+}
+
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
 {
 	return LsIoLinkOf(area, fromArea) >= 0;
