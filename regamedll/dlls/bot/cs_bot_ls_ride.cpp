@@ -1409,7 +1409,8 @@ void CCSBot::LsRideTick()
 		b.spot = wait;
 		b.move = (pev->origin - wait).Make2D().IsLengthGreaterThan(20.0f);
 		// (far off: walked there on its own path)
-		if ((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f))
+		// (Zombie Escape: not while it holds with the pack on the long way there - waiting for them, covering them)
+		if ((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f) && !(LsZeOn() && (m_lsZeHoldFor == 3 || m_lsZeHoldFor == 4)))
 			LsModeMove(wait, true);
 		if (!b.move)
 		{
@@ -1421,8 +1422,9 @@ void CCSBot::LsRideTick()
 		if (!there)
 			b.since = Q_max(b.since, now - 1.0f);
 		float waited = now - b.since;
-		// (an escape's ride is waited for longer: it comes when the map says)
-		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > 90.0f))
+		// (an escape's ride is waited for longer: it comes when the map says; and it can be a long way off -
+		// ze_blackmesa_cave's heli is 22,000 units of route away, the humans gave up on it on the way)
+		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > (b.stay ? 300.0f : 90.0f)))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);

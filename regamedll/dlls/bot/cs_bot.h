@@ -1950,7 +1950,7 @@ public:
 	bool LsZeEndTime(int si);						// the end's switch goes now
 	float m_lsZeThinkAt = 0.0f;
 	float m_lsZeRepathAt = 0.0f;
-	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape, 3 waiting for the pack
+	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape, 3 waiting for the pack, 4 covering the others
 	Vector m_lsZeHoldAt;
 	int m_lsZeWhy = 0;
 	int m_lsZePressSi = -1;						// the switch it went to press (kept to, not dropped for the run each think)
@@ -1960,8 +1960,12 @@ public:
 	float m_lsZeFightPathAt = 0.0f;
 	float m_lsZeWaitAgainAt = 0.0f;
 	float m_lsZeWaitUntil = 0.0f;					// waiting for the pack till then (m_lsZeHoldFor 3)
+	float m_lsZeCoverUntil = 0.0f;					// covering the others till then (m_lsZeHoldFor 4)
+	float m_lsZeCoverAgainAt = 0.0f;
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
+	int LsZeHoldFor() const { return m_lsZeHoldFor; }
+	bool LsZeCover(const Vector &goal);			// the back of the pack holding a moment for the rest (m_lsZeHoldFor 4)
 	void LsZeBoostTick();
 private:
 	void LsZpZombieTick();
@@ -2148,6 +2152,7 @@ int LsRidePhase(CCSBot *me);
 bool LsRideArrived(CCSBot *me);
 float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
 bool LsZeBoostCosts();
+void LsZeBadLink(const CNavArea *from, const CNavArea *to);	// a climb nobody makes: out of the paths for two minutes
 bool LsZeBoosting(CBasePlayer *bot);
 CBaseEntity *LsRideEntity(int mover);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);

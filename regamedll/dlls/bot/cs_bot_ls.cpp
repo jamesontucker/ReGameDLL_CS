@@ -77,6 +77,7 @@ extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
 extern cvar_t cv_bot_ls_ze_safe;
+extern cvar_t cv_bot_ls_ze_cover;
 extern cvar_t cv_bot_ls_nav_boost;
 extern cvar_t cv_bot_ls_learn_dbg;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
@@ -133,6 +134,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_fire_log);
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
+	CVAR_REGISTER(&cv_bot_ls_ze_cover);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)

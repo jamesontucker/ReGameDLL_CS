@@ -32,11 +32,13 @@
 #include <algorithm>
 #include <set>
 #include <map>
+#include <queue>
 
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
 cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };	// the back of the pack covers the rest (LsZeCover)
 
 static bool s_zeOn = false;
 static bool s_zeEnd = false;
@@ -300,7 +302,7 @@ static void ZeRead()
 		for (pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
 			add(pEnt, ZE_SW_WALK);
 	for (pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_breakable")) != nullptr;)
-		if (pEnt->pev->takedamage != DAMAGE_NO)
+		if (pEnt->pev->takedamage != DAMAGE_NO && !(pEnt->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
 			add(pEnt, ZE_SW_SHOOT);
 
 	// the escape: nav areas outside the hurt's brushes (holes in its box, or beyond it), the patch the end's switch is in or nearest
@@ -808,11 +810,66 @@ static void ZeLinkAcross()
 		CONSOLE_ECHO("ls_mode ze: %d jump-downs a jump climbs back up linked\n", ups);
 }
 
+// Something breakable shut across the way (a barricade): everyone with it in sight shoots it, every frame -
+// one shot a think, by the one whose path met it, took ze_blackmesa_cave's 1000-health boards 10-20 s with the
+// zombies coming up behind
+static EHANDLE s_zeBreak;
+static float s_zeBreakAt = -1.0f;
+static Vector ZeBreakAt(CBaseEntity *p)
+{
+	return (p->pev->absmin + p->pev->absmax) * 0.5f;
+}
+// In sight - a brush's middle is inside it: a line from the eye that gets there or hits the brush itself (IsVisible
+// stopped on the brush's own face, so no barricade, board or glass was ever "seen" and shot)
+static bool ZeSeesBrush(CCSBot *me, CBaseEntity *p, const Vector &at)
+{
+	TraceResult tr;
+	UTIL_TraceLine(me->GetEyePosition(), at, ignore_monsters, me->edict(), &tr);
+	return tr.flFraction >= 1.0f || tr.pHit == p->edict();
+}
+
+static void ZeBreakSeen(CBaseEntity *p)
+{
+	s_zeBreak = p;
+	s_zeBreakAt = gpGlobals->time;
+}
+
 static bool ZeFacing(CCSBot *me, const Vector &at, float degrees)
 {
 	UTIL_MakeVectors(me->pev->v_angle);
 	Vector to = (at - me->GetEyePosition()).Normalize();
 	return DotProduct(gpGlobals->v_forward, to) > Q_cos(degrees * M_PI / 180.0f);
+}
+
+// (each frame, before the think's throttle: a human with the barricade in sight, no zombie on it, fires at it)
+static bool s_zeBreakShot[MAX_CLIENTS + 1];
+static int s_zeBreakShots = 0;	// (tests: shots fired at a barricade - ls_mode ze pack)
+static void ZeBreakFire(CCSBot *me)
+{
+	CBaseEntity *p = s_zeBreak;
+	float now = gpGlobals->time;
+	if (!p || now - s_zeBreakAt > 8.0f || now < s_zeBreakAt || p->pev->takedamage == DAMAGE_NO || p->pev->health <= 0.0f
+		|| p->pev->solid == SOLID_NOT || me->IsOnLadder())
+		return;
+	Vector at = ZeBreakAt(p);
+	if ((at - me->pev->origin).IsLengthGreaterThan(1500.0f) || !ZeSeesBrush(me, p, at))
+		return;
+	CBasePlayer *pFoe = me->GetEnemy();
+	if (me->IsAttacking() && pFoe && pFoe->IsAlive() && (pFoe->pev->origin - me->pev->origin).IsLengthLessThan(700.0f))
+		return;
+	me->SetLookAt("Loner-Strike: ze shoot it", &at, PRIORITY_HIGH, 0.3f);
+	if (!ZeFacing(me, at, 8.0f))
+		return;
+	if (me->IsUsingKnife() || me->IsUsingGrenade())
+		me->EquipBestWeapon(MUST_EQUIP);
+	// (a pistol fires once a press: let go every other frame)
+	int i = me->entindex();
+	s_zeBreakShot[i] = !s_zeBreakShot[i] || !me->IsUsingPistol();
+	if (s_zeBreakShot[i])
+	{
+		me->PrimaryAttack();
+		s_zeBreakShots++;
+	}
 }
 
 static bool ZeInZone(const Vector &pos)
@@ -1152,7 +1209,7 @@ static void ZeFlood(const Vector &target, int maxCells)
 // A nav link up more than a crouch-jump (learned where a player's body gets with a boost: bot_ls_nav_boost) is
 // a boost link. At its foot the first human there crouches as the base; the next walks on, jumps onto its head
 // and crouch-jumps up. The base stays (someone has to). ze_moon_palace_b3's spawn hall is left this way
-struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; };
+struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; int climber = 0; float climberSince = -1.0f; };
 static std::vector<ZeBoost> s_zeBoosts;
 static int s_zeBoostFor = -1;
 struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; };	// role 1 base, 2 climber
@@ -1205,12 +1262,89 @@ static int ZeBoostOf(const CNavArea *from, const CNavArea *to)
 	return -1;
 }
 
+// Links up nobody climbs (a bot ran at it and fell back - LsAreaStuck): out of every path for two minutes. A learned
+// nav can carry one - ze_blackmesa_cave's humans ran at a 350-unit wall under the balcony, its ladder 600 units on,
+// shooting, for half a minute each
+struct ZeBadLink { unsigned int from, to; float until; };
+static std::vector<ZeBadLink> s_zeBadLinks;
+static int s_zeBadLinksFor = -1;
+void LsZeBadLink(const CNavArea *from, const CNavArea *to)
+{
+	if (!s_zeOn || !from || !to)
+		return;
+	// (only a link that is a climb - not a beam it fell off, nor a boost, which takes two)
+	Vector pa, pb;
+	from->GetClosestPointOnArea(to->GetCenter(), &pa);
+	to->GetClosestPointOnArea(&pa, &pb);
+	if (pb.z - pa.z <= JumpCrouchHeight + 4.0f || (s_zeBoostFor == g_lsNavLoads && ZeBoostOf(from, to) >= 0))
+		return;
+	if (s_zeBadLinksFor != g_lsNavLoads)
+		s_zeBadLinks.clear();
+	s_zeBadLinksFor = g_lsNavLoads;
+	float now = gpGlobals->time;
+	for (auto &b : s_zeBadLinks)
+		if (b.from == from->GetID() && b.to == to->GetID())
+		{
+			b.until = now + 120.0f;
+			return;
+		}
+	if (s_zeBadLinks.size() >= 64)
+		s_zeBadLinks.erase(s_zeBadLinks.begin());
+	s_zeBadLinks.push_back({ from->GetID(), to->GetID(), now + 120.0f });
+	// (and the same ledge's other links: from the floor round there up onto it, or onto what's beside it at its
+	// height - ze_blackmesa_cave's balcony had six, found one at a time 5 s each)
+	int more = 0;
+	float topZ = pb.z;
+	for (CNavArea *A : TheNavAreaList)
+	{
+		if (A == from || (*A->GetCenter() - *from->GetCenter()).IsLengthGreaterThan(400.0f))
+			continue;
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+				if (!B || (*B->GetCenter() - *to->GetCenter()).IsLengthGreaterThan(600.0f))
+					continue;
+				Vector qa, qb;
+				A->GetClosestPointOnArea(B->GetCenter(), &qa);
+				B->GetClosestPointOnArea(&qa, &qb);
+				if (qb.z - qa.z <= JumpCrouchHeight + 4.0f || Q_fabs(qb.z - topZ) > 40.0f || (s_zeBoostFor == g_lsNavLoads && ZeBoostOf(A, B) >= 0))
+					continue;
+				if (s_zeBadLinks.size() >= 64)
+					break;
+				bool have = false;
+				for (auto &x : s_zeBadLinks)
+					have = have || (x.from == A->GetID() && x.to == B->GetID());
+				if (!have)
+				{
+					s_zeBadLinks.push_back({ A->GetID(), B->GetID(), now + 120.0f });
+					more++;
+				}
+			}
+	}
+	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a climb nobody makes), %d more onto the same ledge\n", int(from->GetID()),
+		int(to->GetID()), more);
+}
+
+static bool ZeBadLinkOut(const CNavArea *from, const CNavArea *to)
+{
+	if (s_zeBadLinks.empty() || s_zeBadLinksFor != g_lsNavLoads)
+		return false;
+	float now = gpGlobals->time;
+	for (auto &b : s_zeBadLinks)
+		if (b.from == from->GetID() && b.to == to->GetID())
+			return now < b.until && now > b.until - 121.0f;
+	return false;
+}
+
 // Path cost: a boost takes two - dear, and no way at all for a zombie or a human with nobody else left
 float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
 {
-	if (!s_zeOn || s_zeBoosts.empty() || !fromArea || s_zeBoostFor != g_lsNavLoads)
+	if (!s_zeOn || !fromArea)
 		return dist;
-	if (ZeBoostOf(fromArea, area) < 0)
+	if (ZeBadLinkOut(fromArea, area))
+		return -1.0f;
+	if (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads || ZeBoostOf(fromArea, area) < 0)
 		return dist;
 	if (LsZpSide(bot->entindex()) != LS_ZP_HUMAN)
 		return -1.0f;
@@ -1226,7 +1360,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 
 bool LsZeBoostCosts()
 {
-	return s_zeOn && !s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads;
+	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || (!s_zeBadLinks.empty() && s_zeBadLinksFor == g_lsNavLoads));
 }
 
 // Each think, a human with a boost link a little way along its path: base or climber
@@ -1252,8 +1386,23 @@ void CCSBot::LsZeBoostTick()
 		if (zb.role == 2 && (pev->origin.z - HalfHumanHeight > b.land.z - 12.0f) && (pev->flags & FL_ONGROUND) && (pev->origin - b.land).Make2D().IsLengthLessThan(140.0f))
 		{
 			LsWhy("ze: up, off the boost");
+			if (b.climber == me)
+				b.climber = 0;
 			zb = ZeBoostBot();
 			return;
+		}
+		// (one climber at a time on the base's head - the rest wait their turn a step back: three at once
+		// knocked each other off it, ze_moon_palace_b3's humans queued at its spawn hall's ledges till caught)
+		if (zb.role == 2)
+		{
+			CBasePlayer *pC = b.climber ? UTIL_PlayerByIndex(b.climber) : nullptr;
+			bool slotFree = !pC || !pC->IsAlive() || b.climber == me || LsZpSide(b.climber) != LS_ZP_HUMAN || now - b.climberSince > 6.0f
+				|| s_zeBoostBot[b.climber].link != zb.link;
+			if (slotFree && b.climber != me)
+			{
+				b.climber = me;
+				b.climberSince = now;
+			}
 		}
 		// (a base waits for climbers a while; a climber with no base for long, or 25 s at it, gives up for now)
 		bool baseHere = b.base && b.base != me && UTIL_PlayerByIndex(b.base) && UTIL_PlayerByIndex(b.base)->IsAlive();
@@ -1261,6 +1410,8 @@ void CCSBot::LsZeBoostTick()
 		{
 			if (b.base == me)
 				b.base = 0;
+			if (b.climber == me)
+				b.climber = 0;
 			zb = ZeBoostBot();
 		}
 		return;
@@ -1273,11 +1424,30 @@ void CCSBot::LsZeBoostTick()
 		int k = ZeBoostOf(m_path[i - 1].area, m_path[i].area);
 		if (k < 0)
 			continue;
-		ZeBoost &b = s_zeBoosts[k];
-		if ((pev->origin - b.foot).Make2D().IsLengthGreaterThan(500.0f))
+		if ((pev->origin - s_zeBoosts[k].foot).Make2D().IsLengthGreaterThan(500.0f))
 			return;
-		CBasePlayer *pBase = b.base ? UTIL_PlayerByIndex(b.base) : nullptr;
-		bool baseOk = pBase && pBase->IsAlive() && LsZpSide(b.base) == LS_ZP_HUMAN;
+		auto baseOkAt = [](const ZeBoost &x) {
+			CBasePlayer *p = x.base ? UTIL_PlayerByIndex(x.base) : nullptr;
+			return p && p->IsAlive() && LsZpSide(x.base) == LS_ZP_HUMAN;
+		};
+		// (no base at its own: another one along the same ledge with a base already there - one base for the pack,
+		// not one each)
+		if (!baseOkAt(s_zeBoosts[k]))
+		{
+			float best = 250.0f;
+			for (size_t j = 0; j < s_zeBoosts.size(); j++)
+			{
+				const ZeBoost &o = s_zeBoosts[j];
+				float d = (o.foot - s_zeBoosts[k].foot).Length();
+				if (int(j) != k && d < best && Q_fabs(o.land.z - s_zeBoosts[k].land.z) < 40.0f && baseOkAt(o))
+				{
+					best = d;
+					k = int(j);
+				}
+			}
+		}
+		ZeBoost &b = s_zeBoosts[k];
+		bool baseOk = baseOkAt(b);
 		zb.link = k;
 		zb.since = now;
 		if (!baseOk)
@@ -1330,7 +1500,17 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 		if (!pBase || !pBase->IsAlive())
 			return;
 		bool onBase = bot->pev->groundentity == pBase->edict();
-		if (onBase)
+		// (not its turn: a step back from the base, out of the way)
+		if (b.climber != me && !onBase)
+		{
+			Vector2D to = (pBase->pev->origin - bot->pev->origin).Make2D();
+			float d = to.Length();
+			if (d < 100.0f && d > 1.0f)
+				wish = to * (-1.0f / d);
+			else if (d > 160.0f)
+				wish = to * (1.0f / d);
+		}
+		else if (onBase)
 		{
 			// (up: a crouch-jump toward where it lands)
 			wish = (b.land - bot->pev->origin).Make2D().Normalize();
@@ -1398,6 +1578,22 @@ void LsZeCommand()
 	if (FStrEq(what, "end"))
 	{
 		s_zeEnd = true;
+		return;
+	}
+	// (tests: the pack - each player's way left to the run's goal, its hold, its ride phase)
+	if (FStrEq(what, "pack"))
+	{
+		void LsZePackReport();
+		float ZeLeftAt(const Vector &pos, int *area);
+		if (CMD_ARGC() >= 6)
+		{
+			Vector p(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+			int area = -1;
+			float left = ZeLeftAt(p, &area);
+			CONSOLE_ECHO("ls_mode ze pack: at %.0f %.0f %.0f (area %d): left %.0f\n", p.x, p.y, p.z, area, left);
+			return;
+		}
+		LsZePackReport();
 		return;
 	}
 	// (tests: fire a name as the map would; put every live human at a spot)
@@ -1708,8 +1904,10 @@ bool CCSBot::LsZePress(int si)
 	}
 	if (sw.kind == ZE_SW_SHOOT)
 	{
-		// (glass, boards: shot from where it stands, if it sees it)
-		if (dist < 1200.0f && IsVisible(&at, false) && !IsAttacking())
+		// (glass, boards: shot from where it stands, if it sees it - and by the others in sight of it)
+		if (dist < 1200.0f)
+			ZeBreakSeen(pSw);
+		if (dist < 1200.0f && ZeSeesBrush(this, pSw, at) && !IsAttacking())
 		{
 			SetLookAt("Loner-Strike: ze shoot it", &at, PRIORITY_HIGH, 0.6f);
 			if (ZeFacing(this, at, 8.0f))
@@ -1748,6 +1946,7 @@ bool CCSBot::LsZeHumanTick()
 	ZeUpkeep();
 	if (s_zeHurts.empty() && s_zeSw.empty())
 		return false;
+	ZeBreakFire(this);
 	float now = gpGlobals->time;
 	if (now < m_lsZeThinkAt)
 		return true;
@@ -1820,6 +2019,9 @@ bool CCSBot::LsZeHumanTick()
 				return true;
 
 	Vector goal = riding ? rideAt : s_zeHaveZone ? s_zeAt : pev->origin;
+	// (the ride's stop a long way off: the way there is a run like any other - kept to in fights, the pack
+	// waiting for itself and covering itself on the way)
+	bool runs = !riding || (rideAt - pev->origin).IsLengthGreaterThan(1200.0f);
 	if (!s_zeHaveZone && !riding)
 	{
 		// (no escape read: the end's switch is the goal)
@@ -1833,15 +2035,18 @@ bool CCSBot::LsZeHumanTick()
 	if ((goal - pev->origin).IsLengthLessThan(100.0f))
 		return true;
 	// (on the run: kept to in a fight too, LsZeRunWhileFighting - cleared by a hold below)
-	if (!riding)
+	if (runs)
 	{
 		m_lsZeRunGoal = goal;
 		m_lsZeRunUntil = now + 1.5f;
 	}
+	// (the back of the pack covers the rest, LsZeCover)
+	if (runs && LsZeCover(goal))
+		return true;
 	// (the pack: one far ahead of the others, with no zombie on it, waits for them - a few seconds at a time - so the
 	// guns are together when the zombies come; it goes on as soon as they're up or a zombie comes. Half the humans
 	// caught were caught alone)
-	if (!riding)
+	if (runs)
 	{
 		std::vector<float> ds;
 		float mine = (goal - pev->origin).Length();
@@ -1901,10 +2106,15 @@ bool CCSBot::LsZeHumanTick()
 	CBaseEntity *pGate = LsZeGateAhead(900.0f, RANDOM_FLOAT(140.0f, 320.0f), &hold);
 	if (pGate)
 	{
-		if (FClassnameIs(pGate->pev, "func_breakable") && pGate->pev->takedamage != DAMAGE_NO && pGate->pev->health < 3000.0f)
+		// (a breakable standing across the way - a barricade, boards, a pane: not a slab, a glass floor or roof the path
+		// runs over or under; nor one only the map breaks)
+		Vector gs = pGate->pev->absmax - pGate->pev->absmin;
+		if (FClassnameIs(pGate->pev, "func_breakable") && pGate->pev->takedamage != DAMAGE_NO && pGate->pev->health < 3000.0f
+			&& !(pGate->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && Q_min(gs.x, gs.y) <= gs.z)
 		{
 			Vector at = (pGate->pev->absmin + pGate->pev->absmax) * 0.5f;
-			if (IsVisible(&at, false) && !IsAttacking())
+			ZeBreakSeen(pGate);
+			if (ZeSeesBrush(this, pGate, at) && !IsAttacking())
 			{
 				SetLookAt("Loner-Strike: ze shoot it", &at, PRIORITY_HIGH, 0.6f);
 				if (ZeFacing(this, at, 8.0f))
@@ -1967,6 +2177,197 @@ bool CCSBot::LsZeHumanTick()
 	return true;
 }
 
+// ---- the pack on a long run ---------------------------------------------------------------------
+// How far each nav area is from the run's goal, walking (the nav's links taken backward from the goal): who of the
+// humans is at the back, and which zombies are coming up behind them rather than waiting ahead
+static std::vector<CNavArea *> s_zeLeftAll;
+static std::vector<float> s_zeLeft;
+static Vector s_zeLeftFor;
+static int s_zeLeftNav = -1;
+static void ZeLeftBuild(const Vector &goal)
+{
+	s_zeLeftFor = goal;
+	s_zeLeftNav = g_lsNavLoads;
+	s_zeLeftAll.assign(TheNavAreaList.begin(), TheNavAreaList.end());
+	std::sort(s_zeLeftAll.begin(), s_zeLeftAll.end());
+	size_t n = s_zeLeftAll.size();
+	s_zeLeft.assign(n, -1.0f);
+	Vector g = goal;
+	CNavArea *pGoal = TheNavAreaGrid.GetNearestNavArea(&g);
+	if (!n || !pGoal)
+		return;
+	auto idx = [&](CNavArea *a) -> int {
+		auto it = std::lower_bound(s_zeLeftAll.begin(), s_zeLeftAll.end(), a);
+		return (a && it != s_zeLeftAll.end() && *it == a) ? int(it - s_zeLeftAll.begin()) : -1;
+	};
+	// (the links into each area)
+	std::vector<std::vector<int>> into(n);
+	for (size_t i = 0; i < n; i++)
+	{
+		CNavArea *a = s_zeLeftAll[i];
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < a->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				int j = idx(a->GetAdjacentArea((NavDirType)dir, k));
+				if (j >= 0)
+					into[j].push_back(int(i));
+			}
+		const NavLadderList *up = a->GetLadderList(LADDER_UP);
+		for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
+		{
+			CNavArea *tops[4] = { (*it)->m_topForwardArea, (*it)->m_topLeftArea, (*it)->m_topRightArea, (*it)->m_topBehindArea };
+			for (CNavArea *t : tops)
+			{
+				int j = idx(t);
+				if (j >= 0)
+					into[j].push_back(int(i));
+			}
+		}
+		const NavLadderList *down = a->GetLadderList(LADDER_DOWN);
+		for (NavLadderList::const_iterator it = down->begin(); it != down->end(); it++)
+		{
+			int j = idx((*it)->m_bottomArea);
+			if (j >= 0)
+				into[j].push_back(int(i));
+		}
+	}
+	typedef std::pair<float, int> QE;
+	std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
+	int gi = idx(pGoal);
+	if (gi < 0)
+		return;
+	s_zeLeft[gi] = 0.0f;
+	q.push(QE(0.0f, gi));
+	while (!q.empty())
+	{
+		QE e = q.top();
+		q.pop();
+		if (e.first > s_zeLeft[e.second])
+			continue;
+		const Vector *c = s_zeLeftAll[e.second]->GetCenter();
+		for (int j : into[e.second])
+		{
+			float d = e.first + (*s_zeLeftAll[j]->GetCenter() - *c).Length();
+			if (s_zeLeft[j] < 0.0f || d < s_zeLeft[j])
+			{
+				s_zeLeft[j] = d;
+				q.push(QE(d, j));
+			}
+		}
+	}
+}
+
+// how far it is from there to the goal, walking (-1: not known - off the nav, or no way from there)
+static float ZeLeft(const Vector &pos)
+{
+	Vector at = pos;
+	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&at);
+	auto it = std::lower_bound(s_zeLeftAll.begin(), s_zeLeftAll.end(), a);
+	if (!a || it == s_zeLeftAll.end() || *it != a)
+		return -1.0f;
+	return s_zeLeft[it - s_zeLeftAll.begin()];
+}
+
+float ZeLeftAt(const Vector &pos, int *area)
+{
+	Vector at = pos;
+	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&at);
+	*area = a ? int(a->GetID()) : -1;
+	return ZeLeft(pos);
+}
+
+void LsZePackReport()
+{
+	int known = 0;
+	for (float f : s_zeLeft)
+		known += f >= 0.0f;
+	Vector g = s_zeLeftFor;
+	CNavArea *pGoal = TheNavAreaGrid.GetNearestNavArea(&g);
+	CBaseEntity *pBreak = s_zeBreak;
+	CONSOLE_ECHO("ls_mode ze pack: barricade %d, health %.0f, seen %.1f s ago, %d shots at it\n", pBreak ? pBreak->entindex() : -1,
+		pBreak ? pBreak->pev->health : 0.0f, gpGlobals->time - s_zeBreakAt, s_zeBreakShots);
+	CONSOLE_ECHO("ls_mode ze pack: goal %.0f %.0f %.0f (area %d), %d areas, %d with a way, built for nav %d (now %d)\n", s_zeLeftFor.x, s_zeLeftFor.y,
+		s_zeLeftFor.z, pGoal ? int(pGoal->GetID()) : -1, int(s_zeLeftAll.size()), known, s_zeLeftNav, g_lsNavLoads);
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive())
+			continue;
+		CCSBot *b = p->IsBot() ? static_cast<CCSBot *>(p) : nullptr;
+		CONSOLE_ECHO("  %d %s at %.0f %.0f %.0f: left %.0f, hold %d, ride phase %d\n", i, LsZpSide(i) == LS_ZP_HUMAN ? "human" : "zombie",
+			p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, ZeLeft(p->pev->origin), b ? b->LsZeHoldFor() : -1, b ? LsRidePhase(b) : -1);
+	}
+}
+
+// The back of the pack covers the rest: on a long run with zombies coming up behind, the humans at the back
+// (with another human by them) turn and hold where they are for a few seconds, guns on the zombies - the
+// knockback of two or three guns together stops a zombie that runs down one alone - while the front goes on.
+// Then they run on (a human outruns a zombie, 240 to 190-225) and whoever's at the back next covers: the pack
+// leapfrogs along the route. Half the humans caught on ze_blackmesa_cave's run were caught alone at the back
+bool CCSBot::LsZeCover(const Vector &goal)
+{
+	float now = gpGlobals->time;
+	if (m_lsZeHoldFor == 4)
+	{
+		if (now < m_lsZeCoverUntil)
+			return true;
+		LsModeClearGoals(LS_GOAL_DEFEND, 0);
+		m_lsZeHoldFor = 0;
+		m_lsZeCoverAgainAt = now + RANDOM_FLOAT(6.0f, 9.0f);
+		m_lsZeRepathAt = now;
+		return false;
+	}
+	if (m_lsZeHoldFor != 0 || now < m_lsZeCoverAgainAt || IsOnLadder() || cv_bot_ls_ze_cover.value <= 0.0f)
+		return false;
+	if (s_zeLeftNav != g_lsNavLoads || (s_zeLeftFor - goal).IsLengthGreaterThan(300.0f))
+		ZeLeftBuild(goal);
+	float mine = ZeLeft(pev->origin);
+	if (mine < 1500.0f)
+		return false;	// (nearly there: on)
+	// (the humans: how many are further on than it, and who's by it)
+	int humans = 0, behindMe = 0, by = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p == this || !UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
+			continue;
+		humans++;
+		float left = ZeLeft(p->pev->origin);
+		if (left > mine + 100.0f)
+			behindMe++;
+		if ((p->pev->origin - pev->origin).IsLengthLessThan(400.0f))
+			by++;
+	}
+	// (at the back: no more than a third of the others behind it - and not alone, a lone one runs)
+	if (humans < 2 || by < 1 || behindMe * 3 > humans)
+		return false;
+	// (a zombie coming up behind, in sight, not on it yet)
+	bool coming = false;
+	for (int i = 1; i <= gpGlobals->maxClients && !coming; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_ZOMBIE)
+			continue;
+		float d = (p->pev->origin - pev->origin).Length();
+		if (d < 250.0f || d > 1100.0f)
+			continue;
+		float left = ZeLeft(p->pev->origin);
+		if (left < mine + 150.0f)
+			continue;
+		Vector eye = p->pev->origin + p->pev->view_ofs;
+		coming = IsVisible(&eye, false);
+	}
+	if (!coming)
+		return false;
+	m_lsZeHoldFor = 4;
+	m_lsZeCoverUntil = now + RANDOM_FLOAT(3.0f, 5.0f);
+	m_lsZeRunUntil = 0.0f;
+	LsModeClearGoals(LS_GOAL_DEFEND, 0);
+	LsModeSetGoal(LS_GOAL_DEFEND, pev->origin, 100.0f, 0, 85, 0.0f);
+	LsWhy("ze: covering the others");
+	return true;
+}
+
 // Mid-fight on the run for the escape (no hold, no press, no ride): it keeps running its way with the
 // zombie behind or beside it, shooting as it goes - stopping to fight is how a human is caught. Not with
 // one in the way ahead (that one is fought, backing off). True: it moved this think
@@ -2003,7 +2404,12 @@ static void ZeTrackFlips()
 bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 {
 	float now = gpGlobals->time;
-	if (!s_zeOn || LsRidePhase(this) != 0 || !pEnemy || IsOnLadder())
+	if (!s_zeOn || !pEnemy || IsOnLadder())
+		return false;
+	// (not on a ride, nor at its stop - on the way to a far one, yes)
+	Vector rideAt;
+	int phase = LsRidePhase(this);
+	if (phase != 0 && !(phase == 1 && LsRideWaitSpot(this, &rideAt) && (rideAt - pev->origin).IsLengthGreaterThan(1200.0f)))
 		return false;
 	ZeTrackFlips();
 	// (the others: how many with it, and where the pack is)
@@ -2021,7 +2427,7 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	}
 	if (others)
 		pack = pack * (1.0f / float(others));
-	bool crowd = mates >= 2;
+	bool crowd = mates >= (m_lsZeHoldFor == 4 ? 1 : 2);	// (covering the others: two together hold)
 	// (a hold with others at it is where it stands; alone at one, it goes back to them)
 	if (m_lsZeHoldFor != 0 && (crowd || !others))
 		return false;

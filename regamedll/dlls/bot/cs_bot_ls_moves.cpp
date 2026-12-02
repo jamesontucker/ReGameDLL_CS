@@ -911,7 +911,20 @@ bool CCSBot::LsBadArea(const CNavArea *area) const
 
 void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 {
-	if (!LsFight() || !area || IsAttacking())
+	// (a Zombie Escape human fights all the way: a climb it can't make counts mid-fight too - ze_blackmesa_cave's
+	// humans ran at a 350-unit wall under the balcony, a bad link in the nav, shooting, for half a minute)
+	// (and whatever it gave up on: a link up more than a crouch-jump on its path is a climb it can't make)
+	bool zeHuman = LsZeOn() && LsZpSide(entindex()) == LS_ZP_HUMAN;
+	bool zeClimb = false;
+	if (zeHuman && area && m_pathIndex > 0 && m_pathIndex < m_pathLength && m_path[m_pathIndex].area == area && m_path[m_pathIndex - 1].area)
+	{
+		Vector pa, pb;
+		m_path[m_pathIndex - 1].area->GetClosestPointOnArea(area->GetCenter(), &pa);
+		area->GetClosestPointOnArea(&pa, &pb);
+		zeClimb = pb.z - pa.z > JumpCrouchHeight + 4.0f;
+	}
+	climb = climb || zeClimb;
+	if (!LsFight() || !area || (IsAttacking() && !zeClimb))
 		return;
 	float now = gpGlobals->time;
 	// (walking, sneaking or held by a plugin it's only slow, not stuck; nor is a big area,
@@ -927,6 +940,9 @@ void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 		m_lsFailAt = now;
 		return;
 	}
+	// (Zombie Escape: a climb it failed twice is a bad link for everyone - LsZeBadLink)
+	if (zeClimb)
+		LsZeBadLink(m_path[m_pathIndex - 1].area, area);
 	// (the slot that's free, or ran out first)
 	int slot = 0;
 	for (int i = 1; i < 4; i++)
