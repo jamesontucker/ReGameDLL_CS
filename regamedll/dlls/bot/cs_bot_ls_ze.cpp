@@ -1065,6 +1065,12 @@ bool CCSBot::LsZeHumanTick()
 	}
 	if ((goal - pev->origin).IsLengthLessThan(100.0f))
 		return true;
+	// (on the run: kept to in a fight too, LsZeRunWhileFighting - cleared by a hold below)
+	if (!riding)
+	{
+		m_lsZeRunGoal = goal;
+		m_lsZeRunUntil = now + 1.5f;
+	}
 	if (!LsModeHeadedTo(goal) || now >= m_lsZeRepathAt)
 	{
 		m_lsZeRepathAt = now + RANDOM_FLOAT(4.0f, 7.0f);
@@ -1104,6 +1110,18 @@ bool CCSBot::LsZeHumanTick()
 		// (a door a trigger at it opens - walked into on the way, again and again as it shuts: no holding
 		// back from it, only out of the doorway till it opens - ze_glacial_facility's humans held 300 units
 		// back, the door shut again before they got there)
+		// (ready or waiting to be again: a toggled door in a doorway trigger flips each time it's walked into)
+		if (si < 0)
+			for (size_t k = 0; k < s_zeSw.size(); k++)
+			{
+				CBaseEntity *pSw = s_zeSw[k].ent;
+				if (pSw && s_zeSw[k].kind == ZE_SW_WALK && !s_zeSw[k].end && pSw->pev->solid != SOLID_NOT && ZeReaches(s_zeSw[k], pGate->pev->targetname)
+					&& (ZeSwitchAt(s_zeSw[k]) - (pGate->pev->absmin + pGate->pev->absmax) * 0.5f).IsLengthLessThan(200.0f))
+				{
+					si = int(k);
+					break;
+				}
+			}
 		if (si >= 0 && s_zeSw[si].kind == ZE_SW_WALK && (ZeSwitchAt(s_zeSw[si]) - (pGate->pev->absmin + pGate->pev->absmax) * 0.5f).IsLengthLessThan(200.0f))
 		{
 			Vector at = ZeSwitchAt(s_zeSw[si]);
@@ -1113,6 +1131,7 @@ bool CCSBot::LsZeHumanTick()
 			return true;
 		}
 		// (a hold: short of it, back the way it came, till it opens)
+		m_lsZeRunUntil = 0.0f;
 		if (m_lsZeHoldFor != 1 || (m_lsZeHoldAt - hold).IsLengthGreaterThan(200.0f))
 		{
 			m_lsZeHoldFor = 1;
@@ -1132,6 +1151,35 @@ bool CCSBot::LsZeHumanTick()
 		LsWhy("ze: the way's open, on");
 	}
 	(void)me;
+	return true;
+}
+
+// Mid-fight on the run for the escape (no hold, no press, no ride): it keeps running its way with the
+// zombie behind or beside it, shooting as it goes - stopping to fight is how a human is caught. Not with
+// one in the way ahead (that one is fought, backing off). True: it moved this think
+bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
+{
+	float now = gpGlobals->time;
+	if (!s_zeOn || now >= m_lsZeRunUntil || m_lsZeHoldFor != 0 || LsRidePhase(this) != 0 || !pEnemy || IsOnLadder())
+		return false;
+	Vector toGoal = m_lsZeRunGoal - pev->origin, toEnemy = pEnemy->pev->origin - pev->origin;
+	toGoal.z = toEnemy.z = 0.0f;
+	if (toGoal.IsLengthLessThan(150.0f) || toEnemy.IsLengthLessThan(1.0f))
+		return false;
+	float ahead = DotProduct(toGoal.Normalize(), toEnemy.Normalize());
+	// (in the way, near: fought; far ahead, still run toward and shot)
+	if (ahead > 0.5f && toEnemy.IsLengthLessThan(500.0f))
+		return false;
+	if (!HasPath() || now >= m_lsZeFightPathAt)
+	{
+		m_lsZeFightPathAt = now + 1.0f;
+		ComputePath(TheNavAreaGrid.GetNearestNavArea(&m_lsZeRunGoal), &m_lsZeRunGoal, FASTEST_ROUTE);
+	}
+	if (!HasPath())
+		return false;
+	Run();
+	if (UpdatePathMovement(NO_SPEED_CHANGE) != PROGRESSING)
+		DestroyPath();
 	return true;
 }
 

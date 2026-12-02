@@ -739,6 +739,9 @@ void AttackState::OnUpdate(CCSBot *me)
 	if (gpGlobals->time > m_reacquireTimestamp && !lsHoldFire)
 		me->FireWeaponAtEnemy();
 
+	// (Zombie Escape: on the run for the escape, it keeps running and shoots as it goes)
+	if (lsZeKite && me->LsZeRunWhileFighting(pEnemy))
+		return;
 	if (lsKite && me->LsZpBackOff(pEnemy))
 		return;
 

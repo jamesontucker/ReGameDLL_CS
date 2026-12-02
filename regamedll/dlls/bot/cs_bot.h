@@ -1955,6 +1955,10 @@ public:
 	int m_lsZeWhy = 0;
 	int m_lsZePressSi = -1;						// the switch it went to press (kept to, not dropped for the run each think)
 	float m_lsZePressUntil = 0.0f;
+	Vector m_lsZeRunGoal;							// on its way to the escape (no hold, no press, no ride): there, kept to mid-fight
+	float m_lsZeRunUntil = 0.0f;
+	float m_lsZeFightPathAt = 0.0f;
+	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 private:
 	void LsZpZombieTick();
 	void LsZpHumanTick();
