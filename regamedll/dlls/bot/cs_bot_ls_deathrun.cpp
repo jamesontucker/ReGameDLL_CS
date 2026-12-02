@@ -38,7 +38,7 @@ cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullpt
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 CNavNode *LsIoSeedSearch(std::vector<int> &seeded);
-void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells);	// (cs_bot_ls_ze.cpp)
+void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from);	// (cs_bot_ls_ze.cpp)
 bool LsBodyFloodMove(const Vector &from, const Vector &to, Vector *out, bool *crouch);
 extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
 
@@ -558,7 +558,7 @@ CNavNode *LsCourseSeedSearch()
 		if (!s_bodyDone)
 		{
 			s_bodyDone = true;
-			LsBodyFlood(s_body, s_bodyFrom, s_bodyCrouch, 90000);
+			LsBodyFlood(s_body, s_bodyFrom, s_bodyCrouch, 90000, nullptr);
 			s_bodyAt = 0;
 		}
 		// (the nodes there are, by grid spot)

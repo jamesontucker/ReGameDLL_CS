@@ -31,6 +31,7 @@
 #include <vector>
 #include <algorithm>
 #include <set>
+#include <map>
 
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
@@ -901,7 +902,7 @@ static CBasePlayer *ZeFocus()
 
 // ---- tests: where a player's body really gets to (ls_mode ze flood <x y z> [max]) ----------------------------
 // A flood from the human spawn on a 24-unit grid with a player's hull - walking (steps up to 18), crouch-jumps up
-// to 56, drops down to 250 (water: any), crouching where standing doesn't fit - player clips count, as in play.
+// to 56, drops down to 450 (a fall a player lives through; water: any), crouching where standing doesn't fit - player clips count, as in play.
 // Prints how far it got and the reached spot nearest the given point: what the nav learner missed, or a map no
 // player gets through either
 static bool s_floodBoost = false;	// (tests: a teammate's boost - onto one crouched (92 up) or standing (128 up))
@@ -927,7 +928,7 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *c
 			if (tr.fStartSolid || tr.flFraction < 1.0f)
 				continue;
 			// (down to the ground there)
-			UTIL_TraceHull(b, b - Vector(0, 0, 250.0f + up), ignore_monsters, hull, nullptr, &tr);
+			UTIL_TraceHull(b, b - Vector(0, 0, 450.0f + up), ignore_monsters, hull, nullptr, &tr);
 			if (tr.fStartSolid)
 				continue;
 			Vector land = tr.vecEndPos;
@@ -953,7 +954,7 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *c
 // The flood itself, from every spawn: each spot (a player's origin standing there, or crouched) and the spot it
 // was reached from (-1: a start). Doors, breakables and toggled walls counted open; ladders climbed. Also the
 // learner's (bot_ls_nav_drop set): where it reaches and the nav walk didn't, it seeds (cs_bot_ls_deathrun.cpp)
-void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells)
+void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from)
 {
 	cells.clear();
 	parent.clear();
@@ -982,8 +983,15 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 	};
 	TraceResult tr;
 	const char *starts[] = { "info_player_start", "info_player_deathmatch" };
+	if (from)
+	{
+		Vector o(floorf(from->x / G + 0.5f) * G, floorf(from->y / G + 0.5f) * G, from->z + HalfHumanHeight);
+		UTIL_TraceHull(o + Vector(0, 0, 8), o - Vector(0, 0, 500.0f), ignore_monsters, human_hull, nullptr, &tr);
+		if (!tr.fStartSolid)
+			add(tr.vecEndPos, -1, false);
+	}
 	for (const char *cls : starts)
-		for (CBaseEntity *pS = nullptr; (pS = UTIL_FindEntityByClassname(pS, cls)) != nullptr;)
+		for (CBaseEntity *pS = nullptr; !from && (pS = UTIL_FindEntityByClassname(pS, cls)) != nullptr;)
 		{
 			Vector o = pS->pev->origin;
 			o.x = floorf(o.x / G + 0.5f) * G;
@@ -1100,7 +1108,7 @@ static void ZeFlood(const Vector &target, int maxCells)
 	std::vector<Vector> cells;
 	std::vector<int> parent;
 	std::vector<char> crouch;
-	LsBodyFlood(cells, parent, crouch, maxCells);
+	LsBodyFlood(cells, parent, crouch, maxCells, nullptr);
 	if (cells.empty())
 		return;
 	Vector lo = cells[0], hi = cells[0], best = cells[0];
@@ -1199,6 +1207,62 @@ void LsZeCommand()
 			CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
 			CONSOLE_ECHO("ls_mode ze ground %.0f %.0f: %.0f (%s%s), contents %d\n", p.x, p.y, tr.vecEndPos.z, pHit ? STRING(pHit->pev->classname) : "-",
 				tr.fStartSolid ? ", started solid" : "", POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 2)));
+		}
+		return;
+	}
+	// (tests: where the spawns' side and a point's side come closest - the gap no body gets across)
+	if (FStrEq(what, "gap") && CMD_ARGC() >= 6)
+	{
+		Vector at(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		std::vector<Vector> a, b;
+		std::vector<int> pa, pb;
+		std::vector<char> ca, cb;
+		LsBodyFlood(a, pa, ca, 90000, nullptr);
+		LsBodyFlood(b, pb, cb, 90000, &at);
+		// (the spawns' side bucketed by 256 units: each of the point's spots looks in its bucket and the 8 round it)
+		std::map<long long, std::vector<int>> grid;
+		auto cell = [](float x, float y) -> long long { return ((long long)(floorf(x / 256.0f) + 100000) << 24) | (long long)(floorf(y / 256.0f) + 100000); };
+		for (size_t i = 0; i < a.size(); i++)
+			grid[cell(a[i].x, a[i].y)].push_back(int(i));
+		std::vector<std::pair<float, std::pair<int, int>>> best;
+		for (size_t j = 0; j < b.size(); j++)
+		{
+			float bd = 1.0e9f;
+			int bi = -1;
+			for (int ox = -1; ox <= 1; ox++)
+				for (int oy = -1; oy <= 1; oy++)
+				{
+					auto it = grid.find(cell(b[j].x + ox * 256.0f, b[j].y + oy * 256.0f));
+					if (it == grid.end())
+						continue;
+					for (int i : it->second)
+					{
+						float d = (a[i] - b[j]).Length();
+						if (d < bd)
+						{
+							bd = d;
+							bi = i;
+						}
+					}
+				}
+			if (bi >= 0)
+				best.push_back(std::make_pair(bd, std::make_pair(bi, int(j))));
+		}
+		std::sort(best.begin(), best.end(), [](const std::pair<float, std::pair<int, int>> &x, const std::pair<float, std::pair<int, int>> &y) { return x.first < y.first; });
+		CONSOLE_ECHO("ls_mode ze gap: %d spots from the spawns, %d from the point\n", int(a.size()), int(b.size()));
+		std::vector<Vector> shown;
+		for (size_t k = 0; k < best.size() && shown.size() < 6; k++)
+		{
+			if (best[k].second.first < 0)
+				continue;
+			const Vector &va = a[best[k].second.first], &vb = b[best[k].second.second];
+			bool near = false;
+			for (const Vector &v : shown)
+				near = near || (v - va).IsLengthLessThan(300.0f);
+			if (near)
+				continue;
+			shown.push_back(va);
+			CONSOLE_ECHO("ls_mode ze gap:   %.0f apart: spawns' side %.0f %.0f %.0f, point's side %.0f %.0f %.0f\n", best[k].first, va.x, va.y, va.z - HalfHumanHeight, vb.x, vb.y, vb.z - HalfHumanHeight);
 		}
 		return;
 	}
@@ -1514,6 +1578,52 @@ bool CCSBot::LsZeHumanTick()
 	{
 		m_lsZeRunGoal = goal;
 		m_lsZeRunUntil = now + 1.5f;
+	}
+	// (the pack: one far ahead of the others, with no zombie on it, waits for them - a few seconds at a time - so the
+	// guns are together when the zombies come; it goes on as soon as they're up or a zombie comes. Half the humans
+	// caught were caught alone)
+	if (!riding)
+	{
+		std::vector<float> ds;
+		float mine = (goal - pev->origin).Length();
+		bool zombieNear = false;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!UTIL_IsValidPlayer(p) || !p->IsAlive())
+				continue;
+			if (LsZpSide(i) == LS_ZP_HUMAN)
+				ds.push_back((goal - p->pev->origin).Length());
+			else if (LsZpSide(i) == LS_ZP_ZOMBIE && (p->pev->origin - pev->origin).IsLengthLessThan(900.0f))
+				zombieNear = true;
+		}
+		bool ahead = false;
+		if (ds.size() >= 3)
+		{
+			std::sort(ds.begin(), ds.end());
+			ahead = mine < ds[ds.size() / 2] - 700.0f;
+		}
+		if (ahead && !zombieNear && !IsAttacking() && (m_lsZeHoldFor == 3 || now >= m_lsZeWaitAgainAt))
+		{
+			if (m_lsZeHoldFor != 3)
+			{
+				m_lsZeHoldFor = 3;
+				m_lsZeWaitUntil = now + RANDOM_FLOAT(4.0f, 7.0f);
+				LsModeClearGoals(LS_GOAL_DEFEND, 0);
+				LsModeSetGoal(LS_GOAL_DEFEND, pev->origin, 120.0f, 0, 85, 0.0f);
+				LsWhy("ze: waiting for the others");
+			}
+			if (now < m_lsZeWaitUntil)
+				return true;
+		}
+		if (m_lsZeHoldFor == 3)
+		{
+			// (up with it, a zombie on the way, or waited long enough: on - and not straight back to waiting)
+			LsModeClearGoals(LS_GOAL_DEFEND, 0);
+			m_lsZeHoldFor = 0;
+			m_lsZeWaitAgainAt = now + 6.0f;
+			m_lsZeRepathAt = now;
+		}
 	}
 	if (!LsModeHeadedTo(goal) || now >= m_lsZeRepathAt)
 	{

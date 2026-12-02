@@ -1950,7 +1950,7 @@ public:
 	bool LsZeEndTime(int si);						// the end's switch goes now
 	float m_lsZeThinkAt = 0.0f;
 	float m_lsZeRepathAt = 0.0f;
-	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape
+	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape, 3 waiting for the pack
 	Vector m_lsZeHoldAt;
 	int m_lsZeWhy = 0;
 	int m_lsZePressSi = -1;						// the switch it went to press (kept to, not dropped for the run each think)
@@ -1958,6 +1958,8 @@ public:
 	Vector m_lsZeRunGoal;							// on its way to the escape (no hold, no press, no ride): there, kept to mid-fight
 	float m_lsZeRunUntil = 0.0f;
 	float m_lsZeFightPathAt = 0.0f;
+	float m_lsZeWaitAgainAt = 0.0f;
+	float m_lsZeWaitUntil = 0.0f;					// waiting for the pack till then (m_lsZeHoldFor 3)
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 private:
