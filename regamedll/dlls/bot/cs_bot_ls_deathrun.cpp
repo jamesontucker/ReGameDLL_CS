@@ -1574,6 +1574,7 @@ static CBasePlayer *TheActivator()
 // Zombie Escape (cs_bot_ls_ze.cpp): the same repairs on a ze_ map's nav, once a nav - its way out of the
 // spawn is often up crates, a spiral stair or across a gap the generation left unlinked
 static bool s_zeIndexed = false;
+static int s_zeIndexedFor = -1;		// (the nav load it was indexed for: a new map's nav isn't these tables)
 void LsZeNavRepair()
 {
 	s_zeIndexed = false;
@@ -1595,13 +1596,19 @@ void LsZeNavRepair()
 	s_deadly.assign(n, 0);
 	for (size_t i = 0; i < n; i++)
 		s_deadly[i] = DeadlyAt(s_hurts, *s_areas[i]->GetCenter()) ? 1 : 0;
+	// (no course here: the course tables sized to this nav, empty - the gap jumps read them, LsDrJumpGap)
+	s_prog.assign(n, -1.0f);
+	s_progT.assign(n, -1.0f);
+	s_toEnd.assign(n, -1.0f);
+	s_next.assign(n, -1);
 	// (the runner's gap jumps use these tables - LsDrJumps)
 	s_zeIndexed = true;
+	s_zeIndexedFor = g_lsNavLoads;
 }
 
 static bool LsDrJumps()
 {
-	return (LsDrOn() && LsDr::s_ready) || (LsZeOn() && s_zeIndexed && !LsDrOn());
+	return (LsDrOn() && LsDr::s_ready) || (LsZeOn() && s_zeIndexed && s_zeIndexedFor == g_lsNavLoads && !LsDrOn());
 }
 
 void LsDrStep()
@@ -2662,7 +2669,7 @@ bool CCSBot::LsDrJumpGap(int i)
 	if (DeathsNear(pev->origin, 150.0f, &trapDeath) >= 2 && !trapDeath)
 		return false;
 	int here = Index(m_lastKnownArea);
-	float hereToEnd = here >= 0 ? s_toEnd[here] : -1.0f;
+	float hereToEnd = (here >= 0 && size_t(here) < s_toEnd.size()) ? s_toEnd[here] : -1.0f;
 	float feet = GetFeetZ();
 	// each way toward the path's next points past the missing floor: where the floor under it ends
 	// that way, and the jump from there checked as the learner checks one (the arc's hull clear, a
@@ -2705,7 +2712,7 @@ bool CCSBot::LsDrJumpGap(int i)
 				continue;
 			Vector at = land + Vector(0, 0, 8.0f);
 			int li = Index(TheNavAreaGrid.GetNavArea(&at));
-			if (li < 0 || s_deadly[li] || (hereToEnd >= 0.0f && s_toEnd[li] >= 0.0f && s_toEnd[li] >= hereToEnd))
+			if (li < 0 || size_t(li) >= s_deadly.size() || size_t(li) >= s_toEnd.size() || s_deadly[li] || (hereToEnd >= 0.0f && s_toEnd[li] >= 0.0f && s_toEnd[li] >= hereToEnd))
 				continue;
 			hop = sp;
 			break;
