@@ -1403,7 +1403,7 @@ public:
 	float LsDodgeChance();							// fights like people (bot_ls_fight)
 	float LsDodgeDuration(bool steady);
 	bool LsPickSteady();
-	bool LsMayBackOff(const Vector &toEnemy);
+	bool LsMayBackOff(const Vector &toEnemy, bool anyone = false);
 	bool LsNarrowFooting();				// Loner-Strike: on a beam or ledge about a stride wide with a drop beside it that would hurt
 	float LsNarrowAlong() const { return m_lsNarrowAlong; }	// ...the way along it (yaw), as it found it
 	bool LsLadderAt(const Vector &spot) const;	// Loner-Strike: a spot on the wall a ladder's on

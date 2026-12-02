@@ -1991,9 +1991,10 @@ bool CCSBot::LsPickSteady()
 
 // Some bots back off when an enemy gets close; only with room behind (not into a wall or
 // off a ledge they can't see)
-bool CCSBot::LsMayBackOff(const Vector &toEnemy)
+bool CCSBot::LsMayBackOff(const Vector &toEnemy, bool anyone)
 {
-	if (LsTrait(14) > 0.35f)
+	// (anyone: whoever it is - a Zombie Escape human backing off a zombie)
+	if (!anyone && LsTrait(14) > 0.35f)
 		return false;
 
 	Vector back = -toEnemy;
@@ -2014,6 +2015,8 @@ bool CCSBot::LsMayBackOff(const Vector &toEnemy)
 	UTIL_TraceLine(behind, behind - Vector(0, 0, 80.0f), ignore_monsters, ENT(pev), &tr);
 	if (tr.flFraction < 1.0f)
 		return true;
+	if (anyone)
+		return false;
 	// (a newer player in a fight, now and then, backs off an edge it didn't see: rare, a few
 	// times a long session at most)
 	// (once every 8 minutes at most on the whole server, whoever it is)

@@ -1101,6 +1101,17 @@ bool CCSBot::LsZeHumanTick()
 		int si = ZeOpener(pGate, pev->origin);
 		if (si >= 0 && LsZePress(si))
 			return true;
+		// (a door a trigger at it opens - walked into on the way, again and again as it shuts: no holding
+		// back from it, only out of the doorway till it opens - ze_glacial_facility's humans held 300 units
+		// back, the door shut again before they got there)
+		if (si >= 0 && s_zeSw[si].kind == ZE_SW_WALK && (ZeSwitchAt(s_zeSw[si]) - (pGate->pev->absmin + pGate->pev->absmax) * 0.5f).IsLengthLessThan(200.0f))
+		{
+			Vector at = ZeSwitchAt(s_zeSw[si]);
+			if ((pev->origin - at).IsLengthGreaterThan(90.0f))
+				LsModeMove(LsZpOnMeshPublic(at), true);
+			m_lsZeRepathAt = now + 1.0f;
+			return true;
+		}
 		// (a hold: short of it, back the way it came, till it opens)
 		if (m_lsZeHoldFor != 1 || (m_lsZeHoldAt - hold).IsLengthGreaterThan(200.0f))
 		{
