@@ -2155,6 +2155,7 @@ int LsMapKind();
 extern int g_lsNavLoads;					// navs loaded so far (a same-name reload is a new nav)
 void LsNavBreakableOpened(CBaseEntity *pBreak);	// a breakable broke: a way through it in the nav (cs_bot_ls.cpp)
 void LsNavBreakableShut(CBaseEntity *pBreak);	// ...and it's back (a new round): the way gone again
+void LsNavBreakLinksClear();				// the nav's going away: forget those links (DestroyNavigationMap)
 const Vector *LsEnemySpawn(int team);	// the middle of the other team's spawn (null if none)
 float LsArrival(const CNavArea *area, int team);	// seconds that team needs, running from its spawn, to get there (-1 unknown)
 enum { LSG_NONE, LSG_PISTOL, LSG_DEAGLE, LSG_SMG, LSG_SHOTGUN, LSG_RIFLE, LSG_SNIPER, LSG_MG };

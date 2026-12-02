@@ -7565,11 +7565,12 @@ bool CCSBot::LsStepOutCheck()
 // aren't linked; once it's gone they are (a wall-like one: both ways, floors level with its foot; a grate
 // in the floor: down only), till it's whole again. Jailbreak's rebels break out of a cell through its
 // vent; any bot can use a way somebody broke open.
+// (by area ID, looked up again before a link's undone: never a pointer into a nav that's gone)
 struct LsBreakLink
 {
 	EntityHandle<CBaseEntity> ent;
-	CNavArea *from;
-	CNavArea *to;
+	unsigned int from;
+	unsigned int to;
 	int navLoad;
 };
 static std::vector<LsBreakLink> s_lsBreakLinks;
@@ -7589,8 +7590,8 @@ static void LsBreakLinkAdd(CBaseEntity *pBreak, CNavArea *from, CNavArea *to, Na
 	from->ConnectTo(to, dir);
 	LsBreakLink l;
 	l.ent = pBreak;
-	l.from = from;
-	l.to = to;
+	l.from = from->GetID();
+	l.to = to->GetID();
 	l.navLoad = g_lsNavLoads;
 	s_lsBreakLinks.push_back(l);
 }
@@ -7640,8 +7641,10 @@ void LsNavBreakableShut(CBaseEntity *pBreak)
 		if (stale || !l.ent.IsValid() || l.ent == pBreak)
 		{
 			// (a link of an older nav: its areas are gone, nothing to undo)
-			if (!stale)
-				l.from->Disconnect(l.to);
+			CNavArea *from = stale ? nullptr : TheNavAreaGrid.GetNavAreaByID(l.from);
+			CNavArea *to = stale ? nullptr : TheNavAreaGrid.GetNavAreaByID(l.to);
+			if (from && to)
+				from->Disconnect(to);
 			s_lsBreakLinks[i] = s_lsBreakLinks.back();
 			s_lsBreakLinks.pop_back();
 			continue;
@@ -7650,3 +7653,7 @@ void LsNavBreakableShut(CBaseEntity *pBreak)
 	}
 }
 
+void LsNavBreakLinksClear()
+{
+	s_lsBreakLinks.clear();
+}

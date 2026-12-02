@@ -929,6 +929,9 @@ void DestroyNavigationMap()
 {
 	CNavArea::m_isReset = true;
 
+	// Loner-Strike: links opened through broken breakables point at these areas (cs_bot_ls.cpp)
+	LsNavBreakLinksClear();
+
 	// the open list may still reference areas that are about to be deleted
 	CNavArea::ClearSearchLists();
 
