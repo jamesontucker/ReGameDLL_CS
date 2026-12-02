@@ -261,9 +261,14 @@ static bool LsModeAreaInZone(const LsModeZone &z, const CNavArea *area)
 {
 	const Extent *ext = area->GetExtent();
 	const Vector *c = area->GetCenter();
+	// (a door's box: the areas in the doorway - their middle in it, or all of them inside it - not
+	// a big room or corridor that only touches the door: jail_healbrake's cell block corridor ran
+	// along the shut cells and the way to the control room ladder went through it. The walk across
+	// the door between two areas is cut by LsModeBlockCrossed)
 	if (z.box)
-		return ext->hi.x >= z.lo.x - 16.0f && ext->lo.x <= z.hi.x + 16.0f && ext->hi.y >= z.lo.y - 16.0f && ext->lo.y <= z.hi.y + 16.0f
-			&& c->z >= z.lo.z - 72.0f && c->z <= z.hi.z + 72.0f;
+		return c->z >= z.lo.z - 72.0f && c->z <= z.hi.z + 72.0f
+			&& ((c->x >= z.lo.x - 16.0f && c->x <= z.hi.x + 16.0f && c->y >= z.lo.y - 16.0f && c->y <= z.hi.y + 16.0f)
+				|| (ext->lo.x >= z.lo.x - 32.0f && ext->hi.x <= z.hi.x + 32.0f && ext->lo.y >= z.lo.y - 32.0f && ext->hi.y <= z.hi.y + 32.0f));
 	Vector nearest(Q_max(ext->lo.x, Q_min(z.at.x, ext->hi.x)), Q_max(ext->lo.y, Q_min(z.at.y, ext->hi.y)), c->z);
 	return LsModeInZone(z, nearest);
 }
@@ -834,6 +839,52 @@ static NavDirType LsModeLinkDir(const CNavArea *from, const CNavArea *to)
 		if (from->IsConnected(to, (NavDirType)d))
 			return (NavDirType)d;
 	return NUM_DIRECTIONS;
+}
+
+static bool LsModeZoneFor(int zoneTeam, int team);
+
+// The walk from one area into the next across a blocked door (a shut cell door: ls_mode block): the
+// line between their middles passes through the door's box (the areas either side of it, the
+// doorway's own aside - those are in the zone)
+bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team)
+{
+	if (!fromArea || !s_lsModeOn)
+		return false;
+	const Vector &a = *fromArea->GetCenter(), &b = *area->GetCenter();
+	for (int i = 0; i < LS_MODE_ZONES; i++)
+	{
+		const LsModeZone &z = s_lsAvoid[i];
+		if (!z.box || z.value >= 0.0f || (insideMask & (1u << i)) || !LsModeLive(z) || !LsModeZoneFor(z.team, team))
+			continue;
+		if (Q_max(a.z, b.z) < z.lo.z - 72.0f || Q_min(a.z, b.z) > z.hi.z + 72.0f)
+			continue;
+		// (the segment against the box, grown 8 units: slab clipping in 2D)
+		float t0 = 0.0f, t1 = 1.0f;
+		bool miss = false;
+		for (int k = 0; k < 2 && !miss; k++)
+		{
+			float p = k ? a.y : a.x, d = (k ? b.y : b.x) - p;
+			float lo = (k ? z.lo.y : z.lo.x) - 8.0f, hi = (k ? z.hi.y : z.hi.x) + 8.0f;
+			if (Q_fabs(d) < 0.001f)
+			{
+				if (p < lo || p > hi)
+					miss = true;
+				continue;
+			}
+			float u0 = (lo - p) / d, u1 = (hi - p) / d;
+			if (u0 > u1)
+			{
+				float t = u0; u0 = u1; u1 = t;
+			}
+			t0 = Q_max(t0, u0);
+			t1 = Q_min(t1, u1);
+			if (t0 > t1)
+				miss = true;
+		}
+		if (!miss)
+			return true;
+	}
+	return false;
 }
 
 // The walk from one area into the next: false when walls shut the opening between them

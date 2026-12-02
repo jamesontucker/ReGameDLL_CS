@@ -2207,6 +2207,7 @@ bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
 float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team);	// 1 plain, more inside an avoid or outside the zone, -1 never
 bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team);	// false: built walls shut the way from one area into the next
+bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team);	// true: the walk crosses a blocked door's box
 void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos);	// a path point moved into the walls' gap
 
 // Loner-Strike plugin API (cs_bot_ls_api.cpp): a plugin's per-bot overrides
@@ -2870,6 +2871,9 @@ public:
 					return -1.0f;
 				// (a doorway walled up with built blocks: shut unless a gap is left)
 				if (!ladder && !LsModeLinkOpen(area, fromArea, m_lsModeTeam))
+					return -1.0f;
+				// (nor across a blocked door: a shut cell door between two areas)
+				if (!ladder && LsModeBlockCrossed(area, fromArea, m_lsModeInside, m_lsModeTeam))
 					return -1.0f;
 				dist *= modeCost;
 			}
