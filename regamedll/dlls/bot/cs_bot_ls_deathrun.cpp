@@ -31,11 +31,16 @@
 #include <vector>
 #include <algorithm>
 #include <functional>
+#include <set>
+#include <map>
 
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
 
-CNavNode *LsIoSeedSearch(std::vector<int> &seeded);	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
+CNavNode *LsIoSeedSearch(std::vector<int> &seeded);
+void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells);	// (cs_bot_ls_ze.cpp)
+bool LsBodyFloodMove(const Vector &from, const Vector &to, Vector *out, bool *crouch);
+extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
 
 // A deathrun map by its name (the plugins' own test: "deathrun" anywhere, or a dr_ prefix)
 static bool LsDrMapName()
@@ -145,6 +150,12 @@ static bool InBoxes(const std::vector<Box> &boxes, const Vector &p, float pad = 
 struct Link { Vector from, to; int dir; };
 static std::vector<unsigned char> s_slid;		// nodes looked down a slope from (each way)
 static int s_slideSeeds = 0;
+static std::vector<Vector> s_body;				// where a player's body gets (LsBodyFlood), from what, crouched
+static std::vector<int> s_bodyFrom;
+static std::vector<char> s_bodyCrouch;
+static size_t s_bodyAt = 0;
+static bool s_bodyDone = false;
+static int s_bodySeeds = 0;
 static std::vector<Link> s_learnLinks;			// gaps found while learning (linked when the areas are made)
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
 static std::vector<Box> s_learnHurts;
@@ -362,8 +373,11 @@ void LsCourseLearnStart()
 	s_scanned.clear();
 	s_teleSeeded.clear();
 	s_ioSeeded.clear();
-	s_gapSeeds = s_teleSeeds = s_slideSeeds = 0;
+	s_gapSeeds = s_teleSeeds = s_slideSeeds = s_bodySeeds = 0;
 	s_slid.clear();
+	s_bodyDone = false;
+	s_body.clear();
+	s_bodyAt = 0;
 	s_lsCourseLearning = LsNavCourse();
 	if (s_lsCourseLearning)
 		DeadlyHurts(s_learnHurts);
@@ -529,6 +543,75 @@ CNavNode *LsCourseSeedSearch()
 			return new CNavNode(&land, &n, nullptr);
 		}
 	}
+
+	// (Zombie Escape learning, bot_ls_nav_drop set: where a player's body gets from the spawns - a flood with the
+	// player's own hull, ladders climbed, what the map opens counted open - and the nav's walk didn't, a seed, linked
+	// from the spot it was reached from (both ways when the way back is a move too). The catch-all for what the walk
+	// misses: grates, clip ramps, steps over sills, gaps the gap search doesn't try)
+	if (cv_bot_ls_nav_drop.value > 0.0f)
+	{
+		if (!s_bodyDone)
+		{
+			s_bodyDone = true;
+			LsBodyFlood(s_body, s_bodyFrom, s_bodyCrouch, 90000);
+			s_bodyAt = 0;
+		}
+		// (the nodes there are, by grid spot)
+		std::set<long long> have;
+		auto key = [](float x, float y) -> long long {
+			return ((long long)(floorf(x / GenerationStepSize + 0.5f) + 4000) << 20) | (long long)(floorf(y / GenerationStepSize + 0.5f) + 4000);
+		};
+		std::multimap<long long, float> nodeZ;
+		for (CNavNode *node = CNavNode::GetFirst(); node; node = node->GetNext())
+			nodeZ.insert(std::make_pair(key(node->GetPosition()->x, node->GetPosition()->y), node->GetPosition()->z));
+		auto covered = [&](const Vector &feet) -> bool {
+			auto range = nodeZ.equal_range(key(feet.x, feet.y));
+			for (auto it = range.first; it != range.second; ++it)
+				if (Q_fabs(it->second - feet.z) < 30.0f)
+					return true;
+			return false;
+		};
+		auto feetOf = [&](int i) -> Vector {
+			return s_body[i] - Vector(0, 0, s_bodyCrouch[i] ? 18.0f : HalfHumanHeight);
+		};
+		for (; s_bodyAt < s_body.size(); s_bodyAt++)
+		{
+			int i = int(s_bodyAt);
+			Vector feet = feetOf(i);
+			if (covered(feet) || DeadlyAt(s_learnHurts, feet))
+				continue;
+			int from = s_bodyFrom[i];
+			if (from >= 0 && !covered(feetOf(from)))
+				continue;	// (its way in isn't learned yet: later, from there)
+			Vector n(0, 0, 1);
+			TraceResult tr;
+			UTIL_TraceLine(feet + Vector(0, 0, 8), feet - Vector(0, 0, 32), ignore_monsters, nullptr, &tr);
+			if (tr.flFraction < 1.0f)
+				n = tr.vecPlaneNormal;
+			if (from >= 0)
+			{
+				Vector a = feetOf(from), d = feet - a;
+				int dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+				Link link;
+				link.from = a;
+				link.to = feet;
+				link.dir = dir;
+				s_learnLinks.push_back(link);
+				Vector back;
+				bool cr;
+				if (LsBodyFloodMove(s_body[i], s_body[from], &back, &cr))
+				{
+					link.from = feet;
+					link.to = a;
+					link.dir = OppositeDirection((NavDirType)dir);
+					s_learnLinks.push_back(link);
+				}
+			}
+			s_bodySeeds++;
+			s_bodyAt++;
+			return new CNavNode(&feet, &n, nullptr);
+		}
+	}
 	return nullptr;
 }
 
@@ -577,8 +660,8 @@ void LsCourseLinkAreas()
 		from->ConnectTo(to, (NavDirType)l.dir);
 		made++;
 	}
-	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across\n",
-		s_gapSeeds, s_slideSeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })));
+	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across\n",
+		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })));
 	s_learnLinks.clear();
 	s_scanned.clear();
 }

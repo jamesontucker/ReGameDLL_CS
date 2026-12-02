@@ -30,6 +30,7 @@
 #include "precompiled.h"
 #include <vector>
 #include <algorithm>
+#include <set>
 
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
@@ -859,6 +860,195 @@ static CBasePlayer *ZeFocus()
 	return s_zeFocus ? UTIL_PlayerByIndex(s_zeFocus) : nullptr;
 }
 
+
+// ---- tests: where a player's body really gets to (ls_mode ze flood <x y z> [max]) ----------------------------
+// A flood from the human spawn on a 24-unit grid with a player's hull - walking (steps up to 18), crouch-jumps up
+// to 56, drops down to 250 (water: any), crouching where standing doesn't fit - player clips count, as in play.
+// Prints how far it got and the reached spot nearest the given point: what the nav learner missed, or a map no
+// player gets through either
+bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch)
+{
+	TraceResult tr;
+	for (int pass = 0; pass < 2; pass++)
+	{
+		const int hull = pass ? head_hull : human_hull;
+		float half = pass ? 18.0f : HalfHumanHeight;
+		Vector a(from.x, from.y, from.z - HalfHumanHeight + half);	// (origin for this hull, feet where they were)
+		for (float up : { 0.0f, StepHeight, 56.0f })
+		{
+			Vector a2 = a + Vector(0, 0, up);
+			if (up > 0.0f)
+			{
+				UTIL_TraceHull(a, a2, ignore_monsters, hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+					break;
+			}
+			Vector b(to2.x, to2.y, a2.z);
+			UTIL_TraceHull(a2, b, ignore_monsters, hull, nullptr, &tr);
+			if (tr.fStartSolid || tr.flFraction < 1.0f)
+				continue;
+			// (down to the ground there)
+			UTIL_TraceHull(b, b - Vector(0, 0, 250.0f + up), ignore_monsters, hull, nullptr, &tr);
+			if (tr.fStartSolid)
+				continue;
+			Vector land = tr.vecEndPos;
+			bool water = POINT_CONTENTS(land) == CONTENTS_WATER;
+			if (tr.flFraction >= 1.0f && !water)
+			{
+				// (deeper: into water only)
+				UTIL_TraceHull(land, land - Vector(0, 0, 2000.0f), ignore_monsters, hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction >= 1.0f || POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 4)) != CONTENTS_WATER)
+					return false;
+				land = tr.vecEndPos;
+			}
+			else if (tr.flFraction < 1.0f && tr.vecPlaneNormal.z < 0.7f && !water)
+				continue;	// (too steep to stand on)
+			*out = land + Vector(0, 0, HalfHumanHeight - half);
+			*crouch = pass != 0;
+			return true;
+		}
+	}
+	return false;
+}
+
+// The flood itself, from every spawn: each spot (a player's origin standing there, or crouched) and the spot it
+// was reached from (-1: a start). Doors, breakables and toggled walls counted open; ladders climbed. Also the
+// learner's (bot_ls_nav_drop set): where it reaches and the nav walk didn't, it seeds (cs_bot_ls_deathrun.cpp)
+void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells)
+{
+	cells.clear();
+	parent.clear();
+	crouch.clear();
+	std::vector<std::pair<CBaseEntity *, int>> opened;
+	const char *gates[] = { "func_door", "func_door_rotating", "func_breakable", "func_wall_toggle" };
+	for (const char *cls : gates)
+		for (CBaseEntity *pG = nullptr; (pG = UTIL_FindEntityByClassname(pG, cls)) != nullptr;)
+			if (pG->pev->solid != SOLID_NOT)
+			{
+				opened.push_back(std::make_pair(pG, int(pG->pev->solid)));
+				pG->pev->solid = SOLID_NOT;
+				UTIL_SetOrigin(pG->pev, pG->pev->origin);
+			}
+	std::set<long long> seen;
+	const float G = GenerationStepSize;
+	auto key = [&](const Vector &v) -> long long {
+		return ((long long)(floorf(v.x / G + 0.5f) + 4000) << 32) | ((long long)(floorf(v.y / G + 0.5f) + 4000) << 14) | (long long)(floorf(v.z / 32.0f) + 4000);
+	};
+	auto add = [&](const Vector &v, int from, bool cr) {
+		if (!seen.insert(key(v)).second)
+			return;
+		cells.push_back(v);
+		parent.push_back(from);
+		crouch.push_back(cr ? 1 : 0);
+	};
+	TraceResult tr;
+	const char *starts[] = { "info_player_start", "info_player_deathmatch" };
+	for (const char *cls : starts)
+		for (CBaseEntity *pS = nullptr; (pS = UTIL_FindEntityByClassname(pS, cls)) != nullptr;)
+		{
+			Vector o = pS->pev->origin;
+			o.x = floorf(o.x / G + 0.5f) * G;
+			o.y = floorf(o.y / G + 0.5f) * G;
+			UTIL_TraceHull(o + Vector(0, 0, 8), o - Vector(0, 0, 500.0f), ignore_monsters, human_hull, nullptr, &tr);
+			if (!tr.fStartSolid)
+				add(tr.vecEndPos, -1, false);
+		}
+	// (ladders: from the foot to standing at the top, and back)
+	std::vector<std::pair<Vector, Vector>> ladders;
+	for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
+		ladders.push_back(std::make_pair(pL->pev->absmin, pL->pev->absmax));
+	size_t head = 0;
+	while (head < cells.size() && int(cells.size()) < maxCells)
+	{
+		int ip = int(head++);
+		Vector p = cells[ip];
+		for (int d = 0; d < 8; d++)
+		{
+			static const float dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+			Vector to2(p.x + dx[d] * G, p.y + dy[d] * G, p.z);
+			Vector out;
+			bool cr;
+			if (LsBodyFloodMove(p, to2, &out, &cr))
+				add(out, ip, cr);
+		}
+		for (auto &l : ladders)
+		{
+			Vector lo = l.first, hi = l.second;
+			if (p.x < lo.x - 40.0f || p.x > hi.x + 40.0f || p.y < lo.y - 40.0f || p.y > hi.y + 40.0f || p.z - HalfHumanHeight > hi.z || p.z + HalfHumanHeight < lo.z)
+				continue;
+			// (off at the top: the first side a body stands at, the ladder's own top or just past it)
+			Vector mid = (lo + hi) * 0.5f;
+			for (int side = 0; side < 4; side++)
+			{
+				static const float sx[4] = { 1, -1, 0, 0 }, sy[4] = { 0, 0, 1, -1 };
+				Vector top(mid.x + sx[side] * ((hi.x - lo.x) * 0.5f + 20.0f), mid.y + sy[side] * ((hi.y - lo.y) * 0.5f + 20.0f), hi.z + HalfHumanHeight + 4.0f);
+				top.x = floorf(top.x / G + 0.5f) * G;
+				top.y = floorf(top.y / G + 0.5f) * G;
+				UTIL_TraceHull(top, top - Vector(0, 0, 60.0f), ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+					continue;
+				add(tr.vecEndPos, ip, false);
+			}
+			// (and down to its foot)
+			Vector foot(floorf(mid.x / G + 0.5f) * G, floorf(mid.y / G + 0.5f) * G, lo.z + HalfHumanHeight + 2.0f);
+			for (int side = 0; side < 4; side++)
+			{
+				static const float sx[4] = { 1, -1, 0, 0 }, sy[4] = { 0, 0, 1, -1 };
+				Vector f = foot + Vector(sx[side] * G, sy[side] * G, 0.0f);
+				UTIL_TraceHull(f, f - Vector(0, 0, 80.0f), ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction >= 1.0f)
+					continue;
+				add(tr.vecEndPos, ip, false);
+				break;
+			}
+		}
+	}
+	for (auto &g : opened)
+	{
+		g.first->pev->solid = g.second;
+		UTIL_SetOrigin(g.first->pev, g.first->pev->origin);
+	}
+}
+
+static void ZeFlood(const Vector &target, int maxCells)
+{
+	std::vector<Vector> cells;
+	std::vector<int> parent;
+	std::vector<char> crouch;
+	LsBodyFlood(cells, parent, crouch, maxCells);
+	if (cells.empty())
+		return;
+	Vector lo = cells[0], hi = cells[0], best = cells[0];
+	float bestD = 1.0e9f;
+	int crouched = 0;
+	for (size_t i = 0; i < cells.size(); i++)
+	{
+		const Vector &v = cells[i];
+		lo = Vector(Q_min(lo.x, v.x), Q_min(lo.y, v.y), Q_min(lo.z, v.z));
+		hi = Vector(Q_max(hi.x, v.x), Q_max(hi.y, v.y), Q_max(hi.z, v.z));
+		crouched += crouch[i];
+		float d = (v - target).Length();
+		if (d < bestD)
+		{
+			bestD = d;
+			best = v;
+		}
+	}
+	// (and the first few spots a body reaches that the nav doesn't cover, nearest the spawn first)
+	int noNav = 0;
+	for (size_t i = 0; i < cells.size(); i++)
+	{
+		Vector feet = cells[i] - Vector(0, 0, crouch[i] ? 18.0f : HalfHumanHeight);
+		if (TheNavAreaGrid.GetNavArea(&feet, 60.0f))
+			continue;
+		if (noNav++ < 8)
+			CONSOLE_ECHO("ls_mode ze flood:   no nav at %.0f %.0f %.0f (reached from %.0f %.0f %.0f)\n", feet.x, feet.y, feet.z,
+				parent[i] >= 0 ? cells[parent[i]].x : 0.0f, parent[i] >= 0 ? cells[parent[i]].y : 0.0f, parent[i] >= 0 ? cells[parent[i]].z - HalfHumanHeight : 0.0f);
+	}
+	CONSOLE_ECHO("ls_mode ze flood: %d spots a player's body gets to from the spawns%s (%d crouched, %d with no nav), box %.0f %.0f %.0f .. %.0f %.0f %.0f; nearest %.0f %.0f %.0f, %.0f from the point\n",
+		int(cells.size()), int(cells.size()) >= maxCells ? " (stopped at the limit)" : "", crouched, noNav, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, best.x, best.y, best.z, bestD);
+}
+
 // ---- the command ----------------------------------------------------------------------------
 
 void LsZeCommand()
@@ -905,7 +1095,7 @@ void LsZeCommand()
 		return;
 	}
 	// (tests: the ground along a line, every 32 units: ls_mode ze ground x1 y1 x2 y2 z)
-	if (FStrEq(what, "ground") && CMD_ARGC() >= 8)
+	if ((FStrEq(what, "ground") || FStrEq(what, "groundh")) && CMD_ARGC() >= 8)
 	{
 		Vector a(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(7))), b(Q_atof(CMD_ARGV(5)), Q_atof(CMD_ARGV(6)), a.z);
 		float len = (b - a).Length();
@@ -913,11 +1103,23 @@ void LsZeCommand()
 		{
 			Vector p = a + (b - a) * (len > 0.0f ? t / len : 0.0f);
 			TraceResult tr;
-			UTIL_TraceLine(p, p - Vector(0, 0, 2000.0f), ignore_monsters, nullptr, &tr);
+			if (FStrEq(what, "groundh"))
+			{
+				// (a player's hull: player clips - invisible ramps over stairs, rails - count, as they do in play)
+				UTIL_TraceHull(p, p - Vector(0, 0, 2000.0f), ignore_monsters, human_hull, nullptr, &tr);
+				tr.vecEndPos.z -= HalfHumanHeight;
+			}
+			else
+				UTIL_TraceLine(p, p - Vector(0, 0, 2000.0f), ignore_monsters, nullptr, &tr);
 			CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
 			CONSOLE_ECHO("ls_mode ze ground %.0f %.0f: %.0f (%s%s), contents %d\n", p.x, p.y, tr.vecEndPos.z, pHit ? STRING(pHit->pev->classname) : "-",
 				tr.fStartSolid ? ", started solid" : "", POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 2)));
 		}
+		return;
+	}
+	if (FStrEq(what, "flood") && CMD_ARGC() >= 6)
+	{
+		ZeFlood(Vector(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5))), CMD_ARGC() >= 7 ? Q_atoi(CMD_ARGV(6)) : 40000);
 		return;
 	}
 	if (FStrEq(what, "hurtat") && CMD_ARGC() >= 6)
