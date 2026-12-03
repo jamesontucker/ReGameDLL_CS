@@ -940,8 +940,51 @@ static void ZeLinkAcross()
 					if (!B)
 						B = TheNavAreaGrid.GetNavArea(&b, 60.0f);
 				}
-				if (!A || !B || A == B || Q_fabs(A->GetZ(&a) - B->GetZ(&b)) > 24.0f)
+				// (a drop beyond it - a shaft down to water, a lower level: ze_nuke_v1's trigger-broken door opens onto a
+				// fall into the pool its lower level starts at - linked down one way, to the floor the fall lands on)
+				bool dropBeyond = false;
+				for (int side = 0; side < 2 && A && !B; side++)
+				{
+					Vector from = side ? a : b;
+					CNavArea *near = side ? B : A;
+					if (!near)
+						continue;
+					TraceResult td;
+					Vector top(from.x, from.y, near->GetZ(&from) + HalfHumanHeight + 2.0f);
+					UTIL_TraceHull(top, top - Vector(0, 0, 700.0f), ignore_monsters, human_hull, nullptr, &td);
+					if (td.fStartSolid || td.flFraction >= 1.0f)
+						continue;
+					Vector land = td.vecEndPos - Vector(0, 0, HalfHumanHeight - 8.0f);
+					bool water = POINT_CONTENTS(land + Vector(0, 0, 8.0f)) == CONTENTS_WATER;
+					float fall = near->GetZ(&from) - land.z;
+					if (fall < 60.0f || (fall > 450.0f && !water))
+						continue;
+					CNavArea *low = TheNavAreaGrid.GetNavArea(&land, 60.0f);
+					if (!low)
+						continue;
+					if (side == 0) { B = low; b = land; }
+					dropBeyond = true;
+				}
+				if (!A || !B || A == B || (!dropBeyond && Q_fabs(A->GetZ(&a) - B->GetZ(&b)) > 24.0f))
 					continue;
+				if (dropBeyond)
+				{
+					// (the way to the shaft clear of everything but the gate)
+					TraceResult tg;
+					Vector ha2(a.x, a.y, A->GetZ(&a) + HalfHumanHeight + StepHeight), hb2(b.x, b.y, ha2.z);
+					UTIL_TraceHull(ha2, Vector(hb2.x, hb2.y, ha2.z), ignore_monsters, human_hull, pEnt->edict(), &tg);
+					if (tg.fStartSolid || tg.flFraction < 1.0f)
+						continue;
+					NavDirType ab2 = thinX ? (b.x > a.x ? EAST : WEST) : (b.y > a.y ? SOUTH : NORTH);
+					if (!A->IsConnected(B, NUM_DIRECTIONS)) { A->ConnectTo(B, ab2); made++; }
+					if ((FClassnameIs(pEnt->pev, "func_breakable") && (pEnt->pev->spawnflags & SF_BREAK_TRIGGER_ONLY)) || FClassnameIs(pEnt->pev, "func_wall_toggle"))
+					{
+						ZeGateLink g1;
+						g1.from = A->GetID(); g1.to = B->GetID(); g1.gate = pEnt;
+						s_zeGateLinks.push_back(g1);
+					}
+					break;
+				}
 				// (nothing but it between: a hull a step up, from one to the other, meets only this)
 				TraceResult tr;
 				Vector ha(a.x, a.y, Q_max(A->GetZ(&a), B->GetZ(&b)) + HalfHumanHeight + StepHeight), hb(b.x, b.y, ha.z);
@@ -1577,7 +1620,7 @@ static void ZeFlood(const Vector &target, int maxCells)
 struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; int climber = 0; float climberSince = -1.0f; };
 static std::vector<ZeBoost> s_zeBoosts;
 static int s_zeBoostFor = -1;
-struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; };	// role 1 base, 2 climber
+struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; };	// role 1 base, 2 climber
 static ZeBoostBot s_zeBoostBot[MAX_CLIENTS + 1];
 
 static void ZeBoostRead()
@@ -1734,8 +1777,12 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 	// to it, to hold there and press what opens it; ze_safe_base4's walls a trigger breaks are its only ways on)
 	if (ZeGateLinkShut(fromArea, area))
 		dist += 6000.0f;
-	if (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads || ZeBoostOf(fromArea, area) < 0)
+	int bl = (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads) ? -1 : ZeBoostOf(fromArea, area);
+	if (bl < 0)
 		return dist;
+	int bi = bot->entindex();
+	if (bi >= 1 && bi <= MAX_CLIENTS && s_zeBoostBot[bi].skipLink == bl && gpGlobals->time < s_zeBoostBot[bi].skipUntil)
+		return -1.0f;
 	if (LsZpSide(bot->entindex()) != LS_ZP_HUMAN)
 		return -1.0f;
 	int humans = 0;
@@ -1797,13 +1844,24 @@ void CCSBot::LsZeBoostTick()
 		}
 		// (a base waits for climbers a while; a climber with no base for long, or 25 s at it, gives up for now)
 		bool baseHere = b.base && b.base != me && UTIL_PlayerByIndex(b.base) && UTIL_PlayerByIndex(b.base)->IsAlive();
-		if ((zb.role == 1 && now - b.lastUse > 30.0f && now - zb.since > 30.0f) || (zb.role == 2 && (now - zb.since > 25.0f || (!baseHere && now - zb.since > 12.0f))))
+		// (not up in a few seconds - no base came, no climber came, or it isn't its turn and won't be: given up, and
+		// that ledge out of its paths a while - the walk round, or on. Queued at a boost, ze_safe_base4's humans
+		// stood till they were caught)
+		bool onBase = baseHere && pev->groundentity == UTIL_PlayerByIndex(b.base)->edict();
+		bool giveUp = (zb.role == 1 && now - b.lastUse > 10.0f && now - zb.since > 10.0f)
+			|| (zb.role == 2 && (now - zb.since > 16.0f || (!onBase && now - zb.since > 8.0f) || (!baseHere && now - zb.since > 6.0f)));
+		if (giveUp)
 		{
 			if (b.base == me)
 				b.base = 0;
 			if (b.climber == me)
 				b.climber = 0;
+			int link = zb.link;
 			zb = ZeBoostBot();
+			zb.skipLink = link;
+			zb.skipUntil = now + 40.0f;
+			m_lsZeRepathAt = now;
+			LsWhy("ze: the boost isn't happening, on");
 		}
 		return;
 	}
