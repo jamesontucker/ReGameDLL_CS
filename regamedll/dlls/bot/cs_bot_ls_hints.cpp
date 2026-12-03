@@ -139,11 +139,33 @@ bool ParseLine(char *line, Hint *h)
 		{
 			*eq = '\0';
 			const char *v = eq + 1;
+			// (values from a file anyone can make: a radius or a yaw that isn't a plain number
+			// - nan, inf, 1e38 - drops the line; AngleDifference's loops never end on inf or
+			// a yaw too big for 360 to change it)
 			if (!Q_strcmp(w, "r"))
-				h->r = M_clamp((float)Q_atof(v), 8.0f, 4096.0f);
+			{
+				float r = (float)Q_atof(v);
+				if (!std::isfinite(r))
+				{
+					ok = false;
+					break;
+				}
+				h->r = M_clamp(r, 8.0f, 4096.0f);
+			}
 			else if (!Q_strcmp(w, "yaw"))
 			{
-				h->yaw = (float)Q_atof(v);
+				float yaw = (float)Q_atof(v);
+				if (!std::isfinite(yaw) || Q_fabs(yaw) > 100000.0f)
+				{
+					ok = false;
+					break;
+				}
+				yaw = fmodf(yaw, 360.0f);
+				if (yaw > 180.0f)
+					yaw -= 360.0f;
+				else if (yaw < -180.0f)
+					yaw += 360.0f;
+				h->yaw = yaw;
 				h->hasYaw = true;
 			}
 			else if (!Q_strcmp(w, "team"))
