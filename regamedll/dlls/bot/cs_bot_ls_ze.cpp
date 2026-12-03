@@ -33,6 +33,7 @@
 #include <set>
 #include <map>
 #include <queue>
+#include <functional>
 
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
@@ -1489,6 +1490,7 @@ void LsZeFloodLink(int maxCells)
 	LsBodyFlood(cells, parent, crouch, maxCells, nullptr);
 	int made = 0, far = 0, high = 0, walls = 0, noNav = 0;
 	std::set<std::pair<unsigned int, unsigned int>> seen;
+	std::vector<std::pair<CNavArea *, CNavArea *>> cands;
 	for (size_t i = 0; i < cells.size(); i++)
 	{
 		int p = parent[i];
@@ -1541,17 +1543,116 @@ void LsZeFloodLink(int maxCells)
 			walls++;
 			continue;
 		}
-		Vector c = *B->GetCenter() - *A->GetCenter();
-		A->ConnectTo(B, Q_fabs(c.x) > Q_fabs(c.y) ? (c.x > 0 ? EAST : WEST) : (c.y > 0 ? SOUTH : NORTH));
-		made++;
+		cands.push_back(std::make_pair(A, B));
 	}
+	// (only the links that get somewhere the walk didn't - not shortcuts inside what was walked to already: on the
+	// glacial maps, which played fine, 260-290 extra links sent the humans new ways and cut their wins from 28% to 6%)
+	std::vector<CNavArea *> all(TheNavAreaList.begin(), TheNavAreaList.end());
+	std::sort(all.begin(), all.end());
+	std::vector<char> in(all.size(), 0);
+	auto idx = [&](CNavArea *x) -> int {
+		auto it = std::lower_bound(all.begin(), all.end(), x);
+		return (it != all.end() && *it == x) ? int(it - all.begin()) : -1;
+	};
+	// (walked to: by links a body walks - not up a boost's ledge, which takes two: the flood's own way up past a
+	// boost, ze_safe_base4's crate, is kept)
+	auto walkable = [](CNavArea *x, CNavArea *y) {
+		Vector pa, pb;
+		x->GetClosestPointOnArea(y->GetCenter(), &pa);
+		y->GetClosestPointOnArea(&pa, &pb);
+		return pb.z - pa.z <= JumpCrouchHeight + 4.0f;
+	};
+	std::function<void(CNavArea *)> spread;
+	spread = [&](CNavArea *from) {
+		std::vector<CNavArea *> todo(1, from);
+		while (!todo.empty())
+		{
+			CNavArea *x = todo.back();
+			todo.pop_back();
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < x->GetAdjacentCount((NavDirType)dir); k++)
+				{
+					CNavArea *y = x->GetAdjacentArea((NavDirType)dir, k);
+					int j = y ? idx(y) : -1;
+					if (j >= 0 && !in[j] && walkable(x, y))
+					{
+						in[j] = 1;
+						todo.push_back(y);
+					}
+				}
+			// (and its ladders)
+			for (int ld = 0; ld < 2; ld++)
+			{
+				const NavLadderList *ll = x->GetLadderList(ld ? LADDER_DOWN : LADDER_UP);
+				for (NavLadderList::const_iterator it = ll->begin(); it != ll->end(); it++)
+				{
+					CNavArea *ends[5] = { (*it)->m_topForwardArea, (*it)->m_topLeftArea, (*it)->m_topRightArea, (*it)->m_topBehindArea, (*it)->m_bottomArea };
+					for (CNavArea *y : ends)
+					{
+						int j = y ? idx(y) : -1;
+						if (j >= 0 && !in[j])
+						{
+							in[j] = 1;
+							todo.push_back(y);
+						}
+					}
+				}
+			}
+		}
+	};
+	// (from the spawns and where the teleports send you)
+	for (const char *cls : { "info_player_start", "info_player_deathmatch" })
+		for (CBaseEntity *pS = nullptr; (pS = UTIL_FindEntityByClassname(pS, cls)) != nullptr;)
+		{
+			Vector o = pS->pev->origin;
+			CNavArea *x = TheNavAreaGrid.GetNearestNavArea(&o);
+			int j = x ? idx(x) : -1;
+			if (j >= 0 && !in[j])
+			{
+				in[j] = 1;
+				spread(x);
+			}
+		}
+	for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByClassname(pT, "trigger_teleport")) != nullptr;)
+	{
+		CBaseEntity *pD = FStringNull(pT->pev->target) ? nullptr : UTIL_FindEntityByTargetname(nullptr, STRING(pT->pev->target));
+		if (!pD)
+			continue;
+		Vector o = pD->pev->origin;
+		CNavArea *x = TheNavAreaGrid.GetNearestNavArea(&o);
+		int j = x ? idx(x) : -1;
+		if (j >= 0 && !in[j])
+		{
+			in[j] = 1;
+			spread(x);
+		}
+	}
+	int shortcuts = 0;
+	for (bool more = true; more;)
+	{
+		more = false;
+		for (auto &cb : cands)
+		{
+			int ia = idx(cb.first), ib = idx(cb.second);
+			if (ia < 0 || ib < 0 || !in[ia] || in[ib] || cb.first->IsConnected(cb.second, NUM_DIRECTIONS))
+				continue;
+			Vector c = *cb.second->GetCenter() - *cb.first->GetCenter();
+			cb.first->ConnectTo(cb.second, Q_fabs(c.x) > Q_fabs(c.y) ? (c.x > 0 ? EAST : WEST) : (c.y > 0 ? SOUTH : NORTH));
+			made++;
+			in[ib] = 1;
+			spread(cb.second);
+			more = true;
+		}
+	}
+	for (auto &cb : cands)
+		shortcuts += cb.first->IsConnected(cb.second, NUM_DIRECTIONS) ? 0 : 1;
 	char gd[64]{};
 	GET_GAME_DIR(gd);
 	char filename[MAX_OSPATH];
 	Q_snprintf(filename, sizeof(filename), "%s\\%s", gd, TheCSBots()->GetNavMapFilename());
 	bool ok = made > 0 ? SaveNavigationMap(filename) : true;
-	CONSOLE_ECHO("ls_mode ze floodlink: %d body spots; %d links added (%d long or teleport, %d up a ladder, %d through a map-only wall left out; %d steps off the nav)%s\n",
-		int(cells.size()), made, far, high, walls, noNav, made > 0 ? (ok ? ", nav saved" : ", SAVE FAILED") : "");
+	CONSOLE_ECHO("ls_mode ze floodlink: %d body spots; %d links added to places not walked to (%d shortcuts inside them left out; %d long or teleport, %d up a ladder, %d through a map-only wall; %d steps off the nav)%s\n",
+		int(cells.size()), made, shortcuts, far, high, walls, noNav, made > 0 ? (ok ? ", nav saved" : ", SAVE FAILED") : "");
 }
 
 static void ZeFlood(const Vector &target, int maxCells)
@@ -2479,8 +2580,25 @@ static float ZeLeftOf(const Vector &pos);
 // Each frame: the path's next spot a step too high to walk onto (a stair of jump-high steps, a sill - a hop link
 // the nav got after it was read, which no jump of the stock path-following knows): jumped. ze_moon_palace_b3's
 // humans stood at its far side's 30-unit steps till the clock ran out
+static float s_zeTuckUntil[MAX_CLIENTS + 1];
 static void ZeClimbJump(CCSBot *me)
 {
+	// (a jump onto something higher than a plain jump clears - over 40: tucked in the air, the crouch-jump; a 47-unit
+	// crate on ze_safe_base4's way up was never got onto)
+	int mi = me->entindex();
+	if (mi >= 1 && mi <= MAX_CLIENTS && s_zeTuckUntil[mi] > 0.0f)
+	{
+		if (gpGlobals->time < s_zeTuckUntil[mi] && !(me->pev->flags & FL_ONGROUND))
+			me->Crouch();
+		else if (gpGlobals->time >= s_zeTuckUntil[mi] || (me->pev->flags & FL_ONGROUND))
+		{
+			if (gpGlobals->time >= s_zeTuckUntil[mi])
+			{
+				s_zeTuckUntil[mi] = 0.0f;
+				me->StandUp();
+			}
+		}
+	}
 	if (!me->HasPath() || !(me->pev->flags & FL_ONGROUND) || me->IsOnLadder() || me->IsJumping())
 		return;
 	int i = me->LsPathIndex();
@@ -2496,6 +2614,8 @@ static void ZeClimbJump(CCSBot *me)
 	if (rise > StepHeight + 2.0f && rise < JumpCrouchHeight + 2.0f)
 	{
 		me->Jump(MUST_JUMP);
+		if (rise > 40.0f && mi >= 1 && mi <= MAX_CLIENTS)
+			s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
 		return;
 	}
 	// (or a lip on the way there - the rim of a raised bowl before the drop off it: ze_moon_palace_b3's humans stood
@@ -2513,6 +2633,8 @@ static void ZeClimbJump(CCSBot *me)
 		if (lip > StepHeight + 2.0f && lip < JumpCrouchHeight + 2.0f)
 		{
 			me->Jump(MUST_JUMP);
+			if (lip > 40.0f && mi >= 1 && mi <= MAX_CLIENTS)
+				s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
 			return;
 		}
 	}

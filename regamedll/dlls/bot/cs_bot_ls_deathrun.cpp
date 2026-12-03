@@ -386,6 +386,39 @@ void LsCourseLearnStart()
 	s_lsCourseLearning = LsNavCourse();
 	if (s_lsCourseLearning)
 		DeadlyHurts(s_learnHurts);
+	// (the gates the map opens - a door a button opens, a wall a trigger breaks, a wall that toggles away - opened
+	// for the learning, so the floor past them is learned too: ze_nuke_v1's lower world lies past a wall its button
+	// breaks, and was never learned. Not floors that break (slabs): their hole would be learned for the floor)
+	if (s_lsCourseLearning)
+	{
+		int opened = 0;
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_breakable")) != nullptr;)
+		{
+			Vector sz = pEnt->pev->absmax - pEnt->pev->absmin;
+			if (pEnt->pev->solid == SOLID_NOT || Q_min(sz.x, sz.y) > sz.z)
+				continue;
+			pEnt->Use(nullptr, nullptr, USE_TOGGLE, 0.0f);
+			if (pEnt->pev->solid != SOLID_NOT && pEnt->pev->takedamage != DAMAGE_NO)
+				pEnt->TakeDamage(VARS(INDEXENT(0)), VARS(INDEXENT(0)), 100000.0f, DMG_GENERIC);
+			opened++;
+		}
+		for (const char *cls : { "func_door", "func_door_rotating" })
+			for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
+				if (!FStringNull(pEnt->pev->targetname))
+				{
+					static_cast<CBaseToggle *>(pEnt)->m_flWait = -1.0f;	// (stays open while it learns)
+					pEnt->Use(nullptr, nullptr, USE_ON, 0.0f);
+					opened++;
+				}
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_wall_toggle")) != nullptr;)
+			if (pEnt->pev->solid != SOLID_NOT)
+			{
+				pEnt->Use(nullptr, nullptr, USE_OFF, 0.0f);
+				opened++;
+			}
+		if (opened)
+			CONSOLE_ECHO("Loner-Strike nav learning: %d gates the map opens opened first\n", opened);
+	}
 }
 
 // The search ran out: more to learn past a gap a running jump clears, or where a teleport goes
