@@ -1752,6 +1752,52 @@ void BuildLadders()
 		if (ladder->m_topBehindArea == ladder->m_bottomArea)
 			ladder->m_topBehindArea = nullptr;
 
+		// Loner-Strike: nothing ahead or to the sides at the top, only behind - the ladder was faced the wrong way (a
+		// rung strip on a shaft's wall, the floor at the top on the climber's back: ze_HTC_level2's way down into its
+		// pool). Turned round: the floor behind is its top's way on, both ways
+		if (!ladder->m_topForwardArea && !ladder->m_topLeftArea && !ladder->m_topRightArea && ladder->m_topBehindArea)
+		{
+			ladder->m_dir = OppositeDirection(ladder->m_dir);
+			DirectionToVector2D(ladder->m_dir, &ladder->m_dirVector);
+			ladder->m_topForwardArea = ladder->m_topBehindArea;
+			ladder->m_topBehindArea = nullptr;
+		}
+
+		// Loner-Strike: still nothing - the nearest floor round the top (within 110 across, 70 up or down), if it's in
+		// sight of the ladder's top: its way on
+		if (!ladder->m_topForwardArea && !ladder->m_topLeftArea && !ladder->m_topRightArea)
+		{
+			CNavArea *bestA = nullptr;
+			float bestD = 1.0e9f;
+			for (NavAreaList::iterator ai = TheNavAreaList.begin(); ai != TheNavAreaList.end(); ai++)
+			{
+				CNavArea *a = *ai;
+				if (a == ladder->m_bottomArea)
+					continue;
+				Vector close;
+				a->GetClosestPointOnArea(&ladder->m_top, &close);
+				float dxy = (close - ladder->m_top).Make2D().Length();
+				if (dxy > 110.0f || Q_fabs(close.z - ladder->m_top.z) > 70.0f)
+					continue;
+				UTIL_TraceLine(ladder->m_top + Vector(0, 0, 40.0f), close + Vector(0, 0, 40.0f), ignore_monsters, ENT(pEntity->pev), &result);
+				if (result.flFraction < 1.0f || result.fStartSolid)
+					continue;
+				if (dxy < bestD)
+				{
+					bestD = dxy;
+					bestA = a;
+				}
+			}
+			if (bestA)
+			{
+				Vector to = *bestA->GetCenter() - ladder->m_top;
+				NavDirType toward = Q_fabs(to.x) > Q_fabs(to.y) ? (to.x > 0 ? EAST : WEST) : (to.y > 0 ? SOUTH : NORTH);
+				ladder->m_dir = OppositeDirection(toward);
+				DirectionToVector2D(ladder->m_dir, &ladder->m_dirVector);
+				ladder->m_topForwardArea = bestA;
+			}
+		}
+
 		// can't include behind area, since it is not used when going up a ladder
 		if (!ladder->m_topForwardArea && !ladder->m_topLeftArea && !ladder->m_topRightArea)
 			ALERT(at_console, "ERROR: Unconnected ladder top at (%g, %g, %g)\n", ladder->m_top.x, ladder->m_top.y, ladder->m_top.z);

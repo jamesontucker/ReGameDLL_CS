@@ -2262,6 +2262,20 @@ void LsZeCommand()
 	// the spawns, and wherever a step of it goes from one nav area to another the nav doesn't link (a jump-high step, a
 	// sill, a drop, a crouch-jump onto a crate) a plain link added; then the nav saved. Bots off first: the nav is
 	// read again under them)
+	// (tests: the nav's ladders - ends, facing, the areas at each end)
+	if (FStrEq(what, "ladders"))
+	{
+		for (NavLadderList::iterator it = TheNavLadderList.begin(); it != TheNavLadderList.end(); it++)
+		{
+			CNavLadder *l = *it;
+			CONSOLE_ECHO("ls_mode ze ladder: bottom %.0f %.0f %.0f top %.0f %.0f %.0f dir %d; bottom area %d, top fwd %d left %d right %d behind %d\n",
+				l->m_bottom.x, l->m_bottom.y, l->m_bottom.z, l->m_top.x, l->m_top.y, l->m_top.z, int(l->m_dir),
+				l->m_bottomArea ? int(l->m_bottomArea->GetID()) : -1, l->m_topForwardArea ? int(l->m_topForwardArea->GetID()) : -1,
+				l->m_topLeftArea ? int(l->m_topLeftArea->GetID()) : -1, l->m_topRightArea ? int(l->m_topRightArea->GetID()) : -1,
+				l->m_topBehindArea ? int(l->m_topBehindArea->GetID()) : -1);
+		}
+		return;
+	}
 	// (tests: one step of the body flood from a spot to the next, with what stops it)
 	if (FStrEq(what, "floodmove") && CMD_ARGC() >= 9)
 	{
