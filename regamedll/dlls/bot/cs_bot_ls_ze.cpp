@@ -2702,6 +2702,10 @@ static void ZeClimbJump(CCSBot *me)
 	float rise = floor - me->GetFeetZ();
 	if (rise > StepHeight + 2.0f && rise < JumpCrouchHeight + 2.0f)
 	{
+		// (from standing: a crouched body's jump doesn't clear a crate - ze_safe_base4's humans sat crouched at its
+		// foot for 20 s, jumping)
+		if (me->IsCrouching() || (me->pev->flags & FL_DUCKING))
+			me->StandUp();
 		me->Jump(MUST_JUMP);
 		if (rise > 40.0f && mi >= 1 && mi <= MAX_CLIENTS)
 			s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
@@ -2721,6 +2725,8 @@ static void ZeClimbJump(CCSBot *me)
 		float lip = tr.vecEndPos.z - HalfHumanHeight - feet;
 		if (lip > StepHeight + 2.0f && lip < JumpCrouchHeight + 2.0f)
 		{
+			if (me->IsCrouching() || (me->pev->flags & FL_DUCKING))
+				me->StandUp();
 			me->Jump(MUST_JUMP);
 			if (lip > 40.0f && mi >= 1 && mi <= MAX_CLIENTS)
 				s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
