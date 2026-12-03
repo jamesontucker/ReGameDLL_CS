@@ -1417,7 +1417,7 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 
 			// (Loner-Strike, Zombie Escape: not before a jump up onto it - a crouched body's jump falls short; the
 			// crouch comes in the air, ZeClimbJump)
-			if ((to->GetAttributes() & NAV_CROUCH) && !(LsZeOn() && close.z - GetFeetZ() > StepHeight + 2.0f))
+			if ((to->GetAttributes() & NAV_CROUCH) && !(LsZeOn() && !(LsZeOff() & 16) && close.z - GetFeetZ() > StepHeight + 2.0f))
 			{
 				Crouch();
 				didCrouch = true;

@@ -39,7 +39,12 @@
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
 cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };	// the back of the pack covers the rest (LsZeCover)
+cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
+// boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
+// (else any water), 64 humans' step jumps)
+cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
+int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 
 static bool s_zeOn = false;
 static bool s_zeEnd = false;
@@ -839,8 +844,9 @@ static void ZeCutClimbs()
 					zb = tr.vecEndPos.z - HalfHumanHeight;
 				// (out of water a player swims up: not a climb - ze_keep_surviving_dp_v2's pool - when the water comes up
 				// near the top; out of a puddle nobody swims 280 up: ze_jurassicpark4's 8-deep pool under its bridges)
-				bool water = POINT_CONTENTS(Vector(a.x, a.y, zb - 40.0f)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
-					|| POINT_CONTENTS(Vector((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, zb - 40.0f)) == CONTENTS_WATER;
+				float wz = (LsZeOff() & 32) ? za + 4.0f : zb - 40.0f;
+				bool water = POINT_CONTENTS(Vector(a.x, a.y, wz)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
+					|| POINT_CONTENTS(Vector((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, wz)) == CONTENTS_WATER;
 				if (zb - za > 132.0f && !water)
 					out.push_back(std::make_pair(A, B));
 			}
@@ -1930,7 +1936,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 		if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_HUMAN)
 			humans++;
 	}
-	return humans >= 2 ? dist + 2500.0f : -1.0f;	// (dearer than any walk round: on ze_safe_base4 a 600 boost came out 4 units under the crate way)
+	return humans >= 2 ? dist + ((LsZeOff() & 8) ? 600.0f : 2500.0f) : -1.0f;	// (dearer than any walk round: on ze_safe_base4 a 600 boost came out 4 units under the crate way)
 }
 
 bool LsZeBoostCosts()
@@ -1988,6 +1994,8 @@ void CCSBot::LsZeBoostTick()
 		bool onBase = baseHere && pev->groundentity == UTIL_PlayerByIndex(b.base)->edict();
 		bool giveUp = (zb.role == 1 && now - b.lastUse > 10.0f && now - zb.since > 10.0f)
 			|| (zb.role == 2 && (now - zb.since > 16.0f || (!onBase && now - zb.since > 8.0f) || (!baseHere && now - zb.since > 6.0f)));
+		if (giveUp && (LsZeOff() & 4))
+			giveUp = (zb.role == 1 && now - b.lastUse > 30.0f && now - zb.since > 30.0f) || (zb.role == 2 && (now - zb.since > 25.0f || (!baseHere && now - zb.since > 12.0f)));
 		if (giveUp)
 		{
 			if (b.base == me)
@@ -2707,7 +2715,7 @@ static void ZeClimbJump(CCSBot *me)
 		if (me->IsCrouching() || (me->pev->flags & FL_DUCKING))
 			me->StandUp();
 		me->Jump(MUST_JUMP);
-		if (rise > 40.0f && mi >= 1 && mi <= MAX_CLIENTS)
+		if (rise > 40.0f && mi >= 1 && mi <= MAX_CLIENTS && !(LsZeOff() & 2))
 			s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
 		return;
 	}
@@ -2728,7 +2736,7 @@ static void ZeClimbJump(CCSBot *me)
 			if (me->IsCrouching() || (me->pev->flags & FL_DUCKING))
 				me->StandUp();
 			me->Jump(MUST_JUMP);
-			if (lip > 40.0f && mi >= 1 && mi <= MAX_CLIENTS)
+			if (lip > 40.0f && mi >= 1 && mi <= MAX_CLIENTS && !(LsZeOff() & 2))
 				s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
 			return;
 		}
@@ -2738,7 +2746,7 @@ static void ZeClimbJump(CCSBot *me)
 // (the zombies too: the same steps on their paths)
 void LsZeClimbJump(CCSBot *me)
 {
-	if (s_zeOn)
+	if (s_zeOn && !(LsZeOff() & 1))
 		ZeClimbJump(me);
 }
 
@@ -2750,7 +2758,8 @@ bool CCSBot::LsZeHumanTick()
 	if (s_zeHurts.empty() && s_zeSw.empty())
 		return false;
 	ZeBreakFire(this);
-	ZeClimbJump(this);
+	if (!(LsZeOff() & 64))
+		ZeClimbJump(this);
 	float now = gpGlobals->time;
 	if (now < m_lsZeThinkAt)
 		return true;
@@ -3027,15 +3036,41 @@ bool CCSBot::LsZeHumanTick()
 			m_lsZeRepathAt = now + 1.0f;
 			return true;
 		}
-		// (a hold: short of it, back the way it came, till it opens)
+		// (a hold: short of it, back the way it came, till it opens - one spot for all of them at that gate, the guns
+		// together, faced back the way the zombies come. Waiting strung out along the wall, ze_safe_base4's humans
+		// were taken one by one)
 		m_lsZeRunUntil = 0.0f;
+		{
+			int gi = pGate->entindex();
+			if (gi > 0 && gi < 2048)
+			{
+				static Vector s_gateHold[2048];
+				static float s_gateHoldAt[2048];
+				if (now - s_gateHoldAt[gi] < 30.0f && now >= s_gateHoldAt[gi] && (s_gateHold[gi] - hold).IsLengthLessThan(700.0f))
+					hold = s_gateHold[gi];
+				else
+					s_gateHold[gi] = hold;
+				s_gateHoldAt[gi] = now;
+			}
+		}
 		if (m_lsZeHoldFor != 1 || (m_lsZeHoldAt - hold).IsLengthGreaterThan(200.0f))
 		{
 			m_lsZeHoldFor = 1;
 			m_lsZeHoldAt = hold;
 			LsModeClearGoals(LS_GOAL_DEFEND, 0);
-			LsModeSetGoal(LS_GOAL_DEFEND, LsZpOnMeshPublic(hold), 160.0f, 0, 85, 0.0f);
+			LsModeSetGoal(LS_GOAL_DEFEND, LsZpOnMeshPublic(hold), 140.0f, 0, 85, 0.0f);
 			LsWhy("ze: holding, the way's shut");
+		}
+		if (!IsAttacking())
+		{
+			Vector gateMid = (pGate->pev->absmin + pGate->pev->absmax) * 0.5f;
+			Vector away = pev->origin - gateMid;
+			away.z = 0.0f;
+			if (away.IsLengthGreaterThan(1.0f))
+			{
+				Vector look = pev->origin + away.Normalize() * 500.0f + Vector(0, 0, 36.0f);
+				SetLookAt("Loner-Strike: ze watching the way back", &look, PRIORITY_LOW, 1.0f);
+			}
 		}
 		m_lsZeRepathAt = now + 1.5f;	// (looked at again soon: it may be open)
 		return true;

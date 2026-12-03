@@ -2233,6 +2233,7 @@ void LsZpReset();						// a new map, ls_mode reset all
 void LsZeCommand();						// ls_mode ze ...
 void LsZeReset();
 bool LsZeOn();
+int LsZeOff();	// newer ZE moves switched off for tests (bot_ls_ze_off bits)
 void LsModePlayerGone(int index);		// a player left: their role and ties forgotten (client.cpp)
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
