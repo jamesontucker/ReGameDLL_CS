@@ -812,6 +812,22 @@ static void ZeCutClimbs()
 				Vector dd = d.IsLengthGreaterThan(1.0f) ? d.Normalize() : (*B->GetCenter() - *A->GetCenter()).Normalize();
 				dd.z = 0.0f;
 				Vector a = pa - dd * 12.0f, b = pb + dd * 12.0f;
+				// (the higher area standing on the lower one's own patch - a platform in a big floor area: the near point
+				// is under it, where the hull would find the platform's top. Taken outside its nearest side instead -
+				// ze_safe_base4's humans ran at its trigger platform's 150-unit side for a minute)
+				const Extent *eb = B->GetExtent();
+				if (pa.x > eb->lo.x && pa.x < eb->hi.x && pa.y > eb->lo.y && pa.y < eb->hi.y)
+				{
+					float side[4] = { pa.x - eb->lo.x, eb->hi.x - pa.x, pa.y - eb->lo.y, eb->hi.y - pa.y };
+					Vector out[4] = { Vector(-1, 0, 0), Vector(1, 0, 0), Vector(0, -1, 0), Vector(0, 1, 0) };
+					int bs = 0;
+					for (int q = 1; q < 4; q++)
+						if (side[q] < side[bs])
+							bs = q;
+					Vector edge = pa + out[bs] * side[bs];
+					a = edge + out[bs] * 20.0f;
+					b = edge - out[bs] * 20.0f;
+				}
 				// (the hull's floor at each end: from up to 200 above the nav's height down)
 				TraceResult tr;
 				float za = A->GetZ(&a), zb = B->GetZ(&b);
@@ -2217,6 +2233,42 @@ void LsZeCommand()
 	// the spawns, and wherever a step of it goes from one nav area to another the nav doesn't link (a jump-high step, a
 	// sill, a drop, a crouch-jump onto a crate) a plain link added; then the nav saved. Bots off first: the nav is
 	// read again under them)
+	// (tests: where the nav walks on and a player's body doesn't - the flood's gaps)
+	if (FStrEq(what, "floodgaps"))
+	{
+		std::vector<Vector> cells;
+		std::vector<int> parent;
+		std::vector<char> crouch;
+		s_floodBoost = false;
+		LsBodyFlood(cells, parent, crouch, 120000, nullptr);
+		std::set<CNavArea *> fa;
+		for (size_t i = 0; i < cells.size(); i++)
+		{
+			Vector f = cells[i] - Vector(0, 0, crouch[i] ? 10.0f : HalfHumanHeight - 8.0f);
+			CNavArea *x = TheNavAreaGrid.GetNavArea(&f, 60.0f);
+			if (x)
+				fa.insert(x);
+		}
+		int shown = 0;
+		for (CNavArea *A : fa)
+			for (int dir = 0; dir < NUM_DIRECTIONS && shown < 12; dir++)
+				for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir) && shown < 12; k++)
+				{
+					CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+					if (!B || fa.count(B))
+						continue;
+					Vector pa, pb;
+					A->GetClosestPointOnArea(B->GetCenter(), &pa);
+					B->GetClosestPointOnArea(&pa, &pb);
+					if (pb.z - pa.z > JumpCrouchHeight + 4.0f)
+						continue;
+					CONSOLE_ECHO("ls_mode ze floodgaps: #%d (%.0f %.0f %.0f) -> #%d (%.0f %.0f %.0f), the walk goes on, the body doesn't\n", int(A->GetID()), pa.x, pa.y, pa.z,
+						int(B->GetID()), pb.x, pb.y, pb.z);
+					shown++;
+				}
+		CONSOLE_ECHO("ls_mode ze floodgaps: %d body spots in %d nav areas\n", int(cells.size()), int(fa.size()));
+		return;
+	}
 	if (FStrEq(what, "floodlink"))
 	{
 		void LsZeFloodLink(int maxCells);
