@@ -165,8 +165,9 @@ static void ReadFloors(Mover &m, CBaseEntity *pEnt)
 				if (tr.flFraction >= 1.0f || tr.fStartSolid)
 					break;
 				float hz = tr.vecEndPos.z;
+				// (room for a player over it - crouched will do: a heli's low cabin, ridden ducked)
 				TraceResult up;
-				TRACE_MODEL(Vector(x, y, hz + 1.0f), Vector(x, y, hz + 73.0f), point_hull, pEnt->edict(), &up);
+				TRACE_MODEL(Vector(x, y, hz + 1.0f), Vector(x, y, hz + 38.0f), point_hull, pEnt->edict(), &up);
 				if (up.flFraction >= 1.0f && !up.fStartSolid)
 				{
 					bool merged = false;
