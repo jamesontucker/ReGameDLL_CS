@@ -2310,7 +2310,28 @@ static void ZeClimbJump(CCSBot *me)
 	float floor = ZeHullFloor(next, next.z);
 	float rise = floor - me->GetFeetZ();
 	if (rise > StepHeight + 2.0f && rise < JumpCrouchHeight + 2.0f)
+	{
 		me->Jump(MUST_JUMP);
+		return;
+	}
+	// (or a lip on the way there - the rim of a raised bowl before the drop off it: ze_moon_palace_b3's humans stood
+	// in its bowl at (2675 -1200), the way on a 32-unit rim and a 190-unit drop)
+	Vector dir = d.Normalize();
+	float feet = me->GetFeetZ();
+	for (float ahead : { 20.0f, 36.0f })
+	{
+		Vector p = me->pev->origin + dir * ahead;
+		TraceResult tr;
+		UTIL_TraceHull(Vector(p.x, p.y, feet + 64.0f + HalfHumanHeight), Vector(p.x, p.y, feet - 40.0f + HalfHumanHeight), ignore_monsters, human_hull, me->edict(), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f)
+			continue;
+		float lip = tr.vecEndPos.z - HalfHumanHeight - feet;
+		if (lip > StepHeight + 2.0f && lip < JumpCrouchHeight + 2.0f)
+		{
+			me->Jump(MUST_JUMP);
+			return;
+		}
+	}
 }
 
 bool CCSBot::LsZeHumanTick()
