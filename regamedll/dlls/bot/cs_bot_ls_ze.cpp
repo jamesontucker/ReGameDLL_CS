@@ -42,9 +42,12 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
+// (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
+cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullptr };
+static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
 static bool s_zeOn = false;
 static bool s_zeEnd = false;
@@ -1822,6 +1825,116 @@ static void ZeBoostRead()
 	int steps = 0;
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_zeBoostBot[i] = ZeBoostBot();
+	// (a rise too high for a jump straight up with the step between learned as its own area - rocks stacked as stairs,
+	// ze_jurassicpark4's way to the car: -448 to -352 straight, the -400 step its own area beside it. The straight link
+	// sends a body at the face, jumping for minutes; cut, the path goes up the step)
+	int detours = 0, stepLinks = 0;
+	if (!(LsZeOff() & 1024))
+	{
+		// (first the step's own way up, when the learner missed it: beside a link too high for a jump, a neighbour a
+		// jump up from here that's a jump below the top, a short gap between, a body climbs it - jurassic's -400 step
+		// had no link on up to the -352 ledge. Only there: added anywhere, 140 short links on each glacial map, where
+		// new shortcuts once cost the humans most of their wins)
+		auto riseUp = [](CNavArea *x, CNavArea *y) {
+			Vector pa, pb;
+			x->GetClosestPointOnArea(y->GetCenter(), &pa);
+			y->GetClosestPointOnArea(&pa, &pb);
+			return Q_max(pb.z - pa.z, y->GetCenter()->z - x->GetCenter()->z);
+		};
+		std::vector<std::pair<CNavArea *, CNavArea *>> add;
+		for (CNavArea *A : TheNavAreaList)
+			for (int d1 = 0; d1 < NUM_DIRECTIONS; d1++)
+				for (int k1 = 0; k1 < A->GetAdjacentCount((NavDirType)d1); k1++)
+				{
+					CNavArea *B = A->GetAdjacentArea((NavDirType)d1, k1);
+					if (!B)
+						continue;
+					float rAB = riseUp(A, B);
+					if (rAB <= JumpCrouchHeight + 4.0f || rAB > 132.0f)
+						continue;
+					for (int d2 = 0; d2 < NUM_DIRECTIONS; d2++)
+						for (int k2 = 0; k2 < A->GetAdjacentCount((NavDirType)d2); k2++)
+						{
+							CNavArea *C = A->GetAdjacentArea((NavDirType)d2, k2);
+							if (!C || C == B || C->IsConnected(B, NUM_DIRECTIONS))
+								continue;
+							float rAC = riseUp(A, C);
+							if (rAC <= StepHeight || rAC > JumpCrouchHeight + 2.0f)
+								continue;
+							Vector pa, pb;
+							C->GetClosestPointOnArea(B->GetCenter(), &pa);
+							B->GetClosestPointOnArea(&pa, &pb);
+							float r = pb.z - pa.z;
+							Vector g = pb - pa;
+							g.z = 0.0f;
+							if (r <= StepHeight || r > JumpCrouchHeight + 2.0f || g.IsLengthGreaterThan(40.0f))
+								continue;
+							Vector dir = g.IsLengthLessThan(1.0f) ? (*B->GetCenter() - *C->GetCenter()) : g;
+							dir.z = 0.0f;
+							dir = dir.Normalize();
+							Vector foot = pa - dir * 16.0f, land = pb + dir * 16.0f;
+							foot.z = C->GetZ(&foot);
+							land.z = B->GetZ(&land);
+							if (ZeStepsUp(foot, land))
+								add.push_back(std::make_pair(C, B));
+						}
+				}
+		for (auto &c : add)
+			if (!c.first->IsConnected(c.second, NUM_DIRECTIONS))
+			{
+				Vector cd = *c.second->GetCenter() - *c.first->GetCenter();
+				c.first->ConnectTo(c.second, Q_fabs(cd.x) > Q_fabs(cd.y) ? (cd.x > 0 ? EAST : WEST) : (cd.y > 0 ? SOUTH : NORTH));
+				stepLinks++;
+			}
+		auto riseOf = [](CNavArea *x, CNavArea *y) {
+			Vector pa, pb;
+			x->GetClosestPointOnArea(y->GetCenter(), &pa);
+			y->GetClosestPointOnArea(&pa, &pb);
+			return Q_max(pb.z - pa.z, y->GetCenter()->z - x->GetCenter()->z);
+		};
+		std::vector<std::pair<CNavArea *, CNavArea *>> cut;
+		for (CNavArea *A : TheNavAreaList)
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+				{
+					CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+					if (!B)
+						continue;
+					float r = riseOf(A, B);
+					if (r <= JumpCrouchHeight + 4.0f || r > 132.0f)
+						continue;
+					// (up to three links, each a jump at most, all near: the stair)
+					bool via = false;
+					std::vector<std::pair<CNavArea *, int>> todo(1, std::make_pair(A, 0));
+					std::set<CNavArea *> seen2;
+					seen2.insert(A);
+					for (size_t q = 0; q < todo.size() && !via; q++)
+					{
+						CNavArea *X = todo[q].first;
+						for (int d2 = 0; d2 < NUM_DIRECTIONS && !via; d2++)
+							for (int k2 = 0; k2 < X->GetAdjacentCount((NavDirType)d2) && !via; k2++)
+							{
+								CNavArea *C = X->GetAdjacentArea((NavDirType)d2, k2);
+								if (!C || (X == A && C == B) || seen2.count(C) || riseOf(X, C) > JumpCrouchHeight + 2.0f
+									|| (*C->GetCenter() - *A->GetCenter()).Make2D().IsLengthGreaterThan(320.0f))
+									continue;
+								if (C == B)
+								{
+									via = true;
+									break;
+								}
+								seen2.insert(C);
+								if (todo[q].second < 2)
+									todo.push_back(std::make_pair(C, todo[q].second + 1));
+							}
+					}
+					if (via)
+						cut.push_back(std::make_pair(A, B));
+				}
+		for (auto &c : cut)
+			c.first->Disconnect(c.second);
+		detours = int(cut.size());
+	}
 	for (CNavArea *A : TheNavAreaList)
 		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
 			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
@@ -1874,8 +1987,9 @@ static void ZeBoostRead()
 				}
 				s_zeBoosts.push_back(zb);
 			}
-	if (!s_zeBoosts.empty() || steps)
-		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another), %d more climbed alone in steps\n", int(s_zeBoosts.size()), steps);
+	if (!s_zeBoosts.empty() || steps || detours || stepLinks)
+		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another), %d more climbed alone in steps, %d straight up a stair cut (its step's area the way), %d step links added\n",
+			int(s_zeBoosts.size()), steps, detours, stepLinks);
 }
 
 static int ZeBoostOf(const CNavArea *from, const CNavArea *to)
@@ -2123,10 +2237,13 @@ bool LsZeBoosting(CBasePlayer *bot)
 }
 
 // The moves (game_shared/bot/bot.cpp, after the path's): the base to the foot and down; the climber onto its head and up
+static bool ZeStepDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	int me = bot->entindex();
 	if (me < 1 || me > MAX_CLIENTS || !s_zeOn)
+		return;
+	if (ZeStepDrive(bot, forward, strafe, buttons))
 		return;
 	ZeBoostBot &zb = s_zeBoostBot[me];
 	if (zb.link < 0 || zb.link >= int(s_zeBoosts.size()) || !bot->IsAlive())
@@ -2393,6 +2510,25 @@ void LsZeCommand()
 		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(4)));
 		if (A && B)
 			CONSOLE_ECHO("ls_mode ze hop %d -> %d: %s (linked %d)\n", int(A->GetID()), int(B->GetID()), ZeHop(A, B) ? "yes" : "no", int(A->IsConnected(B, NUM_DIRECTIONS)));
+		return;
+	}
+	// (tests: an area's links out - ls_mode ze links x y z)
+	if (FStrEq(what, "links") && CMD_ARGC() >= 6)
+	{
+		Vector at(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		CNavArea *A = TheNavAreaGrid.GetNearestNavArea(&at);
+		if (!A)
+			return;
+		const Extent *e = A->GetExtent();
+		CONSOLE_ECHO("ls_mode ze links: area %d, %.0f %.0f %.0f .. %.0f %.0f %.0f\n", int(A->GetID()), e->lo.x, e->lo.y, e->lo.z, e->hi.x, e->hi.y, e->hi.z);
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+				if (B)
+					CONSOLE_ECHO("ls_mode ze links:   -> %d at %.0f %.0f %.0f (%.0f away)%s\n", int(B->GetID()), B->GetCenter()->x, B->GetCenter()->y, B->GetCenter()->z,
+						(*B->GetCenter() - *A->GetCenter()).Length(), LsRideLink(B, A) ? " ride" : "");
+			}
 		return;
 	}
 	if (FStrEq(what, "route") && CMD_ARGC() >= 6)
@@ -2788,6 +2924,99 @@ static float ZeLeftOf(const Vector &pos);
 // the nav got after it was read, which no jump of the stock path-following knows): jumped. ze_moon_palace_b3's
 // humans stood at its far side's 30-unit steps till the clock ran out
 static float s_zeTuckUntil[MAX_CLIENTS + 1];
+static float s_zeLowUntil[MAX_CLIENTS + 1];
+
+// A rise too high for one jump on the path with a lower step beside the way up - rocks stacked as stairs, the nav
+// one area below and one above (ze_jurassicpark4's way to the car: 48-unit steps from -576 to -448, the path
+// straight at the 80-unit face; humans jumped at it for minutes): onto the step first, then on up. The step:
+// within 48 units, a jump up from here, and the rest a jump up from it
+struct ZeStep { Vector at; float until = 0.0f; float jumpedAt = -1.0f; };
+static ZeStep s_zeStep[MAX_CLIENTS + 1];
+static bool ZeFindStep(CCSBot *me, const Vector &next, float nextFloor, Vector *step)
+{
+	float feet = me->GetFeetZ();
+	Vector d = next - me->pev->origin;
+	d.z = 0.0f;
+	if (d.IsLengthLessThan(1.0f))
+		return false;
+	d = d.Normalize();
+	for (float ang : { 0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f, 120.0f, -120.0f })
+	{
+		float r = ang * float(M_PI / 180.0);
+		Vector dir(d.x * cosf(r) - d.y * sinf(r), d.x * sinf(r) + d.y * cosf(r), 0.0f);
+		for (float dist : { 24.0f, 36.0f, 48.0f })
+		{
+			Vector p = me->pev->origin + dir * dist;
+			TraceResult tr;
+			UTIL_TraceHull(Vector(p.x, p.y, feet + JumpCrouchHeight + 1.0f + 18.0f), Vector(p.x, p.y, feet - 8.0f + 18.0f), ignore_monsters,
+				head_hull, me->edict(), &tr);
+			if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+				continue;
+			float fl = tr.vecEndPos.z - 18.0f;
+			float lip = fl - feet;
+			if (lip <= StepHeight + 2.0f || lip >= JumpCrouchHeight + 2.0f || nextFloor - fl >= JumpCrouchHeight + 2.0f)
+				continue;
+			// (room to stand on it - not the corner under the next rock up, where a jump only bumps back down)
+			Vector up(p.x, p.y, fl + HalfHumanHeight + 1.0f);
+			UTIL_TraceHull(up, up, ignore_monsters, human_hull, me->edict(), &tr);
+			if (tr.fStartSolid || tr.fAllSolid)
+				continue;
+			// (clear to get over it: from here at its height plus a little, to it)
+			Vector from(me->pev->origin.x, me->pev->origin.y, fl + 18.0f + 2.0f);
+			UTIL_TraceHull(from, Vector(p.x, p.y, from.z), ignore_monsters, head_hull, me->edict(), &tr);
+			if (tr.fStartSolid || tr.flFraction < 1.0f)
+				continue;
+			*step = Vector(p.x, p.y, fl);
+			return true;
+		}
+	}
+	return false;
+}
+
+// (the moves onto the step, from LsZeBoostDrive's hook: at it, a crouch-jump in reach of its edge, tucked in the air)
+static bool ZeStepDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	int me = bot->entindex();
+	ZeStep &st = s_zeStep[me];
+	float now = gpGlobals->time;
+	if (st.until <= now || !bot->IsAlive())
+		return false;
+	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	float feet = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+	// (on it: done, the path's own following on from there)
+	if (ground && Q_fabs(feet - st.at.z) < 6.0f)
+	{
+		st.until = 0.0f;
+		return false;
+	}
+	Vector2D to = (st.at - bot->pev->origin).Make2D();
+	float d = to.Length();
+	Vector2D wish = d > 1.0f ? to * (1.0f / d) : Vector2D(0, 0);
+	if (ground && d < 40.0f && now - st.jumpedAt > 0.6f)
+	{
+		*buttons |= IN_JUMP;
+		*buttons &= ~IN_DUCK;
+		st.jumpedAt = now;
+	}
+	else if (!ground && now - st.jumpedAt < 0.7f)
+		*buttons |= IN_DUCK;
+	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+	float c = cosf(yaw), s = sinf(yaw);
+	float wx = wish.x * 200.0f, wy = wish.y * 200.0f;
+	*forward = wx * c + wy * s;
+	*strafe = wx * s - wy * c;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+	if (*forward > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (*forward < -1.0f)
+		*buttons |= IN_BACK;
+	if (*strafe > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (*strafe < -1.0f)
+		*buttons |= IN_MOVELEFT;
+	return true;
+}
+
 static void ZeClimbJump(CCSBot *me)
 {
 	// (a jump onto something higher than a plain jump clears - over 40: tucked in the air, the crouch-jump; a 47-unit
@@ -2814,8 +3043,51 @@ static void ZeClimbJump(CCSBot *me)
 	Vector next = me->LsPathPos(i);
 	Vector d = next - me->pev->origin;
 	d.z = 0.0f;
+	if (cv_bot_ls_trace.value > 1.0f && mi >= 1 && mi <= MAX_CLIENTS)
+	{
+		static float s_dbgAt[MAX_CLIENTS + 1];
+		if (gpGlobals->time - s_dbgAt[mi] > 0.5f)
+		{
+			s_dbgAt[mi] = gpGlobals->time;
+			CNavArea *na = me->LsPathArea(i);
+			char note[128];
+			Q_snprintf(note, sizeof(note), "ze climb: path %d/%d next %.0f %.0f %.0f area z %.0f d %.0f feet %.0f", i, me->LsPathLength(), next.x, next.y, next.z,
+				na ? na->GetZ(&next) : 0.0f, d.Length(), me->GetFeetZ());
+			me->LsTraceNote(note);
+		}
+	}
 	if (d.IsLengthGreaterThan(80.0f) || d.IsLengthLessThan(8.0f))
 		return;
+	// (a gap only a crouched body gets through - under a rail onto ze_jurassicpark4's bridge, a link the flood found
+	// crouched, its areas not marked crouch: humans stood at it): crouched through
+	if (mi >= 1 && mi <= MAX_CLIENTS && LsZeSteps())
+	{
+		if (gpGlobals->time < s_zeLowUntil[mi])
+		{
+			me->Crouch();
+			return;
+		}
+		Vector dir2 = d.Normalize();
+		float feet0 = me->GetFeetZ();
+		// (only on the level or going down: on the way up it's a step's face, jumped)
+		CNavArea *na = me->LsPathArea(i);
+		float nz = na ? na->GetZ(&next) : next.z;
+		Vector a(me->pev->origin.x, me->pev->origin.y, feet0 + HalfHumanHeight + 1.0f), b = a + dir2 * 32.0f;
+		TraceResult tr;
+		if (nz - feet0 <= StepHeight)
+			UTIL_TraceHull(a, b, ignore_monsters, human_hull, me->edict(), &tr);
+		if (nz - feet0 <= StepHeight && !tr.fStartSolid && tr.flFraction < 1.0f)
+		{
+			Vector ac(a.x, a.y, feet0 + 18.0f + 1.0f), bc = ac + dir2 * 48.0f;
+			UTIL_TraceHull(ac, bc, ignore_monsters, head_hull, me->edict(), &tr);
+			if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+			{
+				s_zeLowUntil[mi] = gpGlobals->time + 0.8f;
+				me->Crouch();
+				return;
+			}
+		}
+	}
 	float floor = ZeHullFloor(next, next.z);
 	float rise = floor - me->GetFeetZ();
 	if (rise > StepHeight + 2.0f && rise < JumpCrouchHeight + 2.0f)
@@ -2829,6 +3101,48 @@ static void ZeClimbJump(CCSBot *me)
 			s_zeTuckUntil[mi] = gpGlobals->time + 0.7f;
 		return;
 	}
+	// (too high for a jump, a lower step beside the way, room to stand on it: onto it first - before any lip
+	// straight ahead, which can be the corner under the next rock up)
+	// (the path's point can sit at the lower floor's height on the higher one's edge: its floor read from higher up too,
+	// a crouched hull from up to 132 over it)
+	float highFloor = floor;
+	CNavArea *nextArea = me->LsPathArea(i);
+	float areaZ = nextArea ? nextArea->GetZ(&next) : next.z;
+	if (LsZeSteps() && areaZ - me->GetFeetZ() >= JumpCrouchHeight + 2.0f)
+		for (float over : { 132.0f, 100.0f, 70.0f })
+		{
+			TraceResult tr;
+			UTIL_TraceHull(Vector(next.x, next.y, next.z + over + 18.0f), Vector(next.x, next.y, next.z - 40.0f + 18.0f), ignore_monsters, head_hull, me->edict(), &tr);
+			if (tr.fStartSolid || tr.flFraction >= 1.0f)
+				continue;
+			if (Q_fabs(tr.vecEndPos.z - 18.0f - areaZ) < 24.0f)
+				highFloor = Q_max(floor, tr.vecEndPos.z - 18.0f);
+			break;
+		}
+	if (highFloor - me->GetFeetZ() >= JumpCrouchHeight + 2.0f && highFloor - me->GetFeetZ() <= 132.0f && LsZeSteps() && mi >= 1 && mi <= MAX_CLIENTS)
+	{
+		floor = highFloor;
+		if (s_zeStep[mi].until > gpGlobals->time)
+			return;
+		Vector step;
+		bool found = ZeFindStep(me, next, floor, &step);
+		static float s_noteAt[MAX_CLIENTS + 1];
+		if (cv_bot_ls_trace.value > 0.0f && gpGlobals->time - s_noteAt[mi] > 1.0f)
+		{
+			s_noteAt[mi] = gpGlobals->time;
+			char note[128];
+			Q_snprintf(note, sizeof(note), "ze step: rise %.0f to %.0f %.0f %.0f; %s %.0f %.0f %.0f", floor - me->GetFeetZ(), next.x, next.y, floor, found ? "step" : "none",
+				found ? step.x : 0.0f, found ? step.y : 0.0f, found ? step.z : 0.0f);
+			me->LsTraceNote(note);
+		}
+		if (found)
+		{
+			s_zeStep[mi].at = step;
+			s_zeStep[mi].until = gpGlobals->time + 1.5f;
+			me->LsWhy("ze: onto a step on the way up");
+			return;
+		}
+	}
 	// (or a lip on the way there - the rim of a raised bowl before the drop off it: ze_moon_palace_b3's humans stood
 	// in its bowl at (2675 -1200), the way on a 32-unit rim and a 190-unit drop)
 	Vector dir = d.Normalize();
@@ -2837,10 +3151,15 @@ static void ZeClimbJump(CCSBot *me)
 	{
 		Vector p = me->pev->origin + dir * ahead;
 		TraceResult tr;
-		UTIL_TraceHull(Vector(p.x, p.y, feet + 64.0f + HalfHumanHeight), Vector(p.x, p.y, feet - 40.0f + HalfHumanHeight), ignore_monsters, human_hull, me->edict(), &tr);
+		// (a crouched body's hull, from just over a jump's height: a higher ledge right behind the step - stacked rocks -
+		// doesn't start it in solid)
+		bool low = LsZeSteps();
+		float hh = low ? 18.0f : HalfHumanHeight;
+		UTIL_TraceHull(Vector(p.x, p.y, feet + (low ? JumpCrouchHeight + 1.0f : 64.0f) + hh), Vector(p.x, p.y, feet - 40.0f + hh), ignore_monsters, low ? head_hull : human_hull,
+			me->edict(), &tr);
 		if (tr.fStartSolid || tr.flFraction >= 1.0f)
 			continue;
-		float lip = tr.vecEndPos.z - HalfHumanHeight - feet;
+		float lip = tr.vecEndPos.z - hh - feet;
 		if (lip > StepHeight + 2.0f && lip < JumpCrouchHeight + 2.0f)
 		{
 			if (me->IsCrouching() || (me->pev->flags & FL_DUCKING))
