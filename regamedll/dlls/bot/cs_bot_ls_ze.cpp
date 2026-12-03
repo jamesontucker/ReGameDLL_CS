@@ -1893,7 +1893,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 		if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_HUMAN)
 			humans++;
 	}
-	return humans >= 2 ? dist + 600.0f : -1.0f;
+	return humans >= 2 ? dist + 2500.0f : -1.0f;	// (dearer than any walk round: on ze_safe_base4 a 600 boost came out 4 units under the crate way)
 }
 
 bool LsZeBoostCosts()
@@ -1960,7 +1960,7 @@ void CCSBot::LsZeBoostTick()
 			int link = zb.link;
 			zb = ZeBoostBot();
 			zb.skipLink = link;
-			zb.skipUntil = now + 40.0f;
+			zb.skipUntil = now + 90.0f;
 			m_lsZeRepathAt = now;
 			LsWhy("ze: the boost isn't happening, on");
 		}
