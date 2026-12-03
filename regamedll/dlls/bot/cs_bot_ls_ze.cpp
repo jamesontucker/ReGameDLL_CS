@@ -1396,6 +1396,25 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 			bool cr;
 			if (LsBodyFloodMove(p, to2, &out, &cr))
 				add(out, ip, cr);
+			else if (d < 4)
+			{
+				// (a doorway narrower than the grid's steps line up with - a 48-wide door on ze_HTC_level1 that no
+				// spot 25 apart fits through: slid sideways a little, from a spot slid the same way)
+				Vector perp(dy[d], -dx[d], 0.0f);
+				for (float off : { 8.0f, -8.0f, 12.0f, -12.0f })
+				{
+					Vector f2 = p + perp * off, t2 = to2 + perp * off;
+					TraceResult ts;
+					UTIL_TraceHull(p, f2, ignore_monsters, crouch[ip] ? head_hull : human_hull, nullptr, &ts);
+					if (ts.fStartSolid || ts.flFraction < 1.0f)
+						continue;
+					if (LsBodyFloodMove(f2, t2, &out, &cr))
+					{
+						add(out, ip, cr);
+						break;
+					}
+				}
+			}
 			// (a running jump across a gap: 2-8 steps on, a little up at most, where there's no floor between - a
 			// platformer's way across)
 			if (d < 4)
@@ -2233,6 +2252,20 @@ void LsZeCommand()
 	// the spawns, and wherever a step of it goes from one nav area to another the nav doesn't link (a jump-high step, a
 	// sill, a drop, a crouch-jump onto a crate) a plain link added; then the nav saved. Bots off first: the nav is
 	// read again under them)
+	// (tests: one step of the body flood from a spot to the next, with what stops it)
+	if (FStrEq(what, "floodmove") && CMD_ARGC() >= 9)
+	{
+		Vector f(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5))), t(Q_atof(CMD_ARGV(6)), Q_atof(CMD_ARGV(7)), Q_atof(CMD_ARGV(8)));
+		Vector out;
+		bool cr;
+		bool ok = LsBodyFloodMove(f + Vector(0, 0, HalfHumanHeight), t + Vector(0, 0, HalfHumanHeight), &out, &cr);
+		TraceResult tr;
+		UTIL_TraceHull(f + Vector(0, 0, HalfHumanHeight + 1.0f), t + Vector(0, 0, HalfHumanHeight + 1.0f), ignore_monsters, human_hull, nullptr, &tr);
+		CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+		CONSOLE_ECHO("ls_mode ze floodmove: %s (to %.0f %.0f %.0f%s); a level hull %s, %.2f, hits %s at %.0f %.0f %.0f\n", ok ? "moves" : "doesn't", out.x, out.y, out.z - HalfHumanHeight,
+			cr ? ", crouched" : "", tr.fStartSolid ? "starts solid" : "clear start", tr.flFraction, pHit ? STRING(pHit->pev->classname) : "-", tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z);
+		return;
+	}
 	// (tests: where the nav walks on and a player's body doesn't - the flood's gaps)
 	if (FStrEq(what, "floodgaps"))
 	{
@@ -2250,6 +2283,8 @@ void LsZeCommand()
 				fa.insert(x);
 		}
 		int shown = 0;
+		bool nearOnly = CMD_ARGC() >= 6;
+		Vector nearTo(nearOnly ? Q_atof(CMD_ARGV(3)) : 0.0f, nearOnly ? Q_atof(CMD_ARGV(4)) : 0.0f, nearOnly ? Q_atof(CMD_ARGV(5)) : 0.0f);
 		for (CNavArea *A : fa)
 			for (int dir = 0; dir < NUM_DIRECTIONS && shown < 12; dir++)
 				for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir) && shown < 12; k++)
@@ -2260,7 +2295,7 @@ void LsZeCommand()
 					Vector pa, pb;
 					A->GetClosestPointOnArea(B->GetCenter(), &pa);
 					B->GetClosestPointOnArea(&pa, &pb);
-					if (pb.z - pa.z > JumpCrouchHeight + 4.0f)
+					if (pb.z - pa.z > JumpCrouchHeight + 4.0f || (nearOnly && (pa - nearTo).IsLengthGreaterThan(600.0f)))
 						continue;
 					CONSOLE_ECHO("ls_mode ze floodgaps: #%d (%.0f %.0f %.0f) -> #%d (%.0f %.0f %.0f), the walk goes on, the body doesn't\n", int(A->GetID()), pa.x, pa.y, pa.z,
 						int(B->GetID()), pb.x, pb.y, pb.z);
@@ -2827,6 +2862,37 @@ bool CCSBot::LsZeHumanTick()
 	{
 		m_lsZeRunGoal = goal;
 		m_lsZeRunUntil = now + 1.5f;
+	}
+	// (a queue at a climb - a jump-high step, another human on it ahead: not stood behind in single file but turned
+	// round, covering the climbers a few seconds, then up in turn. ze_safe_base4's humans queued for its crate climb
+	// and were caught there)
+	if (runs && m_lsZeHoldFor == 0 && HasPath() && pev->velocity.Make2D().IsLengthLessThan(40.0f) && now >= m_lsZeCoverAgainAt)
+	{
+		int i = m_pathIndex;
+		if (i >= 0 && i < m_pathLength)
+		{
+			Vector next = m_path[i].pos;
+			float rise = next.z - GetFeetZ();
+			bool climb = rise > StepHeight + 2.0f && (next - pev->origin).Make2D().IsLengthLessThan(160.0f);
+			bool blocked = false;
+			for (int k = 1; k <= gpGlobals->maxClients && climb && !blocked; k++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(k);
+				if (p == this || !UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(k) != LS_ZP_HUMAN)
+					continue;
+				blocked = (p->pev->origin - pev->origin).IsLengthLessThan(80.0f) && (next - p->pev->origin).Length() < (next - pev->origin).Length();
+			}
+			if (climb && blocked)
+			{
+				m_lsZeHoldFor = 4;
+				m_lsZeCoverUntil = now + RANDOM_FLOAT(2.5f, 4.0f);
+				m_lsZeRunUntil = 0.0f;
+				LsModeClearGoals(LS_GOAL_DEFEND, 0);
+				LsModeSetGoal(LS_GOAL_DEFEND, pev->origin, 100.0f, 0, 85, 0.0f);
+				LsWhy("ze: covering the climbers");
+				return true;
+			}
+		}
 	}
 	// (the back of the pack covers the rest, LsZeCover)
 	if (runs && LsZeCover(goal))
