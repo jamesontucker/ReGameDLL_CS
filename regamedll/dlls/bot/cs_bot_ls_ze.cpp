@@ -626,6 +626,26 @@ static void ZeRead()
 					break;
 				}
 		}
+	// (or the ride that flies through the end's own trigger - ze_jurassicpark4's heli sets off the end as it goes,
+	// the end's hurt holed along its way: on it, the humans live)
+	if (s_zeRide < 0 && (s_zeLoose || !s_zeHaveZone || !walkedTo))
+		for (auto &sw : s_zeSw)
+		{
+			CBaseEntity *pSw = sw.ent;
+			if (!sw.end || sw.kind != ZE_SW_WALK || !pSw)
+				continue;
+			for (int r = 0; r < LsRideCount() && s_zeRide < 0; r++)
+				if (LsRideCrosses(r, pSw->pev->absmin, pSw->pev->absmax))
+				{
+					CBaseEntity *pR = LsRideEntity(r);
+					int st = pR ? LsRideBoardNear(r, pR->pev->origin) : -1;
+					if (st >= 0)
+					{
+						s_zeRide = r;
+						s_zeRideBoard = st;
+					}
+				}
+		}
 	if (s_zeRide >= 0)
 		CONSOLE_ECHO("ls_mode ze: the escape is a ride (mover %d, on at stop %d)\n", s_zeRide, s_zeRideBoard);
 	CONSOLE_ECHO("ls_mode ze: %d end hurt(s), %d areas in its box, %d of them spared; the escape %s (%d areas, r %.0f at %.0f %.0f %.0f), %d switches, %d set the end off\n",

@@ -2154,6 +2154,7 @@ bool LsRideJoin(CCSBot *me, int mover, int stop);
 bool LsRideWaitSpot(CCSBot *me, Vector *at);
 int LsRidePhase(CCSBot *me);
 int LsRideCount();
+bool LsRideCrosses(int mover, const Vector &lo, const Vector &hi);
 int LsRideBoardNear(int mover, const Vector &at);
 void LsRideLeave(CCSBot *me, float secs);	// off the ride a while (to press what sets it going)
 bool LsRideArrived(CCSBot *me);

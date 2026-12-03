@@ -2468,6 +2468,26 @@ CBaseEntity *LsRideEntity(int mover)
 	return s_movers[mover].ent;
 }
 
+// Does the ride's way from stop to stop pass through a box (a trigger it sets off on its way: the end's)
+bool LsRideCrosses(int mover, const Vector &lo, const Vector &hi)
+{
+	if (mover < 0 || mover >= int(s_movers.size()))
+		return false;
+	const Mover &m = s_movers[mover];
+	for (size_t k = 0; k + 1 < m.stops.size(); k++)
+	{
+		Vector a = m.stops[k].origin, b = m.stops[k + 1].origin;
+		for (int t = 0; t <= 32; t++)
+		{
+			Vector p = a + (b - a) * (float(t) / 32.0f);
+			// (the ride's own box round its origin)
+			if (p.x + m.maxs.x >= lo.x && p.x + m.mins.x <= hi.x && p.y + m.maxs.y >= lo.y && p.y + m.mins.y <= hi.y && p.z + m.maxs.z >= lo.z && p.z + m.mins.z <= hi.z)
+				return true;
+		}
+	}
+	return false;
+}
+
 int LsRideCount()
 {
 	return LsRideOn() && Ready() ? int(s_movers.size()) : 0;
