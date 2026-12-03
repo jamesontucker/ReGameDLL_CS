@@ -820,10 +820,10 @@ static void ZeCutClimbs()
 				UTIL_TraceHull(Vector(b.x, b.y, zb + 40.0f + HalfHumanHeight), Vector(b.x, b.y, zb - 40.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
 				if (!tr.fStartSolid && tr.flFraction < 1.0f)
 					zb = tr.vecEndPos.z - HalfHumanHeight;
-				// (out of water a player swims up: not a climb - ze_keep_surviving_dp_v2's pool)
-				bool water = false;
-				for (float h = 4.0f; h <= 200.0f && !water; h += 24.0f)
-					water = POINT_CONTENTS(Vector(a.x, a.y, za + h)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, za + h)) == CONTENTS_WATER;
+				// (out of water a player swims up: not a climb - ze_keep_surviving_dp_v2's pool - when the water comes up
+				// near the top; out of a puddle nobody swims 280 up: ze_jurassicpark4's 8-deep pool under its bridges)
+				bool water = POINT_CONTENTS(Vector(a.x, a.y, zb - 40.0f)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
+					|| POINT_CONTENTS(Vector((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, zb - 40.0f)) == CONTENTS_WATER;
 				if (zb - za > 132.0f && !water)
 					out.push_back(std::make_pair(A, B));
 			}
