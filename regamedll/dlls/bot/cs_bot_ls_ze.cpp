@@ -1415,6 +1415,102 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 	s_floodBoost = boostWas;
 }
 
+// The walls only the map opens (no link through them: the flood counts every gate open)
+static bool ZeMapOnlyBetween(const Vector &p0, const Vector &p1)
+{
+	for (const char *cls : { "func_breakable", "func_wall_toggle" })
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
+		{
+			if (FClassnameIs(pEnt->pev, "func_breakable") && !(pEnt->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+				continue;
+			Vector lo = pEnt->pev->absmin - Vector(16, 16, 0), hi = pEnt->pev->absmax + Vector(16, 16, 0);
+			for (int t = 0; t <= 8; t++)
+			{
+				Vector p = p0 + (p1 - p0) * (float(t) / 8.0f);
+				if (p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z - 36.0f && p.z <= hi.z + 36.0f)
+					return true;
+			}
+		}
+	return false;
+}
+
+void LsZeFloodLink(int maxCells)
+{
+	if (!TheCSBots())
+		return;
+	TheCSBots()->LoadNavigationMap();
+	std::vector<Vector> cells;
+	std::vector<int> parent;
+	std::vector<char> crouch;
+	s_floodBoost = false;
+	LsBodyFlood(cells, parent, crouch, maxCells, nullptr);
+	int made = 0, far = 0, high = 0, walls = 0, noNav = 0;
+	std::set<std::pair<unsigned int, unsigned int>> seen;
+	for (size_t i = 0; i < cells.size(); i++)
+	{
+		int p = parent[i];
+		if (p < 0)
+			continue;
+		Vector a = cells[p] - Vector(0, 0, crouch[p] ? 18.0f : HalfHumanHeight);
+		Vector b = cells[i] - Vector(0, 0, crouch[i] ? 18.0f : HalfHumanHeight);
+		Vector ga = a + Vector(0, 0, 8.0f), gb = b + Vector(0, 0, 8.0f);
+		CNavArea *A = TheNavAreaGrid.GetNavArea(&ga, 60.0f), *B = TheNavAreaGrid.GetNavArea(&gb, 60.0f);
+		// (through spots the nav has no area at - a crate a crouch-jump up, the nav's floor going on past it: from
+		// the last spot on the nav before them, a few steps back at most)
+		if (B && !A)
+		{
+			int q = p;
+			for (int k = 0; k < 6 && q >= 0 && !A; k++)
+			{
+				q = parent[q];
+				if (q < 0)
+					break;
+				a = cells[q] - Vector(0, 0, crouch[q] ? 18.0f : HalfHumanHeight);
+				ga = a + Vector(0, 0, 8.0f);
+				A = TheNavAreaGrid.GetNavArea(&ga, 60.0f);
+			}
+			if (A && ((b - a).Make2D().IsLengthGreaterThan(160.0f) || b.z - a.z > 132.0f))
+				A = nullptr;
+		}
+		if (!A || !B)
+		{
+			noNav++;
+			continue;
+		}
+		if (A == B || A->IsConnected(B, NUM_DIRECTIONS))
+			continue;
+		if (!seen.insert(std::make_pair(A->GetID(), B->GetID())).second)
+			continue;
+		Vector d = b - a;
+		bool chained = (cells[p] - Vector(0, 0, crouch[p] ? 18.0f : HalfHumanHeight) - a).IsLengthGreaterThan(1.0f);
+		if (d.Make2D().IsLengthGreaterThan(chained ? 160.0f : 64.0f))
+		{
+			far++;	// (a teleport, a long jump: not a walk - left to their own handling)
+			continue;
+		}
+		if (d.z > (chained ? 132.0f : JumpCrouchHeight + 2.0f))
+		{
+			high++;	// (a ladder's: the nav's ladders have it)
+			continue;
+		}
+		if (ZeMapOnlyBetween(a + Vector(0, 0, 36.0f), b + Vector(0, 0, 36.0f)))
+		{
+			walls++;
+			continue;
+		}
+		Vector c = *B->GetCenter() - *A->GetCenter();
+		A->ConnectTo(B, Q_fabs(c.x) > Q_fabs(c.y) ? (c.x > 0 ? EAST : WEST) : (c.y > 0 ? SOUTH : NORTH));
+		made++;
+	}
+	char gd[64]{};
+	GET_GAME_DIR(gd);
+	char filename[MAX_OSPATH];
+	Q_snprintf(filename, sizeof(filename), "%s\\%s", gd, TheCSBots()->GetNavMapFilename());
+	bool ok = made > 0 ? SaveNavigationMap(filename) : true;
+	CONSOLE_ECHO("ls_mode ze floodlink: %d body spots; %d links added (%d long or teleport, %d up a ladder, %d through a map-only wall left out; %d steps off the nav)%s\n",
+		int(cells.size()), made, far, high, walls, noNav, made > 0 ? (ok ? ", nav saved" : ", SAVE FAILED") : "");
+}
+
 static void ZeFlood(const Vector &target, int maxCells)
 {
 	std::vector<Vector> cells;
@@ -1958,6 +2054,16 @@ void LsZeCommand()
 	}
 	// (tests: where the spawns' side and a point's side come closest - the gap no body gets across)
 	// (tests: the shortest walk from the human spawn to a point, every 8th area along it)
+	// (nav pack build: ls_mode ze floodlink [cells] - the nav read afresh from its file, a player's body flooded out from
+	// the spawns, and wherever a step of it goes from one nav area to another the nav doesn't link (a jump-high step, a
+	// sill, a drop, a crouch-jump onto a crate) a plain link added; then the nav saved. Bots off first: the nav is
+	// read again under them)
+	if (FStrEq(what, "floodlink"))
+	{
+		void LsZeFloodLink(int maxCells);
+		LsZeFloodLink(CMD_ARGC() >= 4 ? Q_atoi(CMD_ARGV(3)) : 120000);
+		return;
+	}
 	// (tests: a hop from one area to another, by id)
 	if (FStrEq(what, "hop") && CMD_ARGC() >= 5)
 	{
@@ -2352,6 +2458,13 @@ static void ZeClimbJump(CCSBot *me)
 			return;
 		}
 	}
+}
+
+// (the zombies too: the same steps on their paths)
+void LsZeClimbJump(CCSBot *me)
+{
+	if (s_zeOn)
+		ZeClimbJump(me);
 }
 
 bool CCSBot::LsZeHumanTick()

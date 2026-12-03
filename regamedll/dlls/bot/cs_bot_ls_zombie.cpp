@@ -880,6 +880,8 @@ void CCSBot::LsZpTick()
 			LsModeClearGoals(LS_GOAL_DEFEND, 0);
 			m_lsZpBaseFor = -1.0f;
 		}
+		void LsZeClimbJump(CCSBot *me);
+		LsZeClimbJump(this);
 		LsZpZombieTick();
 	}
 	else
