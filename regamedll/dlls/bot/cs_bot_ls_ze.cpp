@@ -1467,7 +1467,9 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 				Vector top(mid.x + sx[side] * ((hi.x - lo.x) * 0.5f + 20.0f), mid.y + sy[side] * ((hi.y - lo.y) * 0.5f + 20.0f), hi.z + HalfHumanHeight + 4.0f);
 				top.x = floorf(top.x / G + 0.5f) * G;
 				top.y = floorf(top.y / G + 0.5f) * G;
-				UTIL_TraceHull(top, top - Vector(0, 0, 60.0f), ignore_monsters, human_hull, nullptr, &tr);
+				// (the floor off its top can be a little below the ladder's top - ze_HTC_level1's ladder ends 40 above
+				// the roof it leads onto)
+				UTIL_TraceHull(top, top - Vector(0, 0, 120.0f), ignore_monsters, human_hull, nullptr, &tr);
 				if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
 					continue;
 				add(tr.vecEndPos, ip, false);
@@ -2866,7 +2868,9 @@ bool CCSBot::LsZeHumanTick()
 	// (a queue at a climb - a jump-high step, another human on it ahead: not stood behind in single file but turned
 	// round, covering the climbers a few seconds, then up in turn. ze_safe_base4's humans queued for its crate climb
 	// and were caught there)
-	if (runs && m_lsZeHoldFor == 0 && HasPath() && pev->velocity.Make2D().IsLengthLessThan(40.0f) && now >= m_lsZeCoverAgainAt)
+	// (off: tried on ze_safe_base4, the humans stood longer at the climb and were caught more there - 21 of the
+	// infections at it against 12-16 without)
+	if (false && runs && m_lsZeHoldFor == 0 && HasPath() && pev->velocity.Make2D().IsLengthLessThan(40.0f) && now >= m_lsZeCoverAgainAt)
 	{
 		int i = m_pathIndex;
 		if (i >= 0 && i < m_pathLength)
