@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 
@@ -1767,12 +1767,59 @@ static int s_zeBoostFor = -1;
 struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; };	// role 1 base, 2 climber
 static ZeBoostBot s_zeBoostBot[MAX_CLIENTS + 1];
 
+// A ledge the nav joins in one rise past a jump that a body really climbs alone, in steps a jump each - two
+// 48-unit steps the nav learned as one area below and one above (ze_jurassicpark4's way onto the bridge to the car,
+// 96 up as a boost: no human got past it alone). Walked along from the foot to the landing in short moves, each a
+// walk or a crouch-jump (LsBodyFloodMove), never dropping off on the way
+static bool ZeStepsUp(const Vector &foot, const Vector &land)
+{
+	bool boostWas = s_floodBoost;
+	s_floodBoost = false;
+	// (each end on the real floor there: a big area's height is rough - the foot can be inside a step)
+	auto floorAt = [](const Vector &p, Vector *at) {
+		TraceResult tr;
+		Vector top = p + Vector(0, 0, HalfHumanHeight + 64.0f);
+		UTIL_TraceHull(top, top - Vector(0, 0, 160.0f), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f)
+			return false;
+		*at = tr.vecEndPos + Vector(0, 0, 1.0f);
+		return true;
+	};
+	Vector cur, to;
+	if (!floorAt(foot, &cur) || !floorAt(land, &to))
+	{
+		s_floodBoost = boostWas;
+		return false;
+	}
+	bool ok = false;
+	for (int i = 0; i < 16; i++)
+	{
+		Vector d = to - cur;
+		d.z = 0.0f;
+		float len = d.Length();
+		if (len < 12.0f)
+		{
+			ok = Q_fabs(cur.z - to.z) < 24.0f;
+			break;
+		}
+		Vector next = cur + d * (Q_min(len, 20.0f) / len);
+		Vector out;
+		bool cr;
+		if (!LsBodyFloodMove(cur, next, &out, &cr) || cr || out.z < cur.z - 24.0f)
+			break;
+		cur = out;
+	}
+	s_floodBoost = boostWas;
+	return ok;
+}
+
 static void ZeBoostRead()
 {
 	if (s_zeBoostFor == g_lsNavLoads)
 		return;
 	s_zeBoostFor = g_lsNavLoads;
 	s_zeBoosts.clear();
+	int steps = 0;
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_zeBoostBot[i] = ZeBoostBot();
 	for (CNavArea *A : TheNavAreaList)
@@ -1819,10 +1866,16 @@ static void ZeBoostRead()
 					zb.land = edge - out[best] * 24.0f;
 					zb.land.z = B->GetZ(&zb.land);
 				}
+				// (climbed alone in steps: a walk, not a boost)
+				if (!(LsZeOff() & 128) && ZeStepsUp(zb.foot, zb.land))
+				{
+					steps++;
+					continue;
+				}
 				s_zeBoosts.push_back(zb);
 			}
-	if (!s_zeBoosts.empty())
-		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another)\n", int(s_zeBoosts.size()));
+	if (!s_zeBoosts.empty() || steps)
+		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another), %d more climbed alone in steps\n", int(s_zeBoosts.size()), steps);
 }
 
 static int ZeBoostOf(const CNavArea *from, const CNavArea *to)
@@ -2350,13 +2403,56 @@ void LsZeCommand()
 		if (!a || !b)
 			return;
 		CNavArea *closest = nullptr;
-		ShortestPathCost cost;
-		bool ok = NavAreaBuildPath(a, b, &to, cost, &closest);
+		// (ls_mode ze route x y z bot: as a human bot plans it - rides, boosts, its costs - not the bare walk)
+		CCSBot *pBot = nullptr;
+		if (CMD_ARGC() >= 7 && FStrEq(CMD_ARGV(6), "bot"))
+			for (int i = 1; i <= gpGlobals->maxClients && !pBot; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (p && p->IsBot() && p->IsAlive() && p->m_iTeam == CT)
+					pBot = static_cast<CCSBot *>(p);
+			}
+		bool ok;
+		if (pBot)
+		{
+			PathCost cost(pBot, FASTEST_ROUTE, true);
+			ok = NavAreaBuildPath(a, b, &to, cost, &closest);
+		}
+		else if (CMD_ARGC() >= 7 && FStrEq(CMD_ARGV(6), "walk"))
+		{
+			// (ls_mode ze route x y z walk: the bare walk without boosts)
+			struct NoBoost
+			{
+				ShortestPathCost base;
+				float operator()(CNavArea *area, CNavArea *fromArea, const CNavLadder *ladder)
+				{
+					if (fromArea && !ladder && ZeBoostOf(fromArea, area) >= 0)
+						return -1.0f;
+					return base(area, fromArea, ladder);
+				}
+			} cost;
+			ok = NavAreaBuildPath(a, b, &to, cost, &closest);
+		}
+		else
+		{
+			ShortestPathCost cost;
+			ok = NavAreaBuildPath(a, b, &to, cost, &closest);
+		}
 		std::vector<CNavArea *> way;
 		for (CNavArea *x = ok ? b : closest; x; x = x->GetParent())
 			way.push_back(x);
-		CONSOLE_ECHO("ls_mode ze route: %s, %d areas, length %.0f\n", ok ? "found" : "not found (to the nearest)", int(way.size()), b->GetCostSoFar());
-		for (int k = int(way.size()) - 1; k >= 0; k -= 8)
+		CONSOLE_ECHO("ls_mode ze route: %s, %d areas, %s %.0f\n", ok ? "found" : "not found (to the nearest)", int(way.size()), pBot ? "bot cost" : "length", b->GetCostSoFar());
+		for (int k = int(way.size()) - 1; k > 0; k--)
+		{
+			if (LsRideLink(way[k - 1], way[k]))
+				CONSOLE_ECHO("ls_mode ze route:   ride from %.0f %.0f %.0f to %.0f %.0f %.0f\n", way[k]->GetCenter()->x, way[k]->GetCenter()->y, way[k]->GetCenter()->z,
+					way[k - 1]->GetCenter()->x, way[k - 1]->GetCenter()->y, way[k - 1]->GetCenter()->z);
+			int bi = ZeBoostOf(way[k], way[k - 1]);
+			if (bi >= 0)
+				CONSOLE_ECHO("ls_mode ze route:   boost from %.0f %.0f %.0f up to %.0f %.0f %.0f\n", s_zeBoosts[bi].foot.x, s_zeBoosts[bi].foot.y, s_zeBoosts[bi].foot.z,
+					s_zeBoosts[bi].land.x, s_zeBoosts[bi].land.y, s_zeBoosts[bi].land.z);
+		}
+		for (int k = int(way.size()) - 1; k >= 0; k -= (CMD_ARGC() >= 8 ? 1 : 8))
 			CONSOLE_ECHO("ls_mode ze route:   %.0f %.0f %.0f\n", way[k]->GetCenter()->x, way[k]->GetCenter()->y, way[k]->GetCenter()->z);
 		return;
 	}

@@ -57,6 +57,7 @@ struct Stop
 	bool rest = false;			// it stops here
 	bool trig = false;			// ...till something sets it going again
 	bool seen = false;			// learned by watching it stand here
+	float leave = 0.0f;			// its speed on from here (a path's corner sets it; 0: the mover's own)
 	std::vector<int> board;		// areas beside it: getting on and off
 	std::vector<Vector> boardAt;	// ...the point on each nearest the mover
 	float floor = 0.0f;			// the floor it's boarded on (above its origin: a cage's floor, a flatbed's top)
@@ -270,21 +271,25 @@ static void ReadSwitches()
 	}
 }
 
-static void AddStop(Mover &m, const Vector &origin, bool rest, bool trig)
+static int AddStop(Mover &m, const Vector &origin, bool rest, bool trig)
 {
-	for (Stop &s : m.stops)
+	for (size_t i = 0; i < m.stops.size(); i++)
+	{
+		Stop &s = m.stops[i];
 		if ((s.origin - origin).IsLengthLessThan(24.0f))
 		{
 			s.rest |= rest;
 			s.trig |= trig;
-			return;
+			return int(i);
 		}
+	}
 	Stop s;
 	s.origin = origin;
 	s.rest = rest;
 	s.trig = trig;
 	m.stops.push_back(s);
 	m.jump.push_back(0);
+	return int(m.stops.size()) - 1;
 }
 
 // A func_train: its path_corners, the ones it waits at its stops
@@ -312,12 +317,10 @@ static void ReadTrain(Mover &m, CFuncTrain *pTrain)
 		// (where it starts: a stop if it waits there for a trigger, a named train waits there too)
 		bool rest = trig || wait != 0.0f || (first && !started);
 		Vector at = c->origin - half;
-		size_t before = m.stops.size();
-		if (rest)
-			AddStop(m, at, true, trig || (first && !started));
-		else
-			AddStop(m, at, false, false);	// (a corner it passes: kept for the order, not a stop)
-		(void)before;
+		int si = rest ? AddStop(m, at, true, trig || (first && !started)) : AddStop(m, at, false, false);	// (a corner it passes: kept for the order, not a stop)
+		// (a corner with a speed: the train goes on from it at that)
+		if (c->speed > 0.0f && m.stops[si].leave <= 0.0f)
+			m.stops[si].leave = c->speed;
 		edict_t *pNext = FStringNull(c->target) ? nullptr : FIND_ENTITY_BY_TARGETNAME(nullptr, STRING(c->target));
 		entvars_t *n = FNullEnt(pNext) ? nullptr : VARS(pNext);
 		// (a teleport to the next: no ride across it)
@@ -351,7 +354,10 @@ static void ReadTrack(Mover &m, CFuncTrackTrain *pTrain)
 		bool end = !p->m_pnext;
 		bool stops = (p->pev->spawnflags & SF_PATH_DISABLE_TRAIN) != 0;
 		bool first = p == start;
-		AddStop(m, p->pev->origin + up, end || stops || first, end || stops || first);
+		int si = AddStop(m, p->pev->origin + up, end || stops || first, end || stops || first);
+		// (a path_track with a speed: the train goes on from it at that - a car called to race off)
+		if (p->pev->speed > 0.0f && m.stops[si].leave <= 0.0f)
+			m.stops[si].leave = p->pev->speed;
 		p = p->m_pnext;
 	}
 }
@@ -468,13 +474,18 @@ static void Link2(int mi, int from, int to)
 	if (a.board.empty() || b.board.empty())
 		return;
 	// (the ride's length along its stops, at its speed)
-	float len = 0.0f;
+	// (each leg at the speed it's run at: the mover's own, or what a corner on the way set)
+	float secs = 0.0f;
 	int n = int(m.stops.size());
+	float v = m.speed;
 	for (int i = from; i != to; i = (i + 1) % n)
-		len += (m.stops[(i + 1) % n].origin - m.stops[i].origin).Length();
+	{
+		if (m.stops[i].leave > 0.0f)
+			v = m.stops[i].leave;
+		secs += (m.stops[(i + 1) % n].origin - m.stops[i].origin).Length() / Q_max(20.0f, v);
+	}
 	if (from > to && !m.loop && m.kind != K_PLAT)
 		return;
-	float secs = len / Q_max(20.0f, m.speed);
 	for (int fa : a.board)
 		for (int ta : b.board)
 		{
@@ -2637,6 +2648,8 @@ void LsRideCommand()
 		}
 	}
 	CONSOLE_ECHO("%d ride links\n", int(s_links.size()));
+	for (size_t k = 0; k < s_links.size() && k < 16; k++)
+		CONSOLE_ECHO("  link %d: mover %d stop %d -> %d, cost %.0f (now %.0f)\n", int(k), s_links[k].mover, s_links[k].from, s_links[k].to, s_links[k].cost, LinkCost(nullptr, int(k)));
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		const RBot &b = s_bot[i];
