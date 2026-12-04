@@ -131,6 +131,9 @@ struct Gun
 	Vector useAt;				// the middle of the controls
 	bool cannon = false;
 	int by = 0;					// the bot going to it or on it
+	bool reach = true;			// a nav area beside its controls (else no one walks to it)
+	int fails = 0;				// bots that couldn't get on it lately
+	float failUntil = 0.0f;		// ...left alone till then
 };
 static std::vector<Gun> s_guns;
 
@@ -154,6 +157,12 @@ static void ReadGuns()
 		g.controls = pc;
 		g.useAt = (pc->pev->absmin + pc->pev->absmax) * 0.5f;
 		g.cannon = FClassnameIs(pt->pev, "func_tankmortar") || FClassnameIs(pt->pev, "func_tankrocket");
+		// (somewhere to stand at its controls: a nav area beside them, at their height)
+		CNavArea *na = TheNavAreaGrid.GetNearestNavArea(&g.useAt, true);
+		Vector np = g.useAt;
+		if (na)
+			na->GetClosestPointOnArea(&g.useAt, &np);
+		g.reach = na && (np - g.useAt).Make2D().IsLengthLessThan(110.0f) && np.z < g.useAt.z + 20.0f && np.z > g.useAt.z - 110.0f;
 		s_guns.push_back(g);
 	}
 }
@@ -1616,7 +1625,7 @@ static bool GunFree(int gi, int me)
 {
 	const Gun &g = s_guns[gi];
 	CBaseEntity *pt = g.tank;
-	if (!pt)
+	if (!pt || !g.reach || gpGlobals->time < g.failUntil)
 		return false;
 	CBasePlayer *c = static_cast<CFuncTank *>(pt)->LsController();
 	if (c && c->entindex() != me)
@@ -1942,7 +1951,15 @@ void CCSBot::LsRideTick()
 		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
 		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
 		{
+			if (cv_bot_ls_trace.value > 0.0f && g)
+				CONSOLE_ECHO("ls_ride: %.1f %s gun: gave up - %.0f from its controls (dz %.0f), path %d\n", now, STRING(pev->netname), (g->useAt - pev->origin).Make2D().Length(),
+					g->useAt.z - pev->origin.z, m_pathLength);
 			s_count.gunFails++;
+			if (g && ++g->fails >= 2)
+			{
+				g->fails = 0;
+				g->failUntil = now + 90.0f;	// (two couldn't get on it: left alone a while)
+			}
 			b.noGunUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
 			SetPhase(this, b, P_NONE, "gun: gave up on it");
 			break;
@@ -1950,6 +1967,7 @@ void CCSBot::LsRideTick()
 		CFuncTank *t = static_cast<CFuncTank *>(pt);
 		if (t->LsController() == this)
 		{
+			g->fails = 0;
 			s_count.gunMans++;
 			b.gunSeenAt = now;
 			SetPhase(this, b, P_GUN, "gun: on the mounted gun");
@@ -1987,6 +2005,9 @@ void CCSBot::LsRideTick()
 		CFuncTank *t = pt ? static_cast<CFuncTank *>(pt) : nullptr;
 		if (!t || t->LsController() != this)
 		{
+			if (cv_bot_ls_trace.value > 0.0f && t)
+				CONSOLE_ECHO("ls_ride: %.1f %s gun: lost it - %.0f from where it took it, weaponmodel %d, tank %d, hp %.0f\n", now, STRING(pev->netname),
+					(pev->origin - t->LsUsePos()).Length(), int(pev->weaponmodel), m_pTank ? 1 : 0, pev->health);
 			s_count.gunLeaves++;
 			b.noGunUntil = now + RANDOM_FLOAT(20.0f, 40.0f);
 			SetPhase(this, b, P_NONE, "gun: off it");
@@ -2036,10 +2057,9 @@ void CCSBot::LsRideTick()
 				b.hurtAt = now;
 			b.lastHp = hp;
 		}
-		if ((closeOut || idle || hurtBlind) && now >= b.gunUseAt)
+		if (closeOut || idle || hurtBlind)
 		{
-			b.use = true;	// (the use key lets go of it)
-			b.gunUseAt = now + 0.6f;
+			DetachTank();	// (lets go of it, the gun in hand again)
 			if (cv_bot_ls_trace.value > 0.0f)
 				CONSOLE_ECHO("ls_ride: %.1f %s gun: letting go (%s)\n", now, STRING(pev->netname), closeOut ? "someone close" : idle ? "nothing to shoot" : "hit from out of its arc");
 		}

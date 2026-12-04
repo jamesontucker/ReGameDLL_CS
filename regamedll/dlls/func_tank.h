@@ -112,6 +112,7 @@ public:
 	float LsPitchRange() const { return m_pitchRange; }
 	float LsFireRate() const { return m_fireRate; }
 	Vector LsBarrel() { return BarrelPosition(); }
+	Vector LsUsePos() const { return m_vecControllerUsePos; }
 
 protected:
 	CBasePlayer *m_pController;
