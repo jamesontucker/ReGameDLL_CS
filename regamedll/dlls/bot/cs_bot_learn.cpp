@@ -28,6 +28,21 @@
 
 #include "precompiled.h"
 
+// Loner-Strike tests: bot_ls_learn_dbg "x1 y1 x2 y2" - the learner says why each step out of a node in that box
+// failed (a map whose nav stops short: what stopped it)
+extern cvar_t cv_bot_ls_nav_drop;
+cvar_t cv_bot_ls_learn_dbg = { "bot_ls_learn_dbg", "", FCVAR_SERVER, 0.0f, nullptr };
+static bool LsLearnDbg(const Vector &at)
+{
+	const char *b = cv_bot_ls_learn_dbg.string;
+	if (!b || !b[0])
+		return false;
+	float x1, y1, x2, y2;
+	if (sscanf(b, "%f %f %f %f", &x1, &y1, &x2, &y2) != 4)
+		return false;
+	return at.x >= Q_min(x1, x2) && at.x <= Q_max(x1, x2) && at.y >= Q_min(y1, y2) && at.y <= Q_max(y1, y2);
+}
+
 const float updateTimesliceDuration = 0.5f;
 
 unsigned int _generationIndex = 0; // used for iterating nav areas during generation process
@@ -478,10 +493,37 @@ bool CCSBot::LearnStep()
 				Vector toNormal;
 				if (GetGroundHeight(&pos, &to.z, &toNormal) == false)
 				{
+					if (LsLearnDbg(*m_currentNode->GetPosition()))
+						CONSOLE_ECHO("learn dbg: %.0f %.0f %.0f dir %d: no ground at %.0f %.0f\n", m_currentNode->GetPosition()->x, m_currentNode->GetPosition()->y, m_currentNode->GetPosition()->z, dir, pos.x, pos.y);
 					return true;
 				}
 
 				from = *m_currentNode->GetPosition();
+				bool lsDbg = LsLearnDbg(from);
+				// (Loner-Strike, with bot_ls_nav_drop set: the ground search takes the lowest floor unless the next is half a
+				// player higher - under a step that floats (a spiral stair, a catwalk's treads) that's the floor below it, and
+				// the step was never walked onto. The floor a step's reach from this node's height comes first)
+				if (cv_bot_ls_nav_drop.value > 0.0f && to.z < from.z - StepHeight)
+				{
+					TraceResult up;
+					Vector top(pos.x, pos.y, from.z + JumpCrouchHeight);
+					UTIL_TraceLine(top, Vector(pos.x, pos.y, from.z - StepHeight - 1.0f), ignore_monsters, dont_ignore_glass, nullptr, &up);
+					if (lsDbg)
+						CONSOLE_ECHO("learn dbg:   under a step? top %.0f: start solid %d, frac %.2f, hit z %.0f, normal %.2f, %s\n", top.z, int(up.fStartSolid), up.flFraction, up.vecEndPos.z, up.vecPlaneNormal.z, up.pHit ? STRING(VARS(up.pHit)->classname) : "-");
+					if (!up.fStartSolid && up.flFraction < 1.0f && up.vecPlaneNormal.z >= 0.7f && (!up.pHit || !IsEntityWalkable(VARS(up.pHit), WALK_THRU_EVERYTHING)))
+					{
+						// (and room over it, crouched at least: a line - a hull there meets the next tread)
+						TraceResult room;
+						Vector feet(pos.x, pos.y, up.vecEndPos.z + 1.0f);
+						UTIL_TraceLine(feet, feet + Vector(0, 0, HalfHumanHeight), ignore_monsters, nullptr, &room);
+						if (!room.fStartSolid && room.flFraction >= 1.0f)
+						{
+							to.z = up.vecEndPos.z;
+							toNormal = up.vecPlaneNormal;
+						}
+					}
+				}
+				const char *lsWhy = "ok";
 
 				Vector fromOrigin = from + Vector(0, 0, feetOffset);
 				Vector toOrigin = to + Vector(0, 0, feetOffset);
@@ -500,9 +542,11 @@ bool CCSBot::LearnStep()
 					float epsilon = 0.1f;
 
 					// check if ledge is too high to reach or will cause us to fall to our death
-					if (toGround - fromGround > JumpCrouchHeight + epsilon || fromGround - toGround > DeathDrop)
+					// (Loner-Strike: deeper with bot_ls_nav_drop - a Zombie Escape's way on is often a drop, into water too)
+					if (toGround - fromGround > JumpCrouchHeight + epsilon || fromGround - toGround > LsNavDropTo(to))
 					{
 						walkable = false;
+						lsWhy = toGround > fromGround ? "too high" : "too deep";
 					}
 					else
 					{
@@ -534,6 +578,7 @@ bool CCSBot::LearnStep()
 							if (GetGroundHeight(&p, &ground, &normal) == false)
 							{
 								walkable = false;
+								lsWhy = "no ground on the way";
 								break;
 							}
 
@@ -541,6 +586,7 @@ bool CCSBot::LearnStep()
 							if (normal.z < 0.7f)
 							{
 								walkable = false;
+								lsWhy = "steep on the way";
 								break;
 							}
 
@@ -558,6 +604,7 @@ bool CCSBot::LearnStep()
 					else
 					{
 						walkable = false;
+						lsWhy = result.fStartSolid ? "trace started solid" : result.pHit ? STRING(VARS(result.pHit)->classname) : "trace hit";
 					}
 				}
 #ifdef REGAMEDLL_FIXES
@@ -568,6 +615,9 @@ bool CCSBot::LearnStep()
 					walkable = false;
 				}
 #endif
+				if (lsDbg)
+					CONSOLE_ECHO("learn dbg: %.0f %.0f %.0f dir %d -> %.0f %.0f %.0f: %s%s\n", from.x, from.y, from.z, dir, to.x, to.y, to.z, walkable ? "walkable" : lsWhy,
+						(walkable && TheNavAreaGrid.GetNavArea(&to, HumanHeight)) ? " (overlap)" : "");
 				if (walkable)
 				{
 					// we can move here

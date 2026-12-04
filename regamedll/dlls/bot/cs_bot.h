@@ -1403,7 +1403,7 @@ public:
 	float LsDodgeChance();							// fights like people (bot_ls_fight)
 	float LsDodgeDuration(bool steady);
 	bool LsPickSteady();
-	bool LsMayBackOff(const Vector &toEnemy);
+	bool LsMayBackOff(const Vector &toEnemy, bool anyone = false);
 	bool LsNarrowFooting();				// Loner-Strike: on a beam or ledge about a stride wide with a drop beside it that would hurt
 	float LsNarrowAlong() const { return m_lsNarrowAlong; }	// ...the way along it (yaw), as it found it
 	bool LsLadderAt(const Vector &spot) const;	// Loner-Strike: a spot on the wall a ladder's on
@@ -1950,9 +1950,27 @@ public:
 	bool LsZeEndTime(int si);						// the end's switch goes now
 	float m_lsZeThinkAt = 0.0f;
 	float m_lsZeRepathAt = 0.0f;
-	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape
+	int m_lsZeHoldFor = 0;							// its defend goal: 0 none, 1 short of a shut way, 2 the escape, 3 waiting for the pack, 4 covering the others
 	Vector m_lsZeHoldAt;
 	int m_lsZeWhy = 0;
+	int m_lsZePressSi = -1;						// the switch it went to press (kept to, not dropped for the run each think)
+	float m_lsZePressUntil = 0.0f;
+	Vector m_lsZeRunGoal;							// on its way to the escape (no hold, no press, no ride): there, kept to mid-fight
+	float m_lsZeRunUntil = 0.0f;
+	float m_lsZeFightPathAt = 0.0f;
+	float m_lsZeWaitAgainAt = 0.0f;
+	float m_lsZeWaitUntil = 0.0f;					// waiting for the pack till then (m_lsZeHoldFor 3)
+	float m_lsZeCoverUntil = 0.0f;					// covering the others till then (m_lsZeHoldFor 4)
+	float m_lsZeCoverAgainAt = 0.0f;
+	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
+	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
+	int LsZeHoldFor() const { return m_lsZeHoldFor; }
+	int LsPathIndex() const { return m_pathIndex; }
+	int LsPathLength() const { return m_pathLength; }
+	Vector LsPathPos(int i) const { return m_path[i].pos; }
+	CNavArea *LsPathArea(int i) const { return m_path[i].area; }
+	bool LsZeCover(const Vector &goal);			// the back of the pack holding a moment for the rest (m_lsZeHoldFor 4)
+	void LsZeBoostTick();
 private:
 	void LsZpZombieTick();
 	void LsZpHumanTick();
@@ -2120,6 +2138,7 @@ bool LsIoLearn();
 bool LsIoCosts();
 float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea);
+void LsIoNavChanged();	// links added to the nav after it was read: teleports worked out again
 bool LsIoNadeArena();
 void LsIoStep();
 void LsIoCommand();
@@ -2135,6 +2154,17 @@ int LsRideEscape(const Vector &end, float within, int *board);
 bool LsRideJoin(CCSBot *me, int mover, int stop);
 bool LsRideWaitSpot(CCSBot *me, Vector *at);
 int LsRidePhase(CCSBot *me);
+int LsRideCount();
+bool LsRideCrosses(int mover, const Vector &lo, const Vector &hi);
+int LsRideBoardNear(int mover, const Vector &at);
+void LsRideLeave(CCSBot *me, float secs);	// off the ride a while (to press what sets it going)
+void LsRideBack(CCSBot *me);
+bool LsRideArrived(CCSBot *me);
+float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
+bool LsZeBoostCosts();
+void LsZeBadLink(const CNavArea *from, const CNavArea *to);	// a climb nobody makes: out of the paths for two minutes
+bool LsZeBoosting(CBasePlayer *bot);
+CBaseEntity *LsRideEntity(int mover);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
 void LsDriveStop(CCSBot *me);
 bool LsDriving(CCSBot *me);
@@ -2205,6 +2235,7 @@ void LsZpReset();						// a new map, ls_mode reset all
 void LsZeCommand();						// ls_mode ze ...
 void LsZeReset();
 bool LsZeOn();
+int LsZeOff();	// newer ZE moves switched off for tests (bot_ls_ze_off bits)
 void LsModePlayerGone(int index);		// a player left: their role and ties forgotten (client.cpp)
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
@@ -2805,6 +2836,7 @@ public:
 		m_lsIo = lsTaste && LsIoCosts();
 		// Loner-Strike rides: trains and lifts linked in the nav, a mover's floor only where it is (bot_ls_ride)
 		m_lsRide = lsTaste && LsRideCosts();
+		m_lsBoost = LsZeBoostCosts();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -2899,6 +2931,13 @@ public:
 				if (dist < 0.0f)
 					return -1.0f;
 			}
+			// (Zombie Escape: a boost takes two)
+			if (m_lsBoost)
+			{
+				dist = LsZeBoostCost(m_bot, area, ladder ? nullptr : fromArea, dist);
+				if (dist < 0.0f)
+					return -1.0f;
+			}
 
 			// Loner-Strike map hints: round an avoid zone if there's another way, along a liked route
 			if (m_lsHints)
@@ -2936,6 +2975,9 @@ public:
 				//}
 
 				float fallDamage = m_bot->GetApproximateFallDamage(fallDistance);
+				// (Loner-Strike: none into water - the stock comment above says so, the check was never there)
+				if (fallDamage > 0.0f && POINT_CONTENTS(*area->GetCenter() + Vector(0, 0, 8)) == CONTENTS_WATER)
+					fallDamage = 0.0f;
 
 				if (fallDamage > 0.0f)
 				{
@@ -3027,6 +3069,7 @@ private:
 	bool m_lsHints;
 	bool m_lsIo;
 	bool m_lsRide;
+	bool m_lsBoost;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;

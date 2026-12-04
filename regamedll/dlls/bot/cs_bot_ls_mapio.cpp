@@ -191,6 +191,7 @@ static std::vector<std::vector<int>> s_tOut;	// teleport links from each area
 static std::vector<std::vector<std::pair<int, int>>> s_gateAt;	// gates that can shut each area (gate, its cand slot)
 static std::vector<int> s_region;				// walking region (gates open, no teleports)
 static std::vector<char> s_deadly, s_stripArea;
+static bool s_anyDeadly = false;
 static std::vector<TLink> s_links;
 static std::vector<TLink> s_trapLinks;			// teleport links into a trap (not in the nav)
 // areas a teleport's trigger is over that it shouldn't walk into: 1 one into a trap or off the nav
@@ -841,6 +842,7 @@ static void Build()
 			if (c->x >= b.lo.x && c->x <= b.hi.x && c->y >= b.lo.y && c->y <= b.hi.y && c->z <= b.hi.z + 2.0f && c->z + HumanHeight >= b.lo.z - 2.0f)
 				s_deadly[i] = 1;
 	}
+	s_anyDeadly = std::count(s_deadly.begin(), s_deadly.end(), 1) > 0;
 
 	// gates: a door only something else opens (it has a name, or opens on use only), or a wall that
 	// comes and goes - each with the areas it can stand across
@@ -1699,8 +1701,9 @@ using namespace LsIo;
 
 bool LsIoCosts()
 {
-	// (teleports only: on a map with teleports to use or keep out of, or rooms it never gets out of)
-	return LsIoOn() && s_ready && (LsIoFull() || s_teleMap);
+	// (teleports only: on a map with teleports to use or keep out of, or rooms it never gets out of; in
+	// Zombie Escape, one with deadly floors too)
+	return LsIoOn() && s_ready && (LsIoFull() || s_teleMap || (LsZeOn() && s_anyDeadly));
 }
 
 // a link through a teleport (live or not)
@@ -1725,6 +1728,13 @@ static float LsIoLinkCost(CCSBot *bot, int k)
 	if (me >= 1 && me <= MAX_CLIENTS && t < int(s_teleUsed[me].size()) && gpGlobals->time - s_teleUsed[me][t] < 45.0f)
 		cost += 2000.0f;
 	return cost;
+}
+
+// The nav got links after it was read (Zombie Escape's hops): its teleports' ways on and traps are worked
+// out again at the next look
+void LsIoNavChanged()
+{
+	s_navLoads = -1;
 }
 
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
@@ -1752,6 +1762,10 @@ float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, floa
 		dist += 1500.0f;
 	if (!full)
 	{
+		// (Zombie Escape: a human runs past a deadly floor, not across it - ze_atix's fire by the spawn
+		// burned half of them every round)
+		if (s_deadly[i] && LsZeOn())
+			return -1.0f;
 		if (fromArea)
 		{
 			int k = LsIoLinkOf(area, fromArea);

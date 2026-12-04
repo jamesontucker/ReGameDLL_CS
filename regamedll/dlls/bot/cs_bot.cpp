@@ -319,6 +319,14 @@ void CCSBot::BotTouch(CBaseEntity *pOther)
 		// way. A vent grate under it on the way down is still shot out, as before)
 		if (pOther->pev->absmax.z <= GetFeetZ() + 2.0f && IsFloorBreakable(pOther))
 			return;
+		// (nor a crate its path steps up onto: a stack of them is the way up)
+		if (m_pathLength && m_pathIndex >= 0 && m_pathIndex < m_pathLength)
+		{
+			const Vector &next = m_path[m_pathIndex].pos;
+			if (next.z >= pOther->pev->absmax.z - 4.0f && next.x >= pOther->pev->absmin.x - 16.0f && next.x <= pOther->pev->absmax.x + 16.0f
+				&& next.y >= pOther->pev->absmin.y - 16.0f && next.y <= pOther->pev->absmax.y + 16.0f)
+				return;
+		}
 
 		Vector center = (pOther->pev->absmax + pOther->pev->absmin) / 2.0f;
 		bool breakIt = true;

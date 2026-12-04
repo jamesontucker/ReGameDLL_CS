@@ -1032,7 +1032,7 @@ inline bool testJumpDown(const Vector *fromPos, const Vector *toPos)
 	float dz = fromPos->z - toPos->z;
 
 	// drop can't be too far, or too short (or nonexistant)
-	if (dz <= JumpCrouchHeight || dz >= LsNavDrop())
+	if (dz <= JumpCrouchHeight || dz >= LsNavDropTo(*toPos))
 		return false;
 
 	//
@@ -1068,7 +1068,7 @@ inline CNavArea *findJumpDownArea(const Vector *fromPos, NavDirType dir)
 	AddDirectionVector(&start, dir, GenerationStepSize / 2.0f);
 
 	Vector toPos;
-	CNavArea *downArea = FindFirstAreaInDirection(&start, dir, 4.0f * GenerationStepSize, LsNavDrop(), nullptr, &toPos);
+	CNavArea *downArea = FindFirstAreaInDirection(&start, dir, 4.0f * GenerationStepSize, LsNavDropSearch(), nullptr, &toPos);
 
 	if (downArea && testJumpDown(fromPos, &toPos))
 		return downArea;
@@ -1612,6 +1612,53 @@ void BuildLadders()
 				ladder->m_dir = other;
 		}
 
+		// Loner-Strike: a square one (an 8x8 brush on a shaft's wall) says nothing by its shape - the test
+		// above only ever picks east or west for it. All four ways looked at: the wall is the side blocked
+		// most, the ladder faces away from it (ze_blackmesa_cave's pool shaft: its wall to the north, the
+		// bots climbed it faced east, slid off sideways halfway up)
+		if (Q_fabs(xSize - ySize) < 4.0f)
+		{
+			int blocked[NUM_DIRECTIONS] = {};
+			for (int d = 0; d < NUM_DIRECTIONS; d++)
+				for (int k = 1; k <= 3; k++)
+				{
+					Vector at = ladder->m_bottom + Vector(0.0f, 0.0f, (ladder->m_top.z - ladder->m_bottom.z) * 0.25f * k);
+					Vector to = at;
+					AddDirectionVector(&to, (NavDirType)d, 16.0f);
+					UTIL_TraceLine(at, to, ignore_monsters, ENT(pEntity->pev), &result);
+					if (result.flFraction < 1.0f || result.fStartSolid)
+						blocked[d]++;
+				}
+			int wall = 0;
+			for (int d = 1; d < NUM_DIRECTIONS; d++)
+				if (blocked[d] > blocked[wall])
+					wall = d;
+			NavDirType away = OppositeDirection((NavDirType)wall);
+			if (blocked[wall] >= 2 && blocked[away] == 0)
+				ladder->m_dir = away;
+			else
+			{
+				// (no wall behind it - a post in a shaft: the face whose climb has room for a player all the way up,
+				// with floor beyond the top on the far side to step off onto)
+				for (int d = 0; d < NUM_DIRECTIONS; d++)
+				{
+					Vector c = ladder->m_top;
+					Vector col = c;
+					AddDirectionVector(&col, (NavDirType)d, 20.0f);
+					UTIL_TraceHull(Vector(col.x, col.y, ladder->m_bottom.z + HalfHumanHeight + 2.0f), Vector(col.x, col.y, c.z + 2.0f), ignore_monsters, human_hull, nullptr, &result);
+					if (result.fStartSolid || result.flFraction < 1.0f)
+						continue;
+					Vector off = c;
+					AddDirectionVector(&off, OppositeDirection((NavDirType)d), 24.0f);
+					UTIL_TraceLine(Vector(off.x, off.y, c.z + 40.0f), Vector(off.x, off.y, c.z - 30.0f), ignore_monsters, ENT(pEntity->pev), &result);
+					if (result.fStartSolid || result.flFraction >= 1.0f)
+						continue;
+					ladder->m_dir = (NavDirType)d;
+					break;
+				}
+			}
+		}
+
 		// adjust top and bottom of ladder to make sure they are reachable
 		// (cs_office has a crate right in front of the base of a ladder)
 		Vector along = ladder->m_top - ladder->m_bottom;
@@ -1704,6 +1751,52 @@ void BuildLadders()
 		ladder->m_topBehindArea = FindFirstAreaInDirection(&center, ladder->m_dir, 2.0f * nearLadderRange, 120.0f, pEntity);
 		if (ladder->m_topBehindArea == ladder->m_bottomArea)
 			ladder->m_topBehindArea = nullptr;
+
+		// Loner-Strike: nothing ahead or to the sides at the top, only behind - the ladder was faced the wrong way (a
+		// rung strip on a shaft's wall, the floor at the top on the climber's back: ze_HTC_level2's way down into its
+		// pool). Turned round: the floor behind is its top's way on, both ways
+		if (!ladder->m_topForwardArea && !ladder->m_topLeftArea && !ladder->m_topRightArea && ladder->m_topBehindArea)
+		{
+			ladder->m_dir = OppositeDirection(ladder->m_dir);
+			DirectionToVector2D(ladder->m_dir, &ladder->m_dirVector);
+			ladder->m_topForwardArea = ladder->m_topBehindArea;
+			ladder->m_topBehindArea = nullptr;
+		}
+
+		// Loner-Strike: still nothing - the nearest floor round the top (within 110 across, 70 up or down), if it's in
+		// sight of the ladder's top: its way on
+		if (!ladder->m_topForwardArea && !ladder->m_topLeftArea && !ladder->m_topRightArea)
+		{
+			CNavArea *bestA = nullptr;
+			float bestD = 1.0e9f;
+			for (NavAreaList::iterator ai = TheNavAreaList.begin(); ai != TheNavAreaList.end(); ai++)
+			{
+				CNavArea *a = *ai;
+				if (a == ladder->m_bottomArea)
+					continue;
+				Vector close;
+				a->GetClosestPointOnArea(&ladder->m_top, &close);
+				float dxy = (close - ladder->m_top).Make2D().Length();
+				if (dxy > 110.0f || Q_fabs(close.z - ladder->m_top.z) > 70.0f)
+					continue;
+				UTIL_TraceLine(ladder->m_top + Vector(0, 0, 40.0f), close + Vector(0, 0, 40.0f), ignore_monsters, ENT(pEntity->pev), &result);
+				if (result.flFraction < 1.0f || result.fStartSolid)
+					continue;
+				if (dxy < bestD)
+				{
+					bestD = dxy;
+					bestA = a;
+				}
+			}
+			if (bestA)
+			{
+				Vector to = *bestA->GetCenter() - ladder->m_top;
+				NavDirType toward = Q_fabs(to.x) > Q_fabs(to.y) ? (to.x > 0 ? EAST : WEST) : (to.y > 0 ? SOUTH : NORTH);
+				ladder->m_dir = OppositeDirection(toward);
+				DirectionToVector2D(ladder->m_dir, &ladder->m_dirVector);
+				ladder->m_topForwardArea = bestA;
+			}
+		}
 
 		// can't include behind area, since it is not used when going up a ladder
 		if (!ladder->m_topForwardArea && !ladder->m_topLeftArea && !ladder->m_topRightArea)

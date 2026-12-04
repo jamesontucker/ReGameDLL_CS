@@ -1415,7 +1415,9 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 			if ((close - pev->origin).Make2D().IsLengthGreaterThan(crouchRange))
 				break;
 
-			if (to->GetAttributes() & NAV_CROUCH)
+			// (Loner-Strike, Zombie Escape: not before a jump up onto it - a crouched body's jump falls short; the
+			// crouch comes in the air, ZeClimbJump)
+			if ((to->GetAttributes() & NAV_CROUCH) && !(LsZeOn() && !(LsZeOff() & 16) && close.z - GetFeetZ() > StepHeight + 2.0f))
 			{
 				Crouch();
 				didCrouch = true;

@@ -186,7 +186,9 @@ void CCSBot::FireWeaponAtEnemy()
 					// (Loner-Strike: a Zombie Plague human holds the trigger down on a zombie at any
 					// normal range - a damage sponge with thousands of health, and the burst's pause
 					// is what lets it reach the camp; bursts only a really long way off)
-					const float sprayRange = (LsFight() && LsZpOn() && !LsZpZombie()) ? 1100.0f : 400.0f;
+					// (Zombie Escape: zombies come at 400-800 while the humans are on the move, and it's hits that push them
+					// back - a held trigger's recoil climbed off them, 1 shot in 6 landed: bursts past close range)
+					const float sprayRange = (LsFight() && LsZpOn() && !LsZpZombie()) ? (LsZeOn() ? 350.0f : 1100.0f) : 400.0f;
 					if (GetProfile()->GetSkill() < 0.5f || rangeToEnemy < sprayRange || IsUsingMachinegun())
 					{
 						// spray 'n pray if enemy is close, or we're not that good, or we're using the big machinegun
@@ -829,7 +831,8 @@ void CCSBot::ReloadCheck()
 	// (Loner-Strike: in deathmatch people reload where they are, or on the move, and get on
 	// with it; elsewhere fewer run off to hide, only straight after a fight, and they don't
 	// sit there long after. Hiding at the same few safe spots kept teammates bunched up)
-	if (GetNearbyEnemyCount() && !(LsFight() && LsSolo()))
+	// (and in Zombie Escape a human reloads on the run: hiding is standing where the zombie gets to it)
+	if (GetNearbyEnemyCount() && !(LsFight() && LsSolo()) && !(LsZeOn() && !LsZpZombie()))
 	{
 		// avoid enemies while reloading (above 0.75 skill always hide to reload)
 		// (Loner-Strike: by skill and personality: cs_bot_ls.cpp LsReloadCoverChance)

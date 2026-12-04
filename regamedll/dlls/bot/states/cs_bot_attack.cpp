@@ -683,7 +683,9 @@ void AttackState::OnUpdate(CCSBot *me)
 
 	// Loner-Strike: stop, then shoot (a skilled bot with a rifle at range)
 	float lsRange = (pEnemy->pev->origin - me->pev->origin).Length2D();
-	bool lsHoldFire = LsFight() && me->LsHoldFireToStop(lsRange);
+	// (a Zombie Escape human never stops dead to shoot: a zombie's a big target, and stopping is how it's caught)
+	bool lsZeKite = LsFight() && LsZeOn() && !me->LsZpZombie();
+	bool lsHoldFire = LsFight() && !lsZeKite && me->LsHoldFireToStop(lsRange);
 	if (lsHoldFire)
 	{
 		if (me->m_lsHoldSince <= 0.0f)
@@ -737,6 +739,9 @@ void AttackState::OnUpdate(CCSBot *me)
 	if (gpGlobals->time > m_reacquireTimestamp && !lsHoldFire)
 		me->FireWeaponAtEnemy();
 
+	// (Zombie Escape: on the run for the escape, it keeps running and shoots as it goes)
+	if (lsZeKite && me->LsZeRunWhileFighting(pEnemy))
+		return;
 	if (lsKite && me->LsZpBackOff(pEnemy))
 		return;
 
@@ -799,6 +804,11 @@ void AttackState::OnUpdate(CCSBot *me)
 			else if (range < minRange && (!LsFight() || me->LsMayBackOff(toEnemy)))
 				me->MoveBackward();
 		}
+
+		// Loner-Strike, Zombie Escape: a human backs away from a zombie coming in while it shoots - the
+		// zombies come from behind, away is on toward the escape - where there's floor to back onto
+		if (lsZeKite && range < 750.0f && me->LsMayBackOff(toEnemy, true))
+			me->MoveBackward();
 
 		// don't dodge if enemy is facing away
 		const float dodgeRange = 2000.0f;

@@ -129,6 +129,23 @@ void FireTargets(const char *targetName, CBaseEntity *pActivator, CBaseEntity *p
 	if (targetName[0] == '\0')
 		return;
 
+	// (Loner-Strike tests: bot_ls_fire_log 1 - every name the map fires, by what, at what time, and what it reaches)
+	extern cvar_t cv_bot_ls_fire_log;
+	if (cv_bot_ls_fire_log.value > 0.0f)
+	{
+		char what[160] = "";
+		int n = 0;
+		edict_t *pE = nullptr;
+		while ((pE = FIND_ENTITY_BY_TARGETNAME(pE, targetName)) != nullptr && !FNullEnt(pE) && n < 4)
+		{
+			Q_strlcat(what, " ");
+			Q_strlcat(what, STRING(pE->v.classname));
+			n++;
+		}
+		CONSOLE_ECHO("fire %.1f: %s ->%s (from %s '%s', by %s)\n", gpGlobals->time, targetName, n ? what : " nothing",
+			pCaller ? STRING(pCaller->pev->classname) : "-", pCaller ? STRING(pCaller->pev->targetname) : "", pActivator && pActivator->IsPlayer() ? STRING(pActivator->pev->netname) : "-");
+	}
+
 	const int MAX_TARGET_RECURSION_LEVEL = 128;
 	if (pCaller)
 	{

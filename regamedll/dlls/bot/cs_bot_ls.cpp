@@ -76,12 +76,31 @@ extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
+extern cvar_t cv_bot_ls_ze_safe;
+extern cvar_t cv_bot_ls_ze_cover;
+extern cvar_t cv_bot_ls_ze_off;
+extern cvar_t cv_bot_ls_ze_steps;
+extern cvar_t cv_bot_ls_nav_boost;
+extern cvar_t cv_bot_ls_learn_dbg;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
 // (learning a nav: jump-down links up to this deep - a Zombie Escape map's drop out of the spawn; 0 the stock 200)
+cvar_t cv_bot_ls_fire_log = { "bot_ls_fire_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// (tests: subs.cpp FireTargets)
 cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", FCVAR_SERVER, 0.0f, nullptr };
 float LsNavDrop()
 {
 	return cv_bot_ls_nav_drop.value > DeathDrop ? cv_bot_ls_nav_drop.value : DeathDrop;
+}
+// (...and down to there, from the learner's walk: with bot_ls_nav_drop set, a landing in water is
+// no fall at all - any depth)
+float LsNavDropTo(const Vector &to)
+{
+	if (cv_bot_ls_nav_drop.value > 0.0f && POINT_CONTENTS(to + Vector(0, 0, 8)) == CONTENTS_WATER)
+		return 4096.0f;
+	return LsNavDrop();
+}
+float LsNavDropSearch()
+{
+	return cv_bot_ls_nav_drop.value > 0.0f ? 4096.0f : LsNavDrop();
 }
 	// bot/cs_bot_ls_ride.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
@@ -113,6 +132,13 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ride_joy);
 	CVAR_REGISTER(&cv_bot_ls_drive);
 	CVAR_REGISTER(&cv_bot_ls_nav_drop);
+	CVAR_REGISTER(&cv_bot_ls_nav_boost);	// (cs_bot_ls_ze.cpp)
+	CVAR_REGISTER(&cv_bot_ls_fire_log);
+	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
+	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
+	CVAR_REGISTER(&cv_bot_ls_ze_cover);
+	CVAR_REGISTER(&cv_bot_ls_ze_off);
+	CVAR_REGISTER(&cv_bot_ls_ze_steps);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
@@ -1977,9 +2003,10 @@ bool CCSBot::LsPickSteady()
 
 // Some bots back off when an enemy gets close; only with room behind (not into a wall or
 // off a ledge they can't see)
-bool CCSBot::LsMayBackOff(const Vector &toEnemy)
+bool CCSBot::LsMayBackOff(const Vector &toEnemy, bool anyone)
 {
-	if (LsTrait(14) > 0.35f)
+	// (anyone: whoever it is - a Zombie Escape human backing off a zombie)
+	if (!anyone && LsTrait(14) > 0.35f)
 		return false;
 
 	Vector back = -toEnemy;
@@ -2000,6 +2027,8 @@ bool CCSBot::LsMayBackOff(const Vector &toEnemy)
 	UTIL_TraceLine(behind, behind - Vector(0, 0, 80.0f), ignore_monsters, ENT(pev), &tr);
 	if (tr.flFraction < 1.0f)
 		return true;
+	if (anyone)
+		return false;
 	// (a newer player in a fight, now and then, backs off an edge it didn't see: rare, a few
 	// times a long session at most)
 	// (once every 8 minutes at most on the whole server, whoever it is)
@@ -2215,6 +2244,9 @@ bool CCSBot::LsSpaceOut()
 		return true;
 	}
 	if (now < m_lsSpaceCheckAt)
+		return false;
+	// (Zombie Escape: a human keeps its line on the run - the pack is the point, not a step out of it)
+	if (LsZeOn() && !LsZpZombie())
 		return false;
 	m_lsSpaceCheckAt = now + RANDOM_FLOAT(0.4f, 0.7f);
 	CBasePlayer *pMate = nullptr;

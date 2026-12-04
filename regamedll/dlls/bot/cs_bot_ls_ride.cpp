@@ -57,6 +57,7 @@ struct Stop
 	bool rest = false;			// it stops here
 	bool trig = false;			// ...till something sets it going again
 	bool seen = false;			// learned by watching it stand here
+	float leave = 0.0f;			// its speed on from here (a path's corner sets it; 0: the mover's own)
 	std::vector<int> board;		// areas beside it: getting on and off
 	std::vector<Vector> boardAt;	// ...the point on each nearest the mover
 	float floor = 0.0f;			// the floor it's boarded on (above its origin: a cage's floor, a flatbed's top)
@@ -165,8 +166,9 @@ static void ReadFloors(Mover &m, CBaseEntity *pEnt)
 				if (tr.flFraction >= 1.0f || tr.fStartSolid)
 					break;
 				float hz = tr.vecEndPos.z;
+				// (room for a player over it - crouched will do: a heli's low cabin, ridden ducked)
 				TraceResult up;
-				TRACE_MODEL(Vector(x, y, hz + 1.0f), Vector(x, y, hz + 73.0f), point_hull, pEnt->edict(), &up);
+				TRACE_MODEL(Vector(x, y, hz + 1.0f), Vector(x, y, hz + 38.0f), point_hull, pEnt->edict(), &up);
 				if (up.flFraction >= 1.0f && !up.fStartSolid)
 				{
 					bool merged = false;
@@ -269,21 +271,25 @@ static void ReadSwitches()
 	}
 }
 
-static void AddStop(Mover &m, const Vector &origin, bool rest, bool trig)
+static int AddStop(Mover &m, const Vector &origin, bool rest, bool trig)
 {
-	for (Stop &s : m.stops)
+	for (size_t i = 0; i < m.stops.size(); i++)
+	{
+		Stop &s = m.stops[i];
 		if ((s.origin - origin).IsLengthLessThan(24.0f))
 		{
 			s.rest |= rest;
 			s.trig |= trig;
-			return;
+			return int(i);
 		}
+	}
 	Stop s;
 	s.origin = origin;
 	s.rest = rest;
 	s.trig = trig;
 	m.stops.push_back(s);
 	m.jump.push_back(0);
+	return int(m.stops.size()) - 1;
 }
 
 // A func_train: its path_corners, the ones it waits at its stops
@@ -311,12 +317,10 @@ static void ReadTrain(Mover &m, CFuncTrain *pTrain)
 		// (where it starts: a stop if it waits there for a trigger, a named train waits there too)
 		bool rest = trig || wait != 0.0f || (first && !started);
 		Vector at = c->origin - half;
-		size_t before = m.stops.size();
-		if (rest)
-			AddStop(m, at, true, trig || (first && !started));
-		else
-			AddStop(m, at, false, false);	// (a corner it passes: kept for the order, not a stop)
-		(void)before;
+		int si = rest ? AddStop(m, at, true, trig || (first && !started)) : AddStop(m, at, false, false);	// (a corner it passes: kept for the order, not a stop)
+		// (a corner with a speed: the train goes on from it at that)
+		if (c->speed > 0.0f && m.stops[si].leave <= 0.0f)
+			m.stops[si].leave = c->speed;
 		edict_t *pNext = FStringNull(c->target) ? nullptr : FIND_ENTITY_BY_TARGETNAME(nullptr, STRING(c->target));
 		entvars_t *n = FNullEnt(pNext) ? nullptr : VARS(pNext);
 		// (a teleport to the next: no ride across it)
@@ -350,7 +354,10 @@ static void ReadTrack(Mover &m, CFuncTrackTrain *pTrain)
 		bool end = !p->m_pnext;
 		bool stops = (p->pev->spawnflags & SF_PATH_DISABLE_TRAIN) != 0;
 		bool first = p == start;
-		AddStop(m, p->pev->origin + up, end || stops || first, end || stops || first);
+		int si = AddStop(m, p->pev->origin + up, end || stops || first, end || stops || first);
+		// (a path_track with a speed: the train goes on from it at that - a car called to race off)
+		if (p->pev->speed > 0.0f && m.stops[si].leave <= 0.0f)
+			m.stops[si].leave = p->pev->speed;
 		p = p->m_pnext;
 	}
 }
@@ -467,13 +474,18 @@ static void Link2(int mi, int from, int to)
 	if (a.board.empty() || b.board.empty())
 		return;
 	// (the ride's length along its stops, at its speed)
-	float len = 0.0f;
+	// (each leg at the speed it's run at: the mover's own, or what a corner on the way set)
+	float secs = 0.0f;
 	int n = int(m.stops.size());
+	float v = m.speed;
 	for (int i = from; i != to; i = (i + 1) % n)
-		len += (m.stops[(i + 1) % n].origin - m.stops[i].origin).Length();
+	{
+		if (m.stops[i].leave > 0.0f)
+			v = m.stops[i].leave;
+		secs += (m.stops[(i + 1) % n].origin - m.stops[i].origin).Length() / Q_max(20.0f, v);
+	}
 	if (from > to && !m.loop && m.kind != K_PLAT)
 		return;
-	float secs = len / Q_max(20.0f, m.speed);
 	for (int fa : a.board)
 		for (int ta : b.board)
 		{
@@ -506,9 +518,10 @@ static void BuildLinks()
 		Mover &m = s_movers[mi];
 		if (m.kind == K_VEHICLE)
 			continue;
+		// (every stop: one it only passes is got on as it goes - an escape's heli, a cloud turning back - though
+		// no ride link runs from it)
 		for (Stop &s : m.stops)
-			if (s.rest)
-				FindBoarding(m, s);
+			FindBoarding(m, s);
 		// (from each stop it rests at to the next it rests at)
 		int n = int(m.stops.size());
 		std::vector<int> rests;
@@ -749,6 +762,7 @@ float LsRideCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, fl
 
 // ---- each bot -----------------------------------------------------------------------------------------
 
+static float s_rideAwayUntil[MAX_CLIENTS + 1];
 enum { P_NONE, P_WAIT, P_BOARD, P_RIDE, P_EXIT, P_PRESS, P_GETIN, P_DRIVE, P_GETOUT };
 static const char *const s_phaseName[] = { "none", "waiting", "boarding", "riding", "getting off", "pressing", "getting in", "driving", "getting out" };
 
@@ -763,6 +777,10 @@ struct RBot
 	Vector boardFrom;			// where it waits
 	Vector spot;				// the point it's moving to now (command level)
 	bool move = false, jump = false, use = false, walk = false;
+	bool duck = false;			// (a ride a player only fits on crouched - a heli's low cabin)
+	bool airDuck = false;		// (tucked in the air over a sill)
+	float hopAt = -10.0f;
+	float duckCheckAt = 0.0f;
 	Vector offset;				// where it stands on the mover (from the middle)
 	Vector useAt;				// a switch it's pressing from here
 	int press = -1;				// ...which
@@ -871,7 +889,7 @@ static void SetPhase(CCSBot *me, RBot &b, int phase, const char *why)
 	}
 	b.phase = phase;
 	b.since = gpGlobals->time;
-	b.move = b.jump = b.use = false;
+	b.move = b.jump = b.use = b.duck = false;
 	if (phase == P_NONE)
 	{
 		b.mover = -1;
@@ -894,6 +912,19 @@ static bool OnMover(CBasePlayer *p, const Mover &m)
 {
 	CBaseEntity *pm = m.ent;
 	return pm && p->pev->groundentity && p->pev->groundentity == pm->edict();
+}
+
+// Passing within reach, slow enough to get on as it goes: its floor a jump up or a drop down from the bot's feet,
+// its side within a stride (a heli over a roof, a cloud turning back)
+static bool PassingBy(CCSBot *me, const Mover &m, int stop, float reach = 48.0f)
+{
+	CBaseEntity *p = m.ent;
+	if (!p || stop < 0 || stop >= int(m.stops.size()) || p->pev->velocity.IsLengthGreaterThan(220.0f))
+		return false;
+	Vector lo = p->pev->absmin, hi = p->pev->absmax;
+	float gap = Q_max(Q_max(lo.x - me->pev->origin.x, me->pev->origin.x - hi.x), Q_max(lo.y - me->pev->origin.y, me->pev->origin.y - hi.y));
+	float floor = p->pev->origin.z + m.stops[stop].floor, feet = me->GetFeetZ();
+	return gap <= reach && floor <= feet + 44.0f && floor >= feet - 90.0f;
 }
 
 static int MoverUnder(CBasePlayer *p)
@@ -1248,7 +1279,7 @@ void CCSBot::LsRideTick()
 	}
 	if (b.mover >= int(s_movers.size()))
 		SetPhase(this, b, P_NONE, nullptr);
-	b.move = b.jump = b.use = false;
+	b.move = b.jump = b.use = b.duck = false;
 	b.walk = false;
 	// (tests: ls_ride pathdump <name>: that bot's path every 5 s)
 	if (s_pathDump[0] && (!Q_stricmp(s_pathDump, STRING(pev->netname)) || (s_pathDump[0] == '#' && Q_atoi(s_pathDump + 1) == me)) && now >= s_pathDumpAt)
@@ -1372,7 +1403,16 @@ void CCSBot::LsRideTick()
 	case P_WAIT:
 	{
 		bool there = (pev->origin - b.boardFrom).Make2D().IsLengthLessThan(260.0f) && Q_fabs(pev->origin.z - b.boardFrom.z) < 120.0f;
-		if (there && AtStop(m, b.from, 24.0f))
+		// (an escape's ride gone slowly off, still close: run after it and on - ze_moon_palace_b3's train leaves at 64
+		// a second; its rider back from pressing its button got to the stop a second late and was left behind)
+		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && pM->pev->velocity.IsLengthGreaterThan(8.0f)
+			&& Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 400.0f && Q_fabs(pev->origin.z - (pM->pev->origin.z + m.stops[b.from].floor)) < 120.0f;
+		if (chase)
+		{
+			SetPhase(this, b, P_BOARD, "ride: after it, on");
+			break;
+		}
+		if (there && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
 		{
 			SetPhase(this, b, P_BOARD, "ride: it's here, on");
 			s_count.waits++;
@@ -1395,7 +1435,8 @@ void CCSBot::LsRideTick()
 		b.spot = wait;
 		b.move = (pev->origin - wait).Make2D().IsLengthGreaterThan(20.0f);
 		// (far off: walked there on its own path)
-		if ((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f))
+		// (Zombie Escape: not while it holds with the pack on the long way there - waiting for them, covering them)
+		if ((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f) && !(LsZeOn() && (m_lsZeHoldFor == 3 || m_lsZeHoldFor == 4)))
 			LsModeMove(wait, true);
 		if (!b.move)
 		{
@@ -1407,8 +1448,9 @@ void CCSBot::LsRideTick()
 		if (!there)
 			b.since = Q_max(b.since, now - 1.0f);
 		float waited = now - b.since;
-		// (an escape's ride is waited for longer: it comes when the map says)
-		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > 90.0f))
+		// (an escape's ride is waited for longer: it comes when the map says; and it can be a long way off -
+		// ze_blackmesa_cave's heli is 22,000 units of route away, the humans gave up on it on the way)
+		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > (b.stay ? 300.0f : 90.0f)))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);
@@ -1431,7 +1473,8 @@ void CCSBot::LsRideTick()
 			break;
 		}
 		// (it left without us)
-		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f))
+		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 400.0f;
+		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
 		{
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
@@ -1451,7 +1494,23 @@ void CCSBot::LsRideTick()
 			if (pHit && !Q_strncmp(STRING(pHit->pev->classname), "func_door", 9) && static_cast<CBaseToggle *>(pHit)->m_toggle_state == TS_AT_BOTTOM)
 			{
 				int si = OpenerOf(pHit, pev->origin);
-				if (si >= 0 && (m.pressBy == 0 || m.pressBy == me || now > m.pressUntil))
+				// (its opener already pressed - a button held in for its wait, the door opening on the map's own timer:
+				// ze_moon_palace_b3's escape door opens 15 s after its button, the train goes at 22.5; the riders ran back
+				// to the pressed button and were late. Waited for at the door instead, the try kept alive)
+				CBaseEntity *pSw = si >= 0 ? (CBaseEntity *)s_switches[si].ent : nullptr;
+				bool pressed = pSw && s_switches[si].kind == SW_USE && static_cast<CBaseToggle *>(pSw)->m_toggle_state != TS_AT_BOTTOM;
+				// (Zombie Escape: the door's opener is the escape ride's own starter - when it's pressed is the pack's call
+				// (ZeRideGoTime), not one rider's: moon's lone first human pressed it for the door with the rest far off)
+				bool zeOwn = false;
+				if (!pressed && si >= 0 && b.stay && LsZeOn())
+					for (int s2 : m.starters)
+						zeOwn = zeOwn || s2 == si;
+				if (pressed || zeOwn)
+				{
+					b.since = Q_max(b.since, now - 6.0f);
+					Q_snprintf(b.lastHit, sizeof(b.lastHit), "door, opener pressed");
+				}
+				else if (si >= 0 && (m.pressBy == 0 || m.pressBy == me || now > m.pressUntil))
 				{
 					m.pressBy = me;
 					m.pressUntil = now + 20.0f;
@@ -1465,6 +1524,48 @@ void CCSBot::LsRideTick()
 		float top = pM->pev->origin.z + m.stops[b.from].floor;
 		float d2 = (pev->origin - b.spot).Make2D().Length();
 		b.jump = top > GetFeetZ() + 17.0f && d2 < 110.0f && (pev->flags & FL_ONGROUND);
+		// (no room to stand where it gets on - ze_blackmesa_cave's heli cabin is 38 high: in crouched, and
+		// kept crouched on board)
+		if (now >= b.duckCheckAt)
+		{
+			b.duckCheckAt = now + 0.5f;
+			TraceResult tr;
+			// (the floor of it got onto from where it stands - a heli's cabin floor, not its roof)
+			float onTop = top;
+			float bestDz = 1.0e9f;
+			for (float fl : m.floors)
+			{
+				float z = pM->pev->origin.z + fl;
+				float dz = Q_fabs(z - GetFeetZ());
+				if (dz < bestDz && z - GetFeetZ() < 44.0f)
+				{
+					bestDz = dz;
+					onTop = z;
+				}
+			}
+			top = onTop;
+			Vector at(b.spot.x, b.spot.y, top + HalfHumanHeight + 1.0f);
+			UTIL_TraceHull(at, at, ignore_monsters, human_hull, ENT(pev), &tr);
+			bool standNo = tr.fStartSolid || tr.fAllSolid;
+			bool crouchOk = false;
+			if (standNo)
+			{
+				Vector at2(b.spot.x, b.spot.y, top + 18.0f + 1.0f);
+				UTIL_TraceHull(at2, at2, ignore_monsters, head_hull, ENT(pev), &tr);
+				crouchOk = !tr.fStartSolid && !tr.fAllSolid;
+			}
+			b.duck = standNo && crouchOk;
+			if (b.duck && d2 < 110.0f)
+				b.jump = false;
+		}
+		// (held at its side - a sill, a heli's door lip half a man high: a crouch-jump over it)
+		if (!b.jump && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
+			&& now - b.hopAt > 1.2f)
+		{
+			b.jump = true;
+			b.hopAt = now;
+		}
+		b.airDuck = !(pev->flags & FL_ONGROUND) && now - b.hopAt < 1.0f;
 		if (now - b.since > 8.0f && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
 		{
 			s_count.giveUps++;
@@ -2155,6 +2256,8 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	}
 	if (b.jump)
 		*buttons |= IN_JUMP;
+	if ((b.duck && (b.phase == P_BOARD || b.phase == P_RIDE)) || (b.airDuck && b.phase == P_BOARD))
+		*buttons |= IN_DUCK;
 	if (b.use)
 		*buttons |= IN_USE;
 	(void)pBot;
@@ -2266,9 +2369,11 @@ int LsRideEscape(const Vector &end, float within, int *board)
 				float pickScore = 1.0e9f;
 				for (size_t t = 0; t < m.stops.size(); t++)
 				{
-					if (t == s || !m.stops[t].rest || m.stops[t].board.empty())
+					if (t == s || m.stops[t].board.empty())
 						continue;
-					float score = (m.stops[t].origin - end).Length() - (m.stops[t].seen ? 100000.0f : 0.0f);
+					// (a stop it only passes - a heli that never lands, a cloud that turns back - is got on on the
+					// move: a rest stop first)
+					float score = (m.stops[t].origin - end).Length() - (m.stops[t].seen ? 100000.0f : 0.0f) + (m.stops[t].rest ? 0.0f : 50000.0f);
 					if (score < pickScore)
 					{
 						pickScore = score;
@@ -2302,6 +2407,8 @@ bool LsRideJoin(CCSBot *me, int mover, int stop)
 	}
 	if (b.phase != P_NONE)
 		return true;
+	if (gpGlobals->time < s_rideAwayUntil[idx] && s_rideAwayUntil[idx] - gpGlobals->time < 60.0f)
+		return false;
 	Mover &m = s_movers[mover];
 	if (stop < 0 || stop >= int(m.stops.size()) || m.stops[stop].board.empty())
 		return false;
@@ -2317,6 +2424,27 @@ bool LsRideJoin(CCSBot *me, int mover, int stop)
 	b.exitArea = -1;
 	SetPhase(me, b, P_WAIT, "ride: for the escape");
 	return true;
+}
+
+// Off the ride for a while (a Zombie Escape human off to press the button that sets it going): it isn't joined
+// again till then
+void LsRideLeave(CCSBot *me, float secs)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	RBot &b = s_bot[idx];
+	if (b.phase != P_NONE)
+		SetPhase(me, b, P_NONE, "ride: off a moment, to set it going");
+	s_rideAwayUntil[idx] = gpGlobals->time + secs;
+}
+
+// Back to rides at once (a time off them cut short: the escape's button pressed, it's going)
+void LsRideBack(CCSBot *me)
+{
+	int idx = me->entindex();
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+		s_rideAwayUntil[idx] = 0.0f;
 }
 
 // Where the bot waits for the ride (a mode moves it there by its own path)
@@ -2358,6 +2486,81 @@ bool LsDriving(CCSBot *me)
 {
 	int idx = me->entindex();
 	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() && s_bot[idx].phase >= P_GETIN && s_bot[idx].phase <= P_GETOUT;
+}
+
+// Off the ride it's staying on (an escape ride that got there): true when it was on one standing still
+bool LsRideArrived(CCSBot *me)
+{
+	int idx = me->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS || !LsRideOn())
+		return false;
+	RBot &b = s_bot[idx];
+	if (b.phase != P_RIDE || b.mover < 0 || b.mover >= int(s_movers.size()))
+		return false;
+	CBaseEntity *pM = s_movers[b.mover].ent;
+	// (stood still a moment after going a way)
+	if (!pM || pM->pev->velocity.IsLengthGreaterThan(8.0f) || b.rodeDist < 300.0f)
+		return false;
+	b.stay = false;
+	SetPhase(me, b, P_NONE, "ride: there, off");
+	return true;
+}
+
+// The ride's entity (a mode working out what sets it going)
+CBaseEntity *LsRideEntity(int mover)
+{
+	if (mover < 0 || mover >= int(s_movers.size()))
+		return nullptr;
+	return s_movers[mover].ent;
+}
+
+// Does the ride's way from stop to stop pass through a box (a trigger it sets off on its way: the end's)
+bool LsRideCrosses(int mover, const Vector &lo, const Vector &hi)
+{
+	if (mover < 0 || mover >= int(s_movers.size()))
+		return false;
+	const Mover &m = s_movers[mover];
+	for (size_t k = 0; k + 1 < m.stops.size(); k++)
+	{
+		Vector a = m.stops[k].origin, b = m.stops[k + 1].origin;
+		for (int t = 0; t <= 32; t++)
+		{
+			Vector p = a + (b - a) * (float(t) / 32.0f);
+			// (the ride's own box round its origin)
+			if (p.x + m.maxs.x >= lo.x && p.x + m.mins.x <= hi.x && p.y + m.maxs.y >= lo.y && p.y + m.mins.y <= hi.y && p.z + m.maxs.z >= lo.z && p.z + m.mins.z <= hi.z)
+				return true;
+		}
+	}
+	return false;
+}
+
+int LsRideCount()
+{
+	return LsRideOn() && Ready() ? int(s_movers.size()) : 0;
+}
+
+// The stop of a ride to get on at nearest a spot (-1: none with a way on)
+int LsRideBoardNear(int mover, const Vector &at)
+{
+	if (mover < 0 || mover >= int(s_movers.size()))
+		return -1;
+	const Mover &m = s_movers[mover];
+	if (m.kind == K_VEHICLE || !Alive(m))
+		return -1;
+	int best = -1;
+	float bestD = 1.0e9f;
+	for (size_t t = 0; t < m.stops.size(); t++)
+	{
+		if (m.stops[t].board.empty())
+			continue;
+		float d = (m.stops[t].origin - at).Length() + (m.stops[t].rest ? 0.0f : 50000.0f);
+		if (d < bestD)
+		{
+			bestD = d;
+			best = int(t);
+		}
+	}
+	return best;
 }
 
 int LsRidePhase(CCSBot *me)
@@ -2465,10 +2668,10 @@ void LsRideCommand()
 		for (size_t s = 0; s < m.stops.size(); s++)
 		{
 			const Stop &st = m.stops[s];
-			if (!st.rest)
+			if (!st.rest && st.board.empty())
 				continue;
-			CONSOLE_ECHO("  stop %d: %.0f %.0f %.0f%s%s%s, %d areas beside it (floor +%.0f; nearest area %.0f off, %.0f below)%s\n", int(s), st.origin.x, st.origin.y, st.origin.z,
-				st.trig ? " waits for a trigger" : "", st.seen ? " (seen)" : "", m.jump[s] ? " (teleports on)" : "", int(st.board.size()), st.floor, st.nearGap, st.nearDz,
+			CONSOLE_ECHO("  stop %d: %.0f %.0f %.0f%s%s%s%s, %d areas beside it (floor +%.0f; nearest area %.0f off, %.0f below)%s\n", int(s), st.origin.x, st.origin.y, st.origin.z,
+				st.rest ? "" : " (passes)", st.trig ? " waits for a trigger" : "", st.seen ? " (seen)" : "", m.jump[s] ? " (teleports on)" : "", int(st.board.size()), st.floor, st.nearGap, st.nearDz,
 				m.atStop == int(s) ? " - there now" : "");
 		}
 		for (int si : m.starters)
@@ -2479,6 +2682,8 @@ void LsRideCommand()
 		}
 	}
 	CONSOLE_ECHO("%d ride links\n", int(s_links.size()));
+	for (size_t k = 0; k < s_links.size() && k < 16; k++)
+		CONSOLE_ECHO("  link %d: mover %d stop %d -> %d, cost %.0f (now %.0f)\n", int(k), s_links[k].mover, s_links[k].from, s_links[k].to, s_links[k].cost, LinkCost(nullptr, int(k)));
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		const RBot &b = s_bot[i];
