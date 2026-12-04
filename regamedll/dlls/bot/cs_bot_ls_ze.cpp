@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -2989,6 +2989,12 @@ bool CCSBot::LsZePress(int si)
 				PrimaryAttack();
 			}
 			LsWhy("ze: shooting the way open");
+			if (cv_bot_ls_trace.value > 1.0f)
+			{
+				char note[96];
+				Q_snprintf(note, sizeof(note), "ze shoot switch %d health %.0f at %.0f %.0f %.0f", pSw->entindex(), pSw->pev->health, at.x, at.y, at.z);
+				LsTraceNote(note);
+			}
 			return true;
 		}
 		LsModeMove(LsZpOnMeshPublic(at), true);
@@ -3626,6 +3632,21 @@ bool CCSBot::LsZeHumanTick()
 					PrimaryAttack();
 				}
 				LsWhy("ze: shooting the way open");
+			}
+			else if (!IsAttacking() && !(LsZeOff() & 262144))
+			{
+				// (not in sight from here - round a wall's corner beside it: closer, to where it's seen. ze_mario_tower_lg's
+				// brick between two walls: the humans held short of it behind the wall, out of sight, and nobody shot)
+				Vector near;
+				CBaseEntity *pG2 = LsZeGateAhead(900.0f, 40.0f, &near);
+				if (pG2 == pGate && LsModeMove(near, true))
+					LsWhy("ze: closer, to see the way's barricade");
+			}
+			if (cv_bot_ls_trace.value > 1.0f)
+			{
+				char note[96];
+				Q_snprintf(note, sizeof(note), "ze shoot gate %d health %.0f sees %d at %.0f %.0f %.0f", pGate->entindex(), pGate->pev->health, int(ZeSeesBrush(this, pGate, at)), at.x, at.y, at.z);
+				LsTraceNote(note);
 			}
 			return true;
 		}
