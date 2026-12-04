@@ -144,7 +144,10 @@ static void ReadGuns()
 		if (!pc || FStringNull(pc->pev->target))
 			continue;
 		CBaseEntity *pt = UTIL_FindEntityByTargetname(nullptr, STRING(pc->pev->target));
-		if (!pt || Q_strncmp(STRING(pt->pev->classname), "func_tank", 9) || !(pt->pev->spawnflags & SF_TANK_CANCONTROL))
+		// (only the gun classes themselves are a CFuncTank: never func_tankcontrols)
+		bool isGun = pt && (FClassnameIs(pt->pev, "func_tank") || FClassnameIs(pt->pev, "func_tanklaser") || FClassnameIs(pt->pev, "func_tankrocket")
+			|| FClassnameIs(pt->pev, "func_tankmortar"));
+		if (!isGun || !(pt->pev->spawnflags & SF_TANK_CANCONTROL))
 			continue;
 		Gun g;
 		g.tank = pt;
