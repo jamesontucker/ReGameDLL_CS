@@ -470,6 +470,11 @@ bool CCSBot::DoEquip(CBasePlayerWeapon *pWeapon)
 	if (!pWeapon)
 		return false;
 
+	// (Loner-Strike: locked to a gun - weaponlock - or the knife for a race or duel: nothing else)
+	CBasePlayerItem *pLsLock = LsStuntLockItem();
+	if (pLsLock && pLsLock != pWeapon)
+		return false;
+
 #ifdef REGAMEDLL_FIXES
 	if (GetProfile()->GetSkill() > 0.4f && pev->waterlevel == 3 && (pWeapon->iFlags() & ITEM_FLAG_NOFIREUNDERWATER))
 		return false;
@@ -496,6 +501,13 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 	if (LsApiKnifeOnly(this))
 	{
 		EquipKnife();
+		return;
+	}
+	// (Loner-Strike: locked to a kind of gun - ls_bot weaponlock - or the knife for a race / duel)
+	if (CBasePlayerItem *pLock = LsStuntLockItem())
+	{
+		if (m_pActiveItem != pLock)
+			SelectItem(STRING(pLock->pev->classname));
 		return;
 	}
 
@@ -549,6 +561,10 @@ void CCSBot::EquipPistol()
 // Equip the knife
 void CCSBot::EquipKnife()
 {
+	// (Loner-Strike: locked to a gun - ls_bot weaponlock: not the knife)
+	CBasePlayerItem *pLsLock = LsStuntLockItem();
+	if (pLsLock && pLsLock != m_rgpPlayerItems[KNIFE_SLOT])
+		return;
 	if (!IsUsingKnife())
 	{
 		CBasePlayerWeapon *pKnife = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[KNIFE_SLOT]);
@@ -569,6 +585,10 @@ bool CCSBot::HasGrenade() const
 // Equip a grenade, return false if we cant
 bool CCSBot::EquipGrenade(bool noSmoke)
 {
+	// (Loner-Strike: locked to a gun, a race or a duel: no grenades)
+	if (LsStuntLockItem())
+		return false;
+
 	// snipers don't use grenades
 	if (IsSniper())
 		return false;

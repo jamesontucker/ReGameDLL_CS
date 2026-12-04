@@ -257,7 +257,8 @@ void CCSBotManager::ServerActivate()
 	m_zoneCount = 0;
 	m_gameScenario = SCENARIO_DEATHMATCH;
 	LsModeMapStart();	// Loner-Strike: a mode's goals and zones were for the last map
-	LsApiMapStart();	// Loner-Strike: and a plugin's overrides
+	LsApiMapStart();
+	LsStuntMapStart();	// Loner-Strike: and the fun orders' state	// Loner-Strike: and a plugin's overrides
 
 	LoadNavigationMap();
 	RestartRound();

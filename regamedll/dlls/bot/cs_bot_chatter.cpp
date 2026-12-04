@@ -1320,6 +1320,11 @@ void BotChatterInterface::AddStatement(BotStatement *statement, bool mustAdd)
 
 	// Loner-Strike: who the bot is decides who talks and which lines (ls_bot chatter): a quiet
 	// one skips some, a chatty or a fitting one gets a few through Minimal; else the stock rule
+	if (m_me->LsStuntSilent())
+	{
+		delete statement;
+		return;
+	}
 	int lsKeep = (GetVerbosity() == MINIMAL || GetVerbosity() == NORMAL) ? m_me->LsChatKeep(statement, GetVerbosity() == MINIMAL) : -1;
 	if (lsKeep == 0)
 	{

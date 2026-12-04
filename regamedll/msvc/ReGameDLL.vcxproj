@@ -133,6 +133,7 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nades.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_hack.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_api.cpp" />
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_orders.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_melee.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_moves.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_modes.cpp" />

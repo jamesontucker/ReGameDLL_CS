@@ -312,6 +312,7 @@ set(GAMEDLL_SRCS
 	"dlls/bot/cs_bot_ls_nades.cpp"
 	"dlls/bot/cs_bot_ls_hack.cpp"
 	"dlls/bot/cs_bot_ls_api.cpp"
+	"dlls/bot/cs_bot_ls_orders.cpp"
 	"dlls/bot/cs_bot_ls_melee.cpp"
 	"dlls/bot/cs_bot_ls_moves.cpp"
 	"dlls/bot/cs_bot_ls_modes.cpp"

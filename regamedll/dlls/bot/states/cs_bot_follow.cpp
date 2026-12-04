@@ -110,6 +110,10 @@ void FollowState::OnUpdate(CCSBot *me)
 		return;
 	}
 
+	// Loner-Strike: a conga line - single file on the leader's own trail, a set gap behind
+	if (me->LsCongaTick(m_leader))
+		return;
+
 	// if we are carrying the bomb and at a bombsite, plant
 	if (me->IsCarryingBomb() && me->IsAtBombsite())
 	{

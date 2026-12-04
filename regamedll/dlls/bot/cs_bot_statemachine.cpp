@@ -327,6 +327,10 @@ void CCSBot::Attack(CBasePlayer *victim)
 	if (LsForced())
 		return;
 
+	// Loner-Strike: someone else's duel, or a game it holds fire for
+	if (LsStuntThreat(victim) == 1)
+		return;
+
 	// zombies never attack
 	if (cv_bot_zombie.value != 0.0f)
 		return;

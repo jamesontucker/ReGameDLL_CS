@@ -78,6 +78,8 @@ cvar_t cv_bot_ls_trace      = { "bot_ls_trace", "0", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_carrier_follow = { "bot_ls_carrier_follow", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_gift_hold      = { "bot_ls_gift_hold", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_force_orders   = { "bot_ls_force_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+// "for <secs>" on follow / goto / hold: up to 300 s (0: the old limits - 60, 45, 30 s)
+cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
 cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", FCVAR_SERVER, 0.0f, nullptr };
 // (each bomb site's real letter from the nav's place names, for plugins: "a x y b x y")
@@ -125,6 +127,7 @@ extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team;	// bot/cs_bot_ls_melee.cpp
 void Bot_LsRegisterCVars()
 {
 	LsApiRegisterCVars();
+	LsStuntRegisterCVars();	// (cs_bot_ls_orders.cpp)
 	CVAR_REGISTER(&cv_bot_ls_melee);
 	CVAR_REGISTER(&cv_bot_ls_melee_team);
 	CVAR_REGISTER(&cv_bot_ls_surf);
@@ -140,6 +143,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_carrier_follow);
 	CVAR_REGISTER(&cv_bot_ls_gift_hold);
 	CVAR_REGISTER(&cv_bot_ls_force_orders);
+	CVAR_REGISTER(&cv_bot_ls_long_orders);
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
@@ -1237,6 +1241,8 @@ void CCSBot::LsOrderTick()
 				Hide(pArea, o.holdSecs, 350.0f, true);
 				o.kind = 3;
 				o.until = now + o.holdSecs + 2.0f;
+				if (o.cap > 0.0f)
+					o.until = Q_min(o.until, o.cap);
 				pev->vuser1.x = o.until;
 				return;
 			}
@@ -1278,7 +1284,8 @@ void CCSBot::LsOrderTick()
 			StopFollowing();
 		return;
 	}
-	if (!IsFollowing() && now >= o.nextTry && (pLeader->pev->origin - pev->origin).IsLengthLessThan(1500.0f))
+	// (not following any more - a flag still up but another state took over: the shop, a hunt - again)
+	if ((!IsFollowing() || m_state != &m_followState) && now >= o.nextTry && (pLeader->pev->origin - pev->origin).IsLengthLessThan(LsCongaGap() > 0.0f ? 6000.0f : 1500.0f))
 	{
 		o.nextTry = now + 2.0f;
 		Follow(pLeader);
@@ -1365,6 +1372,11 @@ void Bot_LsServerCommand()
 
 	const char *what = CMD_ARGV(2);
 	float now = gpGlobals->time;
+
+	// aimat / shootmate / face / weaponlock / buy / boost / duel / race / seek ...: a person's fun
+	// orders and party games (cs_bot_ls_orders.cpp)
+	if (me->LsStuntCommand(what))
+		return;
 
 	// buyplan <0 buy | 1 save | 2 force>: a person's call ("eco", "force", "full buy") it
 	// went along with (gm_botchat decides that): this buy in freeze time, else the next
@@ -1465,6 +1477,33 @@ void Bot_LsServerCommand()
 	}
 }
 
+// "for <secs>" after the verb (bot_ls_long_orders): the order's length, 300 s at most; else -1
+static float LsOrderFor()
+{
+	if (cv_bot_ls_long_orders.value <= 0.0f)
+		return -1.0f;
+	for (int i = 3; i + 1 < CMD_ARGC(); i++)
+	{
+		if (FStrEq(CMD_ARGV(i), "for"))
+		{
+			float v = float(Q_atof(CMD_ARGV(i + 1)));
+			return (v > 0.0f && v == v) ? Q_min(v, 300.0f) : -1.0f;
+		}
+	}
+	return -1.0f;
+}
+
+// The number at that place, or the fallback when it's a word ("gap", "for") or missing
+static float LsOrderNum(int i, float fallback)
+{
+	if (CMD_ARGC() <= i)
+		return fallback;
+	const char *s = CMD_ARGV(i);
+	char *end = nullptr;
+	double v = strtod(s, &end);
+	return (s[0] && end && *end == '\0') ? float(v) : fallback;
+}
+
 void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
 {
 	SelectItem(item);
@@ -1487,6 +1526,12 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 		// with a tag, only that plugin's own hold goes; only chat's (bc: "nvm", "ok go") ends a
 		// person's order, and nothing else ends a follow or a go
 		const char *tag = CMD_ARGC() > 3 ? CMD_ARGV(3) : "";
+		// (and a fun order or game, a conga gap: "nvm" ends those too)
+		if (!tag[0] || FStrEq(tag, "bc"))
+		{
+			LsStuntClear("release");
+			LsCongaSet(0.0f);
+		}
 		if (!tag[0])
 		{
 			LsPuppetRelease();
@@ -1534,7 +1579,9 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 		bool chat = FStrEq(tag, "bc");
 		if (ordered && !chat)
 			return;
-		float until = now + Q_min(LsArg(3, 1.0f), most);
+		float until = now + Q_min(LsOrderNum(3, 1.0f), most);
+		if (LsOrderFor() > 0.0f)
+			until = now + LsOrderFor();
 		// (a person's hold is its own length - not stretched to a plugin hold's - and takes the tag)
 		if (chat || until > p.holdUntil)
 		{
@@ -1631,7 +1678,16 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 			m_lsOrder.at = to;
 			m_lsOrder.until = now + 45.0f;
 			// (the carrier doesn't sit on the bomb holding a spot: there, back to its job)
-			m_lsOrder.holdSecs = (IsCarryingBomb() && !CSGameRules()->IsFreezePeriod()) ? 0.0f : Q_min(LsArg(7), most);
+			m_lsOrder.holdSecs = (IsCarryingBomb() && !CSGameRules()->IsFreezePeriod()) ? 0.0f : Q_min(LsOrderNum(7, 0.0f), most);
+			// ("for <secs>": the whole order that long - getting there, then holding the rest)
+			float lsFor = LsOrderFor();
+			if (lsFor > 0.0f)
+			{
+				m_lsOrder.until = now + lsFor;
+				m_lsOrder.cap = m_lsOrder.until;
+				if (!(IsCarryingBomb() && !CSGameRules()->IsFreezePeriod()))
+					m_lsOrder.holdSecs = lsFor;
+			}
 			m_lsOrder.nextTry = now + 2.0f;
 			pev->fuser4 = now; m_lsOrderFields = true;	// (taken: gm_botchat reads it)
 			pev->vuser1.x = m_lsOrder.until;	// (and on till then: gm_pubserver won't kick it)
@@ -1761,7 +1817,17 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 		p.holdUntil = p.crouchUntil = p.lookUntil = 0.0f;
 		p.holdTag[0] = '\0';
 		Follow(pLeader);
-		p.followUntil = now + Q_min(LsArg(4, 20.0f), 60.0f);
+		// (follow <index> [secs] [for <secs>] [gap <units>]: a gap is single file - a conga line)
+		p.followUntil = now + Q_min(LsOrderNum(4, 20.0f), 60.0f);
+		if (LsOrderFor() > 0.0f)
+			p.followUntil = now + LsOrderFor();
+		float lsGap = 0.0f;
+		for (int i = 4; i + 1 < CMD_ARGC(); i++)
+		{
+			if (FStrEq(CMD_ARGV(i), "gap"))
+				lsGap = float(Q_atof(CMD_ARGV(i + 1)));
+		}
+		LsCongaSet(lsGap);
 		m_lsOrder = LsOrder();
 		m_lsOrder.kind = 2;
 		m_lsOrder.leader = pLeader;
