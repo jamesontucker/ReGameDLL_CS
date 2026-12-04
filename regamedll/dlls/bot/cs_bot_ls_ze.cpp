@@ -45,7 +45,7 @@ cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullpt
 // (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
-// (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
+// (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
 cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
@@ -2366,7 +2366,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 			bool baseReady = (pBase->pev->flags & FL_DUCKING) && (pBase->pev->origin - b.foot).Make2D().IsLengthLessThan(24.0f);
 			if (!baseReady && d < 80.0f)
 				wish = Vector2D(0, 0);
-			else if (LsZeOff() & 16384)
+			else if (!LsZeSteps() || (LsZeOff() & 16384))	// (the running jump: a test, off by default - safe did worse with it, 5.8% vs 9.3% past its wall in 40-min batches)
 			{
 				if (baseReady && ground && d < 44.0f && now - zb.jumpedAt > 0.6f)
 				{
@@ -2393,7 +2393,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 			}
 			if (!ground)
 				*buttons |= IN_DUCK;
-			else if (!(LsZeOff() & 16384) && baseReady)
+			else if (LsZeSteps() && !(LsZeOff() & 16384) && baseReady)
 				*buttons &= ~IN_DUCK;
 		}
 	}
