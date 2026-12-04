@@ -22,6 +22,7 @@
 cvar_t ls_vehicles = { "mp_ls_vehicles", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t ls_mounted_belt = { "mp_ls_mounted_belt", "60", FCVAR_SERVER, 60.0f, nullptr };
 cvar_t ls_mounted_reload = { "mp_ls_mounted_reload", "3.5", FCVAR_SERVER, 3.5f, nullptr };
+cvar_t ls_vehicles_log = { "mp_ls_vehicles_log", "0", 0, 0.0f, nullptr };	// (tests: each ram written to the console)
 
 struct LsVehState
 {
@@ -298,6 +299,9 @@ void LsVehThink(CFuncVehicle *v)
 		s_vc.ramDmg += Q_max(0.0f, hpBefore - p->pev->health);
 		if (alive && !p->IsAlive())
 			s_vc.ramKills++;
+		if (ls_vehicles_log.value > 0.0f)
+			CONSOLE_ECHO("ls_veh: %.1f ram by %s (%s) on %s%s at %.0f closing, %.0f dmg, ahead %.0f lat %.0f, they moved %.0f\n", now, d ? STRING(d->pev->netname) : "nobody",
+				STRING(v->pev->targetname), STRING(p->pev->netname), team ? " (teammate)" : "", closing, dmg, ahead, lat, p->pev->velocity.Length());
 		// (a person slows it a little)
 		v->pev->speed *= 0.92f;
 	}
@@ -492,5 +496,6 @@ void LsVehicles_Register()
 	CVAR_REGISTER(&ls_vehicles);
 	CVAR_REGISTER(&ls_mounted_belt);
 	CVAR_REGISTER(&ls_mounted_reload);
+	CVAR_REGISTER(&ls_vehicles_log);
 	ADD_SERVER_COMMAND("ls_veh", LsVeh_f);
 }

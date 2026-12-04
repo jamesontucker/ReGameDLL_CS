@@ -1220,7 +1220,9 @@ static int FreeVehicle(CBasePlayer *p, float within)
 			continue;
 		float d = (pe->pev->origin - p->pev->origin).Length();
 		// (one far above or below - a kart map's drop still to come: not yet)
-		if (Q_fabs(pe->pev->absmax.z - (p->pev->origin.z - 36.0f)) > 120.0f)
+		// (its bottom or its top near the feet: a tall one - a tank - is boarded from its foot)
+		float feet = p->pev->origin.z - 36.0f;
+		if (Q_min(Q_fabs(pe->pev->absmax.z - feet), Q_fabs(pe->pev->absmin.z - feet)) > 120.0f)
 			continue;
 		if (d < bestD)
 		{
@@ -1765,6 +1767,7 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 				b.gun = best;
 				s_guns[best].by = idx;
 				b.gunSeenAt = now;
+				b.boardFrom = me->pev->origin;	// (where it set off from: the time it's given)
 				SetPhase(me, b, P_GUNTO, "gun: to a mounted gun");
 				return true;
 			}
@@ -1949,7 +1952,7 @@ void CCSBot::LsRideTick()
 	{
 		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
 		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
-		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
+		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f + (g->useAt - b.boardFrom).Length() / 150.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
 		{
 			if (cv_bot_ls_trace.value > 0.0f && g)
 				CONSOLE_ECHO("ls_ride: %.1f %s gun: gave up - %.0f from its controls (dz %.0f), path %d\n", now, STRING(pev->netname), (g->useAt - pev->origin).Make2D().Length(),
@@ -2016,6 +2019,10 @@ void CCSBot::LsRideTick()
 		s_count.gunTime += gpGlobals->frametime;
 		ResetStuckMonitor();
 		b.gunFire = false;
+		// (kept where it took it: the game lets go of a gunner 30 u off)
+		b.spot = t->LsUsePos();
+		b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(6.0f);
+		b.walk = true;
 		CBasePlayer *e = IsEnemyVisible() ? GetEnemy() : nullptr;
 		if (e && LsModeLetsBe(e))
 			e = nullptr;
@@ -2774,6 +2781,20 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	if (b.phase == P_GUN)
 	{
 		*buttons &= ~(IN_ATTACK | IN_ATTACK2 | IN_RELOAD | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (b.move)
+		{
+			Vector2D wish = (b.spot - bot->pev->origin).Make2D();
+			float len = wish.Length();
+			if (len > 1.0f)
+			{
+				wish = wish / len;
+				float yaw = bot->pev->v_angle.y * (M_PI / 180.0f);
+				Vector2D fwd(cosf(yaw), sinf(yaw)), right(sinf(yaw), -cosf(yaw));
+				float sp = Q_min(110.0f, 20.0f + len * 6.0f);
+				*forward = DotProduct(wish, fwd) * sp;
+				*strafe = DotProduct(wish, right) * sp;
+			}
+		}
 		if (b.gunFire)
 			*buttons |= IN_ATTACK;
 		if (b.use)
@@ -3420,6 +3441,7 @@ void LsRideCommand()
 			s_bot[i].gun = best;
 			s_guns[best].by = i;
 			s_bot[i].gunSeenAt = gpGlobals->time;
+			s_bot[i].boardFrom = p->pev->origin;
 			SetPhase(static_cast<CCSBot *>(p), s_bot[i], P_GUNTO, "gun: sent (ls_ride gun)");
 			sent++;
 		}
