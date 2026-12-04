@@ -177,6 +177,10 @@ void CCSBot::Killed(entvars_t *pevAttacker, int iGib)
 {
 	PrintIfWatched("Killed( attacker = %s )\n", STRING(pevAttacker->netname));
 
+	// (Loner-Strike: a tilty one's "aw hell" first - teamkilled, nearly always)
+	CBaseEntity *pLsKiller = CBaseEntity::Instance(pevAttacker);
+	LsChatKilled(pLsKiller && pLsKiller != this && pLsKiller->IsPlayer() && BotRelationship(static_cast<CBasePlayer *>(pLsKiller)) == BOT_TEAMMATE);
+
 	GetChatter()->OnDeath();
 
 	// increase the danger where we died

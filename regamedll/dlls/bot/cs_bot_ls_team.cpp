@@ -1835,6 +1835,9 @@ void CCSBot::LsAvenge(CBasePlayer *pVictim, CBasePlayer *pKiller)
 // go; a human standing nearer doesn't hold the bots back (they can't know he will)
 bool CCSBot::LsFetchesBomb()
 {
+	// (a bomb just handed to a person: theirs, nobody walks over for it)
+	if (LsBombGiftHeld())
+		return false;
 	if (!LsFight())
 		return true;
 	if (LsBombFetcher() != this)

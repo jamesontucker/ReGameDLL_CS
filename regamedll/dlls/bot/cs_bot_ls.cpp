@@ -36,6 +36,14 @@
 *   bot_ls_trace       0  testing only: twice a second, each bot's state, task, goal and
 *                         why it's going there, to lstrace.csv in the server's folder
 *
+*   bot_ls_carrier_follow  1  the bomb carrier takes a person's follow / come keeping the
+*                         bomb, and goes to plant when the follow ends or under 35 s left
+*   bot_ls_gift_hold       1  a bomb handed to a person (dropbomb): the giver steps back off
+*                         it and no bot goes for it for 15 s, or while they're within 200
+*   bot_ls_force_orders    1  ls_bot ... force (asked a third time): goto / follow / plant /
+*                         dropbomb done mid-fight, the fight broken off for a few seconds
+*   bot_ls_chatter_persona 1  the voice chatter by who each bot is (ls_bot chatter)
+*
 *   All of them at 0 is the stock behaviour.
 *
 */
@@ -64,6 +72,14 @@ cvar_t cv_bot_ls_solo       = { "bot_ls_solo", "1", FCVAR_SERVER, 0.0f, nullptr 
 cvar_t cv_bot_ls_fight      = { "bot_ls_fight", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_match      = { "bot_ls_match", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_trace      = { "bot_ls_trace", "0", FCVAR_SERVER, 0.0f, nullptr };
+// a person's orders (gm_botchat): the carrier follows / comes keeping the bomb; a bomb handed to a
+// person is left for them (the giver steps back, nobody fetches it); ls_bot ... force is done
+// mid-fight. Each 0: as before. (gm_botchat reads them too: an old game DLL has none)
+cvar_t cv_bot_ls_carrier_follow = { "bot_ls_carrier_follow", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_gift_hold      = { "bot_ls_gift_hold", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_force_orders   = { "bot_ls_force_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+// the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
+cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", FCVAR_SERVER, 0.0f, nullptr };
 // (each bomb site's real letter from the nav's place names, for plugins: "a x y b x y")
 cvar_t cv_ls_sites          = { "ls_sites", "", 0, 0.0f, nullptr };
 const char LS_PEEK[] = "Loner-Strike: peek";
@@ -121,6 +137,10 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_fight);
 	CVAR_REGISTER(&cv_bot_ls_match);
 	CVAR_REGISTER(&cv_bot_ls_trace);
+	CVAR_REGISTER(&cv_bot_ls_carrier_follow);
+	CVAR_REGISTER(&cv_bot_ls_gift_hold);
+	CVAR_REGISTER(&cv_bot_ls_force_orders);
+	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
@@ -887,10 +907,77 @@ bool CCSBot::LsBusy() const
 
 // Too busy for a person's order (follow me, go b, wait): the bomb, a hostage, a grenade
 // on its way. Being in a hurry, or a noise a moment ago, doesn't stop it doing as asked
-bool CCSBot::LsOrderBusy() const
+bool CCSBot::LsOrderBusy(bool carrierOk) const
 {
 	return IsDefusingBomb() || IsEscapingFromBomb() || TheCSBots()->IsBombPlanted() || m_isWaitingToTossGrenade
-		|| GetHostageEscortCount() > 0 || (IsCarryingBomb() && !(CSGameRules() && CSGameRules()->IsFreezePeriod()));
+		|| GetHostageEscortCount() > 0 || (IsCarryingBomb() && !(CSGameRules() && CSGameRules()->IsFreezePeriod())
+			&& !(carrierOk && LsCarrierOrdersOk()));
+}
+
+// The carrier told "follow me" / "come here": it goes, the bomb kept, while there's time to plant
+// after (under 35 s left the follow ends and it goes to plant, as its own tagging along does; a
+// site reached with the leader is planted on: FollowState)
+bool CCSBot::LsCarrierOrdersOk() const
+{
+	return cv_bot_ls_carrier_follow.value > 0.0f && !TheCSBots()->IsBombPlanted() && LsTimeLeft() > 35.0f;
+}
+
+// A person's order given with force (asked a third time): no fights while it's on, a few
+// seconds at most - long enough to break off and get going; then the order carries on as any
+bool CCSBot::LsForced() const
+{
+	return gpGlobals->time < m_lsForceUntil && (LsOrderActive() || m_lsGiveTo.IsValid());
+}
+
+// A bomb handed to a person (dropbomb): nobody goes for it for 15 s, nor while they're within
+// 200 units of it (a minute at most; it ends once it's picked up)
+static EntityHandle<CBasePlayer> s_lsGiftTo;
+static float s_lsGiftAt = -100.0f;
+
+bool LsBombGiftHeld()
+{
+	if (s_lsGiftAt < 0.0f)
+		return false;
+	float now = gpGlobals->time;
+	CBaseEntity *pBomb = TheCSBots()->GetLooseBomb();
+	if (cv_bot_ls_gift_hold.value <= 0.0f || now < s_lsGiftAt || now - s_lsGiftAt > 60.0f || (!pBomb && now - s_lsGiftAt > 2.0f))
+	{
+		s_lsGiftAt = -100.0f;
+		return false;
+	}
+	if (now - s_lsGiftAt < 15.0f)
+		return true;
+	CBasePlayer *pTo = s_lsGiftTo;
+	return pBomb && pTo && pTo->IsAlive() && (pTo->pev->origin - pBomb->pev->origin).IsLengthLessThan(200.0f);
+}
+
+// ...and the one who handed it over steps back: 100-150 units from them, away from the bomb at
+// their feet (where it came from, else a bit round to one side), on the nav
+void CCSBot::LsGiftStepBack(CBasePlayer *pTo)
+{
+	s_lsGiftTo = pTo;
+	s_lsGiftAt = gpGlobals->time;
+	Vector away = pev->origin - pTo->pev->origin;
+	away.z = 0.0f;
+	float base = away.IsLengthGreaterThan(1.0f) ? UTIL_VecToYaw(away) : pTo->pev->v_angle.y + 180.0f;
+	static const float turns[] = { 0.0f, 50.0f, -50.0f, 100.0f, -100.0f };
+	for (float turn : turns)
+	{
+		float yaw = (base + turn) * float(M_PI) / 180.0f;
+		Vector at = pTo->pev->origin + Vector(cosf(yaw), sinf(yaw), 0.0f) * 125.0f;
+		CNavArea *pArea = TheNavAreaGrid.GetNearestNavArea(&at);
+		if (!pArea)
+			continue;
+		Vector spot;
+		pArea->GetClosestPointOnArea(&at, &spot);
+		float d = (spot - pTo->pev->origin).Make2D().Length();
+		if (d < 95.0f || d > 170.0f || fabs(spot.z - pTo->pev->origin.z) > 60.0f)
+			continue;
+		MoveTo(&spot, FASTEST_ROUTE);
+		LsWhy("gift-step-back");
+		return;
+	}
+	Idle();
 }
 
 // The look on now is the puppet's own (still running, and nothing more urgent took over)
@@ -948,6 +1035,9 @@ void CCSBot::LsPuppetUpdate()
 	// (a person's order: following them, or a chat hold, only gives way to what an order does)
 	bool order = gpGlobals->time < p.followUntil || FStrEq(p.holdTag, "bc");
 	bool urgent = p.urgent && gpGlobals->time < p.lookUntil && !IsDefusingBomb() && m_state != &m_plantBombState;
+	// (forced - asked a third time: a fight doesn't end it; a follow or a go, the carrier keeps)
+	bool forced = order && LsForced();
+	bool carrierOk = m_lsOrder.kind == 1 || m_lsOrder.kind == 2;
 	// (a person's "wait" doesn't keep it standing while it's being hit)
 	if (FStrEq(p.holdTag, "bc") && gpGlobals->time < p.holdUntil && (GetTimeSinceAttacked() < 1.0f || IsSurprised()))
 	{
@@ -956,7 +1046,8 @@ void CCSBot::LsPuppetUpdate()
 	}
 	// (a plugin's hold - not a person's order - gives way once something's going on: a noise,
 	// an enemy seen lately)
-	if (m_isEnemyVisible || IsOnLadder() || !LsPuppetActive() || (!urgent && (IsAttacking() || (order ? LsOrderBusy() : LsBusy()) || IsBlind()))
+	if ((m_isEnemyVisible && !forced) || IsOnLadder() || !LsPuppetActive()
+		|| (!urgent && ((IsAttacking() && !forced) || (order ? LsOrderBusy(carrierOk) : LsBusy()) || IsBlind()))
 		|| (!order && !urgent && LsFight() && !LsCalm(false)))
 	{
 		LsPuppetRelease();
@@ -1041,7 +1132,7 @@ void CCSBot::LsOrderTick()
 			m_lsGiveTo = nullptr;
 			m_lsGiveItem[0] = '\0';
 		}
-		else if (!IsAttacking())
+		else if (!IsAttacking() || LsForced())
 		{
 			Vector to = pTo->pev->origin - pev->origin;
 			if (to.Make2D().IsLengthLessThan(140.0f))
@@ -1063,6 +1154,9 @@ void CCSBot::LsOrderTick()
 						m_lsGivePickup = false;
 						MoveTo(&m_lsGivePickupAt, FASTEST_ROUTE);
 					}
+					// (the bomb: a step back off it, and no bot goes for it - it's theirs)
+					else if (!gun && cv_bot_ls_gift_hold.value > 0.0f)
+						LsGiftStepBack(pTo);
 					else
 					{
 						if (gun && CanPlayerBuy(false))
@@ -1086,11 +1180,25 @@ void CCSBot::LsOrderTick()
 	float now = gpGlobals->time;
 	// (done, run out, or the round's moved on: the bomb's down, it has hostages; an order
 	// from before that would only keep it from the job)
+	// (the carrier on a follow or a go keeps it - bot_ls_carrier_follow - till the clock says
+	// plant: then off to plant)
+	bool carrier = IsCarryingBomb() && !CSGameRules()->IsFreezePeriod();
+	bool carrierOk = carrier && (o.kind == 1 || o.kind == 2) && LsCarrierOrdersOk();
 	if (now >= o.until || !IsAlive() || TheCSBots()->IsBombPlanted() || GetHostageEscortCount() > 0
-		|| (IsCarryingBomb() && !CSGameRules()->IsFreezePeriod()))
+		|| (carrier && !carrierOk))
 	{
+		bool replan = carrier && IsAlive() && !TheCSBots()->IsBombPlanted() && (o.kind == 1 || o.kind == 2);
 		o = LsOrder();
 		pev->vuser1.x = 0.0f;
+		if (replan)
+		{
+			m_lsPuppet.followUntil = 0.0f;
+			if (IsFollowing())
+				StopFollowing();
+			if (!IsAttacking())
+				Idle();
+			LsWhy("carrier-order-done");
+		}
 		return;
 	}
 	if (o.kind == 3)
@@ -1103,7 +1211,7 @@ void CCSBot::LsOrderTick()
 		}
 		return;
 	}
-	if (IsAttacking() || m_isEnemyVisible || LsOrderBusy() || IsOnLadder() || IsBuying())
+	if ((!LsForced() && (IsAttacking() || m_isEnemyVisible)) || LsOrderBusy(carrierOk) || IsOnLadder() || IsBuying())
 		return;
 	if (o.kind == 1)
 	{
@@ -1218,6 +1326,25 @@ void Bot_LsServerCommand()
 		return;
 	}
 
+	// ls_bot <index> chatter <talk 0-4> <temper 0-2> <warmth 0-2> <humor 0-3> <tryhard 0|1>: how it
+	// talks on the voice chatter (gm_people, with the persona); chatter -1: back to the stock way
+	if (FStrEq(CMD_ARGV(2), "chatter"))
+	{
+		int index = Q_atoi(CMD_ARGV(1));
+		CBasePlayer *pPlayer = (index >= 1 && index <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(index) : nullptr;
+		if (pPlayer && pPlayer->IsBot())
+		{
+			CCSBot *pBot = static_cast<CCSBot *>(pPlayer);
+			int talk = int(LsArg(3, -1.0f));
+			pBot->m_lsChatTalk = talk < 0 ? -1 : Q_min(talk, 4);
+			pBot->m_lsChatTemper = clamp(int(LsArg(4, 1.0f)), 0, 2);
+			pBot->m_lsChatWarmth = clamp(int(LsArg(5, 1.0f)), 0, 2);
+			pBot->m_lsChatHumor = clamp(int(LsArg(6, 0.0f)), 0, 3);
+			pBot->m_lsChatTryhard = LsArg(7) > 0.0f;
+		}
+		return;
+	}
+
 	// ls_bot <index> hack <letters> <level>: a hacker's cheats (cs_bot_ls_hack.cpp), alive or not
 	if (FStrEq(CMD_ARGV(2), "hack"))
 	{
@@ -1297,13 +1424,22 @@ void Bot_LsServerCommand()
 		return;
 	}
 	bool order = FStrEq(what, "goto") || FStrEq(what, "push") || FStrEq(what, "follow") || (FStrEq(what, "hold") && CMD_ARGC() > 4 && FStrEq(CMD_ARGV(4), "bc"));
+	// (... force, anywhere after the verb: a person asked a third time - goto / follow / plant /
+	// dropbomb done now, mid-fight too: it breaks off; bot_ls_force_orders 0: as before)
+	bool force = false;
+	for (int i = 3; i < CMD_ARGC() && cv_bot_ls_force_orders.value > 0.0f; i++)
+		force = force || FStrEq(CMD_ARGV(i), "force");
+	bool forceable = FStrEq(what, "goto") || FStrEq(what, "follow") || FStrEq(what, "plant") || FStrEq(what, "dropbomb");
+	force = force && forceable;
+	// (follow / goto: the carrier takes them, the bomb kept - bot_ls_carrier_follow)
+	bool carrierOk = FStrEq(what, "goto") || FStrEq(what, "follow");
 	// (look ... 2: an urgent turn, toward someone it senses behind it mid-fight: only an
 	// enemy already in sight or a ladder stops it)
 	bool urgent = FStrEq(what, "look") && LsArg(7) >= 2.0f;
 	// (plant / dropbomb: the carrier's own orders; only a fight or a ladder stops them)
 	if (FStrEq(what, "plant") || FStrEq(what, "dropbomb"))
 	{
-		if (!me->IsCarryingBomb() || me->IsAttacking() || me->IsEnemyVisible() || me->IsOnLadder() || TheCSBots()->IsBombPlanted())
+		if (!me->IsCarryingBomb() || (!force && (me->IsAttacking() || me->IsEnemyVisible())) || me->IsOnLadder() || TheCSBots()->IsBombPlanted())
 			return;
 	}
 	else if (urgent)
@@ -1313,13 +1449,20 @@ void Bot_LsServerCommand()
 	}
 	else if (order)
 	{
-		if (me->IsAttacking() || me->IsEnemyVisible() || me->LsOrderBusy() || me->IsOnLadder())
+		if ((!force && (me->IsAttacking() || me->IsEnemyVisible())) || me->LsOrderBusy(carrierOk) || me->IsOnLadder())
 			return;
 	}
 	else if (!FStrEq(what, "release") && (me->IsAttacking() || me->IsEnemyVisible() || me->LsBusy() || (LsFight() && !me->LsCalm(false))))
 		return;
 
+	float taken = me->pev->fuser4;
 	me->LsPuppetCommand(what, now);
+	// (taken - fuser4 marked now - with force: no fights for a moment, so it breaks off and goes)
+	if (force && me->pev->fuser4 == now && taken != now)
+	{
+		me->m_lsForceUntil = now + (FStrEq(what, "dropbomb") ? 10.0f : 6.0f);
+		me->LsWhy("order-forced");
+	}
 }
 
 void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
@@ -1487,7 +1630,8 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 			m_lsOrder.kind = 1;
 			m_lsOrder.at = to;
 			m_lsOrder.until = now + 45.0f;
-			m_lsOrder.holdSecs = Q_min(LsArg(7), most);
+			// (the carrier doesn't sit on the bomb holding a spot: there, back to its job)
+			m_lsOrder.holdSecs = (IsCarryingBomb() && !CSGameRules()->IsFreezePeriod()) ? 0.0f : Q_min(LsArg(7), most);
 			m_lsOrder.nextTry = now + 2.0f;
 			pev->fuser4 = now; m_lsOrderFields = true;	// (taken: gm_botchat reads it)
 			pev->vuser1.x = m_lsOrder.until;	// (and on till then: gm_pubserver won't kick it)

@@ -264,6 +264,9 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 		if (pKiller == this)
 		{
 			m_lastVictimID = pVictim->entindex();
+			// (Loner-Strike: a goofy one's brag or thrill, now and then)
+			if (BotRelationship(pVictim) != BOT_TEAMMATE)
+				LsChatOnKill();
 		}
 
 		// react to teammate death
@@ -318,7 +321,8 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 							float delay = RANDOM_FLOAT(2.0f, 3.0f);
 							if (pKiller->IsBot())
 							{
-								if (RANDOM_FLOAT(0.0f, 100.0f) < 40.0f)
+								// (Loner-Strike: a warm one nearly always, a cold one hardly ever)
+								if (RANDOM_FLOAT(0.0f, 100.0f) < LsNiceShotChance())
 									GetChatter()->Say("NiceShot", 3.0f, delay);
 							}
 							else

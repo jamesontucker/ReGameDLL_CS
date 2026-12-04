@@ -1114,7 +1114,23 @@ public:
 	const Vector *LsPostSpot() const;				// ...where it is (null: none)
 	void LsEarlyPick(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a T teammate got an early kill: push
 	int LsDefuseHeard(CBasePlayer *pDefuser);		// a T guarding hears the defuse: 0 the stock way, 1 dealt with, 2 not yet (carry on hiding)
-	bool LsOrderBusy() const;						// too busy for a person's order (a fight aside): the bomb, a hostage, a throw
+	bool LsOrderBusy(bool carrierOk = false) const;	// too busy for a person's order (a fight aside): the bomb, a hostage, a throw
+													// (carrierOk: a follow or a go, which the carrier takes keeping the bomb)
+	bool LsCarrierOrdersOk() const;					// the carrier may follow / come with the bomb now (bot_ls_carrier_follow)
+	bool LsForced() const;							// a person's forced order is on: no fights while it lasts
+	float m_lsForceUntil = 0.0f;					// (ls_bot ... force: asked a third time, done mid-fight)
+	// how it talks on the voice chatter (ls_bot chatter, gm_people; bot_ls_chatter_persona):
+	// talk 0 silent .. 4 spammer (-1 not told: stock), temper 0 chill .. 2 tilty, warmth 0 cold
+	// .. 2 warm, humor 0 none 1 dry 2 goofy 3 troll, a try-hard
+	int m_lsChatTalk = -1, m_lsChatTemper = 1, m_lsChatWarmth = 1, m_lsChatHumor = 0;
+	bool m_lsChatTryhard = false;
+	float m_lsChatExtraAt = 0.0f;					// its next line beyond the Minimal level, not before
+	bool LsChatProfiled() const;					// told, and the switch is on
+	float LsChatTalk() const;						// how much it talks, 1 a normal amount
+	int LsChatKeep(const BotStatement *statement, bool minimal);	// -1 the stock rule, 0 not said, 1 said
+	float LsNiceShotChance() const;					// in 100: "nice shot" to a teammate's kill it saw
+	void LsChatKilled(bool teamkill);				// a tilty one's "aw hell" as it dies
+	void LsChatOnKill();							// a goofy one's brag or thrill after its own kill
 	bool LsYieldsDefuse();							// at the bomb but leaves it: a kit CT is right there, or it can't finish
 	float LsHealth() const { return 100.0f * float(pev->health) / Q_max(100.0f, float(pev->max_health)); }	// health out of 100, whatever its max (War3, SuperHero; a mod that raises health without the max counts as healthier)
 	void LsFloorGunTick();							// fy_ maps: no gun at the start of a round, it runs for one on the floor
@@ -1638,6 +1654,7 @@ private:
 	EntityHandle<CBasePlayer> m_lsGiveTo;			// a person asked for the bomb: handing it over
 	float m_lsGiveUntil = 0.0f;
 	float m_lsGiveMoveAt = 0.0f;
+	void LsGiftStepBack(CBasePlayer *pTo);			// the bomb handed over: a step back from them, off the bomb
 	char m_lsGiveItem[24] = "";						// handing over a gun it bought for them (empty: the bomb)
 	bool m_lsGivePickup = false;					// its own gun dropped when it bought that one: picked up after
 	Vector m_lsGivePickupAt;				// the round the carrier went along with a teammate
@@ -2214,6 +2231,7 @@ bool LsSolo();
 bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): its defenders' extras
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
+bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)
 int LsRoundSerial();
 const CCSBotManager::Zone *LsTSite();	// the Ts' site this round
