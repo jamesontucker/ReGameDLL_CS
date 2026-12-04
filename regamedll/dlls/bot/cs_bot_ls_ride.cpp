@@ -1591,6 +1591,22 @@ static bool VcDrive(CCSBot *me, RBot &b, CFuncVehicle *v, float now)
 	if (b.vmode == VM_RAM || b.driveStay)
 		return false;
 
+	// a drive of its own and someone seen lately: the bold go looking for them (a chase, a ram once seen)
+	if (!e && b.vmode == VM_NONE && me->GetTimeSinceLastSawEnemy() < 10.0f && vfrac > 0.4f && hp > 50.0f && now >= b.noRamUntil
+		&& RANDOM_FLOAT(0, 1) < 0.1f * aggro)
+	{
+		CBasePlayer *t = me->GetEnemy();
+		if (t && t->IsAlive())
+		{
+			b.driveGoal = me->GetLastKnownEnemyPosition();
+			b.planAt = now;
+			b.driveUntil = Q_max(b.driveUntil, now + 20.0f);
+			s_count.chases++;
+			SetVm(me, b, VM_CHASE, 20.0f, t->entindex(), "vehicle: going after them");
+			return false;
+		}
+	}
+
 	// out to fight: someone close it isn't running down; stuck or falling apart under fire
 	float d = e ? (e->pev->origin - me->pev->origin).Length() : 1.0e9f;
 	const char *why = nullptr;

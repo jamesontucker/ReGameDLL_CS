@@ -280,8 +280,10 @@ void LsVehThink(CFuncVehicle *v)
 		float ahead = DotProduct(rel, nose) * dir, lat = DotProduct(rel, side);
 		if (ahead < halfL - 12.0f || ahead > halfL + 16.0f + reach || Q_fabs(lat) > halfW + 16.0f)
 			continue;
-		float closing = Q_fabs(speed) - DotProduct(p->pev->velocity.Make2D(), nose) * dir;
-		if (closing < 120.0f || now - s.hitAt[i] < 0.7f)
+		// (how hard it hits them: its own speed, less what they're running away at - someone running into a
+		// slow one isn't run down)
+		float closing = Q_fabs(speed) - Q_max(0.0f, DotProduct(p->pev->velocity.Make2D(), nose) * dir);
+		if (closing < 150.0f || now - s.hitAt[i] < 0.7f)
 			continue;
 		s.hitAt[i] = now;
 		float dmg = Q_min(200.0f, (closing - 100.0f) * 0.3f * mass);
