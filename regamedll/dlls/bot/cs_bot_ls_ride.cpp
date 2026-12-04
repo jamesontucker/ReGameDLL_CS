@@ -1342,7 +1342,7 @@ static bool VcOn()
 // Fights allowed at all (a race with fights off: none)
 static bool VcFights(CCSBot *me)
 {
-	return VcOn() && !LsRaceLetsBe() && !me->IsUsingKnife() && LsFight();
+	return VcOn() && !LsRaceLetsBe() && !me->IsUsingKnife();
 }
 
 static bool InVehicle(CBasePlayer *p)
@@ -1927,6 +1927,126 @@ void CCSBot::LsRideTick()
 			bool test = cv_bot_ls_ride_joy.value >= 1.0f;
 			if (!IsAttacking() && (test || (!m_isEnemyVisible && GetTimeSinceLastSawEnemy() > 8.0f && RANDOM_FLOAT(0, 1) < cv_bot_ls_ride_joy.value * 0.5f)))
 				JoyPick(this, b);
+		}
+		return;
+	}
+
+	// (a mounted gun: no mover in it)
+	if (b.phase == P_GUNTO || b.phase == P_GUN)
+	{
+		switch (b.phase)
+		{
+	case P_GUNTO:
+	{
+		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
+		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
+		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
+		{
+			s_count.gunFails++;
+			b.noGunUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
+			SetPhase(this, b, P_NONE, "gun: gave up on it");
+			break;
+		}
+		CFuncTank *t = static_cast<CFuncTank *>(pt);
+		if (t->LsController() == this)
+		{
+			s_count.gunMans++;
+			b.gunSeenAt = now;
+			SetPhase(this, b, P_GUN, "gun: on the mounted gun");
+			break;
+		}
+		Vector at = g->useAt;
+		CBaseEntity *pc = g->controls;
+		float d = pc ? Q_max(0.0f, Dist2D(pev->origin, pc->pev->absmin, pc->pev->absmax)) : (at - pev->origin).Make2D().Length();
+		b.spot = at;
+		if (d > 120.0f)
+		{
+			Vector go = at;
+			CNavArea *ga = TheNavAreaGrid.GetNearestNavArea(&at, true);
+			if (ga)
+				ga->GetClosestPointOnArea(&at, &go);
+			LsModeMove(go, true);
+			break;
+		}
+		SetLookAt("Loner-Strike: the gun's controls", &at, PRIORITY_HIGH, 0.5f);
+		b.move = d > 24.0f;
+		b.walk = true;
+		Vector dir = (at - EyePosition()).Normalize();
+		UTIL_MakeVectors(pev->v_angle);
+		if (d < 60.0f && DotProduct(dir, gpGlobals->v_forward) > 0.85f && now >= b.gunUseAt)
+		{
+			b.use = true;
+			b.gunUseAt = now + 0.6f;
+		}
+		break;
+	}
+	case P_GUN:
+	{
+		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
+		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
+		CFuncTank *t = pt ? static_cast<CFuncTank *>(pt) : nullptr;
+		if (!t || t->LsController() != this)
+		{
+			s_count.gunLeaves++;
+			b.noGunUntil = now + RANDOM_FLOAT(20.0f, 40.0f);
+			SetPhase(this, b, P_NONE, "gun: off it");
+			break;
+		}
+		s_count.gunTime += gpGlobals->frametime;
+		ResetStuckMonitor();
+		b.gunFire = false;
+		CBasePlayer *e = IsEnemyVisible() ? GetEnemy() : nullptr;
+		if (e && LsModeLetsBe(e))
+			e = nullptr;
+		bool inArc = e && GunCovers(*g, e->pev->origin);
+		if (inArc)
+		{
+			b.gunSeenAt = now;
+			// (aimed at the body, led a little: the barrel follows the view at its own pace)
+			Vector aim = e->pev->origin + e->pev->velocity * 0.15f;
+			if (g->cannon)
+				aim.z = e->pev->origin.z - 20.0f;	// (a shell at the feet: the blast does it)
+			SetLookAt("Loner-Strike: on the gun", &aim, PRIORITY_UNINTERRUPTABLE, 0.3f, false, 2.0f);
+			Vector fwd;
+			UTIL_MakeVectorsPrivate(pt->pev->angles, fwd, nullptr, nullptr);
+			Vector to = (aim - t->LsBarrel()).Normalize();
+			float tol = 0.995f - 0.02f * (1.0f - (GetProfile() ? GetProfile()->GetSkill() : 0.5f));
+			if (DotProduct(fwd, to) > tol && LsGunReloadLeft(pt) <= 0.0f && !FriendNearLine(this, t->LsBarrel(), e->pev->origin, 40.0f))
+			{
+				// (bursts: half a second or so on, a moment off)
+				if (now >= b.gunBurstUntil + 0.25f)
+					b.gunBurstUntil = now + RANDOM_FLOAT(0.4f, 0.9f);
+				b.gunFire = g->cannon || now < b.gunBurstUntil;
+				if (b.gunFire)
+					s_count.gunShots++;
+			}
+		}
+		else if (GetTimeSinceLastSawEnemy() < 6.0f && GunCovers(*g, GetLastKnownEnemyPosition()))
+		{
+			Vector at = GetLastKnownEnemyPosition() + Vector(0, 0, 40.0f);
+			SetLookAt("Loner-Strike: watching from the gun", &at, PRIORITY_HIGH, 0.5f);
+		}
+		// off it: nothing in its arc for a while, someone close it can't swing round to, hurt with no one to shoot
+		bool closeOut = e && !inArc && (e->pev->origin - pev->origin).IsLengthLessThan(400.0f);
+		bool idle = now - b.gunSeenAt > 12.0f + 10.0f * (1.0f - LsAggro());
+		bool hurtBlind = !inArc && now - b.hurtAt < 1.0f;
+		{
+			float hp = pev->health;
+			if (hp < b.lastHp - 0.5f)
+				b.hurtAt = now;
+			b.lastHp = hp;
+		}
+		if ((closeOut || idle || hurtBlind) && now >= b.gunUseAt)
+		{
+			b.use = true;	// (the use key lets go of it)
+			b.gunUseAt = now + 0.6f;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_ride: %.1f %s gun: letting go (%s)\n", now, STRING(pev->netname), closeOut ? "someone close" : idle ? "nothing to shoot" : "hit from out of its arc");
+		}
+		break;
+	}
+		default:
+			break;
 		}
 		return;
 	}
@@ -2537,115 +2657,6 @@ void CCSBot::LsRideTick()
 			a->GetClosestPointOnArea(&side, &to);
 		b.spot = to;
 		b.move = true;
-		break;
-	}
-	case P_GUNTO:
-	{
-		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
-		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
-		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
-		{
-			s_count.gunFails++;
-			b.noGunUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
-			SetPhase(this, b, P_NONE, "gun: gave up on it");
-			break;
-		}
-		CFuncTank *t = static_cast<CFuncTank *>(pt);
-		if (t->LsController() == this)
-		{
-			s_count.gunMans++;
-			b.gunSeenAt = now;
-			SetPhase(this, b, P_GUN, "gun: on the mounted gun");
-			break;
-		}
-		Vector at = g->useAt;
-		CBaseEntity *pc = g->controls;
-		float d = pc ? Q_max(0.0f, Dist2D(pev->origin, pc->pev->absmin, pc->pev->absmax)) : (at - pev->origin).Make2D().Length();
-		b.spot = at;
-		if (d > 120.0f)
-		{
-			Vector go = at;
-			CNavArea *ga = TheNavAreaGrid.GetNearestNavArea(&at, true);
-			if (ga)
-				ga->GetClosestPointOnArea(&at, &go);
-			LsModeMove(go, true);
-			break;
-		}
-		SetLookAt("Loner-Strike: the gun's controls", &at, PRIORITY_HIGH, 0.5f);
-		b.move = d > 24.0f;
-		b.walk = true;
-		Vector dir = (at - EyePosition()).Normalize();
-		UTIL_MakeVectors(pev->v_angle);
-		if (d < 60.0f && DotProduct(dir, gpGlobals->v_forward) > 0.85f && now >= b.gunUseAt)
-		{
-			b.use = true;
-			b.gunUseAt = now + 0.6f;
-		}
-		break;
-	}
-	case P_GUN:
-	{
-		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
-		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
-		CFuncTank *t = pt ? static_cast<CFuncTank *>(pt) : nullptr;
-		if (!t || t->LsController() != this)
-		{
-			s_count.gunLeaves++;
-			b.noGunUntil = now + RANDOM_FLOAT(20.0f, 40.0f);
-			SetPhase(this, b, P_NONE, "gun: off it");
-			break;
-		}
-		s_count.gunTime += gpGlobals->frametime;
-		ResetStuckMonitor();
-		b.gunFire = false;
-		CBasePlayer *e = IsEnemyVisible() ? GetEnemy() : nullptr;
-		if (e && LsModeLetsBe(e))
-			e = nullptr;
-		bool inArc = e && GunCovers(*g, e->pev->origin);
-		if (inArc)
-		{
-			b.gunSeenAt = now;
-			// (aimed at the body, led a little: the barrel follows the view at its own pace)
-			Vector aim = e->pev->origin + e->pev->velocity * 0.15f;
-			if (g->cannon)
-				aim.z = e->pev->origin.z - 20.0f;	// (a shell at the feet: the blast does it)
-			SetLookAt("Loner-Strike: on the gun", &aim, PRIORITY_UNINTERRUPTABLE, 0.3f, false, 2.0f);
-			Vector fwd;
-			UTIL_MakeVectorsPrivate(pt->pev->angles, fwd, nullptr, nullptr);
-			Vector to = (aim - t->LsBarrel()).Normalize();
-			float tol = 0.995f - 0.02f * (1.0f - (GetProfile() ? GetProfile()->GetSkill() : 0.5f));
-			if (DotProduct(fwd, to) > tol && LsGunReloadLeft(pt) <= 0.0f && !FriendNearLine(this, t->LsBarrel(), e->pev->origin, 40.0f))
-			{
-				// (bursts: half a second or so on, a moment off)
-				if (now >= b.gunBurstUntil + 0.25f)
-					b.gunBurstUntil = now + RANDOM_FLOAT(0.4f, 0.9f);
-				b.gunFire = g->cannon || now < b.gunBurstUntil;
-				if (b.gunFire)
-					s_count.gunShots++;
-			}
-		}
-		else if (GetTimeSinceLastSawEnemy() < 6.0f && GunCovers(*g, GetLastKnownEnemyPosition()))
-		{
-			Vector at = GetLastKnownEnemyPosition() + Vector(0, 0, 40.0f);
-			SetLookAt("Loner-Strike: watching from the gun", &at, PRIORITY_HIGH, 0.5f);
-		}
-		// off it: nothing in its arc for a while, someone close it can't swing round to, hurt with no one to shoot
-		bool closeOut = e && !inArc && (e->pev->origin - pev->origin).IsLengthLessThan(400.0f);
-		bool idle = now - b.gunSeenAt > 12.0f + 10.0f * (1.0f - LsAggro());
-		bool hurtBlind = !inArc && now - b.hurtAt < 1.0f;
-		{
-			float hp = pev->health;
-			if (hp < b.lastHp - 0.5f)
-				b.hurtAt = now;
-			b.lastHp = hp;
-		}
-		if ((closeOut || idle || hurtBlind) && now >= b.gunUseAt)
-		{
-			b.use = true;	// (the use key lets go of it)
-			b.gunUseAt = now + 0.6f;
-			if (cv_bot_ls_trace.value > 0.0f)
-				CONSOLE_ECHO("ls_ride: %.1f %s gun: letting go (%s)\n", now, STRING(pev->netname), closeOut ? "someone close" : idle ? "nothing to shoot" : "hit from out of its arc");
-		}
 		break;
 	}
 	case P_PRESS:
@@ -3361,6 +3372,38 @@ void LsRideCommand()
 			sent++;
 		}
 		CONSOLE_ECHO("ls_ride: %d bots sent for a drive\n", sent);
+		return;
+	}
+	// (tests: ls_ride gun [n] - n bots on foot sent to the nearest free mounted guns)
+	if (FStrEq(what, "gun"))
+	{
+		int n = CMD_ARGC() > 2 ? Q_atoi(CMD_ARGV(2)) : 99;
+		int sent = 0;
+		for (int i = 1; i <= gpGlobals->maxClients && sent < n; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsBot() || !p->IsAlive() || s_bot[i].phase != P_NONE)
+				continue;
+			int best = -1;
+			float bestD = 4000.0f;
+			for (size_t gi = 0; gi < s_guns.size(); gi++)
+			{
+				float d = (s_guns[gi].useAt - p->pev->origin).Length();
+				if (GunFree(int(gi), i) && d < bestD)
+				{
+					bestD = d;
+					best = int(gi);
+				}
+			}
+			if (best < 0)
+				continue;
+			s_bot[i].gun = best;
+			s_guns[best].by = i;
+			s_bot[i].gunSeenAt = gpGlobals->time;
+			SetPhase(static_cast<CCSBot *>(p), s_bot[i], P_GUNTO, "gun: sent (ls_ride gun)");
+			sent++;
+		}
+		CONSOLE_ECHO("ls_ride: %d bots sent to mounted guns\n", sent);
 		return;
 	}
 	if (FStrEq(what, "pathdump"))
