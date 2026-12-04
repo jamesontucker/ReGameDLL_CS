@@ -1958,7 +1958,7 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 		for (size_t mi = 0; mi < s_movers.size(); mi++)
 		{
 			CFuncVehicle *v = VehOf(s_movers[mi]);
-			if (!v || LsVehWrecked(v) || Q_fabs(v->pev->speed) > 120.0f)
+			if (!v || LsVehWrecked(v) || Q_fabs(v->pev->speed) > 60.0f)
 				continue;
 			CBasePlayer *d = DriverOfVeh(v);
 			if (!d || d == me || d->m_iTeam != me->m_iTeam || (v->pev->origin - me->pev->origin).IsLengthGreaterThan(700.0f))
@@ -3335,6 +3335,22 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					teamPace = 0.0f;
 					break;
 				}
+		// (backing up: never into its own people behind it)
+		if (reversing)
+			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
+			{
+				CBasePlayer *pp = UTIL_PlayerByIndex(pi);
+				if (!pp || pp == bot || !pp->IsAlive() || pp->m_iTeam != bot->m_iTeam || pp->pev->groundentity == v->edict())
+					continue;
+				Vector2D rel = pp->pev->origin.Make2D() - o;
+				float behind = -DotProduct(rel, nose), lat = DotProduct(rel, side);
+				if (behind > 0.0f && behind < v->m_length * 0.5f + 140.0f && Q_fabs(lat) < Q_max(v->m_width, 48.0f) * 0.5f + 48.0f)
+				{
+					b.reverseUntil = 0.0f;
+					reversing = false;
+					break;
+				}
+			}
 		if (reversing)
 		{
 			*buttons |= IN_BACK;
@@ -3345,6 +3361,13 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		else if (speed > pace + (teamPace < 1.0e8f ? 30.0f : 120.0f))
 			*buttons |= IN_BACK;
 		// going nowhere on the gas (against a wall, a corner): back out a moment, turning toward the way on
+		// (not while it's stopped on purpose - for its own people, for a rider getting on)
+		if (teamPace < 60.0f)
+		{
+			b.progressAt = v->pev->origin;
+			b.progressCheck = now + 1.5f;
+			b.nearSince = now;
+		}
 		if (now >= b.progressCheck)
 		{
 			bool stuck = (v->pev->origin - b.progressAt).Make2D().IsLengthLessThan(40.0f) && b.progressCheck > 0.0f && now > b.reverseUntil + 1.0f;
