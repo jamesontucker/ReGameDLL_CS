@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -1154,6 +1154,32 @@ static Vector ZeBreakAimFor(CCSBot *me, CBaseEntity *p)
 	Vector eye = me->GetEyePosition();
 	const Vector &lo = p->pev->absmin, &hi = p->pev->absmax;
 	Vector near(Q_max(lo.x + 4.0f, Q_min(hi.x - 4.0f, eye.x)), Q_max(lo.y + 4.0f, Q_min(hi.y - 4.0f, eye.y)), Q_max(lo.z + 4.0f, Q_min(hi.z - 4.0f, eye.z)));
+	// (the eye inside the box - an odd-shaped brush entity's box takes in the floor in front of its walls: the nearest box
+	// point is the eye itself, and the bot aimed at nothing. ze_mario_tower_lg's 2000-health wall lost 300 health in
+	// six minutes of "shooting" - so look round for the brush itself, the nearest part of it a line from the eye hits)
+	if ((near - eye).IsLengthLessThan(48.0f) && !(LsZeOff() & 8388608))
+	{
+		float best = 1.0e9f;
+		Vector hit = mid;
+		for (int k = 0; k < 16; k++)
+		{
+			float yaw = k * (M_PI / 8.0f);
+			for (int up = -1; up <= 1; up++)
+			{
+				Vector dir(Q_cos(yaw), Q_sin(yaw), up * 0.35f);
+				TraceResult tr;
+				UTIL_TraceLine(eye, eye + dir * 400.0f, ignore_monsters, me->edict(), &tr);
+				if (tr.flFraction < 1.0f && tr.pHit == p->edict() && tr.flFraction < best)
+				{
+					best = tr.flFraction;
+					hit = tr.vecEndPos;
+				}
+			}
+		}
+		if (best < 1.0f)
+			return hit;
+		return mid;
+	}
 	if (ZeSeesBrush(me, p, near))
 		return near;
 	return mid;
@@ -1186,8 +1212,13 @@ static void ZeBreakFire(CCSBot *me)
 	if ((at - me->pev->origin).IsLengthGreaterThan(1500.0f) || !ZeSeesBrush(me, p, at))
 		return;
 	CBasePlayer *pFoe = me->GetEnemy();
-	if (me->IsAttacking() && pFoe && pFoe->IsAlive() && (pFoe->pev->origin - me->pev->origin).IsLengthLessThan(700.0f))
+	// (a big barricade - a wall that takes a magazine or more - is kept shot at while the zombies are still a way off:
+	// ze_mario_tower_lg's 2000-health wall was left whole while everyone fought, round after round)
+	float keepOff = (p->pev->health >= 500.0f && !(LsZeOff() & 4194304)) ? 450.0f : 700.0f;
+	if (me->IsAttacking() && pFoe && pFoe->IsAlive() && (pFoe->pev->origin - me->pev->origin).IsLengthLessThan(keepOff))
 		return;
+	if (me->IsAttacking() && keepOff < 700.0f)
+		me->StopAttacking();
 	me->SetLookAt("Loner-Strike: ze shoot it", &at, PRIORITY_HIGH, 0.3f);
 	if (!ZeFacing(me, at, 8.0f))
 		return;
@@ -2831,6 +2862,22 @@ static bool ZeGate(CBaseEntity *pHit)
 
 // The first thing shut across its path, within that far along it (nullptr none); where the
 // path meets it, and the path's point that far back short of it
+// (a breakable the way runs on - its floor - is never a gate to shoot: ze_mario_tower_lg's 2000-health "wall" is one brush
+// entity with the floor the humans stood on; shot through, it dropped them 700 units back down the map)
+static bool ZeFloorOf(CBaseEntity *pB, const Vector &a, const Vector &b)
+{
+	if (LsZeOff() & 33554432)
+		return false;
+	for (const Vector *v : { &a, &b })
+	{
+		TraceResult tr;
+		UTIL_TraceLine(*v + Vector(0, 0, 8), *v - Vector(0, 0, 40), ignore_monsters, nullptr, &tr);
+		if (tr.flFraction < 1.0f && tr.pHit == pB->edict())
+			return true;
+	}
+	return false;
+}
+
 CBaseEntity *CCSBot::LsZeGateAhead(float within, float back, Vector *hold)
 {
 	if (!HasPath())
@@ -2848,7 +2895,7 @@ CBaseEntity *CCSBot::LsZeGateAhead(float within, float back, Vector *hold)
 			UTIL_TraceLine(a + Vector(0, 0, h), b + Vector(0, 0, h), ignore_monsters, ENT(pev), &tr);
 			CBaseEntity *pHit = tr.flFraction < 1.0f && tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
 			// (a crate the path steps up onto is a step, not something to shoot out of the way)
-			if (pHit && FClassnameIs(pHit->pev, "func_breakable") && Q_max(a.z, b.z) >= pHit->pev->absmax.z - 8.0f)
+			if (pHit && FClassnameIs(pHit->pev, "func_breakable") && (Q_max(a.z, b.z) >= pHit->pev->absmax.z - 8.0f || ZeFloorOf(pHit, a, b)))
 				continue;
 			if (pHit && ZeGate(pHit))
 			{
@@ -2892,7 +2939,7 @@ CBaseEntity *CCSBot::LsZeGateAhead(float within, float back, Vector *hold)
 						cross = t0 <= t1;
 					}
 				}
-				if (!cross || Q_max(a.z, b.z) >= bh.z - 8.0f || Q_min(a.z, b.z) + 64.0f < bl.z)
+				if (!cross || Q_max(a.z, b.z) >= bh.z - 8.0f || Q_min(a.z, b.z) + 64.0f < bl.z || ZeFloorOf(pB, a, b))
 					continue;
 				Vector meet = a + (b - a) * t0;
 				tr.vecEndPos = meet;
@@ -3107,7 +3154,19 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// presser late and the rest still coming, round after round)
 	if (coming < 1)
 		coming = 1;
-	return near * 10 >= coming * 7 || left < delay + 40.0f;
+	// (or two or more there a minute with the rest not coming: the ones there go - waiting on a pack stuck behind ledges
+	// and doors, ze_moon_palace_b3's front humans sat by the train till the clock pressed it for them, the train went
+	// before they could all get on, and the end killed everyone)
+	static float s_twoSince = -1.0f;
+	if (near >= 2)
+	{
+		if (s_twoSince < 0.0f || now < s_twoSince)
+			s_twoSince = now;
+	}
+	else
+		s_twoSince = -1.0f;
+	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f;
+	return near * 10 >= coming * 7 || twoLong || left < delay + 40.0f;
 }
 
 static void ZeLeftEnsure(const Vector &goal);
@@ -3372,6 +3431,59 @@ void LsZeClimbJump(CCSBot *me)
 		ZeClimbJump(me);
 }
 
+// A floor that breaks when run over (a func_breakable "breakable by touch": it breaks when something touches it at a
+// speed of 100 times its health or more) is crossed crouched - slow enough that it holds. ze_mario_tower_lg's bridge
+// past the 2000-health wall, health 1: the humans ran on, it dropped them 700 units down to a dead end
+static float s_zeSoftUntil[MAX_CLIENTS + 1];
+static CBaseEntity *ZeTouchFloorAt(CCSBot *me, const Vector &at)
+{
+	TraceResult tr;
+	Vector a(at.x, at.y, me->GetFeetZ() + 8.0f), b(at.x, at.y, me->GetFeetZ() - 40.0f);
+	UTIL_TraceLine(a, b, ignore_monsters, me->edict(), &tr);
+	if (tr.flFraction >= 1.0f || !tr.pHit)
+		return nullptr;
+	CBaseEntity *p = CBaseEntity::Instance(tr.pHit);
+	if (!p || !FClassnameIs(p->pev, "func_breakable") || !(p->pev->spawnflags & SF_BREAK_TOUCH) || p->pev->takedamage == DAMAGE_NO
+		|| p->pev->health > 2.4f || p->pev->solid == SOLID_NOT)
+		return nullptr;
+	return p;
+}
+
+bool LsZeSoftCrouch(CCSBot *me)
+{
+	int mi = me->entindex();
+	return s_zeOn && mi >= 1 && mi <= MAX_CLIENTS && s_zeSoftUntil[mi] > 0.0f;
+}
+
+static void ZeSoftFloor(CCSBot *me)
+{
+	int mi = me->entindex();
+	if (mi < 1 || mi > MAX_CLIENTS || (LsZeOff() & 16777216))
+		return;
+	float now = gpGlobals->time;
+	bool soft = false;
+	if ((me->pev->flags & FL_ONGROUND) && !me->IsOnLadder())
+	{
+		Vector v = me->pev->velocity;
+		v.z = 0.0f;
+		Vector dir = v.IsLengthGreaterThan(20.0f) ? v.Normalize() : Vector(0, 0, 0);
+		soft = ZeTouchFloorAt(me, me->pev->origin) || (dir.Length() > 0.5f && (ZeTouchFloorAt(me, me->pev->origin + dir * 48.0f)
+			|| ZeTouchFloorAt(me, me->pev->origin + dir * 110.0f)));
+	}
+	if (soft)
+	{
+		if (s_zeSoftUntil[mi] <= 0.0f && cv_bot_ls_trace.value > 1.0f)
+			me->LsTraceNote("ze soft floor: crouched across");
+		s_zeSoftUntil[mi] = now + 0.6f;
+		me->Crouch();
+	}
+	else if (s_zeSoftUntil[mi] > 0.0f && (now >= s_zeSoftUntil[mi] || now < s_zeSoftUntil[mi] - 5.0f))
+	{
+		s_zeSoftUntil[mi] = 0.0f;
+		me->StandUp();
+	}
+}
+
 bool CCSBot::LsZeHumanTick()
 {
 	if (!s_zeOn)
@@ -3380,6 +3492,7 @@ bool CCSBot::LsZeHumanTick()
 	if (s_zeHurts.empty() && s_zeSw.empty())
 		return false;
 	ZeBreakFire(this);
+	ZeSoftFloor(this);
 	if (!(LsZeOff() & 64))
 		ZeClimbJump(this);
 	float now = gpGlobals->time;
@@ -3653,7 +3766,16 @@ bool CCSBot::LsZeHumanTick()
 		{
 			Vector at = ZeBreakAimFor(this, pGate);
 			ZeBreakSeen(pGate);
-			if (ZeSeesBrush(this, pGate, at) && !IsAttacking())
+			// (a big one is shot at while the nearest zombie is still a way off - fighting at it, nobody broke it)
+			bool fightNear = IsAttacking();
+			if (fightNear && pGate->pev->health >= 500.0f && !(LsZeOff() & 4194304))
+			{
+				CBasePlayer *pFoe = GetEnemy();
+				fightNear = pFoe && pFoe->IsAlive() && (pFoe->pev->origin - pev->origin).IsLengthLessThan(450.0f);
+				if (!fightNear)
+					StopAttacking();
+			}
+			if (ZeSeesBrush(this, pGate, at) && !fightNear)
 			{
 				SetLookAt("Loner-Strike: ze shoot it", &at, PRIORITY_HIGH, 0.6f);
 				if (ZeFacing(this, at, 8.0f))
