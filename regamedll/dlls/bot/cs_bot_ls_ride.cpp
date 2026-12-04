@@ -3877,6 +3877,22 @@ void LsRideCommand()
 		CONSOLE_ECHO("ls_ride: %d bots sent for a drive\n", sent);
 		return;
 	}
+	// (tests: ls_ride probe x1 y1 x2 y2 z - the floor every 16 u along a line, traced down from z, with a player's hull)
+	if (FStrEq(what, "probe") && CMD_ARGC() >= 7)
+	{
+		Vector a(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(6))), b2(Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)), Q_atof(CMD_ARGV(6)));
+		float len = (b2 - a).Make2D().Length();
+		for (float t = 0.0f; t <= len; t += 16.0f)
+		{
+			Vector p = a + (b2 - a) * (len > 0.0f ? t / len : 0.0f);
+			TraceResult tr;
+			UTIL_TraceHull(p, p - Vector(0, 0, 1200.0f), ignore_monsters, head_hull, nullptr, &tr);
+			CBaseEntity *hit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			CONSOLE_ECHO("probe %.0f %.0f: floor %.0f (normal z %.2f)%s%s\n", p.x, p.y, tr.vecEndPos.z - 18.0f, tr.vecPlaneNormal.z, tr.fStartSolid ? " start-solid" : "",
+				hit && hit->entindex() ? STRING(hit->pev->classname) : "");
+		}
+		return;
+	}
 	// (tests: ls_ride guns - each mounted gun, where it's stood at, the nav and the ladders round it)
 	if (FStrEq(what, "guns"))
 	{
@@ -3914,6 +3930,7 @@ void LsRideCommand()
 	if (FStrEq(what, "gun"))
 	{
 		int n = CMD_ARGC() > 2 ? Q_atoi(CMD_ARGV(2)) : 99;
+		int only = CMD_ARGC() > 3 ? Q_atoi(CMD_ARGV(3)) : -1;	// (that gun only)
 		int sent = 0;
 		for (int i = 1; i <= gpGlobals->maxClients && sent < n; i++)
 		{
@@ -3921,8 +3938,12 @@ void LsRideCommand()
 			if (!p || !p->IsBot() || !p->IsAlive() || s_bot[i].phase != P_NONE)
 				continue;
 			int best = -1;
+			if (only >= 0 && only < int(s_guns.size()) && GunFree(only, i))
+				best = only;
+			else if (only >= 0)
+				continue;
 			float bestD = 4000.0f;
-			for (size_t gi = 0; gi < s_guns.size(); gi++)
+			for (size_t gi = 0; gi < s_guns.size() && only < 0; gi++)
 			{
 				float d = (s_guns[gi].useAt - p->pev->origin).Length();
 				if (GunFree(int(gi), i) && d < bestD && GunReachable(static_cast<CCSBot *>(p), s_guns[gi]))
