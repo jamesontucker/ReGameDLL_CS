@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
@@ -1935,6 +1935,56 @@ static void ZeBoostRead()
 			c.first->Disconnect(c.second);
 		detours = int(cut.size());
 	}
+	// (a way on only a crouched body fits - under a rail onto ze_jurassicpark4's bridge, learned by the body flood
+	// crouched but its areas not marked: humans stood pressed at the rail. The small area at the gap is marked crouch,
+	// so the path-following crouches through)
+	int lows = 0;
+	if (!(LsZeOff() & 2048))
+	{
+		std::vector<CNavArea *> mark;
+		for (CNavArea *A : TheNavAreaList)
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+				{
+					CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+					if (!B || ((A->GetAttributes() | B->GetAttributes()) & NAV_CROUCH))
+						continue;
+					Vector pa, pb;
+					A->GetClosestPointOnArea(B->GetCenter(), &pa);
+					B->GetClosestPointOnArea(&pa, &pb);
+					Vector g = pb - pa;
+					g.z = 0.0f;
+					if (pb.z - pa.z > StepHeight || g.IsLengthGreaterThan(64.0f))
+						continue;
+					Vector dir2 = g.IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : g;
+					dir2.z = 0.0f;
+					if (dir2.IsLengthLessThan(1.0f))
+						continue;
+					dir2 = dir2.Normalize();
+					float feet = Q_max(pa.z, pb.z);
+					Vector from(pa.x - dir2.x * 8.0f, pa.y - dir2.y * 8.0f, 0.0f), to(pb.x + dir2.x * 16.0f, pb.y + dir2.y * 16.0f, 0.0f);
+					TraceResult tr;
+					from.z = to.z = feet + HalfHumanHeight + 1.0f;
+					UTIL_TraceHull(from, to, ignore_monsters, human_hull, nullptr, &tr);
+					if (tr.fStartSolid || tr.flFraction >= 1.0f)
+						continue;
+					from.z = to.z = feet + 18.0f + 1.0f;
+					UTIL_TraceHull(from, to, ignore_monsters, head_hull, nullptr, &tr);
+					if (tr.fStartSolid || tr.flFraction < 1.0f)
+						continue;
+					auto small = [](CNavArea *x) { const Extent *e = x->GetExtent(); return Q_min(e->hi.x - e->lo.x, e->hi.y - e->lo.y) <= 64.0f; };
+					if (small(B))
+						mark.push_back(B);
+					else if (small(A))
+						mark.push_back(A);
+				}
+		for (CNavArea *x : mark)
+			if (!(x->GetAttributes() & NAV_CROUCH))
+			{
+				x->SetAttributes(x->GetAttributes() | NAV_CROUCH);
+				lows++;
+			}
+	}
 	for (CNavArea *A : TheNavAreaList)
 		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
 			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
@@ -1987,9 +2037,9 @@ static void ZeBoostRead()
 				}
 				s_zeBoosts.push_back(zb);
 			}
-	if (!s_zeBoosts.empty() || steps || detours || stepLinks)
-		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another), %d more climbed alone in steps, %d straight up a stair cut (its step's area the way), %d step links added\n",
-			int(s_zeBoosts.size()), steps, detours, stepLinks);
+	if (!s_zeBoosts.empty() || steps || detours || stepLinks || lows)
+		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another), %d more climbed alone in steps, %d straight up a stair cut (its step's area the way), %d step links added, %d low gaps marked crouch\n",
+			int(s_zeBoosts.size()), steps, detours, stepLinks, lows);
 }
 
 static int ZeBoostOf(const CNavArea *from, const CNavArea *to)
@@ -2914,7 +2964,11 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	if (s_zeRideNearSince < 0.0f || now < s_zeRideNearSince)
 		s_zeRideNearSince = now;
 	float left = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
-	return near * 10 >= humans * 7 || now - s_zeRideNearSince > 20.0f || left < delay + 40.0f;
+	// (one waiting by it: only once it's waited long, and the others are coming or the clock is getting short - pressed
+	// after 20 s with the rest of ze_moon_palace_b3's humans across the map, the train went with nobody on it, the end
+	// killed them all: 4 escapes, 0 wins)
+	float waitLong = left < delay + 150.0f ? 20.0f : 90.0f;
+	return near * 10 >= humans * 7 || now - s_zeRideNearSince > waitLong || left < delay + 40.0f;
 }
 
 static void ZeLeftEnsure(const Vector &goal);

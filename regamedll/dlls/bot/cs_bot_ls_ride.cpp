@@ -1403,6 +1403,15 @@ void CCSBot::LsRideTick()
 	case P_WAIT:
 	{
 		bool there = (pev->origin - b.boardFrom).Make2D().IsLengthLessThan(260.0f) && Q_fabs(pev->origin.z - b.boardFrom.z) < 120.0f;
+		// (an escape's ride gone slowly off, still close: run after it and on - ze_moon_palace_b3's train leaves at 64
+		// a second; its rider back from pressing its button got to the stop a second late and was left behind)
+		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && pM->pev->velocity.IsLengthGreaterThan(8.0f)
+			&& Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 400.0f && Q_fabs(pev->origin.z - (pM->pev->origin.z + m.stops[b.from].floor)) < 120.0f;
+		if (chase)
+		{
+			SetPhase(this, b, P_BOARD, "ride: after it, on");
+			break;
+		}
 		if (there && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
 		{
 			SetPhase(this, b, P_BOARD, "ride: it's here, on");
@@ -1464,7 +1473,8 @@ void CCSBot::LsRideTick()
 			break;
 		}
 		// (it left without us)
-		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f))
+		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 400.0f;
+		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
 		{
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
@@ -1484,7 +1494,17 @@ void CCSBot::LsRideTick()
 			if (pHit && !Q_strncmp(STRING(pHit->pev->classname), "func_door", 9) && static_cast<CBaseToggle *>(pHit)->m_toggle_state == TS_AT_BOTTOM)
 			{
 				int si = OpenerOf(pHit, pev->origin);
-				if (si >= 0 && (m.pressBy == 0 || m.pressBy == me || now > m.pressUntil))
+				// (its opener already pressed - a button held in for its wait, the door opening on the map's own timer:
+				// ze_moon_palace_b3's escape door opens 15 s after its button, the train goes at 22.5; the riders ran back
+				// to the pressed button and were late. Waited for at the door instead, the try kept alive)
+				CBaseEntity *pSw = si >= 0 ? (CBaseEntity *)s_switches[si].ent : nullptr;
+				bool pressed = pSw && s_switches[si].kind == SW_USE && static_cast<CBaseToggle *>(pSw)->m_toggle_state != TS_AT_BOTTOM;
+				if (pressed)
+				{
+					b.since = Q_max(b.since, now - 6.0f);
+					Q_snprintf(b.lastHit, sizeof(b.lastHit), "door, opener pressed");
+				}
+				else if (si >= 0 && (m.pressBy == 0 || m.pressBy == me || now > m.pressUntil))
 				{
 					m.pressBy = me;
 					m.pressUntil = now + 20.0f;
