@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
@@ -3293,7 +3293,21 @@ bool CCSBot::LsZeHumanTick()
 				pressed = static_cast<CBaseToggle *>(pSw)->m_toggle_state != TS_AT_BOTTOM;
 		}
 		if (pressed)
+		{
 			s_zeRideCalledAt = now;
+			// (it's going: back for it at once - the one who pressed it sat out the rest of its 8 s off the ride, then
+			// ran the 824 units back to ze_moon_palace_b3's train and got there as it went, twice)
+			if (!(LsZeOff() & 8192))
+			{
+				LsRideBack(this);
+				if (m_lsZeHoldFor == 3 || m_lsZeHoldFor == 4)
+				{
+					LsModeClearGoals(LS_GOAL_DEFEND, 0);
+					m_lsZeHoldFor = 0;
+				}
+				m_lsZeWaitAgainAt = now + 60.0f;
+			}
+		}
 		else if (si >= 0 && ZeRideGoTime(si, pRide))
 		{
 			Vector at = ZeSwitchAt(s_zeSw[si]);
@@ -3433,7 +3447,25 @@ bool CCSBot::LsZeHumanTick()
 			std::sort(ds.begin(), ds.end());
 			ahead = mine < ds[ds.size() / 2] - 700.0f;
 		}
-		if (ahead && !zombieNear && !IsAttacking() && (m_lsZeHoldFor == 3 || now >= m_lsZeWaitAgainAt))
+		// (and a round's waiting has an end: 45 s in all, then it goes on whoever's behind - ze_moon_palace_b3's front
+		// human waited three minutes 1,900 units from the train for the others stuck at the spawn hall's ledges, got to
+		// it as the clock ran out)
+		static float s_waited[MAX_CLIENTS + 1], s_waitedRound[MAX_CLIENTS + 1], s_waitTick[MAX_CLIENTS + 1];
+		int wi = entindex();
+		bool waitLeft = true;
+		if (wi >= 1 && wi <= MAX_CLIENTS && !(LsZeOff() & 4096))
+		{
+			if (s_waitedRound[wi] != s_zeRoundAt)
+			{
+				s_waitedRound[wi] = s_zeRoundAt;
+				s_waited[wi] = 0.0f;
+			}
+			if (m_lsZeHoldFor == 3 && s_waitTick[wi] > 0.0f && now > s_waitTick[wi])
+				s_waited[wi] += Q_min(1.0f, now - s_waitTick[wi]);
+			s_waitTick[wi] = now;
+			waitLeft = s_waited[wi] < 45.0f;
+		}
+		if (ahead && waitLeft && !zombieNear && !IsAttacking() && (m_lsZeHoldFor == 3 || now >= m_lsZeWaitAgainAt))
 		{
 			if (m_lsZeHoldFor != 3)
 			{

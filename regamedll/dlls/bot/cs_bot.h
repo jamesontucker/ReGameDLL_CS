@@ -2158,6 +2158,7 @@ int LsRideCount();
 bool LsRideCrosses(int mover, const Vector &lo, const Vector &hi);
 int LsRideBoardNear(int mover, const Vector &at);
 void LsRideLeave(CCSBot *me, float secs);	// off the ride a while (to press what sets it going)
+void LsRideBack(CCSBot *me);
 bool LsRideArrived(CCSBot *me);
 float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
 bool LsZeBoostCosts();

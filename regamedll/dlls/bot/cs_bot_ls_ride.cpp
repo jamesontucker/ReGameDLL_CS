@@ -1499,7 +1499,13 @@ void CCSBot::LsRideTick()
 				// to the pressed button and were late. Waited for at the door instead, the try kept alive)
 				CBaseEntity *pSw = si >= 0 ? (CBaseEntity *)s_switches[si].ent : nullptr;
 				bool pressed = pSw && s_switches[si].kind == SW_USE && static_cast<CBaseToggle *>(pSw)->m_toggle_state != TS_AT_BOTTOM;
-				if (pressed)
+				// (Zombie Escape: the door's opener is the escape ride's own starter - when it's pressed is the pack's call
+				// (ZeRideGoTime), not one rider's: moon's lone first human pressed it for the door with the rest far off)
+				bool zeOwn = false;
+				if (!pressed && si >= 0 && b.stay && LsZeOn())
+					for (int s2 : m.starters)
+						zeOwn = zeOwn || s2 == si;
+				if (pressed || zeOwn)
 				{
 					b.since = Q_max(b.since, now - 6.0f);
 					Q_snprintf(b.lastHit, sizeof(b.lastHit), "door, opener pressed");
@@ -2431,6 +2437,14 @@ void LsRideLeave(CCSBot *me, float secs)
 	if (b.phase != P_NONE)
 		SetPhase(me, b, P_NONE, "ride: off a moment, to set it going");
 	s_rideAwayUntil[idx] = gpGlobals->time + secs;
+}
+
+// Back to rides at once (a time off them cut short: the escape's button pressed, it's going)
+void LsRideBack(CCSBot *me)
+{
+	int idx = me->entindex();
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+		s_rideAwayUntil[idx] = 0.0f;
 }
 
 // Where the bot waits for the ride (a mode moves it there by its own path)
