@@ -528,6 +528,9 @@
     <ClCompile Include="..\dlls\vehicle.cpp">
       <Filter>dlls</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\ls_vehicles.cpp">
+      <Filter>dlls</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\func_tank.cpp">
       <Filter>dlls</Filter>
     </ClCompile>

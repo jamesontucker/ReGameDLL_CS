@@ -95,6 +95,18 @@ void CFuncVehicle::NextThink(float thinkTime, BOOL alwaysThink)
 	pev->nextthink = thinkTime;
 }
 
+// Loner-Strike: fighting with vehicles (mp_ls_vehicles: rams, damage, wrecks - ls_vehicles.cpp)
+bool LsVehBlocked(CFuncVehicle *v, CBaseEntity *pOther);
+void LsVehThink(CFuncVehicle *v);
+void LsVehRestart(CFuncVehicle *v);
+bool LsVehWrecked(CBaseEntity *pEnt);
+BOOL LsVehTakeDamage(CFuncVehicle *v, entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType);
+
+BOOL CFuncVehicle::TakeDamage(entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType)
+{
+	return LsVehTakeDamage(this, pevInflictor, pevAttacker, flDamage, bitsDamageType);
+}
+
 void CFuncVehicle::Blocked(CBaseEntity *pOther)
 {
 	entvars_t *pevOther = pOther->pev;
@@ -108,6 +120,10 @@ void CFuncVehicle::Blocked(CBaseEntity *pOther)
 	pevOther->velocity = (pevOther->origin - pev->origin).Normalize() * pev->dmg;
 	pevOther->velocity.z += 300;
 	pev->velocity = pev->velocity * 0.85;
+
+	// (Loner-Strike: pinned by it - hurt by how hard it's pushing, a little at a time)
+	if (LsVehBlocked(this, pOther))
+		return;
 
 	ALERT(at_aiconsole, "TRAIN(%s): Blocked by %s (dmg:%.2f)\n", STRING(pev->targetname), STRING(pevOther->classname), pev->dmg);
 	UTIL_MakeVectors(pev->angles);
@@ -173,6 +189,9 @@ void CFuncVehicle::Blocked(CBaseEntity *pOther)
 
 void CFuncVehicle::Use(CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value)
 {
+	if (LsVehWrecked(this))
+		return;	// (Loner-Strike: wrecked)
+
 	float delta = value;
 
 	if (useType != USE_SET)
@@ -609,6 +628,8 @@ void CFuncVehicle::Next()
 	Vector vGravityVector, forward, right, up;
 	float time = 0.1f;
 
+	LsVehThink(this);	// Loner-Strike: rams, a wreck's smoke
+
 	vGravityVector = g_vecZero;
 	UTIL_MakeVectors(pev->angles);
 
@@ -829,6 +850,9 @@ BOOL CFuncVehicle::OnControls(entvars_t *pevTest)
 	if (pev->spawnflags & SF_TRACKTRAIN_NOCONTROL)
 		return FALSE;
 
+	if (LsVehWrecked(this))
+		return FALSE;	// (Loner-Strike: wrecked, no driving it)
+
 	UTIL_MakeVectors(pev->angles);
 
 	Vector local;
@@ -1036,6 +1060,7 @@ void CFuncVehicle::Restart()
 	}
 
 	UTIL_SetOrigin(pev, pev->oldorigin);
+	LsVehRestart(this);	// Loner-Strike: whole again
 	STOP_SOUND(ENT(pev), CHAN_STATIC, (char *)STRING(pev->noise));
 #ifdef REGAMEDLL_FIXES
 	m_soundPlaying = 0;

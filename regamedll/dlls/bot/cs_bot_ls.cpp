@@ -82,7 +82,7 @@ extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
 extern cvar_t cv_bot_ls_nav_boost;
 extern cvar_t cv_bot_ls_learn_dbg;
-extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
+extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive, cv_bot_ls_vcombat;
 // (learning a nav: jump-down links up to this deep - a Zombie Escape map's drop out of the spawn; 0 the stock 200)
 cvar_t cv_bot_ls_fire_log = { "bot_ls_fire_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// (tests: subs.cpp FireTargets)
 cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", FCVAR_SERVER, 0.0f, nullptr };
@@ -131,6 +131,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ride);	// (cs_bot_ls_ride.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ride_joy);
 	CVAR_REGISTER(&cv_bot_ls_drive);
+	CVAR_REGISTER(&cv_bot_ls_vcombat);	// (cs_bot_ls_ride.cpp: fights with and around vehicles, mounted guns)
 	CVAR_REGISTER(&cv_bot_ls_nav_drop);
 	CVAR_REGISTER(&cv_bot_ls_nav_boost);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_fire_log);

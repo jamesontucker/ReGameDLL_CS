@@ -104,6 +104,15 @@ public:
 	static TYPEDESCRIPTION m_SaveData[];
 	static Vector m_TankSpread[];
 
+	// Loner-Strike: for the bots and ls_vehicles.cpp (mounted guns)
+	CBasePlayer *LsController() const { return m_pController; }
+	float LsYawCenter() const { return m_yawCenter; }
+	float LsYawRange() const { return m_yawRange; }
+	float LsPitchCenter() const { return m_pitchCenter; }
+	float LsPitchRange() const { return m_pitchRange; }
+	float LsFireRate() const { return m_fireRate; }
+	Vector LsBarrel() { return BarrelPosition(); }
+
 protected:
 	CBasePlayer *m_pController;
 	float m_flNextAttack;

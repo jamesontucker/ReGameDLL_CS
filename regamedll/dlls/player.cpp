@@ -6304,6 +6304,12 @@ NOXREF void CBasePlayer::SelectNextItem(int iItem)
 
 void CBasePlayer::SelectItem(const char *pstr)
 {
+#ifdef REGAMEDLL_ADD
+	// (Loner-Strike: a bot on a mounted gun keeps its hands on it)
+	if (IsBot() && LsOnGun(this))
+		return;
+#endif
+
 	if (!pstr)
 	{
 		return;

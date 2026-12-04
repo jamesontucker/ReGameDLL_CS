@@ -2155,6 +2155,8 @@ bool LsRideLink(const CNavArea *area, const CNavArea *fromArea);
 void LsRideStep();
 void LsRideCommand();
 bool LsRideBusy(CBasePlayer *bot);
+float LsVehAimMul(CCSBot *me);	// (cs_bot_ls_ride.cpp: aiming from or at a moving vehicle)
+bool LsOnGun(CBasePlayer *p);	// (...a bot on a mounted gun: no weapon changes)
 int LsRideEscape(const Vector &end, float within, int *board);
 bool LsRideJoin(CCSBot *me, int mover, int stop);
 bool LsRideWaitSpot(CCSBot *me, Vector *at);

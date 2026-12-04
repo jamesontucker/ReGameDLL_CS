@@ -35,6 +35,12 @@
 cvar_t cv_bot_ls_ride = { "bot_ls_ride", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_ride_joy = { "bot_ls_ride_joy", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_drive = { "bot_ls_drive", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_vcombat = { "bot_ls_vcombat", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+// the game's side of vehicle fights (ls_vehicles.cpp)
+bool LsVehWrecked(CBaseEntity *pEnt);
+float LsVehHealth(CBaseEntity *pEnt, float *maxHp);
+float LsGunReloadLeft(CBaseEntity *pTank);
 
 #ifndef SF_TRAIN_WAIT_RETRIGGER
 #define SF_TRAIN_WAIT_RETRIGGER 1
@@ -117,9 +123,44 @@ static std::vector<std::vector<int>> s_linkFrom;	// per area: links out of it
 static std::vector<int> s_ghostOf;					// per area: the mover it's on top of (-1 none)
 static float s_rebuildAt = -1.0f;
 
+// mounted guns: a map's func_tank family a player can use, through its func_tankcontrols
+struct Gun
+{
+	EntityHandle<CBaseEntity> tank;
+	EntityHandle<CBaseEntity> controls;
+	Vector useAt;				// the middle of the controls
+	bool cannon = false;
+	int by = 0;					// the bot going to it or on it
+};
+static std::vector<Gun> s_guns;
+
+static void ReadGuns()
+{
+	s_guns.clear();
+	edict_t *pEdict = nullptr;
+	while (!FNullEnt(pEdict = FIND_ENTITY_BY_CLASSNAME(pEdict, "func_tankcontrols")))
+	{
+		CBaseEntity *pc = CBaseEntity::Instance(pEdict);
+		if (!pc || FStringNull(pc->pev->target))
+			continue;
+		CBaseEntity *pt = UTIL_FindEntityByTargetname(nullptr, STRING(pc->pev->target));
+		if (!pt || Q_strncmp(STRING(pt->pev->classname), "func_tank", 9) || !(pt->pev->spawnflags & SF_TANK_CANCONTROL))
+			continue;
+		Gun g;
+		g.tank = pt;
+		g.controls = pc;
+		g.useAt = (pc->pev->absmin + pc->pev->absmax) * 0.5f;
+		g.cannon = FClassnameIs(pt->pev, "func_tankmortar") || FClassnameIs(pt->pev, "func_tankrocket");
+		s_guns.push_back(g);
+	}
+}
+
 // counts (ls_ride stats)
 struct Counts { int boardings = 0, rides = 0, rightStop = 0, wrongStop = 0, falls = 0, giveUps = 0, joyrides = 0, starts = 0, waits = 0;
-	int getIns = 0, drives = 0, arrivals = 0, getOuts = 0, reversals = 0, driveFails = 0, thrownOff = 0, abandoned = 0; float driven = 0.0f; };
+	int getIns = 0, drives = 0, arrivals = 0, getOuts = 0, reversals = 0, driveFails = 0, thrownOff = 0, abandoned = 0; float driven = 0.0f;
+	// vehicle fights (bot_ls_vcombat)
+	int bails = 0, bailsClose = 0, bailsStuck = 0, bailsHurt = 0, backIns = 0, rams = 0, ramsHit = 0, ramsAborted = 0, flees = 0, chases = 0, escapes = 0, wrecked = 0;
+	int gunMans = 0, gunFails = 0, gunLeaves = 0, gunShots = 0; float gunTime = 0.0f, fightDrive = 0.0f, fightDriveFire = 0.0f; };
 static Counts s_count;
 
 static int Index(const CNavArea *area)
@@ -567,8 +608,9 @@ static void Build()
 			if (!pEnt || pEnt->pev->solid != SOLID_BSP)
 				continue;
 			Vector size = pEnt->pev->maxs - pEnt->pev->mins;
-			// (a floor to stand on: not a thin pole or a wall)
-			if (size.x < 40.0f || size.y < 40.0f)
+			// (a floor to stand on: not a thin pole or a wall - a vehicle is driven, a motorbike's narrow)
+			bool veh = FStrEq(cls, "func_vehicle");
+			if (size.x < (veh ? 16.0f : 40.0f) || size.y < (veh ? 16.0f : 40.0f))
 				continue;
 			Mover m;
 			m.ent = pEnt;
@@ -634,6 +676,7 @@ static void Build()
 			s_movers.push_back(m);
 		}
 	}
+	ReadGuns();
 	BuildLinks();
 	s_ready = true;
 	int stops = 0, rests = 0, boards = 0;
@@ -644,8 +687,8 @@ static void Build()
 			rests += s.rest ? 1 : 0;
 			boards += s.rest && !s.board.empty() ? 1 : 0;
 		}
-	CONSOLE_ECHO("ls_ride: %d movers, %d stops (%d rest, %d with a way on), %d ride links, %d switches\n", int(s_movers.size()), stops, rests, boards,
-		int(s_links.size()), int(s_switches.size()));
+	CONSOLE_ECHO("ls_ride: %d movers, %d stops (%d rest, %d with a way on), %d ride links, %d switches, %d mounted guns\n", int(s_movers.size()), stops, rests, boards,
+		int(s_links.size()), int(s_switches.size()), int(s_guns.size()));
 }
 
 bool Ready()
@@ -763,8 +806,10 @@ float LsRideCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, fl
 // ---- each bot -----------------------------------------------------------------------------------------
 
 static float s_rideAwayUntil[MAX_CLIENTS + 1];
-enum { P_NONE, P_WAIT, P_BOARD, P_RIDE, P_EXIT, P_PRESS, P_GETIN, P_DRIVE, P_GETOUT };
-static const char *const s_phaseName[] = { "none", "waiting", "boarding", "riding", "getting off", "pressing", "getting in", "driving", "getting out" };
+enum { P_NONE, P_WAIT, P_BOARD, P_RIDE, P_EXIT, P_PRESS, P_GETIN, P_DRIVE, P_GETOUT, P_GUNTO, P_GUN };
+static const char *const s_phaseName[] = { "none", "waiting", "boarding", "riding", "getting off", "pressing", "getting in", "driving", "getting out", "to a gun", "on a gun" };
+enum { VM_NONE, VM_RAM, VM_FLEE, VM_CHASE, VM_ESCAPE };
+static const char *const s_vmName[] = { "", "ram", "flee", "chase", "escape" };
 
 struct RBot
 {
@@ -825,6 +870,26 @@ struct RBot
 	float skill = 0.5f;
 	float traceAt = 0.0f;
 	float lastErr = 0.0f;
+	// vehicle fights (bot_ls_vcombat)
+	int backTo = -1;			// the vehicle it got out of to fight, to get back in after
+	float backUntil = 0.0f;
+	int vmode = VM_NONE;		// what the drive is for now: a ram, getting away, a chase
+	float vmodeUntil = 0.0f;
+	int target = 0;				// (a ram, a chase: who)
+	float vcheckAt = 0.0f;
+	float footCheckAt = 0.0f;
+	float hurtAt = -10.0f;		// last lost health
+	float lastHp = 100.0f;
+	float noRamUntil = 0.0f;
+	float ramStartHp = 0.0f;	// (the target's health when the ram began)
+	float noFightDriveUntil = 0.0f;
+	// a mounted gun
+	int gun = -1;
+	float gunSeenAt = 0.0f;		// last had someone in its arc
+	float noGunUntil = 0.0f;
+	float gunUseAt = 0.0f;
+	bool gunFire = false;		// (this command: the trigger)
+	float gunBurstUntil = 0.0f;
 };
 static RBot s_bot[MAX_CLIENTS + 1];
 static char s_pathDump[32] = "";
@@ -892,6 +957,11 @@ static void SetPhase(CCSBot *me, RBot &b, int phase, const char *why)
 	b.move = b.jump = b.use = b.duck = false;
 	if (phase == P_NONE)
 	{
+		if (b.gun >= 0 && b.gun < int(s_guns.size()) && s_guns[b.gun].by == me->entindex())
+			s_guns[b.gun].by = 0;
+		b.gun = -1;
+		b.gunFire = false;
+		b.vmode = VM_NONE;
 		b.mover = -1;
 		b.link = -1;
 		b.joy = false;
@@ -1111,7 +1181,7 @@ static Vector2D Nose(CFuncVehicle *v)
 static bool Taken(int mi, int me)
 {
 	CFuncVehicle *v = VehOf(s_movers[mi]);
-	if (!v)
+	if (!v || LsVehWrecked(v))
 		return true;
 	if (v->m_pDriver && v->m_pDriver->entindex() != me)
 		return true;
@@ -1253,6 +1323,476 @@ static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 	SetPhase(me, b, P_GETIN, why);
 }
 
+// ---- vehicle fights (bot_ls_vcombat) -------------------------------------------------------------------
+//
+// At the wheel: out to fight when someone's close (or it's stuck, or falling apart, under fire), back in
+// after; a run at someone on foot when the way to them is open and nobody of its own is in it; away when
+// it's hurt or outnumbered. On foot: into a free vehicle near to chase someone getting away or to get
+// away itself; onto a mounted gun whose arc covers where the enemy is. By personality: the aggressive
+// ram and get out to fight, the careful drive off.
+
+static bool VcOn()
+{
+	return cv_bot_ls_vcombat.value > 0.0f;
+}
+
+// Fights allowed at all (a race with fights off: none)
+static bool VcFights(CCSBot *me)
+{
+	return VcOn() && !LsRaceLetsBe() && !me->IsUsingKnife() && LsFight();
+}
+
+static bool InVehicle(CBasePlayer *p)
+{
+	if (p->m_afPhysicsFlags & PFLAG_ONTRAIN)
+		return true;
+	CBaseEntity *g = p->pev->groundentity ? CBaseEntity::Instance(p->pev->groundentity) : nullptr;
+	return g && g->Classify() == CLASS_VEHICLE;
+}
+
+// Someone of its own team near the line from a to b (on foot)
+static bool FriendNearLine(CCSBot *me, const Vector &a, const Vector &b, float within)
+{
+	Vector2D ab = (b - a).Make2D();
+	float len = ab.Length();
+	if (len < 1.0f)
+		return false;
+	ab = ab / len;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || p == me || !p->IsAlive() || p->m_iTeam != me->m_iTeam)
+			continue;
+		Vector2D r = (p->pev->origin - a).Make2D();
+		float t = DotProduct(r, ab);
+		if (t < -40.0f || t > len + 150.0f)
+			continue;
+		float off = Q_fabs(r.x * ab.y - r.y * ab.x);
+		if (off < within)
+			return true;
+	}
+	return false;
+}
+
+// Somewhere to get away to: far from the danger, not back past it
+static bool AwayGoal(CCSBot *me, const Vector &danger, Vector *goal)
+{
+	if (s_areas.empty())
+		return false;
+	float myD = (me->pev->origin - danger).Length();
+	float best = -1.0e9f;
+	for (int tries = 0; tries < 40; tries++)
+	{
+		CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
+		if (s_ghostOf[Index(a)] >= 0)
+			continue;
+		const Vector &c = *a->GetCenter();
+		float dMe = (c - me->pev->origin).Length(), dDanger = (c - danger).Length();
+		if (dMe < 900.0f || dMe > 5000.0f || dDanger < myD + 600.0f)
+			continue;
+		// (away, not past it: the danger shouldn't be on the way)
+		Vector2D toGoal = (c - me->pev->origin).Make2D().Normalize(), toDanger = (danger - me->pev->origin).Make2D().Normalize();
+		float score = dDanger - 0.3f * dMe - 800.0f * Q_max(0.0f, DotProduct(toGoal, toDanger));
+		if (score > best)
+		{
+			best = score;
+			*goal = c;
+		}
+	}
+	return best > -1.0e8f;
+}
+
+static void SetVm(CCSBot *me, RBot &b, int vm, float secs, int target, const char *why)
+{
+	b.vmode = vm;
+	b.vmodeUntil = gpGlobals->time + secs;
+	b.target = target;
+	if (why)
+	{
+		me->LsWhy(why);
+		if (cv_bot_ls_trace.value > 0.0f)
+			CONSOLE_ECHO("ls_ride: %.1f %s %s\n", gpGlobals->time, STRING(me->pev->netname), why);
+	}
+}
+
+// A run at someone on foot is worth it: close enough, open ground between, level, nobody of ours in the way
+static bool RamWorth(CCSBot *me, CFuncVehicle *v, CBasePlayer *e)
+{
+	if (!e || !e->IsAlive() || InVehicle(e) || v->m_speed < 250.0f)
+		return false;
+	Vector to = e->pev->origin - v->pev->origin;
+	float d = to.Make2D().Length();
+	if (d < 180.0f || d > 1100.0f || Q_fabs(e->pev->origin.z - me->pev->origin.z) > 70.0f)
+		return false;
+	TraceResult tr;
+	Vector from = v->pev->origin + Vector(0, 0, 24.0f);
+	UTIL_TraceLine(from, e->pev->origin, ignore_monsters, ignore_glass, v->edict(), &tr);
+	if (tr.flFraction < 1.0f)
+		return false;
+	// (wide enough: the sides of the vehicle clear too)
+	Vector2D dir = to.Make2D().Normalize();
+	Vector side(-dir.y * v->m_width * 0.45f, dir.x * v->m_width * 0.45f, 0);
+	for (int s = -1; s <= 1; s += 2)
+	{
+		UTIL_TraceLine(from + side * float(s), e->pev->origin + side * float(s), ignore_monsters, ignore_glass, v->edict(), &tr);
+		if (tr.flFraction < 0.9f)
+			return false;
+	}
+	return !FriendNearLine(me, v->pev->origin, e->pev->origin, Q_max(v->m_width, 48.0f) * 0.5f + 70.0f);
+}
+
+// At the wheel, every few tenths: the fight's say over the drive. true: it's getting out
+static bool VcDrive(CCSBot *me, RBot &b, CFuncVehicle *v, float now)
+{
+	if (!VcOn())
+		return false;
+	bool fights = VcFights(me);
+	CBasePlayer *e = me->IsEnemyVisible() ? me->GetEnemy() : nullptr;
+	if (e && me->LsModeLetsBe(e))
+		e = nullptr;
+	// (time in a fight at the wheel, and how much of it with the trigger down)
+	if (e)
+	{
+		s_count.fightDrive += gpGlobals->frametime;
+		if (me->pev->button & IN_ATTACK)
+			s_count.fightDriveFire += gpGlobals->frametime;
+	}
+	if (now < b.vcheckAt)
+	{
+		// (a ram: the way at the target, fresh every think)
+		if (b.vmode == VM_RAM)
+		{
+			CBasePlayer *t = UTIL_PlayerByIndex(b.target);
+			if (t && t->IsAlive())
+			{
+				Vector at = t->pev->origin + t->pev->velocity * 0.35f;
+				b.route.assign(1, at);
+				b.routeAt = 0;
+				b.driveGoal = at;
+				b.planAt = now + 1.0f;
+			}
+		}
+		return false;
+	}
+	b.vcheckAt = now + 0.3f;
+	float hp = me->pev->health;
+	if (hp < b.lastHp - 0.5f)
+		b.hurtAt = now;
+	b.lastHp = hp;
+	float vhpMax = 1.0f, vhp = LsVehHealth(v, &vhpMax);
+	float vfrac = vhpMax > 0.0f ? vhp / vhpMax : 1.0f;
+	float aggro = me->LsAggro();
+	bool underFire = now - b.hurtAt < 3.0f;
+	bool sawLately = me->GetTimeSinceLastSawEnemy() < 4.0f;
+
+	// the current mode runs out
+	if (b.vmode != VM_NONE)
+	{
+		CBasePlayer *t = b.target ? UTIL_PlayerByIndex(b.target) : nullptr;
+		bool over = now > b.vmodeUntil;
+		if (b.vmode == VM_RAM)
+		{
+			if (t && t->IsAlive() && t->pev->health < b.ramStartHp - 1.0f)
+			{
+				s_count.ramsHit++;
+				b.ramStartHp = t->pev->health;
+			}
+			if (!t || !t->IsAlive() || InVehicle(t) || (!e && me->GetTimeSinceLastSawEnemy() > 2.5f))
+				over = true;
+			// (someone of ours got in the way: off)
+			else if (FriendNearLine(me, v->pev->origin, t->pev->origin, Q_max(v->m_width, 48.0f) * 0.5f + 50.0f))
+			{
+				s_count.ramsAborted++;
+				over = true;
+			}
+		}
+		else if (b.vmode == VM_CHASE)
+		{
+			if (!t || !t->IsAlive())
+				over = true;
+			else if (e && e == t && RamWorth(me, v, t) && fights)
+			{
+				b.vmode = VM_NONE;	// (caught up: a ram, below)
+				over = false;
+			}
+			else if (me->GetTimeSinceLastSawEnemy() < 1.0f)
+				b.driveGoal = me->GetLastKnownEnemyPosition();
+		}
+		if (over && b.vmode != VM_NONE)
+		{
+			int was = b.vmode;
+			b.vmode = VM_NONE;
+			b.target = 0;
+			b.planAt = now;
+			if (was == VM_RAM)
+			{
+				b.noRamUntil = now + RANDOM_FLOAT(2.0f, 5.0f);
+				// (back to where it was going, or somewhere new)
+				if (!b.driveStay)
+				{
+					Vector g;
+					if (AwayGoal(me, me->GetLastKnownEnemyPosition(), &g) && RANDOM_FLOAT(0, 1) < 0.3f)
+						b.driveGoal = g;
+				}
+			}
+		}
+	}
+	if (!fights)
+		return false;
+
+	// hurt or outnumbered: away in it (the careful sooner) - unless it's falling apart
+	int foes = me->GetNearbyEnemyCount(), friends = me->GetNearbyFriendCount();
+	float lowHp = 30.0f + 25.0f * (1.0f - aggro);
+	if (b.vmode != VM_FLEE && b.vmode != VM_ESCAPE && !b.driveStay && sawLately && vfrac > 0.25f && (hp < lowHp || foes >= friends + 2 + int(aggro * 2.0f)))
+	{
+		Vector g;
+		if (AwayGoal(me, me->GetLastKnownEnemyPosition(), &g))
+		{
+			b.driveGoal = g;
+			b.haveGoal = true;
+			b.driveUntil = now + RANDOM_FLOAT(14.0f, 24.0f);
+			b.route.clear();
+			b.planAt = now;
+			s_count.flees++;
+			SetVm(me, b, VM_FLEE, 20.0f, 0, hp < lowHp ? "vehicle: hurt, driving off" : "vehicle: outnumbered, driving off");
+			return false;
+		}
+	}
+	if (b.vmode == VM_FLEE || b.vmode == VM_ESCAPE)
+		return false;
+
+	// a run at someone on foot: the bold more often
+	if (e && b.vmode != VM_RAM && now >= b.noRamUntil && vfrac > 0.2f && RamWorth(me, v, e))
+	{
+		b.noRamUntil = now + 1.5f;
+		if (RANDOM_FLOAT(0, 1) < 0.35f + 0.6f * aggro)
+		{
+			b.ramStartHp = e->pev->health;
+			s_count.rams++;
+			b.planAt = now + 1.0f;
+			SetVm(me, b, VM_RAM, RANDOM_FLOAT(5.0f, 8.0f), e->entindex(), "vehicle: running them down");
+			return false;
+		}
+	}
+	if (b.vmode == VM_RAM || b.driveStay)
+		return false;
+
+	// out to fight: someone close it isn't running down; stuck or falling apart under fire
+	float d = e ? (e->pev->origin - me->pev->origin).Length() : 1.0e9f;
+	const char *why = nullptr;
+	if (e && d < 350.0f + 300.0f * aggro && (Q_fabs(v->pev->speed) < 200.0f || d < 250.0f))
+	{
+		why = "vehicle: someone close, out to fight";
+		s_count.bailsClose++;
+	}
+	else if ((underFire || sawLately) && b.stuckTimes >= 3)
+	{
+		why = "vehicle: stuck under fire, out";
+		s_count.bailsStuck++;
+	}
+	else if ((underFire || sawLately) && vfrac < 0.3f)
+	{
+		why = "vehicle: it's falling apart, out";
+		s_count.bailsHurt++;
+	}
+	if (why)
+	{
+		s_count.bails++;
+		b.backTo = b.mover;
+		b.backUntil = now + 60.0f;
+		b.haveGoal = false;
+		b.vmode = VM_NONE;
+		SetPhase(me, b, P_GETOUT, why);
+		return true;
+	}
+	return false;
+}
+
+// Free and alive: a mounted gun no one's on or headed for
+static bool GunFree(int gi, int me)
+{
+	const Gun &g = s_guns[gi];
+	CBaseEntity *pt = g.tank;
+	if (!pt)
+		return false;
+	CBasePlayer *c = static_cast<CFuncTank *>(pt)->LsController();
+	if (c && c->entindex() != me)
+		return false;
+	if (g.by && g.by != me)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(g.by);
+		if (p && p->IsAlive() && s_bot[g.by].gun == gi)
+			return false;
+	}
+	return true;
+}
+
+// The gun's arc covers that point (its yaw range about its centre, a little slack)
+static bool GunCovers(const Gun &g, const Vector &at)
+{
+	CBaseEntity *pt = g.tank;
+	if (!pt)
+		return false;
+	CFuncTank *t = static_cast<CFuncTank *>(pt);
+	Vector to = at - pt->pev->origin;
+	if (to.Make2D().IsLengthLessThan(64.0f))
+		return false;
+	float yaw = UTIL_VecToYaw(to);
+	return Q_fabs(UTIL_AngleDistance(yaw, t->LsYawCenter())) <= t->LsYawRange() + 8.0f;
+}
+
+// On foot, every half second: back into the vehicle it left, into a free one to chase or get away,
+// onto a gun. true: something started
+static bool VcFoot(CCSBot *me, RBot &b, float now)
+{
+	if (!VcOn() || now < b.footCheckAt)
+		return false;
+	b.footCheckAt = now + 0.5f;
+	int idx = me->entindex();
+	float hp = me->pev->health;
+	if (hp < b.lastHp - 0.5f)
+		b.hurtAt = now;
+	b.lastHp = hp;
+	float aggro = me->LsAggro();
+	float since = me->GetTimeSinceLastSawEnemy();
+	bool fights = VcFights(me);
+
+	// back in: the fight's over and the vehicle it left is still there and free
+	if (b.backTo >= 0)
+	{
+		if (now > b.backUntil || b.backTo >= int(s_movers.size()) || Taken(b.backTo, idx))
+			b.backTo = -1;
+		else if (since > 5.0f && !me->IsEnemyVisible() && now - b.hurtAt > 4.0f)
+		{
+			CBaseEntity *pv = s_movers[b.backTo].ent;
+			if (pv && (pv->pev->origin - me->pev->origin).IsLengthLessThan(1500.0f))
+			{
+				int vi = b.backTo;
+				b.backTo = -1;
+				CNavArea *far = nullptr;
+				for (int tries = 0; tries < 12 && !far; tries++)
+				{
+					CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
+					if ((*a->GetCenter() - me->pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+						far = a;
+				}
+				if (far)
+				{
+					b.driveGoal = *far->GetCenter();
+					b.driveStay = false;
+					b.driveUntil = now + RANDOM_FLOAT(30.0f, 60.0f);
+					b.haveGoal = true;
+					s_count.backIns++;
+					StartDrive(me, b, vi, "vehicle: fight's over, back in");
+					return true;
+				}
+			}
+		}
+	}
+	if (!fights || now < b.noFightDriveUntil || now < b.noKartUntil)
+		return false;
+
+	// into a free one near to get away: hurt, the enemy about
+	if (hp < 25.0f + 20.0f * (1.0f - aggro) && since < 4.0f)
+	{
+		int vi = FreeVehicle(me, 450.0f);
+		Vector g;
+		if (vi >= 0 && AwayGoal(me, me->GetLastKnownEnemyPosition(), &g))
+		{
+			b.driveGoal = g;
+			b.driveStay = false;
+			b.driveUntil = now + RANDOM_FLOAT(15.0f, 25.0f);
+			b.haveGoal = true;
+			b.noFightDriveUntil = now + 20.0f;
+			s_count.escapes++;
+			StartDrive(me, b, vi, "vehicle: hurt, a vehicle to get away in");
+			SetVm(me, b, VM_ESCAPE, 25.0f, 0, nullptr);
+			return true;
+		}
+	}
+	// into a free one near to chase someone getting away (out of sight a moment, far off)
+	CBasePlayer *e = me->GetEnemy();
+	if (e && e->IsAlive() && !me->IsEnemyVisible() && since > 1.0f && since < 6.0f && hp > 50.0f && RANDOM_FLOAT(0, 1) < 0.3f + 0.5f * aggro)
+	{
+		float d = (me->GetLastKnownEnemyPosition() - me->pev->origin).Length();
+		int vi = d > 700.0f ? FreeVehicle(me, Q_min(500.0f, d * 0.4f)) : -1;
+		if (vi >= 0)
+		{
+			b.driveGoal = me->GetLastKnownEnemyPosition();
+			b.driveStay = false;
+			b.driveUntil = now + 25.0f;
+			b.haveGoal = true;
+			b.noFightDriveUntil = now + 20.0f;
+			s_count.chases++;
+			StartDrive(me, b, vi, "vehicle: a vehicle to chase them down");
+			SetVm(me, b, VM_CHASE, 25.0f, e->entindex(), nullptr);
+			return true;
+		}
+	}
+	// onto a mounted gun whose arc covers where the enemy was (the patient more keen)
+	if (!s_guns.empty() && now >= b.noGunUntil && since < 15.0f && !me->IsEnemyVisible())
+	{
+		b.noGunUntil = now + RANDOM_FLOAT(3.0f, 6.0f);
+		if (RANDOM_FLOAT(0, 1) < 0.25f + 0.35f * (1.0f - aggro))
+		{
+			int best = -1;
+			float bestD = 900.0f;
+			for (size_t gi = 0; gi < s_guns.size(); gi++)
+			{
+				if (!GunFree(int(gi), idx) || !GunCovers(s_guns[gi], me->GetLastKnownEnemyPosition()))
+					continue;
+				float d = (s_guns[gi].useAt - me->pev->origin).Length();
+				if (d < bestD && Q_fabs(s_guns[gi].useAt.z - me->pev->origin.z) < 200.0f)
+				{
+					bestD = d;
+					best = int(gi);
+				}
+			}
+			if (best >= 0)
+			{
+				b.gun = best;
+				s_guns[best].by = idx;
+				b.gunSeenAt = now;
+				SetPhase(me, b, P_GUNTO, "gun: to a mounted gun");
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// For the aim (cs_bot_weapon.cpp): how much worse it aims from or at a moving vehicle (1: no worse)
+float LsVehAimMul(CCSBot *me)
+{
+	if (!VcOn())
+		return 1.0f;
+	float mul = 1.0f;
+	CBaseEntity *g = me->pev->groundentity ? CBaseEntity::Instance(me->pev->groundentity) : nullptr;
+	if (g && (g->pev->velocity.IsLengthGreaterThan(30.0f) || (g->Classify() == CLASS_VEHICLE && Q_fabs(g->pev->speed) > 30.0f)))
+	{
+		float speed = Q_max(g->pev->velocity.Length(), g->Classify() == CLASS_VEHICLE ? Q_fabs(g->pev->speed) : 0.0f);
+		mul += speed / 300.0f;
+		// (and steering at the same time: a hand off the gun)
+		if (me->m_afPhysicsFlags & PFLAG_ONTRAIN)
+			mul += 0.5f;
+	}
+	CBasePlayer *e = me->GetEnemy();
+	if (e && InVehicle(e))
+	{
+		CBaseEntity *eg = e->pev->groundentity ? CBaseEntity::Instance(e->pev->groundentity) : nullptr;
+		if (eg)
+			mul += Q_max(eg->pev->velocity.Length(), eg->Classify() == CLASS_VEHICLE ? Q_fabs(eg->pev->speed) : 0.0f) / 450.0f;
+	}
+	return Q_min(mul, 4.0f);
+}
+
+// No changing weapons on a mounted gun (that lets go of it: player.cpp SelectItem)
+bool LsOnGun(CBasePlayer *p)
+{
+	int me = p->entindex();
+	return me >= 1 && me <= MAX_CLIENTS && p->IsBot() && (s_bot[me].phase == P_GUN || s_bot[me].phase == P_GUNTO) && p->m_pTank;
+}
+
 void CCSBot::LsRideTick()
 {
 	int me = entindex();
@@ -1276,6 +1816,10 @@ void CCSBot::LsRideTick()
 		if (b.phase != P_NONE)
 			SetPhase(this, b, P_NONE, nullptr);
 		b.noJoyUntil = now + RANDOM_FLOAT(10.0f, 30.0f);
+		b.backTo = -1;
+		b.vmode = VM_NONE;
+		b.lastHp = pev->health;
+		b.noGunUntil = now + RANDOM_FLOAT(5.0f, 15.0f);
 	}
 	if (b.mover >= int(s_movers.size()))
 		SetPhase(this, b, P_NONE, nullptr);
@@ -1295,6 +1839,9 @@ void CCSBot::LsRideTick()
 	if (b.phase == P_NONE)
 	{
 		if (IsOnLadder())
+			return;
+		// (a fight's call: back into the vehicle it left, into one to chase or get away, onto a gun)
+		if (VcFoot(this, b, now))
 			return;
 		// (a mode wants it driving, or it's standing in a kart, or it fancies a drive: in, and off it goes)
 		if (b.haveGoal || cv_bot_ls_drive.value > 0.0f)
@@ -1788,6 +2335,12 @@ void CCSBot::LsRideTick()
 	case P_GETIN:
 	{
 		CFuncVehicle *v = VehOf(m);
+		if (v && LsVehWrecked(v))
+		{
+			SetPhase(this, b, P_NONE, "drive: it's wrecked");
+			b.haveGoal = false;
+			break;
+		}
 		if (!v || (v->m_pDriver && v->m_pDriver != this) || now - b.since > 15.0f)
 		{
 			if (v && cv_bot_ls_trace.value > 0.0f)
@@ -1858,6 +2411,14 @@ void CCSBot::LsRideTick()
 		ResetStuckMonitor();
 		s_count.driven += (v->pev->origin - b.lastVehAt).Length();
 		b.lastVehAt = v->pev->origin;
+		if (LsVehWrecked(v))
+		{
+			s_count.wrecked++;
+			b.haveGoal = false;
+			b.backTo = -1;
+			SetPhase(this, b, P_NONE, "drive: wrecked, out");
+			break;
+		}
 		if (!(m_afPhysicsFlags & PFLAG_ONTRAIN))
 		{
 			// (bumped off the wheel - a jump, a knock: back on it, or off it altogether)
@@ -1874,6 +2435,9 @@ void CCSBot::LsRideTick()
 			}
 			break;
 		}
+		// (a fight's call: out to fight, a run at someone, away)
+		if (VcDrive(this, b, v, now))
+			break;
 		// (wedged: backing out over and over without getting anywhere - out, on foot for a while)
 		if (b.stuckTimes >= 8)
 		{
@@ -1883,7 +2447,7 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_GETOUT, "drive: wedged, out and on foot");
 			break;
 		}
-		bool arrived = b.haveGoal && (b.driveGoal - v->pev->origin).Make2D().IsLengthLessThan(160.0f);
+		bool arrived = b.haveGoal && b.vmode != VM_RAM && (b.driveGoal - v->pev->origin).Make2D().IsLengthLessThan(160.0f);
 		if (arrived && !b.driveStay)
 		{
 			s_count.arrivals++;
@@ -1914,7 +2478,9 @@ void CCSBot::LsRideTick()
 		}
 		// (the way there: planned from where it is, again now and then or when it's strayed off it)
 		bool strayed = !b.route.empty() && b.routeAt < int(b.route.size()) && (b.route[b.routeAt] - v->pev->origin).Make2D().IsLengthGreaterThan(450.0f);
-		if (b.route.empty() || now >= b.planAt || strayed)
+		if (b.vmode == VM_RAM)
+			strayed = false;	// (a ram goes straight at them: VcDrive)
+		if ((b.route.empty() || now >= b.planAt || strayed) && b.vmode != VM_RAM)
 		{
 			b.planAt = now + (strayed ? 1.0f : 6.0f);
 			if (PlanDrive(v, b.driveGoal, b.route))
@@ -1968,6 +2534,115 @@ void CCSBot::LsRideTick()
 			a->GetClosestPointOnArea(&side, &to);
 		b.spot = to;
 		b.move = true;
+		break;
+	}
+	case P_GUNTO:
+	{
+		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
+		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
+		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
+		{
+			s_count.gunFails++;
+			b.noGunUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
+			SetPhase(this, b, P_NONE, "gun: gave up on it");
+			break;
+		}
+		CFuncTank *t = static_cast<CFuncTank *>(pt);
+		if (t->LsController() == this)
+		{
+			s_count.gunMans++;
+			b.gunSeenAt = now;
+			SetPhase(this, b, P_GUN, "gun: on the mounted gun");
+			break;
+		}
+		Vector at = g->useAt;
+		CBaseEntity *pc = g->controls;
+		float d = pc ? Q_max(0.0f, Dist2D(pev->origin, pc->pev->absmin, pc->pev->absmax)) : (at - pev->origin).Make2D().Length();
+		b.spot = at;
+		if (d > 120.0f)
+		{
+			Vector go = at;
+			CNavArea *ga = TheNavAreaGrid.GetNearestNavArea(&at, true);
+			if (ga)
+				ga->GetClosestPointOnArea(&at, &go);
+			LsModeMove(go, true);
+			break;
+		}
+		SetLookAt("Loner-Strike: the gun's controls", &at, PRIORITY_HIGH, 0.5f);
+		b.move = d > 24.0f;
+		b.walk = true;
+		Vector dir = (at - EyePosition()).Normalize();
+		UTIL_MakeVectors(pev->v_angle);
+		if (d < 60.0f && DotProduct(dir, gpGlobals->v_forward) > 0.85f && now >= b.gunUseAt)
+		{
+			b.use = true;
+			b.gunUseAt = now + 0.6f;
+		}
+		break;
+	}
+	case P_GUN:
+	{
+		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
+		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
+		CFuncTank *t = pt ? static_cast<CFuncTank *>(pt) : nullptr;
+		if (!t || t->LsController() != this)
+		{
+			s_count.gunLeaves++;
+			b.noGunUntil = now + RANDOM_FLOAT(20.0f, 40.0f);
+			SetPhase(this, b, P_NONE, "gun: off it");
+			break;
+		}
+		s_count.gunTime += gpGlobals->frametime;
+		ResetStuckMonitor();
+		b.gunFire = false;
+		CBasePlayer *e = IsEnemyVisible() ? GetEnemy() : nullptr;
+		if (e && LsModeLetsBe(e))
+			e = nullptr;
+		bool inArc = e && GunCovers(*g, e->pev->origin);
+		if (inArc)
+		{
+			b.gunSeenAt = now;
+			// (aimed at the body, led a little: the barrel follows the view at its own pace)
+			Vector aim = e->pev->origin + e->pev->velocity * 0.15f;
+			if (g->cannon)
+				aim.z = e->pev->origin.z - 20.0f;	// (a shell at the feet: the blast does it)
+			SetLookAt("Loner-Strike: on the gun", &aim, PRIORITY_UNINTERRUPTABLE, 0.3f, false, 2.0f);
+			Vector fwd;
+			UTIL_MakeVectorsPrivate(pt->pev->angles, fwd, nullptr, nullptr);
+			Vector to = (aim - t->LsBarrel()).Normalize();
+			float tol = 0.995f - 0.02f * (1.0f - (GetProfile() ? GetProfile()->GetSkill() : 0.5f));
+			if (DotProduct(fwd, to) > tol && LsGunReloadLeft(pt) <= 0.0f && !FriendNearLine(this, t->LsBarrel(), e->pev->origin, 40.0f))
+			{
+				// (bursts: half a second or so on, a moment off)
+				if (now >= b.gunBurstUntil + 0.25f)
+					b.gunBurstUntil = now + RANDOM_FLOAT(0.4f, 0.9f);
+				b.gunFire = g->cannon || now < b.gunBurstUntil;
+				if (b.gunFire)
+					s_count.gunShots++;
+			}
+		}
+		else if (GetTimeSinceLastSawEnemy() < 6.0f && GunCovers(*g, GetLastKnownEnemyPosition()))
+		{
+			Vector at = GetLastKnownEnemyPosition() + Vector(0, 0, 40.0f);
+			SetLookAt("Loner-Strike: watching from the gun", &at, PRIORITY_HIGH, 0.5f);
+		}
+		// off it: nothing in its arc for a while, someone close it can't swing round to, hurt with no one to shoot
+		bool closeOut = e && !inArc && (e->pev->origin - pev->origin).IsLengthLessThan(400.0f);
+		bool idle = now - b.gunSeenAt > 12.0f + 10.0f * (1.0f - LsAggro());
+		bool hurtBlind = !inArc && now - b.hurtAt < 1.0f;
+		{
+			float hp = pev->health;
+			if (hp < b.lastHp - 0.5f)
+				b.hurtAt = now;
+			b.lastHp = hp;
+		}
+		if ((closeOut || idle || hurtBlind) && now >= b.gunUseAt)
+		{
+			b.use = true;	// (the use key lets go of it)
+			b.gunUseAt = now + 0.6f;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_ride: %.1f %s gun: letting go (%s)\n", now, STRING(pev->netname), closeOut ? "someone close" : idle ? "nothing to shoot" : "hit from out of its arc");
+		}
 		break;
 	}
 	case P_PRESS:
@@ -2055,11 +2730,22 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	// (waiting off at the stop, or walking there: the path's own moves, unless it's by the stop)
 	if ((b.phase == P_WAIT && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(200.0f))
 		|| (b.phase == P_PRESS && (bot->EyePosition() - b.spot).IsLengthGreaterThan(140.0f))
-		|| (b.phase == P_GETIN && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(250.0f)))
+		|| (b.phase == P_GETIN && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(250.0f))
+		|| (b.phase == P_GUNTO && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(130.0f)))
 		return false;
 	*buttons &= ~(IN_JUMP | IN_DUCK | IN_USE);
 	*forward = 0.0f;
 	*strafe = 0.0f;
+	// (on a mounted gun: standing still at it, the trigger its own - no reloading the gun in hand)
+	if (b.phase == P_GUN)
+	{
+		*buttons &= ~(IN_ATTACK | IN_ATTACK2 | IN_RELOAD | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (b.gunFire)
+			*buttons |= IN_ATTACK;
+		if (b.use)
+			*buttons |= IN_USE;
+		return true;
+	}
 	if (b.phase == P_DRIVE || (b.phase == P_GETOUT && (bot->m_afPhysicsFlags & PFLAG_ONTRAIN)))
 	{
 		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
@@ -2126,6 +2812,28 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			else
 				behindPace = Q_min(behindPace, its + 40.0f * b.skill);
 		}
+		// people of its own on foot ahead: round them, or slow behind them (never run them down)
+		for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
+		{
+			CBasePlayer *pp = UTIL_PlayerByIndex(pi);
+			if (!pp || pp == bot || !pp->IsAlive() || pp->m_iTeam != bot->m_iTeam || pp->pev->groundentity == v->edict())
+				continue;
+			Vector2D rel = pp->pev->origin.Make2D() - o;
+			float ahead = DotProduct(rel, nose), lat = DotProduct(rel, side);
+			float reach = v->m_length * 0.5f + 80.0f + Q_max(0.0f, speed) * 0.7f;
+			float half = Q_max(v->m_width, 48.0f) * 0.5f + 40.0f;
+			if (ahead < 10.0f || ahead > reach || Q_fabs(lat) > half || Q_fabs(pp->pev->origin.z - v->pev->origin.z) > 120.0f)
+				continue;
+			float dir = lat > 0.0f ? -1.0f : 1.0f;
+			TraceResult tr;
+			Vector eye = v->pev->origin + Vector(0, 0, 24.0f);
+			Vector by = eye + Vector(nose.x, nose.y, 0) * ahead + Vector(side.x, side.y, 0) * (dir * half * 1.4f);
+			UTIL_TraceLine(eye, by, ignore_monsters, ignore_glass, v->edict(), &tr);
+			if (tr.flFraction >= 1.0f && ahead > 120.0f)
+				target = target + side * (dir * half * 1.3f);
+			else
+				behindPace = Q_min(behindPace, ahead < 160.0f ? 0.0f : 90.0f);
+		}
 		Vector2D want = target - o;
 		float wantLen = want.Length();
 		float err = 0.0f;
@@ -2177,6 +2885,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				pace = Q_min(pace, top * Q_max(0.35f, 1.0f - errFar / (140.0f + 70.0f * b.skill)));
 			}
 		}
+		// (a run at someone: flat out once lined up)
+		if (b.vmode == VM_RAM && bend < 40.0f)
+			pace = Q_max(pace, Q_max(100.0f, v->m_speed));
 		pace = Q_min(pace, behindPace);
 		if (reversing)
 		{
@@ -2585,6 +3296,11 @@ void LsRideCommand()
 			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven);
 		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
 			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
+		CONSOLE_ECHO("ls_ride fights: out to fight %d (close %d, stuck %d, falling apart %d), back in %d, rams %d (hurt them %d, called off %d), drove off %d, chases %d, escapes %d, wrecked under them %d; in a fight at the wheel %.0f s (trigger down %.0f s)\n",
+			s_count.bails, s_count.bailsClose, s_count.bailsStuck, s_count.bailsHurt, s_count.backIns, s_count.rams, s_count.ramsHit, s_count.ramsAborted, s_count.flees, s_count.chases, s_count.escapes,
+			s_count.wrecked, s_count.fightDrive, s_count.fightDriveFire);
+		CONSOLE_ECHO("ls_ride guns: %d mounted guns, manned %d, gave up getting on %d, let go %d, on them %.0f s, trigger down %d thinks\n", int(s_guns.size()), s_count.gunMans, s_count.gunFails,
+			s_count.gunLeaves, s_count.gunTime, s_count.gunShots);
 		return;
 	}
 	// (tests) ls_ride go <mover> [stop] [bots]: the nearest bots off to ride it from that stop to its next
