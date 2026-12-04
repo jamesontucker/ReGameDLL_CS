@@ -164,7 +164,8 @@ static void ReadGuns()
 		if (na)
 			na->GetClosestPointOnArea(&g.useAt, &np);
 		g.standAt = np;
-		g.reach = na && (np - g.useAt).Make2D().IsLengthLessThan(110.0f) && np.z < g.useAt.z + 20.0f && np.z > g.useAt.z - 110.0f;
+		// (a floor at the controls' foot: no taller than a step under them, not above them)
+		g.reach = na && (np - g.useAt).Make2D().IsLengthLessThan(110.0f) && np.z > pc->pev->absmin.z - 30.0f && np.z < pc->pev->absmax.z + 8.0f;
 		s_guns.push_back(g);
 	}
 }
@@ -2198,7 +2199,7 @@ void CCSBot::LsRideTick()
 	{
 		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
 		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
-		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 20.0f + (g->useAt - b.boardFrom).Length() / 150.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
+		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 30.0f + (g->useAt - b.boardFrom).Length() / 100.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
 		{
 			if (cv_bot_ls_trace.value > 0.0f && g)
 				CONSOLE_ECHO("ls_ride: %.1f %s gun: gave up - %.0f from its controls (dz %.0f), path %d\n", now, STRING(pev->netname), (g->useAt - pev->origin).Make2D().Length(),
@@ -2892,7 +2893,26 @@ void CCSBot::LsRideTick()
 				b.routeAt = 0;
 				// (a drive of its own to somewhere it can't drive to: as near as it gets)
 				if (!b.driveStay && (b.route.back() - b.driveGoal).IsLengthGreaterThan(200.0f))
+				{
 					b.driveGoal = b.route.back();
+					// (and that's right here - nowhere it can drive to that way: somewhere far it can reach instead)
+					if ((b.driveGoal - v->pev->origin).Make2D().IsLengthLessThan(450.0f) && b.vmode != VM_RAM)
+					{
+						std::vector<Vector> r2;
+						for (int tries = 0; tries < 6; tries++)
+						{
+							CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
+							if (s_ghostOf[Index(a)] >= 0 || (*a->GetCenter() - v->pev->origin).IsLengthLessThan(1000.0f))
+								continue;
+							if (PlanDrive(v, *a->GetCenter(), r2) && (r2.back() - v->pev->origin).Make2D().IsLengthGreaterThan(800.0f))
+							{
+								b.route = r2;
+								b.driveGoal = r2.back();
+								break;
+							}
+						}
+					}
+				}
 			}
 			else if (b.route.empty())
 			{
@@ -3306,6 +3326,15 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			pace = Q_max(pace, Q_max(100.0f, v->m_speed));
 		pace = Q_min(pace, behindPace);
 		pace = Q_min(pace, teamPace);
+		// (a teammate on its way to ride along: wait for them, a while)
+		if (b.vmode != VM_FLEE && b.vmode != VM_ESCAPE && b.vmode != VM_RAM)
+			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
+				if (s_bot[pi].phase == P_PASSTO && s_bot[pi].mover == b.mover && now - s_bot[pi].since < 8.0f)
+				{
+					pace = 0.0f;
+					teamPace = 0.0f;
+					break;
+				}
 		if (reversing)
 		{
 			*buttons |= IN_BACK;
