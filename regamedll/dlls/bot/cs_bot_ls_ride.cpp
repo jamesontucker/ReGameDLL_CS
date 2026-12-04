@@ -1330,6 +1330,24 @@ static bool PlanDrive(CFuncVehicle *v, const Vector &goal, std::vector<Vector> &
 	return true;
 }
 
+// Where it stands against the vehicle's controls, in the vehicle's own frame (as CFuncVehicle::OnControls reads it)
+static Vector LocalToControls(CFuncVehicle *v, const Vector &at)
+{
+	Vector offset = at - v->pev->origin;
+	UTIL_MakeVectors(v->pev->angles);
+	return Vector(DotProduct(offset, gpGlobals->v_forward), -DotProduct(offset, gpGlobals->v_right), DotProduct(offset, gpGlobals->v_up));
+}
+
+// Over the controls (x and y) but not "on" them: too high - a low seat (a motorbike's, a kart's) wants a crouch
+static bool OverControls(CFuncVehicle *v, CBasePlayer *p, float *zOver)
+{
+	Vector l = LocalToControls(v, p->pev->origin);
+	bool xy = l.x >= v->m_controlMins.x && l.x <= v->m_controlMaxs.x && l.y >= v->m_controlMins.y && l.y <= v->m_controlMaxs.y;
+	if (zOver)
+		*zOver = l.z - v->m_controlMaxs.z;
+	return xy;
+}
+
 // Up onto a vehicle's floor at that point, standing, if there's room for a player there (true: done)
 static bool HopOn(CCSBot *me, const Vector &floorAt)
 {
@@ -1721,11 +1739,12 @@ static bool VcDrive(CCSBot *me, RBot &b, CFuncVehicle *v, float now)
 		return false;
 
 	// a drive of its own and someone seen lately: the bold go looking for them (a chase, a ram once seen)
+	// (a planned run: someone on foot at the vehicle's level - drive at where they are, the ram comes once in sight)
 	if (!e && b.vmode == VM_NONE && me->GetTimeSinceLastSawEnemy() < 10.0f && vfrac > 0.4f && hp > 50.0f && now >= b.noRamUntil
-		&& RANDOM_FLOAT(0, 1) < 0.1f * aggro)
+		&& RANDOM_FLOAT(0, 1) < 0.2f * (0.3f + aggro))
 	{
 		CBasePlayer *t = me->GetEnemy();
-		if (t && t->IsAlive())
+		if (t && t->IsAlive() && !InVehicle(t) && Q_fabs(me->GetLastKnownEnemyPosition().z - v->pev->origin.z) < 150.0f)
 		{
 			b.driveGoal = me->GetLastKnownEnemyPosition();
 			b.planAt = now;
@@ -1934,7 +1953,8 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 	}
 	// into a free one near to chase someone getting away (out of sight a moment, far off)
 	CBasePlayer *e = me->GetEnemy();
-	if (e && e->IsAlive() && !me->IsEnemyVisible() && since > 1.0f && since < 6.0f && hp > 50.0f && RANDOM_FLOAT(0, 1) < 0.3f + 0.5f * aggro)
+	if (e && e->IsAlive() && since < 8.0f && hp > 50.0f && !InVehicle(e) && (!me->IsEnemyVisible() || (e->pev->origin - me->pev->origin).IsLengthGreaterThan(700.0f))
+		&& RANDOM_FLOAT(0, 1) < 0.3f + 0.5f * aggro)
 	{
 		float d = (me->GetLastKnownEnemyPosition() - me->pev->origin).Length();
 		int vi = d > 700.0f ? FreeVehicle(me, Q_min(500.0f, d * 0.4f)) : -1;
@@ -1952,7 +1972,9 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 		}
 	}
 	// riding along: a teammate at the wheel of one with room, slow or stopped, near (the sociable more keen)
-	if (now >= b.noPassUntil && !me->IsEnemyVisible() && hp > 40.0f)
+	// (a fight near is fine - a ride out of it, a gun on the move - not one right on top of it)
+	bool fightClose = me->IsEnemyVisible() && me->GetEnemy() && (me->GetEnemy()->pev->origin - me->pev->origin).IsLengthLessThan(900.0f);
+	if (now >= b.noPassUntil && !fightClose && hp > 40.0f)
 	{
 		b.noPassUntil = now + RANDOM_FLOAT(4.0f, 8.0f);
 		for (size_t mi = 0; mi < s_movers.size(); mi++)
@@ -2199,11 +2221,18 @@ void CCSBot::LsRideTick()
 	{
 		Gun *g = b.gun >= 0 && b.gun < int(s_guns.size()) ? &s_guns[b.gun] : nullptr;
 		CBaseEntity *pt = g ? (CBaseEntity *)g->tank : nullptr;
-		if (!g || !pt || !GunFree(b.gun, me) || now - b.since > 30.0f + (g->useAt - b.boardFrom).Length() / 100.0f || (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)))
+		const char *why = !g || !pt ? "gone" : !GunFree(b.gun, me) ? "taken" : now - b.since > 30.0f + (g->useAt - b.boardFrom).Length() / 100.0f ? "out of time"
+			: (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(500.0f)) ? "someone close" : nullptr;
+		if (why)
 		{
 			if (cv_bot_ls_trace.value > 0.0f && g)
-				CONSOLE_ECHO("ls_ride: %.1f %s gun: gave up - %.0f from its controls (dz %.0f), path %d\n", now, STRING(pev->netname), (g->useAt - pev->origin).Make2D().Length(),
-					g->useAt.z - pev->origin.z, m_pathLength);
+			{
+				CONSOLE_ECHO("ls_ride: %.1f %s gun: gave up (%s) - %.0f from its controls (dz %.0f), path %d (at %d), in area #%d, feet %.0f:", now, STRING(pev->netname), why, (g->useAt - pev->origin).Make2D().Length(),
+					g->useAt.z - pev->origin.z, m_pathLength, m_pathIndex, GetLastKnownArea() ? GetLastKnownArea()->GetID() : 0, GetFeetZ());
+				for (int i = Q_max(0, m_pathIndex - 2); i < m_pathLength && i < m_pathIndex + 6; i++)
+					CONSOLE_ECHO(" #%d %.0f,%.0f,%.0f%s", m_path[i].area ? m_path[i].area->GetID() : 0, m_path[i].pos.x, m_path[i].pos.y, m_path[i].pos.z, m_path[i].ladder ? "L" : "");
+				CONSOLE_ECHO("\n");
+			}
 			s_count.gunFails++;
 			if (g && ++g->fails >= 2)
 			{
@@ -2232,7 +2261,12 @@ void CCSBot::LsRideTick()
 		bool level = Q_fabs(g->standAt.z - pev->origin.z + 36.0f) < 50.0f;
 		if (d > 120.0f || !level || dStand > 140.0f)
 		{
-			LsModeMove(g->standAt, true);
+			// (on its way by the path; a fight that dropped the path: a fresh one once it's over)
+			if (!LsModeMove(g->standAt, true) && !IsAttacking() && !HasPath() && now >= b.ramPlanAt)
+			{
+				b.ramPlanAt = now + 2.0f;
+				MoveTo(&g->standAt, FASTEST_ROUTE);
+			}
 			b.spot = g->standAt;
 			b.move = dStand < 130.0f;	// (by it but not up yet: straight at it)
 			break;
@@ -2744,9 +2778,11 @@ void CCSBot::LsRideTick()
 			if (v && cv_bot_ls_trace.value > 0.0f)
 			{
 				Vector at = ControlsSpot(v);
-				CONSOLE_ECHO("ls_ride: %.1f %s drive: couldn't get in - %s, %.0f off the controls, feet %.0f vs floor %.0f, on it %d, on its controls %d\n", now,
+				float zOver = 0.0f;
+				bool over = OverControls(v, this, &zOver);
+				CONSOLE_ECHO("ls_ride: %.1f %s drive: couldn't get in - %s, %.0f off the controls, feet %.0f vs floor %.0f, on it %d, on its controls %d (over them %d, %.0f too high, ducked %d)\n", now,
 					STRING(pev->netname), v->m_pDriver && v->m_pDriver != this ? "someone's driving it" : "timed out", (pev->origin - at).Make2D().Length(), GetFeetZ(), at.z,
-					int(on), int(v->OnControls(pev)));
+					int(on), int(v->OnControls(pev)), int(over), zOver, int((pev->flags & FL_DUCKING) != 0));
 			}
 			s_count.driveFails++;
 			SetPhase(this, b, P_NONE, "drive: couldn't get in");
@@ -2788,6 +2824,15 @@ void CCSBot::LsRideTick()
 		}
 		b.move = !(on && v->OnControls(pev));
 		b.walk = d2 < 80.0f;
+		// (on it, over the controls, too tall for them: crouched)
+		{
+			float zOver = 0.0f;
+			if (on && !v->OnControls(pev) && OverControls(v, this, &zOver) && zOver > 0.0f)
+			{
+				b.duck = true;
+				b.move = false;
+			}
+		}
 		// (up into it: a hop when it's higher than a step, or when walking at it gets nowhere - a kart's sides)
 		b.jump = !on && d2 < 100.0f && (pev->flags & FL_ONGROUND) && (at.z > GetFeetZ() + 17.0f || (now - b.since > 2.0f && int((now - b.since) * 2.0f) % 2 == 0));
 		// (right by it and still not on - a motorbike's narrow seat, a high side: up onto it, as a person climbs on)
@@ -3436,7 +3481,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	}
 	if (b.jump)
 		*buttons |= IN_JUMP;
-	if ((b.duck && (b.phase == P_BOARD || b.phase == P_RIDE)) || (b.airDuck && b.phase == P_BOARD))
+	if ((b.duck && (b.phase == P_BOARD || b.phase == P_RIDE || b.phase == P_GETIN)) || (b.airDuck && b.phase == P_BOARD))
 		*buttons |= IN_DUCK;
 	if (b.use)
 		*buttons |= IN_USE;
@@ -3830,6 +3875,39 @@ void LsRideCommand()
 			sent++;
 		}
 		CONSOLE_ECHO("ls_ride: %d bots sent for a drive\n", sent);
+		return;
+	}
+	// (tests: ls_ride guns - each mounted gun, where it's stood at, the nav and the ladders round it)
+	if (FStrEq(what, "guns"))
+	{
+		for (size_t gi = 0; gi < s_guns.size(); gi++)
+		{
+			const Gun &g = s_guns[gi];
+			CBaseEntity *pc = g.controls;
+			CBaseEntity *pt = g.tank;
+			Vector at = g.useAt;
+			CNavArea *na = TheNavAreaGrid.GetNearestNavArea(&at, true);
+			CONSOLE_ECHO("gun %d %s (%s): controls %.0f %.0f z %.0f..%.0f, stand %.0f %.0f %.0f, reach %d, area #%d (z %.0f, %d ways out)\n", int(gi),
+				pt ? STRING(pt->pev->targetname) : "?", pt ? STRING(pt->pev->classname) : "?", at.x, at.y, pc ? pc->pev->absmin.z : 0.0f, pc ? pc->pev->absmax.z : 0.0f,
+				g.standAt.x, g.standAt.y, g.standAt.z, int(g.reach), na ? na->GetID() : 0, na ? na->GetCenter()->z : 0.0f,
+				na ? na->GetAdjacentCount(NORTH) + na->GetAdjacentCount(SOUTH) + na->GetAdjacentCount(EAST) + na->GetAdjacentCount(WEST) : 0);
+			for (auto lad : TheNavLadderList)
+				if ((lad->m_top - at).Make2D().IsLengthLessThan(600.0f))
+					CONSOLE_ECHO("   nav ladder %.0f %.0f z %.0f..%.0f, top area %d bottom area %d\n", lad->m_top.x, lad->m_top.y, lad->m_bottom.z, lad->m_top.z,
+						lad->m_topForwardArea ? lad->m_topForwardArea->GetID() : 0, lad->m_bottomArea ? lad->m_bottomArea->GetID() : 0);
+			edict_t *pe = nullptr;
+			while (!FNullEnt(pe = FIND_ENTITY_BY_CLASSNAME(pe, "func_ladder")))
+			{
+				Vector lm = (pe->v.absmin + pe->v.absmax) * 0.5f;
+				if ((lm - at).Make2D().IsLengthLessThan(600.0f))
+					CONSOLE_ECHO("   func_ladder %.0f %.0f z %.0f..%.0f\n", lm.x, lm.y, pe->v.absmin.z, pe->v.absmax.z);
+			}
+			// areas within 300 u of the controls, by height
+			for (auto a : TheNavAreaList)
+				if ((*a->GetCenter() - at).Make2D().IsLengthLessThan(300.0f) && a->GetCenter()->z > at.z - 250.0f)
+					CONSOLE_ECHO("   area #%d at %.0f %.0f %.0f (%.0f x %.0f)\n", a->GetID(), a->GetCenter()->x, a->GetCenter()->y, a->GetCenter()->z,
+						a->GetExtent()->SizeX(), a->GetExtent()->SizeY());
+		}
 		return;
 	}
 	// (tests: ls_ride gun [n] - n bots on foot sent to the nearest free mounted guns)
