@@ -2868,7 +2868,16 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		float toEdge = r.edge - DotProduct(o, r.gapDir);
 		float speed = DotProduct(bot->pev->velocity.Make2D(), r.gapDir);
 		if (now < r.backUntil)
+		{
 			wish = -r.gapDir;
+			// (backing up for a run-up only onto floor: off a narrow catwalk the jump crosses from its side, the run-up
+			// went off the back edge - ze_blackmesa_cave's humans fell from the catwalks by its heli pad)
+			Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
+			TraceResult tb;
+			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
+			if (LsZeOn() && (tb.fStartSolid || tb.flFraction >= 1.0f))
+				r.backUntil = 0.0f;
+		}
 		else
 		{
 			wish = (r.landing.Make2D() - o);
@@ -2885,7 +2894,10 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			if (toEdge < early && toEdge > -20.0f && now - r.jumpedAt > 0.8f)
 			{
 				// (a full jump wants a run at it; a hop its own pace, give or take)
-				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < 1.35f * r.hopSpeed) : speed > 200.0f;
+				// (a full jump: fast enough for the gap it is - air time about two thirds of a second - not always a full run;
+				// a short gap off a narrow catwalk has no room for the run)
+				float needSpeed = LsZeOn() ? Q_max(120.0f, Q_min(200.0f, need / 0.6f)) : 200.0f;	// (Zombie Escape only: deathrun's courses keep the full run)
+				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < 1.35f * r.hopSpeed) : speed > needSpeed;
 				if (paced)
 				{
 					if (me->IsCrouching())
