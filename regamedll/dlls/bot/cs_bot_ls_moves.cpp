@@ -940,8 +940,10 @@ void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 		m_lsFailAt = now;
 		return;
 	}
-	// (Zombie Escape: a climb it failed twice is a bad link for everyone - LsZeBadLink)
-	if (zeClimb)
+	// (Zombie Escape: a climb it failed twice is a bad link for everyone - LsZeBadLink; and so is a level link into an
+	// area it couldn't get into twice - a player clip the nav learned across: ze_blackmesa_cave's and ze_nuke_v1's
+	// humans ran into one till the clock ran out)
+	if (zeClimb || (zeHuman && !(LsZeOff() & 131072) && m_pathIndex > 0 && m_pathIndex < m_pathLength && m_path[m_pathIndex].area == area && m_path[m_pathIndex - 1].area))
 		LsZeBadLink(m_path[m_pathIndex - 1].area, area);
 	// (the slot that's free, or ran out first)
 	int slot = 0;

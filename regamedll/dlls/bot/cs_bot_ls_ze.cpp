@@ -42,10 +42,10 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
-// (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
+// (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
 cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
@@ -2366,7 +2366,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 			bool baseReady = (pBase->pev->flags & FL_DUCKING) && (pBase->pev->origin - b.foot).Make2D().IsLengthLessThan(24.0f);
 			if (!baseReady && d < 80.0f)
 				wish = Vector2D(0, 0);
-			else if (LsZeOff() & 16384)
+			else if (!LsZeSteps() || (LsZeOff() & 16384))	// (the running jump: a test, off by default - safe did worse with it, 5.8% vs 9.3% past its wall in 40-min batches)
 			{
 				if (baseReady && ground && d < 44.0f && now - zb.jumpedAt > 0.6f)
 				{
@@ -2393,7 +2393,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 			}
 			if (!ground)
 				*buttons |= IN_DUCK;
-			else if (!(LsZeOff() & 16384) && baseReady)
+			else if (LsZeSteps() && !(LsZeOff() & 16384) && baseReady)
 				*buttons &= ~IN_DUCK;
 		}
 	}
@@ -2724,6 +2724,24 @@ void LsZeCommand()
 		s_floodBoost = FStrEq(what, "floodboost");
 		ZeFlood(Vector(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5))), CMD_ARGC() >= 7 ? Q_atoi(CMD_ARGV(6)) : 40000);
 		s_floodBoost = false;
+		return;
+	}
+	// (tests: ls_mode ze clear x y z - floor and ceiling over a point by line traces, and whether a standing and a
+	// crouched body fit there)
+	if (FStrEq(what, "clear") && CMD_ARGC() >= 6)
+	{
+		Vector p(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		TraceResult up, dn, hs, hc;
+		UTIL_TraceLine(p, p + Vector(0, 0, 300), ignore_monsters, nullptr, &up);
+		UTIL_TraceLine(p, p - Vector(0, 0, 300), ignore_monsters, nullptr, &dn);
+		float fl = dn.vecEndPos.z;
+		Vector s1(p.x, p.y, fl + HalfHumanHeight + 1.0f), s2(p.x, p.y, fl + 18.0f + 1.0f);
+		UTIL_TraceHull(s1, s1, ignore_monsters, human_hull, nullptr, &hs);
+		UTIL_TraceHull(s2, s2, ignore_monsters, head_hull, nullptr, &hc);
+		CBaseEntity *pu = up.pHit ? CBaseEntity::Instance(up.pHit) : nullptr, *pd = dn.pHit ? CBaseEntity::Instance(dn.pHit) : nullptr;
+		CONSOLE_ECHO("ls_mode ze clear %.0f %.0f: floor %.0f (%s%s), ceiling %.0f (%s), room %.0f; stand %s, crouch %s\n", p.x, p.y, fl, pd ? STRING(pd->pev->classname) : "-",
+			dn.fStartSolid ? ", start solid" : "", up.vecEndPos.z, pu ? STRING(pu->pev->classname) : "-", up.vecEndPos.z - fl, (hs.fStartSolid || hs.fAllSolid) ? "no" : "yes",
+			(hc.fStartSolid || hc.fAllSolid) ? "no" : "yes");
 		return;
 	}
 	// (tests: ls_mode ze floodfrom fx fy fz tx ty tz - the flood from a point, the way it gets nearest the target)
