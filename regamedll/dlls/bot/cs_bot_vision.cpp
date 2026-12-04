@@ -1378,6 +1378,10 @@ CBasePlayer *CCSBot::FindMostDangerousThreat()
 			int lsApi = LsApiThreat(this, pPlayer);
 			if (lsApi == 1)
 				continue;
+			// (Loner-Strike: a person's forced order - asked a third time - breaking off a fight: no
+			// enemy noticed for those few seconds)
+			if (LsForced() && BotRelationship(pPlayer) != BOT_TEAMMATE)
+				continue;
 			// is it an enemy?
 			if (BotRelationship(pPlayer) == BOT_TEAMMATE)
 			{

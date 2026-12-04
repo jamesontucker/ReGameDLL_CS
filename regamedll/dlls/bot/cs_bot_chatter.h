@@ -369,6 +369,7 @@ public:
 
 	BotStatementType GetType() const { return m_type; }							// return the type of statement this is
 	bool IsImportant() const;													// return true if this statement is "important" and not personality chatter
+	const char *LsFirstPhrase() const;											// Loner-Strike: the first phrase's name ("" none)
 
 	bool HasSubject() const { return (m_subject != UNDEFINED_SUBJECT); }
 	void SetSubject(int playerID) { m_subject = playerID; }						// who this statement is about

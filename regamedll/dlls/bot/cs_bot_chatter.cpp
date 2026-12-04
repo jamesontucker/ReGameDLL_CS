@@ -1318,8 +1318,17 @@ void BotChatterInterface::AddStatement(BotStatement *statement, bool mustAdd)
 		return;
 	}
 
+	// Loner-Strike: who the bot is decides who talks and which lines (ls_bot chatter): a quiet
+	// one skips some, a chatty or a fitting one gets a few through Minimal; else the stock rule
+	int lsKeep = (GetVerbosity() == MINIMAL || GetVerbosity() == NORMAL) ? m_me->LsChatKeep(statement, GetVerbosity() == MINIMAL) : -1;
+	if (lsKeep == 0)
+	{
+		delete statement;
+		return;
+	}
+
 	// if we only want mission-critical radio chatter, ignore non-important phrases
-	if (GetVerbosity() == MINIMAL && !statement->IsImportant())
+	if (GetVerbosity() == MINIMAL && !statement->IsImportant() && lsKeep != 1)
 	{
 		delete statement;
 		return;
@@ -1444,6 +1453,126 @@ void BotChatterInterface::ReportEnemies()
 void BotChatterInterface::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther)
 {
 	;
+}
+
+const char *BotStatement::LsFirstPhrase() const
+{
+	for (int i = 0; i < m_count; i++)
+	{
+		if (m_statement[i].isPhrase && m_statement[i].phrase)
+			return m_statement[i].phrase->GetName();
+	}
+	return "";
+}
+
+// ---- Loner-Strike: each bot's own voice (bot_ls_chatter_persona) ---------------------------
+//
+// gm_people tells the brain how each bot talks (ls_bot chatter): a chatty one calls out more, a
+// quiet one rarely; a try-hard gives the tactical reports, a warm one the "nice shot"s, a tilty
+// one the "aw hell" as it dies (teamkilled, nearly always), a goofy one the brags and thrills.
+// The Voice callouts level (bot_chatter) still sets the amount: at Normal the quiet ones drop
+// lines; at Minimal a few lines that fit the bot get through, spaced out (one a bot every half
+// minute or so, one a team every 8 s), and the quiet ones skip the social yes / on my way calls
+
+extern cvar_t cv_bot_ls_chatter_persona;	// cs_bot_ls.cpp
+
+enum LsChatKind { LS_CHAT_OTHER, LS_CHAT_TACTICAL, LS_CHAT_WARM, LS_CHAT_ANGRY, LS_CHAT_GOOFY, LS_CHAT_SOCIAL };
+
+static LsChatKind LsChatKindOf(const char *name)
+{
+	static const char *const tactical[] = { "EnemySpotted", "InCombat", "Clear", "EnemyDown", "NoEnemiesLeft", "OneEnemyLeft",
+		"TwoEnemiesLeft", "ThreeEnemiesLeft", "ReportingIn", "HeardNoise", "SniperWarning", "SniperKilled", "LostEnemy",
+		"ClearedArea", "RequestReport", "Help", "PinnedDown", "CoverMe", "KilledMyEnemy" };
+	static const char *const warm[] = { "NiceShot", "NiceShotSir", "NiceShotCommander", "PepTalk", "Agree", "MeToo" };
+	static const char *const angry[] = { "FrustrationEmote", "KilledFriend", "Disagree" };
+	static const char *const goofy[] = { "ThrillEmote", "OnARollBrag", "TauntCamper", "PreventEscapeBrag", "WonRoundQuickly", "ScaredEmote" };
+	static const char *const social[] = { "Affirmative", "Negative", "AgreeWithPlan", "OnMyWay", "CoveringFriend", "FollowingSir",
+		"FollowingCommander", "WaitingHere" };
+	for (const char *n : tactical) if (FStrEq(name, n)) return LS_CHAT_TACTICAL;
+	for (const char *n : warm) if (FStrEq(name, n)) return LS_CHAT_WARM;
+	for (const char *n : angry) if (FStrEq(name, n)) return LS_CHAT_ANGRY;
+	for (const char *n : goofy) if (FStrEq(name, n)) return LS_CHAT_GOOFY;
+	for (const char *n : social) if (FStrEq(name, n)) return LS_CHAT_SOCIAL;
+	return LS_CHAT_OTHER;
+}
+
+bool CCSBot::LsChatProfiled() const
+{
+	return m_lsChatTalk >= 0 && cv_bot_ls_chatter_persona.value > 0.0f;
+}
+
+float CCSBot::LsChatTalk() const
+{
+	static const float talk[] = { 0.25f, 0.6f, 1.0f, 1.4f, 1.8f };
+	return LsChatProfiled() ? talk[clamp(m_lsChatTalk, 0, 4)] : 1.0f;
+}
+
+int CCSBot::LsChatKeep(const BotStatement *statement, bool minimal)
+{
+	if (!LsChatProfiled())
+		return -1;
+	LsChatKind kind = LsChatKindOf(statement->LsFirstPhrase());
+	float talk = LsChatTalk();
+	// (the mission calls - the bomb, the plan, hostages - always go; a quiet one often keeps its
+	// "roger" / "on my way" to itself)
+	if (statement->IsImportant())
+		return (kind == LS_CHAT_SOCIAL && RANDOM_FLOAT(0.0f, 1.0f) > talk) ? 0 : -1;
+	bool fits = (kind == LS_CHAT_TACTICAL && m_lsChatTryhard) || (kind == LS_CHAT_WARM && m_lsChatWarmth == 2)
+		|| (kind == LS_CHAT_ANGRY && m_lsChatTemper == 2) || (kind == LS_CHAT_GOOFY && m_lsChatHumor >= 2);
+	bool against = (kind == LS_CHAT_WARM && m_lsChatWarmth == 0) || (kind == LS_CHAT_ANGRY && m_lsChatTemper == 0)
+		|| (kind == LS_CHAT_GOOFY && m_lsChatHumor == 0);
+	if (against && RANDOM_FLOAT(0.0f, 1.0f) < 0.8f)
+		return 0;
+	if (!minimal)
+		return RANDOM_FLOAT(0.0f, 1.0f) < talk * (fits ? 1.5f : 1.0f) ? 1 : 0;
+	// Minimal: a line that's this bot's own, now and then; a chatty one's other lines more rarely
+	float now = gpGlobals->time;
+	static float s_teamAt[2] = { 0.0f, 0.0f };
+	int team = (m_iTeam == CT) ? 1 : 0;
+	float p = fits ? 0.5f * talk : (kind != LS_CHAT_OTHER && talk > 1.0f) ? 0.25f * (talk - 1.0f) : 0.0f;
+	// (a new map: the clock started over)
+	if (s_teamAt[team] > now + 60.0f)
+		s_teamAt[team] = 0.0f;
+	if (m_lsChatExtraAt > now + 300.0f)
+		m_lsChatExtraAt = 0.0f;
+	if (now < m_lsChatExtraAt || now < s_teamAt[team] || RANDOM_FLOAT(0.0f, 1.0f) >= p)
+		return 0;
+	m_lsChatExtraAt = now + 30.0f / talk;
+	s_teamAt[team] = now + 8.0f;
+	return 1;
+}
+
+float CCSBot::LsNiceShotChance() const
+{
+	if (!LsChatProfiled())
+		return 40.0f;
+	float base = m_lsChatWarmth == 2 ? 80.0f : m_lsChatWarmth == 0 ? 10.0f : 40.0f;
+	return Q_min(95.0f, base * Q_min(LsChatTalk(), 1.4f));
+}
+
+void CCSBot::LsChatKilled(bool teamkill)
+{
+	if (!LsChatProfiled() || m_lsChatTemper != 2 || !IsAlive())
+		return;
+	BotChatterInterface *chat = GetChatter();
+	if (chat->GetVerbosity() != BotChatterInterface::MINIMAL && chat->GetVerbosity() != BotChatterInterface::NORMAL)
+		return;
+	float p = teamkill ? 0.9f : 0.35f * Q_min(LsChatTalk(), 1.4f);
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= p)
+		return;
+	static const BotPhrase *frustration = TheBotPhrases ? TheBotPhrases->GetPhrase("FrustrationEmote") : nullptr;
+	char *say = frustration ? frustration->GetSpeakable(GetProfile()->GetVoiceBank()) : nullptr;
+	if (!say)
+		return;
+	Radio(say, nullptr, GetProfile()->GetVoicePitch());
+	chat->ResetRadioSilenceDuration();
+}
+
+void CCSBot::LsChatOnKill()
+{
+	if (!LsChatProfiled() || m_lsChatHumor < 2 || RANDOM_FLOAT(0.0f, 1.0f) >= 0.3f * Q_min(LsChatTalk(), 1.4f))
+		return;
+	GetChatter()->Say(RANDOM_LONG(0, 1) ? "OnARollBrag" : "ThrillEmote", 3.0f, RANDOM_FLOAT(0.5f, 1.2f));
 }
 
 // Invoked when we die

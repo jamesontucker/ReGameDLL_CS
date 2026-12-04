@@ -323,6 +323,10 @@ void CCSBot::Attack(CBasePlayer *victim)
 	if (LsApiThreat(this, victim) == 1)
 		return;
 
+	// Loner-Strike: breaking off for a person's forced order (a few seconds): no fight now
+	if (LsForced())
+		return;
+
 	// zombies never attack
 	if (cv_bot_zombie.value != 0.0f)
 		return;
