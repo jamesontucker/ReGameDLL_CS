@@ -1488,7 +1488,11 @@ void CCSBot::LsRideTick()
 			Vector to = mid + b.offset;
 			to.z = pM->pev->origin.z + m.stops[b.from].floor + 36.0f;
 			TraceResult tr;
-			UTIL_TraceLine(EyePosition(), to, ignore_monsters, ENT(pev), &tr);
+			// (a crouched body's hull, not a line: a see-through volume a body walks through - a func_door made a light
+			// effect with no player clipping (zhlt_noclip), ze_moon_palace_b3's `darklight` over its escape - stops a line
+			// but not a hull, and was taken for a shut door to open)
+			Vector from = pev->origin + Vector(0, 0, (pev->flags & FL_DUCKING) ? 0.0f : 18.0f);
+			UTIL_TraceHull(from, to, ignore_monsters, head_hull, ENT(pev), &tr);
 			CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
 			Q_snprintf(b.lastHit, sizeof(b.lastHit), "%s %.2f", pHit ? STRING(pHit->pev->classname) : "-", tr.flFraction);
 			if (pHit && !Q_strncmp(STRING(pHit->pev->classname), "func_door", 9) && static_cast<CBaseToggle *>(pHit)->m_toggle_state == TS_AT_BOTTOM)
@@ -1557,6 +1561,27 @@ void CCSBot::LsRideTick()
 			b.duck = standNo && crouchOk;
 			if (b.duck && d2 < 110.0f)
 				b.jump = false;
+		}
+		// (a gap between the floor and it - its rails' trench: jumped across at the edge, not walked into. On
+		// ze_moon_palace_b3 the riders ran off the platform's edge into the trench and stood under the train till it went)
+		if (!b.jump && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
+		{
+			Vector dir = (b.spot - pev->origin);
+			dir.z = 0.0f;
+			if (dir.IsLengthGreaterThan(1.0f))
+			{
+				dir = dir.Normalize();
+				TraceResult tg;
+				Vector ahead = pev->origin + dir * 28.0f;
+				UTIL_TraceHull(ahead, ahead - Vector(0, 0, 40.0f), ignore_monsters, human_hull, ENT(pev), &tg);
+				CBaseEntity *pG = tg.pHit ? CBaseEntity::Instance(tg.pHit) : nullptr;
+				bool onIt = pG && pG == pM;
+				if (!tg.fStartSolid && tg.flFraction >= 1.0f && !onIt)
+				{
+					b.jump = true;
+					b.hopAt = now;
+				}
+			}
 		}
 		// (held at its side - a sill, a heli's door lip half a man high: a crouch-jump over it)
 		if (!b.jump && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
@@ -2252,6 +2277,18 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			Vector2D fwd(cosf(yaw), sinf(yaw)), right(sinf(yaw), -cosf(yaw));
 			*forward = DotProduct(wish, fwd) * speed;
 			*strafe = DotProduct(wish, right) * speed;
+		}
+	}
+	if (cv_bot_ls_trace.value > 1.0f && b.phase == P_BOARD)
+	{
+		static float s_dbgAt[MAX_CLIENTS + 1];
+		if (gpGlobals->time - s_dbgAt[me] > 0.5f)
+		{
+			s_dbgAt[me] = gpGlobals->time;
+			char note[128];
+			Q_snprintf(note, sizeof(note), "ride drive: move %d fwd %.0f strafe %.0f to %.0f %.0f jump %d duck %d vel %.0f", int(b.move), *forward, *strafe, b.spot.x, b.spot.y,
+				int(b.jump), int(b.duck), bot->pev->velocity.Make2D().Length());
+			pBot->LsTraceNote(note);
 		}
 	}
 	if (b.jump)

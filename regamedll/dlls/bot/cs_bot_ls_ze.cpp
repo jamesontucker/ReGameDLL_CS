@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
@@ -1701,12 +1701,12 @@ void LsZeFloodLink(int maxCells)
 		int(cells.size()), made, shortcuts, far, high, walls, noNav, made > 0 ? (ok ? ", nav saved" : ", SAVE FAILED") : "");
 }
 
-static void ZeFlood(const Vector &target, int maxCells)
+static void ZeFlood(const Vector &target, int maxCells, const Vector *from = nullptr)
 {
 	std::vector<Vector> cells;
 	std::vector<int> parent;
 	std::vector<char> crouch;
-	LsBodyFlood(cells, parent, crouch, maxCells, nullptr);
+	LsBodyFlood(cells, parent, crouch, maxCells, from);
 	if (cells.empty())
 		return;
 	Vector lo = cells[0], hi = cells[0], best = cells[0];
@@ -1767,7 +1767,7 @@ static void ZeFlood(const Vector &target, int maxCells)
 struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; int climber = 0; float climberSince = -1.0f; };
 static std::vector<ZeBoost> s_zeBoosts;
 static int s_zeBoostFor = -1;
-struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; };	// role 1 base, 2 climber
+struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; float backUntil = 0.0f; };	// role 1 base, 2 climber
 static ZeBoostBot s_zeBoostBot[MAX_CLIENTS + 1];
 
 // A ledge the nav joins in one rise past a jump that a body really climbs alone, in steps a jump each - two
@@ -2366,13 +2366,35 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 			bool baseReady = (pBase->pev->flags & FL_DUCKING) && (pBase->pev->origin - b.foot).Make2D().IsLengthLessThan(24.0f);
 			if (!baseReady && d < 80.0f)
 				wish = Vector2D(0, 0);
-			else if (baseReady && ground && d < 44.0f && now - zb.jumpedAt > 0.6f)
+			else if (LsZeOff() & 16384)
 			{
-				*buttons |= IN_JUMP;
-				zb.jumpedAt = now;
+				if (baseReady && ground && d < 44.0f && now - zb.jumpedAt > 0.6f)
+				{
+					*buttons |= IN_JUMP;
+					zb.jumpedAt = now;
+				}
+			}
+			else if (baseReady)
+			{
+				// (a running jump onto its head: from a stride off, moving at it, upright - pressed against the base's side
+				// a body can't get on (two hulls touch 32 apart, it jumps straight up and lands beside it: ze_moon_palace_b3's
+				// spawn hall, 1 climb in 12). Touching it: a step back first, then the run at it)
+				float toward = ground ? DotProduct(Vector2D(bot->pev->velocity.x, bot->pev->velocity.y), wish) : 0.0f;
+				if (ground && d < 40.0f)
+					zb.backUntil = now + 0.5f;
+				if (now < zb.backUntil && ground && d < 72.0f)
+					wish = wish * -1.0f;
+				else if (ground && d < 70.0f && toward > 100.0f && now - zb.jumpedAt > 0.6f)
+				{
+					*buttons |= IN_JUMP;
+					*buttons &= ~IN_DUCK;
+					zb.jumpedAt = now;
+				}
 			}
 			if (!ground)
 				*buttons |= IN_DUCK;
+			else if (!(LsZeOff() & 16384) && baseReady)
+				*buttons &= ~IN_DUCK;
 		}
 	}
 	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
@@ -2704,6 +2726,13 @@ void LsZeCommand()
 		s_floodBoost = false;
 		return;
 	}
+	// (tests: ls_mode ze floodfrom fx fy fz tx ty tz - the flood from a point, the way it gets nearest the target)
+	if (FStrEq(what, "floodfrom") && CMD_ARGC() >= 9)
+	{
+		Vector f(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		ZeFlood(Vector(Q_atof(CMD_ARGV(6)), Q_atof(CMD_ARGV(7)), Q_atof(CMD_ARGV(8))), 60000, &f);
+		return;
+	}
 	if (FStrEq(what, "hurtat") && CMD_ARGC() >= 6)
 	{
 		Vector p(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
@@ -2776,6 +2805,51 @@ CBaseEntity *CCSBot::LsZeGateAhead(float within, float back, Vector *hold)
 				continue;
 			if (pHit && ZeGate(pHit))
 			{
+				hit = true;
+				break;
+			}
+		}
+		// (or a breakable block across the segment that the line misses - it ran into a wall beside it first: a brick
+		// between two walls on ze_mario_tower_lg, the humans pressed into the wall's corner for minutes, never shooting)
+		if (!hit && !(LsZeOff() & 32768))
+		{
+			Vector lo(Q_min(a.x, b.x) - 16.0f, Q_min(a.y, b.y) - 16.0f, Q_min(a.z, b.z) + 8.0f);
+			Vector hi(Q_max(a.x, b.x) + 16.0f, Q_max(a.y, b.y) + 16.0f, Q_max(a.z, b.z) + 64.0f);
+			for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+			{
+				if (pB->pev->solid == SOLID_NOT || pB->pev->takedamage == DAMAGE_NO || pB->pev->health <= 0.0f)
+					continue;
+				const Vector &bl = pB->pev->absmin, &bh = pB->pev->absmax;
+				if (bh.x < lo.x || bl.x > hi.x || bh.y < lo.y || bl.y > hi.y || bh.z < lo.z || bl.z > hi.z)
+					continue;
+				// (the segment really crosses it, in 2D, at body height - not one beside the way)
+				Vector2D d2(b.x - a.x, b.y - a.y);
+				float t0 = 0.0f, t1 = 1.0f;
+				bool cross = true;
+				for (int ax = 0; ax < 2 && cross; ax++)
+				{
+					float o = ax ? a.y : a.x, dd = ax ? d2.y : d2.x, mn = (ax ? bl.y : bl.x) - 8.0f, mx = (ax ? bh.y : bh.x) + 8.0f;
+					if (Q_fabs(dd) < 0.01f)
+						cross = o >= mn && o <= mx;
+					else
+					{
+						float u0 = (mn - o) / dd, u1 = (mx - o) / dd;
+						if (u0 > u1)
+						{
+							float t = u0;
+							u0 = u1;
+							u1 = t;
+						}
+						t0 = Q_max(t0, u0);
+						t1 = Q_min(t1, u1);
+						cross = t0 <= t1;
+					}
+				}
+				if (!cross || Q_max(a.z, b.z) >= bh.z - 8.0f || Q_min(a.z, b.z) + 64.0f < bl.z)
+					continue;
+				Vector meet = a + (b - a) * t0;
+				tr.vecEndPos = meet;
+				tr.pHit = pB->edict();
 				hit = true;
 				break;
 			}
@@ -2940,13 +3014,15 @@ static float ZeStarterDelay(const ZeSwitch &sw, string_t ride)
 
 // Time to press the ride's button: most of the humans are near enough to be on it before it goes (the walk left to
 // its stop, at a run, inside the delay), or one has waited by it long enough, or the clock is short
+static float ZeLeft(const Vector &pos);
 static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 {
 	float now = gpGlobals->time;
 	float delay = ZeStarterDelay(s_zeSw[si], pRide->pev->targetname);
 	Vector at = pRide->pev->origin;
 	float reach = Q_min(1500.0f, Q_max(350.0f, 0.5f * 240.0f * delay));
-	int humans = 0, near = 0;
+	int humans = 0, near = 0, coming = 0;
+	bool byLeft = !(LsZeOff() & 65536);
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
@@ -2955,6 +3031,10 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 		humans++;
 		if ((p->pev->origin - at).IsLengthLessThan(reach))
 			near++;
+		// (the ones that can get here: a walk left the clock allows, not stuck far back behind a ledge or a portal)
+		float l = byLeft ? ZeLeft(p->pev->origin) : -1.0f;
+		if (!byLeft || (l >= 0.0f && l < 6000.0f))
+			coming++;
 	}
 	if (!humans || !near)
 	{
@@ -2964,11 +3044,17 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	if (s_zeRideNearSince < 0.0f || now < s_zeRideNearSince)
 		s_zeRideNearSince = now;
 	float left = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
-	// (one waiting by it: only once it's waited long, and the others are coming or the clock is getting short - pressed
-	// after 20 s with the rest of ze_moon_palace_b3's humans across the map, the train went with nobody on it, the end
-	// killed them all: 4 escapes, 0 wins)
-	float waitLong = left < delay + 150.0f ? 20.0f : 90.0f;
-	return near * 10 >= humans * 7 || now - s_zeRideNearSince > waitLong || left < delay + 40.0f;
+	if (!byLeft)
+	{
+		float waitLong = left < delay + 150.0f ? 20.0f : 90.0f;
+		return near * 10 >= humans * 7 || now - s_zeRideNearSince > waitLong || left < delay + 40.0f;
+	}
+	// (pressed once the pack that can get here is by the train - the rest get no wait - or once the clock is short;
+	// never for one waiting alone while the others are on their way: on ze_moon_palace_b3 the train went with the
+	// presser late and the rest still coming, round after round)
+	if (coming < 1)
+		coming = 1;
+	return near * 10 >= coming * 7 || left < delay + 40.0f;
 }
 
 static void ZeLeftEnsure(const Vector &goal);
