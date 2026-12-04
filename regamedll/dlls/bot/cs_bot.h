@@ -28,6 +28,11 @@
 
 #pragma once
 
+// (windows.h defines near and far as empty macros: the Loner-Strike bot code uses them as names)
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
 
 #include "bot/cs_gamestate.h"
 #include "bot/cs_bot_manager.h"

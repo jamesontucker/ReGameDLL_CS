@@ -76,7 +76,7 @@ bool CCSBot::LsMeleeOn(CBasePlayer *pEnemy) const
 	float mode = cv_bot_ls_melee.value;
 	// (SoccerJam: everyone holds a knife, but the ball is the game - the moves go at the one
 	// with the ball, or one it's in a short scrap with (LsSjLetsBe), and no longer)
-	if (mode <= 0.0f || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || !LsMeleeTeamOk(m_iTeam) || (LsSjOn() && !LsSjHasBall(pEnemy) && !LsSjScrapping(this, pEnemy)))
+	if (mode <= 0.0f || !pEnemy || !pEnemy->IsAlive() || !IsUsingKnife() || !LsMeleeTeamOk(m_iTeam) || (LsSjOn() && !LsSjHasBall(pEnemy) && !LsSjScrapping(const_cast<CCSBot *>(this), pEnemy)))
 		return false;
 	CBasePlayerWeapon *pTheirs = static_cast<CBasePlayerWeapon *>(pEnemy->m_pActiveItem);
 	return pTheirs && pTheirs->m_iId == WEAPON_KNIFE && (mode >= 2.0f || LsKnifeOnly());
