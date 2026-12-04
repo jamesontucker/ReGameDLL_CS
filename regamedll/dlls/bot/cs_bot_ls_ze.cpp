@@ -2726,6 +2726,24 @@ void LsZeCommand()
 		s_floodBoost = false;
 		return;
 	}
+	// (tests: ls_mode ze clear x y z - floor and ceiling over a point by line traces, and whether a standing and a
+	// crouched body fit there)
+	if (FStrEq(what, "clear") && CMD_ARGC() >= 6)
+	{
+		Vector p(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		TraceResult up, dn, hs, hc;
+		UTIL_TraceLine(p, p + Vector(0, 0, 300), ignore_monsters, nullptr, &up);
+		UTIL_TraceLine(p, p - Vector(0, 0, 300), ignore_monsters, nullptr, &dn);
+		float fl = dn.vecEndPos.z;
+		Vector s1(p.x, p.y, fl + HalfHumanHeight + 1.0f), s2(p.x, p.y, fl + 18.0f + 1.0f);
+		UTIL_TraceHull(s1, s1, ignore_monsters, human_hull, nullptr, &hs);
+		UTIL_TraceHull(s2, s2, ignore_monsters, head_hull, nullptr, &hc);
+		CBaseEntity *pu = up.pHit ? CBaseEntity::Instance(up.pHit) : nullptr, *pd = dn.pHit ? CBaseEntity::Instance(dn.pHit) : nullptr;
+		CONSOLE_ECHO("ls_mode ze clear %.0f %.0f: floor %.0f (%s%s), ceiling %.0f (%s), room %.0f; stand %s, crouch %s\n", p.x, p.y, fl, pd ? STRING(pd->pev->classname) : "-",
+			dn.fStartSolid ? ", start solid" : "", up.vecEndPos.z, pu ? STRING(pu->pev->classname) : "-", up.vecEndPos.z - fl, (hs.fStartSolid || hs.fAllSolid) ? "no" : "yes",
+			(hc.fStartSolid || hc.fAllSolid) ? "no" : "yes");
+		return;
+	}
 	// (tests: ls_mode ze floodfrom fx fy fz tx ty tz - the flood from a point, the way it gets nearest the target)
 	if (FStrEq(what, "floodfrom") && CMD_ARGC() >= 9)
 	{
