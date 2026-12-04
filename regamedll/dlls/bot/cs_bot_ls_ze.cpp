@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps - jurassic's rock pile, not yet shown to help)
@@ -2798,6 +2798,51 @@ CBaseEntity *CCSBot::LsZeGateAhead(float within, float back, Vector *hold)
 				continue;
 			if (pHit && ZeGate(pHit))
 			{
+				hit = true;
+				break;
+			}
+		}
+		// (or a breakable block across the segment that the line misses - it ran into a wall beside it first: a brick
+		// between two walls on ze_mario_tower_lg, the humans pressed into the wall's corner for minutes, never shooting)
+		if (!hit && !(LsZeOff() & 32768))
+		{
+			Vector lo(Q_min(a.x, b.x) - 16.0f, Q_min(a.y, b.y) - 16.0f, Q_min(a.z, b.z) + 8.0f);
+			Vector hi(Q_max(a.x, b.x) + 16.0f, Q_max(a.y, b.y) + 16.0f, Q_max(a.z, b.z) + 64.0f);
+			for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+			{
+				if (pB->pev->solid == SOLID_NOT || pB->pev->takedamage == DAMAGE_NO || pB->pev->health <= 0.0f)
+					continue;
+				const Vector &bl = pB->pev->absmin, &bh = pB->pev->absmax;
+				if (bh.x < lo.x || bl.x > hi.x || bh.y < lo.y || bl.y > hi.y || bh.z < lo.z || bl.z > hi.z)
+					continue;
+				// (the segment really crosses it, in 2D, at body height - not one beside the way)
+				Vector2D d2(b.x - a.x, b.y - a.y);
+				float t0 = 0.0f, t1 = 1.0f;
+				bool cross = true;
+				for (int ax = 0; ax < 2 && cross; ax++)
+				{
+					float o = ax ? a.y : a.x, dd = ax ? d2.y : d2.x, mn = (ax ? bl.y : bl.x) - 8.0f, mx = (ax ? bh.y : bh.x) + 8.0f;
+					if (Q_fabs(dd) < 0.01f)
+						cross = o >= mn && o <= mx;
+					else
+					{
+						float u0 = (mn - o) / dd, u1 = (mx - o) / dd;
+						if (u0 > u1)
+						{
+							float t = u0;
+							u0 = u1;
+							u1 = t;
+						}
+						t0 = Q_max(t0, u0);
+						t1 = Q_min(t1, u1);
+						cross = t0 <= t1;
+					}
+				}
+				if (!cross || Q_max(a.z, b.z) >= bh.z - 8.0f || Q_min(a.z, b.z) + 64.0f < bl.z)
+					continue;
+				Vector meet = a + (b - a) * t0;
+				tr.vecEndPos = meet;
+				tr.pHit = pB->edict();
 				hit = true;
 				break;
 			}
