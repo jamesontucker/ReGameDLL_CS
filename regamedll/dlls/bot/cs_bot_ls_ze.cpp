@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -1143,6 +1143,22 @@ static bool ZeSeesBrush(CCSBot *me, CBaseEntity *p, const Vector &at)
 	return tr.flFraction >= 1.0f || tr.pHit == p->edict();
 }
 
+// Where to shoot a breakable from here: the nearest point of its box to the eye, a little inside - a big brush entity's
+// middle can be deep inside it or behind another part (ze_mario_tower_lg's 2000-health wall, 1056 x 624: nobody saw
+// its middle, nobody shot); its middle if that's the one in sight
+static Vector ZeBreakAimFor(CCSBot *me, CBaseEntity *p)
+{
+	Vector mid = ZeBreakAt(p);
+	if (LsZeOff() & 1048576)
+		return mid;
+	Vector eye = me->GetEyePosition();
+	const Vector &lo = p->pev->absmin, &hi = p->pev->absmax;
+	Vector near(Q_max(lo.x + 4.0f, Q_min(hi.x - 4.0f, eye.x)), Q_max(lo.y + 4.0f, Q_min(hi.y - 4.0f, eye.y)), Q_max(lo.z + 4.0f, Q_min(hi.z - 4.0f, eye.z)));
+	if (ZeSeesBrush(me, p, near))
+		return near;
+	return mid;
+}
+
 static void ZeBreakSeen(CBaseEntity *p)
 {
 	s_zeBreak = p;
@@ -1166,7 +1182,7 @@ static void ZeBreakFire(CCSBot *me)
 	if (!p || now - s_zeBreakAt > 8.0f || now < s_zeBreakAt || p->pev->takedamage == DAMAGE_NO || p->pev->health <= 0.0f
 		|| p->pev->solid == SOLID_NOT || me->IsOnLadder())
 		return;
-	Vector at = ZeBreakAt(p);
+	Vector at = ZeBreakAimFor(me, p);
 	if ((at - me->pev->origin).IsLengthGreaterThan(1500.0f) || !ZeSeesBrush(me, p, at))
 		return;
 	CBasePlayer *pFoe = me->GetEnemy();
@@ -1767,7 +1783,7 @@ static void ZeFlood(const Vector &target, int maxCells, const Vector *from = nul
 struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; int climber = 0; float climberSince = -1.0f; };
 static std::vector<ZeBoost> s_zeBoosts;
 static int s_zeBoostFor = -1;
-struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; float backUntil = 0.0f; };	// role 1 base, 2 climber
+struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; float backUntil = 0.0f; float queuedAt = -1.0f; };	// role 1 base, 2 climber
 static ZeBoostBot s_zeBoostBot[MAX_CLIENTS + 1];
 
 // A ledge the nav joins in one rise past a jump that a body really climbs alone, in steps a jump each - two
@@ -2201,6 +2217,19 @@ void CCSBot::LsZeBoostTick()
 			{
 				b.climber = me;
 				b.climberSince = now;
+			}
+			// (waiting its turn behind another climber isn't the climb failing: its own clock starts with its turn - the
+			// queue gave up one by one at 8 s, each skipping that ledge 90 s, and most of ze_moon_palace_b3's pack never
+			// left the spawn hall. A turn that doesn't come in 45 s is given up all the same)
+			if (!slotFree && b.climber != me && !(LsZeOff() & 524288))
+			{
+				if (zb.queuedAt < 0.0f)
+					zb.queuedAt = now;
+				if (now - zb.queuedAt < 45.0f)
+				{
+					zb.since = now;
+					b.lastUse = now;	// (and the base waits on while someone's queued)
+				}
 			}
 		}
 		// (a base waits for climbers a while; a climber with no base for long, or 25 s at it, gives up for now)
@@ -3615,12 +3644,14 @@ bool CCSBot::LsZeHumanTick()
 	if (pGate)
 	{
 		// (a breakable standing across the way - a barricade, boards, a pane: not a slab, a glass floor or roof the path
+		// (wider than tall is a slab only when it's low: a body-high wall in an odd-shaped brush entity is a gate - ze_mario_tower_lg's
+		// 2000-health wall at (-1150 3400), 1056 x 624 x 320 across, held its humans till the clock ran out)
 		// runs over or under; nor one only the map breaks)
 		Vector gs = pGate->pev->absmax - pGate->pev->absmin;
 		if (FClassnameIs(pGate->pev, "func_breakable") && pGate->pev->takedamage != DAMAGE_NO && pGate->pev->health < 3000.0f
-			&& !(pGate->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && Q_min(gs.x, gs.y) <= gs.z)
+			&& !(pGate->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && (Q_min(gs.x, gs.y) <= gs.z || (gs.z >= 72.0f && !(LsZeOff() & 1048576))))
 		{
-			Vector at = (pGate->pev->absmin + pGate->pev->absmax) * 0.5f;
+			Vector at = ZeBreakAimFor(this, pGate);
 			ZeBreakSeen(pGate);
 			if (ZeSeesBrush(this, pGate, at) && !IsAttacking())
 			{
