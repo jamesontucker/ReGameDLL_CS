@@ -467,7 +467,7 @@ static void ZeRead()
 				continue;
 			size += spared[i]->GetSizeX() * spared[i]->GetSizeY();
 			for (auto &e : ends)
-				near = Q_min(near, (*spared[i]->GetCenter() - e).LengthSquared());
+				near = Q_min(near, float((*spared[i]->GetCenter() - e).LengthSquared()));
 		}
 		// (floor the end spares beats the end trigger's own floor, which it may well kill - ze_keep_surviving's
 		// trigger is in the kill, the room beside it isn't)
@@ -526,7 +526,7 @@ static void ZeRead()
 				pMid = area;
 		s_zeAt = *pMid->GetCenter();
 		for (auto area : s_zeZone)
-			s_zeRadius = Q_max(s_zeRadius, (*area->GetCenter() - s_zeAt).Make2D().Length());
+			s_zeRadius = Q_max(s_zeRadius, float((*area->GetCenter() - s_zeAt).Make2D().Length()));
 		s_zeHaveZone = true;
 	}
 	int endCount = 0;

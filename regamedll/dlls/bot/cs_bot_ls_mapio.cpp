@@ -1492,7 +1492,7 @@ static void Build()
 						l.detour = 4;
 					}
 					else
-						best = Q_min(best, (*s_areas[x.to]->GetCenter() - *s_areas[l.from]->GetCenter()).Length());
+						best = Q_min(best, float((*s_areas[x.to]->GetCenter() - *s_areas[l.from]->GetCenter()).Length()));
 				}
 				if (any && ok)
 				{
@@ -1998,7 +1998,7 @@ static void LsIoPressSpot(CCSBot *bot, const Switch &sw, Vector *spot, int *idx)
 			continue;
 		float d = 1e18f;
 		for (const Vector &g : gained)
-			d = Q_min(d, (g - nr.second).LengthSquared());
+			d = Q_min(d, float((g - nr.second).LengthSquared()));
 		if (d < best)
 		{
 			best = d;

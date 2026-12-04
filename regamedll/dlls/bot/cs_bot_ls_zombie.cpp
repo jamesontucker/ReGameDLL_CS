@@ -562,7 +562,7 @@ static void LsZpPlanGroups()
 		{
 			float d = 1.0e9f;
 			for (int j = 0; j < g; j++)
-				d = Q_min(d, (UTIL_PlayerByIndex(ids[k])->pev->origin - UTIL_PlayerByIndex(ids[seed[j]])->pev->origin).Length());
+				d = Q_min(d, float((UTIL_PlayerByIndex(ids[k])->pev->origin - UTIL_PlayerByIndex(ids[seed[j]])->pev->origin).Length()));
 			if (d > farD)
 			{
 				farD = d;
@@ -1914,7 +1914,7 @@ bool CCSBot::LsZpHideTick()
 	}
 	float nearest = 1.0e9f;
 	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
-		nearest = Q_min(nearest, (pZombie->pev->origin - pev->origin).Length());
+		nearest = Q_min(nearest, float((pZombie->pev->origin - pev->origin).Length()));
 	});
 	bool pressed = nearest < 700.0f && IsAtHidingSpot();
 	if (now < m_lsZpHideAt && !pressed)
@@ -1939,7 +1939,7 @@ bool CCSBot::LsZpHideTick()
 			float mine = (at - pev->origin).Length();
 			float theirs = 1.0e9f;
 			LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
-				theirs = Q_min(theirs, (pZombie->pev->origin - at).Length());
+				theirs = Q_min(theirs, float((pZombie->pev->origin - at).Length()));
 			});
 			// (they'd be there first)
 			if (theirs < 0.8f * mine)
@@ -2063,7 +2063,7 @@ bool CCSBot::LsZpBackOff(CBasePlayer *pEnemy)
 			auto consider = [&](const Vector &way, float bonus) {
 				float theirs = 1.0e9f;
 				LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
-					theirs = Q_min(theirs, (pZombie->pev->origin - way).Length());
+					theirs = Q_min(theirs, float((pZombie->pev->origin - way).Length()));
 				});
 				float score = Q_min(theirs, 1500.0f) + bonus - 0.3f * (way - pev->origin).Length();
 				if (score > bestScore)
