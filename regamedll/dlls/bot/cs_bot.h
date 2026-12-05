@@ -2001,6 +2001,10 @@ public:
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 	int LsZeHoldFor() const { return m_lsZeHoldFor; }
+	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
+	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
+	bool LsStuntActive() const;						// an ls_bot stunt or game going (cs_bot_ls_orders.cpp)
+	float m_lsStillOnPurposeAt = -100.0f;			// a mode's code had it stand still on purpose then (a deathrun trap wait)
 	int LsPathIndex() const { return m_pathIndex; }
 	int LsPathLength() const { return m_pathLength; }
 	Vector LsPathPos(int i) const { return m_path[i].pos; }
@@ -2201,6 +2205,44 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 bool LsZeBoostCosts();
 void LsZeBadLink(const CNavArea *from, const CNavArea *to);	// a climb nobody makes: out of the paths for two minutes
 bool LsZeBoosting(CBasePlayer *bot);
+// Loner-Strike: Zombie Escape's moves for every mode (bot/cs_bot_ls_stuck.cpp). Mode bits for the per-mode switches:
+enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128 };
+int LsModeKind();
+bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
+extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount;
+void LsStuckRegister();
+struct LsStuckRules
+{
+	const char *tag = "stuck";
+	void (*cut)(const CNavArea *from, const CNavArea *to) = nullptr;
+	float clipSecs = 3.0f, teleSecs = 6.0f, levelSecs = 12.0f, dropSecs = 8.0f, cutSecs = 120.0f;	// (0: that check off)
+	bool clip = true;						// the clip check (a body blocked where a line isn't)
+	bool waiting = false;					// still on purpose: no cut
+	bool resetWhenWaiting = false;			// ... and the clock starts again (Zombie Escape's runs on)
+	bool clipNeedsTall = false;				// the clip check only for a wall higher than a crouch-jump (Zombie Escape: as it was)
+	bool skipMovers = false;				// a door or any brush entity in the way: waiting on it, no cut (Zombie Escape: as it was)
+	bool advanceWhenAt = false;				// on the next point already: the link after it is the one (Zombie Escape: as it was)
+	bool dry = false;						// (tests: logged, the path kept)
+};
+bool LsStuckCheck(CCSBot *me, const LsStuckRules &r);
+void LsStuckCutAdd(const CNavArea *from, const CNavArea *to, float secs);
+bool LsStuckCutHas(const CNavArea *from, const CNavArea *to);
+int LsStuckCutCount();
+bool LsStuckCutOut(const CNavArea *from, const CNavArea *to);
+bool LsStuckCuts();
+void LsStuckReport();
+bool LsSoftCrouch(CCSBot *me);
+void LsSoftFloorTick(CCSBot *me, const char *tag);
+Vector LsBreakMid(CBaseEntity *p);
+bool LsSeesBrush(CCSBot *me, CBaseEntity *p, const Vector &at);
+bool LsFragileFloor(CBaseEntity *p);
+bool LsShotSafe(CCSBot *me, CBaseEntity *p, const Vector &at);
+bool LsFragileNear(const Vector &pos, float r);
+bool LsCarefulShot(CCSBot *me);
+Vector LsBreakAimFor(CCSBot *me, CBaseEntity *p, bool *unsafe);
+bool LsOverFragile(const CNavArea *area);
+bool LsFragileCosts();
+extern cvar_t cv_bot_ls_ze_fragile_cost;
 CBaseEntity *LsRideEntity(int mover);
 void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay);
 void LsDriveStop(CCSBot *me);
@@ -2878,6 +2920,9 @@ public:
 		// Loner-Strike rides: trains and lifts linked in the nav, a mover's floor only where it is (bot_ls_ride)
 		m_lsRide = lsTaste && LsRideCosts();
 		m_lsBoost = LsZeBoostCosts();
+		// Loner-Strike: links bots got stuck at, out for a while (every mode: bot_ls_stuck_cut); floors a touch breaks, dear
+		m_lsCut = LsStuckCuts();
+		m_lsFragile = !LsZeOn() && LsSkillOn(cv_bot_ls_fragile_cost) && LsFragileCosts() && cv_bot_ls_fragile_amount.value > 0.0f;
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -2973,6 +3018,10 @@ public:
 					return -1.0f;
 			}
 			// (Zombie Escape: a boost takes two)
+			if (m_lsCut && !ladder && LsStuckCutOut(fromArea, area))
+				return -1.0f;
+			if (m_lsFragile && LsOverFragile(area))
+				dist += cv_bot_ls_fragile_amount.value;
 			if (m_lsBoost)
 			{
 				dist = LsZeBoostCost(m_bot, area, ladder ? nullptr : fromArea, dist);
@@ -3111,6 +3160,8 @@ private:
 	bool m_lsIo;
 	bool m_lsRide;
 	bool m_lsBoost;
+	bool m_lsCut;
+	bool m_lsFragile;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;

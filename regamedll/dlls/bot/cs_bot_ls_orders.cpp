@@ -259,6 +259,13 @@ bool CCSBot::LsStuntHoldFire() const
 		|| s->mode == ST_RACE || s->mode == ST_SEEK;
 }
 
+bool CCSBot::LsStuntActive() const
+{
+	const LsStunt *s = LsStOf(this);
+	float now = gpGlobals->time;
+	return s && ((s->mode != ST_NONE && now < s->until) || now < s->backUntil || s->gap > 0.0f);
+}
+
 bool CCSBot::LsStuntSilent() const
 {
 	const LsStunt *s = LsStOf(this);
