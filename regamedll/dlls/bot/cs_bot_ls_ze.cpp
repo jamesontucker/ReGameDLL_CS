@@ -2163,7 +2163,10 @@ void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 	to->GetClosestPointOnArea(&pa, &pb);
 	if (pb.z - pa.z <= JumpCrouchHeight + 4.0f || (s_zeBoostFor == g_lsNavLoads && ZeBoostOf(from, to) >= 0))
 		return;
+	bool had = LsStuckCutHas(from, to);
 	LsStuckCutAdd(from, to, 120.0f);
+	if (had)
+		return;
 	// (and the same ledge's other links: from the floor round there up onto it, or onto what's beside it at its
 	// height - ze_blackmesa_cave's balcony had six, found one at a time 5 s each)
 	int more = 0;
