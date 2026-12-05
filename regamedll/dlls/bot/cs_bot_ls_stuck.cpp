@@ -21,10 +21,11 @@
 // Mode bits: 1 Classic on a stock map, 2 Classic on any other de_/cs_/as_/es_ map, 4 Fun (map I/O on: fun_ maps), 8 Jailbreak
 // (jail_/jb_ maps), 16 Zombie Plague, 32 Deathrun, 64 Zombie Escape (its own switches), 128 anything else
 // Defaults by the A/B sims (round 47): stock Classic maps exactly as they were (no cut was ever called for there); stuck-link
-// cuts on custom Classic maps, Fun and Zombie Plague - not Jailbreak (prisoners at their shut cells are waiting, and cut
+// cuts on custom Classic maps and Zombie Plague - not Fun (no win shown: once doors and jumpable walls were left alone
+// it hardly ever cut), not Jailbreak (prisoners at their shut cells are waiting, and cut
 // links had more of them leave the cells) nor Deathrun (its course code owns gaps, drops and waits); soft floors and the
 // breakable aim in every mode but stock Classic and the rest. 0 off everywhere
-cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "22", FCVAR_SERVER, 22.0f, nullptr };
+cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "18", FCVAR_SERVER, 18.0f, nullptr };
 cvar_t cv_bot_ls_soft_crouch = { "bot_ls_soft_crouch", "62", FCVAR_SERVER, 62.0f, nullptr };
 cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", FCVAR_SERVER, 62.0f, nullptr };
 cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
