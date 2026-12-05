@@ -933,6 +933,73 @@ static bool ZeGateLinkShut(const CNavArea *from, const CNavArea *to)
 	return false;
 }
 
+// Level links a body's hull can't cross where a line can - a player clip the nav was learned across (the learner's
+// lines go through clips): dear at nav load, not cut (cutting them cut good links before - round 30's ZeCutClipped).
+// ze_mario_tower_lg's bridge ends at a clip wall the nav runs through; the real way to its far side, a teleport, was
+// 6000 dearer and never taken
+struct ZeClipLink { unsigned int from, to; };
+static std::vector<ZeClipLink> s_zeClipDear;
+static int s_zeClipDearFor = -1;
+cvar_t cv_bot_ls_ze_clip_cost = { "bot_ls_ze_clip_cost", "0", FCVAR_SERVER, 0.0f, nullptr };	// (off: 780 links on ze_blackmesa_cave, most of them good - round 46)
+static void ZeClipDearRead()
+{
+	s_zeClipDear.clear();
+	s_zeClipDearFor = g_lsNavLoads;
+	if (cv_bot_ls_ze_clip_cost.value <= 0.0f)
+		return;
+	for (CNavArea *A : TheNavAreaList)
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+				if (!B || B == A)
+					continue;
+				Vector pa, pb;
+				A->GetClosestPointOnArea(B->GetCenter(), &pa);
+				B->GetClosestPointOnArea(&pa, &pb);
+				if (Q_fabs(pb.z - pa.z) > StepHeight)
+					continue;
+				// (from a little back inside A to a little inside B, a step up high: a step or a sill doesn't count)
+				Vector d = pb - pa;
+				d.z = 0.0f;
+				Vector dirv = d.IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : d;
+				dirv.z = 0.0f;
+				if (dirv.IsLengthLessThan(1.0f))
+					continue;
+				dirv = dirv.Normalize();
+				float z = Q_max(pa.z, pb.z) + HalfHumanHeight + StepHeight + 2.0f;
+				Vector a(pa.x - dirv.x * 20.0f, pa.y - dirv.y * 20.0f, z), b(pb.x + dirv.x * 20.0f, pb.y + dirv.y * 20.0f, z);
+				TraceResult th;
+				UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &th);
+				if (th.fStartSolid || th.flFraction >= 1.0f || th.pHit != ENT(0))
+					continue;
+				// (nor a low gap a crouched body gets through)
+				Vector ac(a.x, a.y, Q_max(pa.z, pb.z) + 18.0f + StepHeight + 2.0f), bc(b.x, b.y, ac.z);
+				UTIL_TraceHull(ac, bc, ignore_monsters, head_hull, nullptr, &th);
+				if (!th.fStartSolid && th.flFraction >= 1.0f)
+					continue;
+				// (a line through at chest height clear: nothing a point sees - a clip)
+				TraceResult tl;
+				Vector la(a.x, a.y, Q_max(pa.z, pb.z) + 40.0f), lb(b.x, b.y, la.z);
+				UTIL_TraceLine(la, lb, ignore_monsters, nullptr, &tl);
+				if (tl.flFraction < 1.0f || tl.fStartSolid)
+					continue;
+				s_zeClipDear.push_back({ A->GetID(), B->GetID() });
+			}
+	if (!s_zeClipDear.empty())
+		CONSOLE_ECHO("ls_mode ze: %d level links a body can't cross where a line can (clips), dear\n", int(s_zeClipDear.size()));
+}
+
+static bool ZeClipDear(const CNavArea *from, const CNavArea *to)
+{
+	if (s_zeClipDearFor != g_lsNavLoads || s_zeClipDear.empty())
+		return false;
+	for (auto &c : s_zeClipDear)
+		if (c.from == from->GetID() && c.to == to->GetID())
+			return true;
+	return false;
+}
+
 static void ZeLinkAcross()
 {
 	int made = 0;
@@ -1354,6 +1421,7 @@ static void ZeUpkeep()
 		{
 			LsZeNavRepair();
 			ZeLinkAcross();
+			ZeClipDearRead();
 			ZeCutClimbs();
 			ZeHopsFromSpawn();
 			LsIoNavChanged();	// (the teleports' ways on looked at again with the new links)
@@ -1883,7 +1951,7 @@ static void ZeFlood(const Vector &target, int maxCells, const Vector *from = nul
 			if (cells[i] == best)
 				bi = int(i);
 		int shown = 0, k = 0;
-		for (int i = bi; i >= 0 && shown < 40; i = parent[i], k++)
+		for (int i = bi; i >= 0 && shown < 160; i = parent[i], k++)
 		{
 			int pi = parent[i];
 			bool step = pi >= 0 && Q_fabs(cells[i].z - cells[pi].z) > 20.0f;
@@ -2329,6 +2397,18 @@ static bool ZeClipCheck(CCSBot *me)
 	// (a drop - the next area far below - it stands at 8 s without going over: over a railing, or a clip above it, a body
 	// doesn't make. ze_blackmesa_cave's way down to the water from the spawn: the nav drops over a railing, the humans
 	// jiggled at it till a zombie had them, and the map's way down, a ladder a few steps on, was never taken)
+	// (or any link at all it's been at 12 s, getting nowhere: a gap jump it doesn't make - ze_blackmesa_cave's catwalk, a
+	// 100-unit jump across where the catwalk itself turns through a gap in the railing a few steps on)
+	if (from && to && from != to && dist <= 300.0f && now - s_zeStillSince[mi] >= 12.0f && me->LsZeHoldFor() == 0 && LsRidePhase(me) == 0
+		&& !LsZeBoosting(me) && !(LsZeOff() & 1073741824) && !me->IsAttacking())
+	{
+		s_zeStillSince[mi] = now;
+		ZeBadLevelLink(from, to);
+		if (cv_bot_ls_trace.value > 1.0f)
+			me->LsTraceNote("ze link: stuck at it 12 s, link out");
+		me->DestroyPath();
+		return true;
+	}
 	if (from && to && from != to && dist <= 300.0f && now - s_zeStillSince[mi] >= 8.0f && to->GetZ(&next) < me->GetFeetZ() - 100.0f
 		&& me->LsZeHoldFor() == 0 && LsRidePhase(me) == 0 && !LsZeBoosting(me) && !(LsZeOff() & 1073741824))
 	{
@@ -2457,6 +2537,8 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 	// to it, to hold there and press what opens it; ze_safe_base4's walls a trigger breaks are its only ways on)
 	if (ZeGateLinkShut(fromArea, area))
 		dist += 6000.0f;
+	if (ZeClipDear(fromArea, area))
+		dist += cv_bot_ls_ze_clip_cost.value;
 	if (!s_zeFragileAreas.empty() || s_zeFragileAreasFor != g_lsNavLoads)
 		if (!(cv_bot_ls_ze_fragile_cost.value <= 0.0f) && ZeOverFragile(area))
 			dist += cv_bot_ls_ze_fragile_cost.value;

@@ -31,6 +31,9 @@
 */
 
 #include "precompiled.h"
+
+// (Loner-Strike: drop-in links into a floor-wide teleport that has a floor under it too; 0 off)
+cvar_t cv_bot_ls_tele_dropin = { "bot_ls_tele_dropin", "1", FCVAR_SERVER, 1.0f, nullptr };
 #include <vector>
 #include <algorithm>
 
@@ -1013,7 +1016,11 @@ static void Build()
 			}
 			// (none: one hanging in the air under a ledge, fallen into - the ledges it's in a running
 			// fall's reach of, open air between; the nearest few)
-			if (t.under.empty())
+			// (Loner-Strike: and the same for a floor-wide one with floor under it that's no way in - a pit's
+			// floor nobody walks to: ze_mario_tower_lg's teleport onto the far side of its clip wall is a sheet
+			// over a pit, dropped onto from the walkway beside it, and was "not reached from any floor")
+			bool underWalked = !t.under.empty();
+			if (t.under.empty() || (!t.thin && cv_bot_ls_tele_dropin.value > 0.0f))
 			{
 				std::vector<std::pair<float, int>> drops;
 				for (size_t i = 0; i < n; i++)
@@ -1041,9 +1048,16 @@ static void Build()
 					drops.push_back(std::make_pair(gap, int(i)));
 				}
 				std::sort(drops.begin(), drops.end());
+				size_t before = t.under.size();
 				for (size_t d = 0; d < drops.size() && d < 4; d++)
-					t.under.push_back(std::make_pair(drops[d].second, Vector(tc.x, tc.y, hi.z)));
-				t.dropIn = !t.under.empty();
+				{
+					bool have = false;
+					for (auto &u : t.under)
+						have = have || u.first == drops[d].second;
+					if (!have)
+						t.under.push_back(std::make_pair(drops[d].second, Vector(tc.x, tc.y, hi.z)));
+				}
+				t.dropIn = t.under.size() > before || (!underWalked && !t.under.empty());
 			}
 			for (string_t dname : t.dests)
 			{
