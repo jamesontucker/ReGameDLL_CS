@@ -79,6 +79,10 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 	if (!IsAlive())
 		return;
 
+	// Loner-Strike: a shadowed player died - onto the killer (before anything below can return)
+	if (event == EVENT_PLAYER_DIED && pEntity && pEntity->IsPlayer())
+		LsStuntOnDeath(static_cast<CBasePlayer *>(pEntity), (pOther && pOther->IsPlayer()) ? static_cast<CBasePlayer *>(pOther) : nullptr);
+
 	CBasePlayer *pPlayer = static_cast<CBasePlayer *>(pEntity);
 
 	// Loner-Strike: a flash going off. It knows someone over there may be blind only when it saw

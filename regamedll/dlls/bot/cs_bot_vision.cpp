@@ -1376,6 +1376,8 @@ CBasePlayer *CCSBot::FindMostDangerousThreat()
 				continue;
 			// (Loner-Strike: a plugin's say - ls_bot enemy / ignore: left alone, or the one to fight)
 			int lsApi = LsApiThreat(this, pPlayer);
+			if (lsApi == 0)
+				lsApi = LsStuntThreat(pPlayer);	// (a duel, a game held fire for, a trader's killer)
 			if (lsApi == 1)
 				continue;
 			// (Loner-Strike: a person's forced order - asked a third time - breaking off a fight: no

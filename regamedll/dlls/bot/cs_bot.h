@@ -1118,7 +1118,20 @@ public:
 													// (carrierOk: a follow or a go, which the carrier takes keeping the bomb)
 	bool LsCarrierOrdersOk() const;					// the carrier may follow / come with the bomb now (bot_ls_carrier_follow)
 	bool LsForced() const;							// a person's forced order is on: no fights while it lasts
-	float m_lsForceUntil = 0.0f;					// (ls_bot ... force: asked a third time, done mid-fight)
+	float m_lsForceUntil = 0.0f;
+	// a person's fun orders and party games (cs_bot_ls_orders.cpp)
+	bool LsStuntCommand(const char *what);			// ls_bot <id> aimat / boost / duel / seek ...: true when it was one
+	void LsStuntPostUpdate();						// after the state machine: the stunt's moves, aim and trigger
+	bool LsStuntAimTick();							// Upkeep: an exact aim it holds (true: the aim is taken care of)
+	int LsStuntThreat(const CBasePlayer *pPlayer) const;	// 0 as usual, 1 not noticed, 2 first
+	bool LsStuntHoldFire() const;					// a game it holds fire for (hide, seek, race, duel...)
+	bool LsStuntSilent() const;						// hiding: no chatter
+	void LsStuntClear(const char *why);				// all of it off (why: logged, nullptr not)
+	CBasePlayerItem *LsStuntLockItem();				// the gun it's locked to (weaponlock; the knife for a race or duel)
+	bool LsCongaTick(CBasePlayer *pLeader);			// FollowState: single file on the trail (true: it moved itself)
+	void LsCongaSet(float gap);
+	float LsCongaGap() const;						// the conga gap set (0 none)						// follow ... gap <units> (0: the usual follow)
+	void LsStuntOnDeath(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a trader's leader died					// (ls_bot ... force: asked a third time, done mid-fight)
 	// how it talks on the voice chatter (ls_bot chatter, gm_people; bot_ls_chatter_persona):
 	// talk 0 silent .. 4 spammer (-1 not told: stock), temper 0 chill .. 2 tilty, warmth 0 cold
 	// .. 2 warm, humor 0 none 1 dry 2 goofy 3 troll, a try-hard
@@ -1487,6 +1500,7 @@ private:
 		float nextTry = 0.0f;
 		int tries = 0;								// times sent back on its way (without getting closer)
 		float bestDist = 1e9f;						// the closest it's been to where it was sent
+		float cap = 0.0f;							// "for <secs>": the order's end, holding included (0 none)
 	};
 	LsOrder m_lsOrder;
 	bool m_lsOrderFields = false;					// fuser4/vuser1 hold this code's order marks (cleared on respawn)
@@ -2269,6 +2283,9 @@ void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, i
 
 // Loner-Strike plugin API (cs_bot_ls_api.cpp): a plugin's per-bot overrides
 void LsApiRegisterCVars();
+void LsStuntMapStart();	// cs_bot_ls_orders.cpp
+void LsStuntRegisterCVars();
+CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
 void LsApiMapStart();									// a new map: every override gone
 bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one
 CBasePlayer *LsApiForcedEnemy(const CBasePlayer *me);	// the enemy a plugin set (nullptr none)

@@ -40,7 +40,9 @@ void CCSBot::Upkeep()
 
 	// aiming must be smooth - update often
 	// (Loner-Strike: or a quick turn to someone heard running at it mid-fight)
-	if (LsRunnerGlance())
+	if (LsStuntAimTick())
+		;	// (Loner-Strike: an exact aim a person's order holds - aimat, shootmate, face, a boost's stillness)
+	else if (LsRunnerGlance())
 		;
 	else if (IsAimingAtEnemy())
 	{
@@ -1055,6 +1057,7 @@ void CCSBot::Update()
 	LsRidePostUpdate();	// Loner-Strike: riding something (bot_ls_ride)
 	LsSjPostUpdate();	// Loner-Strike: SoccerJam movement, look and kicks (bot_ls_soccer)
 	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
+	LsStuntPostUpdate();	// Loner-Strike: a person's fun order or party game (ls_bot boost / duel / seek ...)
 	LsApiPostUpdate();	// Loner-Strike: a plugin's freeze, look, knife, trigger (ls_bot freeze ...; nothing unless one asked)
 
 	// Loner-Strike: a prefire, looking back while falling back

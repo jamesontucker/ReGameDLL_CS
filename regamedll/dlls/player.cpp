@@ -6318,6 +6318,15 @@ void CBasePlayer::SelectItem(const char *pstr)
 	if (!pItem || pItem == m_pActiveItem)
 		return;
 
+	// Loner-Strike: a bot locked to a gun (ls_bot weaponlock) or to the knife (a race, a duel):
+	// nothing else comes out
+	if (IsBot())
+	{
+		CBasePlayerItem *pLsLock = LsStuntLockItemOf(this);
+		if (pLsLock && pLsLock != pItem && pItem->m_iId != WEAPON_C4)
+			return;
+	}
+
 #ifdef REGAMEDLL_FIXES
 	if (!pItem->CanDeploy())
 		return;

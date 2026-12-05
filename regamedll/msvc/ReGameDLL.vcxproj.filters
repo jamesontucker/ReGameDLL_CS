@@ -381,6 +381,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_api.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_orders.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_melee.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
