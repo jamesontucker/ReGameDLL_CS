@@ -3707,6 +3707,15 @@ static void ZeSoftFloor(CCSBot *me)
 			me->LsTraceNote("ze soft floor: crouched across");
 		s_zeSoftUntil[mi] = now + 0.6f;
 		me->Crouch();
+		static float s_noteAt[MAX_CLIENTS + 1];
+		if (cv_bot_ls_trace.value > 1.0f && !(me->pev->flags & FL_DUCKING) && now - s_noteAt[mi] > 0.25f)
+		{
+			s_noteAt[mi] = now;
+			char note[128];
+			Q_snprintf(note, sizeof(note), "ze soft floor: not ducked, speed %.0f crouching %d button %d", me->pev->velocity.Length2D(), int(me->IsCrouching()),
+				int((me->pev->button & IN_DUCK) != 0));
+			me->LsTraceNote(note);
+		}
 	}
 	else if (s_zeSoftUntil[mi] > 0.0f && (now >= s_zeSoftUntil[mi] || now < s_zeSoftUntil[mi] - 5.0f))
 	{
