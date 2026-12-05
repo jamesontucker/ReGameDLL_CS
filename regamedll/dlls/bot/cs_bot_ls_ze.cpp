@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path, 536870912 a teleport link stood at never taken out)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -2297,6 +2297,19 @@ static bool ZeClipCheck(CCSBot *me)
 	Vector d = next - me->pev->origin;
 	d.z = 0.0f;
 	float dist = d.Length();
+	// (a teleport's link - the next point thousands away - it stands still at for 6 s: the trigger isn't where a body gets.
+	// ze_mario_tower_lg's lower level links to the end through the fall catcher under the map, over a player clip;
+	// its humans stood at the clip till the clock ran out)
+	if (from && to && from != to && dist > 600.0f && now - s_zeStillSince[mi] >= 6.0f && me->LsZeHoldFor() == 0 && LsRidePhase(me) == 0
+		&& !LsZeBoosting(me) && !(LsZeOff() & 536870912))
+	{
+		s_zeStillSince[mi] = now;
+		ZeBadLevelLink(from, to);
+		if (cv_bot_ls_trace.value > 1.0f)
+			me->LsTraceNote("ze teleport link: can't get in, link out");
+		me->DestroyPath();
+		return true;
+	}
 	if (!from || !to || from == to || dist < 8.0f || dist > 300.0f || Q_fabs(next.z - me->GetFeetZ()) > 20.0f)
 		return false;
 	Vector dir = d * (1.0f / dist);
