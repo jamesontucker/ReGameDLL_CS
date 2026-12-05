@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -1146,8 +1146,93 @@ static bool ZeSeesBrush(CCSBot *me, CBaseEntity *p, const Vector &at)
 // Where to shoot a breakable from here: the nearest point of its box to the eye, a little inside - a big brush entity's
 // middle can be deep inside it or behind another part (ze_mario_tower_lg's 2000-health wall, 1056 x 624: nobody saw
 // its middle, nobody shot); its middle if that's the one in sight
+// A floor any hit breaks (a breakable, flat, of a few health) - a shot through a barricade or past it that lands on one drops
+// whoever's on it, or the way on with it. ze_mario_tower_lg's bridge behind the 2000-health wall, health 1: the wall's
+// shooters broke it through the wall, round after round, before anyone crossed
+static bool ZeFragileFloor(CBaseEntity *p)
+{
+	if (!p || !FClassnameIs(p->pev, "func_breakable") || p->pev->takedamage == DAMAGE_NO || p->pev->health <= 0.0f || p->pev->health > 60.0f
+		|| (p->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) || p->pev->solid == SOLID_NOT)
+		return false;
+	Vector sz = p->pev->absmax - p->pev->absmin;
+	return sz.z <= 40.0f && Q_min(sz.x, sz.y) >= 64.0f;
+}
+
+// a shot from the eye at a point of the barricade, on through it (bullets go through walls) and past it: is it a fragile
+// floor it lands on?
+static bool ZeShotSafe(CCSBot *me, CBaseEntity *p, const Vector &at)
+{
+	if (LsZeOff() & 67108864)
+		return true;
+	Vector eye = me->GetEyePosition();
+	Vector dir = at - eye;
+	if (dir.IsLengthLessThan(1.0f))
+		return true;
+	dir = dir.Normalize();
+	TraceResult tr;
+	UTIL_TraceLine(eye, eye + dir * 2000.0f, ignore_monsters, p->edict(), &tr);
+	if (tr.flFraction >= 1.0f || !tr.pHit)
+		return true;
+	CBaseEntity *pHit = CBaseEntity::Instance(tr.pHit);
+	if (pHit && pHit->edict() == me->edict())
+		return true;
+	return !ZeFragileFloor(pHit);
+}
+
+static bool s_zeAimUnsafe = false;	// (the last ZeBreakAimFor found no point a shot at keeps off a fragile floor)
+
+// (a fragile floor this near: shots at a barricade only standing still, and spaced - a moving gun's spread sprayed the floor
+// beside the line: ze_mario_tower_lg's shooters, pacing at the wall, broke the bridge 150 units off, never on the line)
+static std::vector<EHANDLE> s_zeFragile;
+static float s_zeFragileAt = -1.0f;
+static bool ZeFragileNear(const Vector &pos, float r)
+{
+	if (LsZeOff() & 134217728)
+		return false;
+	float now = gpGlobals->time;
+	if (s_zeFragileAt < 0.0f || now - s_zeFragileAt > 3.0f || now < s_zeFragileAt)
+	{
+		s_zeFragileAt = now;
+		s_zeFragile.clear();
+		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+			if (ZeFragileFloor(pB))
+			{
+				EHANDLE h;
+				h = pB;
+				s_zeFragile.push_back(h);
+			}
+	}
+	for (EHANDLE &h : s_zeFragile)
+	{
+		CBaseEntity *pB = h;
+		if (!pB || !ZeFragileFloor(pB))
+			continue;
+		const Vector &lo = pB->pev->absmin, &hi = pB->pev->absmax;
+		float dx = Q_max(0.0f, Q_max(lo.x - pos.x, pos.x - hi.x)), dy = Q_max(0.0f, Q_max(lo.y - pos.y, pos.y - hi.y)), dz = Q_max(0.0f, Q_max(lo.z - pos.z, pos.z - hi.z));
+		if (dx * dx + dy * dy + dz * dz < r * r)
+			return true;
+	}
+	return false;
+}
+
+static float s_zeCarefulShotAt[MAX_CLIENTS + 1];
+static bool ZeCarefulShot(CCSBot *me)
+{
+	if (!ZeFragileNear(me->pev->origin, 450.0f))
+		return true;
+	int i = me->entindex();
+	float now = gpGlobals->time;
+	if (i < 1 || i > MAX_CLIENTS || me->pev->velocity.Length() > 40.0f)
+		return false;
+	if (now < s_zeCarefulShotAt[i] && now > s_zeCarefulShotAt[i] - 2.0f)
+		return false;
+	s_zeCarefulShotAt[i] = now + 0.35f;
+	return true;
+}
+
 static Vector ZeBreakAimFor(CCSBot *me, CBaseEntity *p)
 {
+	s_zeAimUnsafe = false;
 	Vector mid = ZeBreakAt(p);
 	if (LsZeOff() & 1048576)
 		return mid;
@@ -1169,7 +1254,7 @@ static Vector ZeBreakAimFor(CCSBot *me, CBaseEntity *p)
 				Vector dir(Q_cos(yaw), Q_sin(yaw), up * 0.35f);
 				TraceResult tr;
 				UTIL_TraceLine(eye, eye + dir * 400.0f, ignore_monsters, me->edict(), &tr);
-				if (tr.flFraction < 1.0f && tr.pHit == p->edict() && tr.flFraction < best)
+				if (tr.flFraction < 1.0f && tr.pHit == p->edict() && tr.flFraction < best && ZeShotSafe(me, p, tr.vecEndPos))
 				{
 					best = tr.flFraction;
 					hit = tr.vecEndPos;
@@ -1178,10 +1263,12 @@ static Vector ZeBreakAimFor(CCSBot *me, CBaseEntity *p)
 		}
 		if (best < 1.0f)
 			return hit;
+		s_zeAimUnsafe = !ZeShotSafe(me, p, mid);
 		return mid;
 	}
-	if (ZeSeesBrush(me, p, near))
+	if (ZeSeesBrush(me, p, near) && ZeShotSafe(me, p, near))
 		return near;
+	s_zeAimUnsafe = !ZeShotSafe(me, p, mid);
 	return mid;
 }
 
@@ -1209,7 +1296,7 @@ static void ZeBreakFire(CCSBot *me)
 		|| p->pev->solid == SOLID_NOT || me->IsOnLadder())
 		return;
 	Vector at = ZeBreakAimFor(me, p);
-	if ((at - me->pev->origin).IsLengthGreaterThan(1500.0f) || !ZeSeesBrush(me, p, at))
+	if (s_zeAimUnsafe || (at - me->pev->origin).IsLengthGreaterThan(1500.0f) || !ZeSeesBrush(me, p, at))
 		return;
 	CBasePlayer *pFoe = me->GetEnemy();
 	// (a big barricade - a wall that takes a magazine or more - is kept shot at while the zombies are still a way off:
@@ -1227,7 +1314,7 @@ static void ZeBreakFire(CCSBot *me)
 	// (a pistol fires once a press: let go every other frame)
 	int i = me->entindex();
 	s_zeBreakShot[i] = !s_zeBreakShot[i] || !me->IsUsingPistol();
-	if (s_zeBreakShot[i])
+	if (s_zeBreakShot[i] && ZeCarefulShot(me))
 	{
 		me->PrimaryAttack();
 		s_zeBreakShots++;
@@ -3765,6 +3852,7 @@ bool CCSBot::LsZeHumanTick()
 			&& !(pGate->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && (Q_min(gs.x, gs.y) <= gs.z || (gs.z >= 72.0f && !(LsZeOff() & 1048576))))
 		{
 			Vector at = ZeBreakAimFor(this, pGate);
+			bool unsafe = s_zeAimUnsafe;
 			ZeBreakSeen(pGate);
 			// (a big one is shot at while the nearest zombie is still a way off - fighting at it, nobody broke it)
 			bool fightNear = IsAttacking();
@@ -3778,13 +3866,13 @@ bool CCSBot::LsZeHumanTick()
 			if (ZeSeesBrush(this, pGate, at) && !fightNear)
 			{
 				SetLookAt("Loner-Strike: ze shoot it", &at, PRIORITY_HIGH, 0.6f);
-				if (ZeFacing(this, at, 8.0f))
+				if (ZeFacing(this, at, 8.0f) && !unsafe && ZeCarefulShot(this))
 				{
 					if (IsUsingKnife() || IsUsingGrenade())
 						EquipBestWeapon(MUST_EQUIP);
 					PrimaryAttack();
 				}
-				LsWhy("ze: shooting the way open");
+				LsWhy(unsafe ? "ze: not shooting, a fragile floor behind it" : "ze: shooting the way open");
 			}
 			else if (!IsAttacking() && !(LsZeOff() & 262144))
 			{
