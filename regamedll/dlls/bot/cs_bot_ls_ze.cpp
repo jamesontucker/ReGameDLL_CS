@@ -972,7 +972,7 @@ static void ZeClipDearRead()
 				Vector a(pa.x - dirv.x * 20.0f, pa.y - dirv.y * 20.0f, z), b(pb.x + dirv.x * 20.0f, pb.y + dirv.y * 20.0f, z);
 				TraceResult th;
 				UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &th);
-				if (th.fStartSolid || th.flFraction >= 1.0f || th.pHit != ENT(0))
+				if (th.fStartSolid || th.flFraction >= 1.0f || th.pHit != ENT(0) || th.vecPlaneNormal.z >= 0.7f)
 					continue;
 				// (nor a low gap a crouched body gets through)
 				Vector ac(a.x, a.y, Q_max(pa.z, pb.z) + 18.0f + StepHeight + 2.0f), bc(b.x, b.y, ac.z);
@@ -2351,6 +2351,7 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 // (each think: a human standing still on its path, the next point near and level, a body's hull blocked toward it where a
 // line isn't - a clip - takes the link out and goes round)
 static float s_zeStillSince[MAX_CLIENTS + 1];
+static float s_zeSoftUntil[MAX_CLIENTS + 1];	// (crouched till then: a floor that breaks at a run, or a low gap - LsZeSoftCrouch)
 static Vector s_zeStillAt[MAX_CLIENTS + 1];
 static unsigned int s_zeStillLink[MAX_CLIENTS + 1];	// (the link it's been at all that time: a new one restarts the clock)	// (where it was when the clock started: a jiggle on the spot is still still)
 static bool ZeClipCheck(CCSBot *me)
@@ -2429,11 +2430,31 @@ static bool ZeClipCheck(CCSBot *me)
 	UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
 	if (th.fStartSolid || th.flFraction >= 1.0f || !th.pHit || th.pHit != ENT(0))
 		return false;
+	// (a slope a body walks up - the clip ramp a mapper lays over stairs - isn't a wall)
+	if (th.vecPlaneNormal.z >= 0.7f)
+		return false;
 	// (not a step or a sill: a step up higher, still blocked)
 	Vector up(0, 0, StepHeight + 2.0f);
 	UTIL_TraceHull(a + up, b + up, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
-	if (!th.fStartSolid && th.flFraction >= 1.0f)
+	if (!th.fStartSolid && (th.flFraction >= 1.0f || th.vecPlaneNormal.z >= 0.7f))
 		return false;
+	// (nor a low gap a crouched body gets through - ze_glacial_facility_dp's way out of the spawn is one: the cut took it
+	// out two minutes at a time, and its first switch got pressed half as often)
+	if (!ducked)
+	{
+		Vector ca(a.x, a.y, me->GetFeetZ() + 18.0f + 1.0f), cb(b.x, b.y, ca.z);
+		UTIL_TraceHull(ca, cb, ignore_monsters, head_hull, me->edict(), &th);
+		if (!th.fStartSolid && th.flFraction >= 1.0f)
+		{
+			// (crouched through it, then)
+			s_zeSoftUntil[mi] = now + 1.5f;
+			s_zeStillSince[mi] = now;
+			me->Crouch();
+			if (cv_bot_ls_trace.value > 1.0f)
+				me->LsTraceNote("ze low gap: crouched through");
+			return false;
+		}
+	}
 	Vector eyeLow(a.x, a.y, me->GetFeetZ() + 24.0f);
 	UTIL_TraceLine(eyeLow, eyeLow + dir * Q_min(dist, 64.0f), ignore_monsters, me->edict(), &tl);
 	if (tl.flFraction < 1.0f)
@@ -2462,7 +2483,7 @@ static bool ZeClipCheck(CCSBot *me)
 				Vector dir2 = d2 * (1.0f / l2);
 				TraceResult t2, t3;
 				UTIL_TraceHull(a, a + dir2 * Q_min(l2, 64.0f), ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &t2);
-				if (t2.fStartSolid || t2.flFraction >= 1.0f || t2.pHit != ENT(0))
+				if (t2.fStartSolid || t2.flFraction >= 1.0f || t2.pHit != ENT(0) || t2.vecPlaneNormal.z >= 0.7f)
 					continue;
 				UTIL_TraceLine(eyeLow, eyeLow + dir2 * Q_min(l2, 64.0f), ignore_monsters, me->edict(), &t3);
 				if (t3.flFraction < 1.0f)
@@ -3802,7 +3823,6 @@ void LsZeClimbJump(CCSBot *me)
 // A floor that breaks when run over (a func_breakable "breakable by touch": it breaks when something touches it at a
 // speed of 100 times its health or more) is crossed crouched - slow enough that it holds. ze_mario_tower_lg's bridge
 // past the 2000-health wall, health 1: the humans ran on, it dropped them 700 units down to a dead end
-static float s_zeSoftUntil[MAX_CLIENTS + 1];
 static CBaseEntity *ZeTouchFloorAt(CCSBot *me, const Vector &at)
 {
 	TraceResult tr;
