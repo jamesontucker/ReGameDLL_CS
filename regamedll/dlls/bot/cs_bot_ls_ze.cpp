@@ -42,7 +42,7 @@ cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -1181,7 +1181,7 @@ static bool ZeShotSafe(CCSBot *me, CBaseEntity *p, const Vector &at)
 
 static bool s_zeAimUnsafe = false;	// (the last ZeBreakAimFor found no point a shot at keeps off a fragile floor)
 
-// (a fragile floor this near: shots at a barricade only standing still, and spaced - a moving gun's spread sprayed the floor
+// (a fragile floor this near: shots at a barricade only at a walk or slower, and spaced - a moving gun's spread sprayed the floor
 // beside the line: ze_mario_tower_lg's shooters, pacing at the wall, broke the bridge 150 units off, never on the line)
 static std::vector<EHANDLE> s_zeFragile;
 static float s_zeFragileAt = -1.0f;
@@ -1222,11 +1222,11 @@ static bool ZeCarefulShot(CCSBot *me)
 		return true;
 	int i = me->entindex();
 	float now = gpGlobals->time;
-	if (i < 1 || i > MAX_CLIENTS || me->pev->velocity.Length() > 40.0f)
+	if (i < 1 || i > MAX_CLIENTS || me->pev->velocity.Length() > 150.0f)
 		return false;
 	if (now < s_zeCarefulShotAt[i] && now > s_zeCarefulShotAt[i] - 2.0f)
 		return false;
-	s_zeCarefulShotAt[i] = now + 0.35f;
+	s_zeCarefulShotAt[i] = now + 0.15f;
 	return true;
 }
 
@@ -2248,6 +2248,109 @@ void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 	}
 	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a climb nobody makes), %d more onto the same ledge\n", int(from->GetID()),
 		int(to->GetID()), more);
+}
+
+// A level link a body can't cross (a player clip the nav was learned across - the learner's lines go through clips,
+// a body doesn't): out for everyone for two minutes. ze_mario_tower_lg's bridge ends at a clip wall the nav runs through;
+// its humans stood at it, crouched, till the clock ran out, the real way (a teleport) never tried
+static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
+{
+	if (!s_zeOn || !from || !to)
+		return;
+	if (s_zeBadLinksFor != g_lsNavLoads)
+		s_zeBadLinks.clear();
+	s_zeBadLinksFor = g_lsNavLoads;
+	float now = gpGlobals->time;
+	for (auto &b : s_zeBadLinks)
+		if (b.from == from->GetID() && b.to == to->GetID())
+		{
+			b.until = now + 120.0f;
+			return;
+		}
+	if (s_zeBadLinks.size() >= 64)
+		s_zeBadLinks.erase(s_zeBadLinks.begin());
+	s_zeBadLinks.push_back({ from->GetID(), to->GetID(), now + 120.0f });
+	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a body can't get through - a clip)\n", int(from->GetID()), int(to->GetID()));
+}
+
+// (each think: a human standing still on its path, the next point near and level, a body's hull blocked toward it where a
+// line isn't - a clip - takes the link out and goes round)
+static float s_zeStillSince[MAX_CLIENTS + 1];
+static bool ZeClipCheck(CCSBot *me)
+{
+	int mi = me->entindex();
+	if (mi < 1 || mi > MAX_CLIENTS || (LsZeOff() & 268435456) || !me->HasPath() || !(me->pev->flags & FL_ONGROUND) || me->IsOnLadder())
+		return false;
+	float now = gpGlobals->time;
+	if (me->pev->velocity.Length2D() > 30.0f)
+	{
+		s_zeStillSince[mi] = now;
+		return false;
+	}
+	if (now - s_zeStillSince[mi] < 3.0f || now < s_zeStillSince[mi])
+		return false;
+	int i = me->LsPathIndex();
+	if (i < 1 || i >= me->LsPathLength())
+		return false;
+	CNavArea *from = me->LsPathArea(i - 1), *to = me->LsPathArea(i);
+	Vector next = me->LsPathPos(i);
+	Vector d = next - me->pev->origin;
+	d.z = 0.0f;
+	float dist = d.Length();
+	if (!from || !to || from == to || dist < 8.0f || dist > 300.0f || Q_fabs(next.z - me->GetFeetZ()) > 20.0f)
+		return false;
+	Vector dir = d * (1.0f / dist);
+	bool ducked = (me->pev->flags & FL_DUCKING) != 0;
+	Vector a = me->pev->origin, b = a + dir * Q_min(dist, 64.0f);
+	TraceResult th, tl;
+	UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
+	if (th.fStartSolid || th.flFraction >= 1.0f || !th.pHit || th.pHit != ENT(0))
+		return false;
+	// (not a step or a sill: a step up higher, still blocked)
+	Vector up(0, 0, StepHeight + 2.0f);
+	UTIL_TraceHull(a + up, b + up, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
+	if (!th.fStartSolid && th.flFraction >= 1.0f)
+		return false;
+	Vector eyeLow(a.x, a.y, me->GetFeetZ() + 24.0f);
+	UTIL_TraceLine(eyeLow, eyeLow + dir * Q_min(dist, 64.0f), ignore_monsters, me->edict(), &tl);
+	if (tl.flFraction < 1.0f)
+		return false;
+	s_zeStillSince[mi] = now;
+	ZeBadLevelLink(from, to);
+	// (and the nav's other links across the same wall from round here - a clip wall the nav crossed in several places:
+	// each one blocked to a body the same way)
+	for (CNavArea *A : TheNavAreaList)
+	{
+		if ((*A->GetCenter() - me->pev->origin).Make2D().IsLengthGreaterThan(250.0f))
+			continue;
+		for (int dr = 0; dr < NUM_DIRECTIONS; dr++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dr); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dr, k);
+				if (!B || B == A || (A == from && B == to))
+					continue;
+				Vector pb;
+				B->GetClosestPointOnArea(&me->pev->origin, &pb);
+				Vector d2 = pb - me->pev->origin;
+				d2.z = 0.0f;
+				float l2 = d2.Length();
+				if (l2 < 8.0f || l2 > 400.0f || Q_fabs(pb.z - me->GetFeetZ()) > 20.0f || DotProduct(d2 * (1.0f / l2), dir) < 0.5f)
+					continue;
+				Vector dir2 = d2 * (1.0f / l2);
+				TraceResult t2, t3;
+				UTIL_TraceHull(a, a + dir2 * Q_min(l2, 64.0f), ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &t2);
+				if (t2.fStartSolid || t2.flFraction >= 1.0f || t2.pHit != ENT(0))
+					continue;
+				UTIL_TraceLine(eyeLow, eyeLow + dir2 * Q_min(l2, 64.0f), ignore_monsters, me->edict(), &t3);
+				if (t3.flFraction < 1.0f)
+					continue;
+				ZeBadLevelLink(A, B);
+			}
+	}
+	if (cv_bot_ls_trace.value > 1.0f)
+		me->LsTraceNote("ze clip: link out, going round");
+	me->DestroyPath();
+	return true;
 }
 
 static bool ZeBadLinkOut(const CNavArea *from, const CNavArea *to)
@@ -3586,6 +3689,7 @@ bool CCSBot::LsZeHumanTick()
 	if (now < m_lsZeThinkAt)
 		return true;
 	m_lsZeThinkAt = now + RANDOM_FLOAT(0.35f, 0.6f);
+	ZeClipCheck(this);
 	LsZeBoostTick();
 	// (at a boost - the base holding, the climber going up: the moves are LsZeBoostDrive's)
 	if (LsZeBoosting(this))

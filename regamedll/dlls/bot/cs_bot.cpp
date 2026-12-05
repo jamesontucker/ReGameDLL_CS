@@ -76,6 +76,8 @@ void CCSBot::Walk()
 	Run();
 }
 
+bool LsZeSoftCrouch(CCSBot *me);	// (cs_bot_ls_ze.cpp)
+
 // Return true if jump was started.
 // This is extended from the base jump to disallow jumping when in a crouch area.
 bool CCSBot::Jump(bool mustJump)
@@ -89,6 +91,10 @@ bool CCSBot::Jump(bool mustJump)
 	{
 		return false;
 	}
+
+	// Loner-Strike: no jump on a floor that breaks when landed on hard (Zombie Escape: LsZeSoftCrouch)
+	if (LsZeSoftCrouch(this))
+		return false;
 
 	return CBot::Jump(mustJump);
 }
