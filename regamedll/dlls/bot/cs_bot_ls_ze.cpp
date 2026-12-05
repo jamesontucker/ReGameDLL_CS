@@ -973,6 +973,7 @@ static void ZeLadderMend()
 struct ZeClipLink { unsigned int from, to; };
 static std::vector<ZeClipLink> s_zeClipDear;
 static int s_zeClipDearFor = -1;
+cvar_t cv_bot_ls_ze_ride_alone = { "bot_ls_ze_ride_alone", "1", FCVAR_SERVER, 1.0f, nullptr };	// (the escape ride's start pressed by whoever's there when nobody else is near; 0 off)
 cvar_t cv_bot_ls_ze_gap_cost = { "bot_ls_ze_gap_cost", "1", FCVAR_SERVER, 1.0f, nullptr };	// (gap jumps dearer than walks; 0 off)
 cvar_t cv_bot_ls_ze_clip_cost = { "bot_ls_ze_clip_cost", "0", FCVAR_SERVER, 0.0f, nullptr };	// (off: 780 links on ze_blackmesa_cave, most of them good - round 46)
 static void ZeClipDearRead()
@@ -3238,7 +3239,7 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	float delay = ZeStarterDelay(s_zeSw[si], pRide->pev->targetname);
 	Vector at = pRide->pev->origin;
 	float reach = Q_min(1500.0f, Q_max(350.0f, 0.5f * 240.0f * delay));
-	int humans = 0, near = 0, coming = 0;
+	int humans = 0, near = 0, coming = 0, soon = 0;
 	bool byLeft = !(LsZeOff() & 65536);
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
@@ -3252,6 +3253,9 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 		float l = byLeft ? ZeLeft(p->pev->origin) : -1.0f;
 		if (!byLeft || (l >= 0.0f && l < 6000.0f))
 			coming++;
+		// (and the ones a short run off: worth waiting for)
+		if ((p->pev->origin - at).IsLengthGreaterThan(reach) && l >= 0.0f && l < 2500.0f)
+			soon++;
 	}
 	if (!humans || !near)
 	{
@@ -3283,7 +3287,10 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	else
 		s_twoSince = -1.0f;
 	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f;
-	return near * 10 >= coming * 7 || twoLong || left < delay + 40.0f;
+	// (or whoever's there - one alone, even - with nobody a short run off, after 20 s: ze_blackmesa_cave's lone human sat on
+	// the heli, the rest a long way back or dead, till the zombies got there; waiting on them was waiting for nothing)
+	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && now - s_zeRideNearSince > 20.0f;
+	return near * 10 >= coming * 7 || twoLong || noneSoon || left < delay + 40.0f;
 }
 
 static void ZeLeftEnsure(const Vector &goal);
