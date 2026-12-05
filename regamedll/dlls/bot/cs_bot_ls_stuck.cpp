@@ -257,6 +257,20 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	d.z = 0.0f;
 	float dist = d.Length();
 	float still = now - s_stillSince[mi];
+	// (a door, a gate, a breakable or a mover in the way - shut cell doors, a door the map opens later: waiting on it, the
+	// door code's or the mode's to deal with, never a bad link - jb_temple's prisoners had their cell door's links cut)
+	if (r.skipMovers && still >= Q_min(r.clipSecs, 3.0f) && dist > 1.0f)
+	{
+		Vector dir = d * (1.0f / dist);
+		TraceResult tm;
+		Vector a = me->pev->origin, b = a + dir * Q_min(dist + 16.0f, 120.0f);
+		UTIL_TraceHull(a, b, ignore_monsters, (me->pev->flags & FL_DUCKING) ? head_hull : human_hull, me->edict(), &tm);
+		if (!tm.fStartSolid && tm.flFraction < 1.0f && tm.pHit && tm.pHit != ENT(0) && tm.pHit->v.solid == SOLID_BSP)
+		{
+			s_stillSince[mi] = now;
+			return false;
+		}
+	}
 	auto cut = [&](const char *note) {
 		s_stillSince[mi] = now;
 		s_cutWhy = note;
@@ -368,6 +382,7 @@ static LsStuckRules LsStuckRulesFor(int kind)
 	r.cut = LsStuckCutLink;
 	r.resetWhenWaiting = true;
 	r.advanceWhenAt = true;
+	r.skipMovers = true;
 	r.clip = true;
 	switch (kind)
 	{
