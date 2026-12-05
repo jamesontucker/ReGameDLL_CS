@@ -31,6 +31,10 @@ cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", FCVAR_SERVER, 62.0f, nu
 cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (what a path pays there, outside Zombie Escape - its own is bot_ls_ze_fragile_cost)
 cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVER, 6000.0f, nullptr };
+// (one at a time at a ladder a teammate's on, gun back the way it came - Zombie Escape's bot_ls_ze_ladder_queue; a link
+// across a gap costs 250 + 4 x its width, unless it's a teleport or a ride - Zombie Escape's bot_ls_ze_gap_cost)
+cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_gap_cost = { "bot_ls_gap_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
 // logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
 cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", FCVAR_SERVER, 0.0f, nullptr };
@@ -42,6 +46,8 @@ void LsStuckRegister()
 	CVAR_REGISTER(&cv_bot_ls_break_aim);
 	CVAR_REGISTER(&cv_bot_ls_fragile_cost);
 	CVAR_REGISTER(&cv_bot_ls_fragile_amount);
+	CVAR_REGISTER(&cv_bot_ls_ladder_queue);
+	CVAR_REGISTER(&cv_bot_ls_gap_cost);
 	CVAR_REGISTER(&cv_bot_ls_stuck_log);
 }
 
@@ -733,6 +739,81 @@ bool LsFragileCosts()
 	return s_fragileAreasFor != g_lsNavLoads || !s_fragileAreas.empty();
 }
 
+// ---- the gap cost -----------------------------------------------------------------------------
+
+// A jump across a gap - areas apart, no floor between - costs more than the walk, a long one a lot more: people take the
+// floor when there is one (Zombie Escape's rule, bot_ls_ze_gap_cost; Deathrun's own is LsDrLinkCost)
+float LsGapCost(const CNavArea *area, const CNavArea *fromArea)
+{
+	const Extent *ea = fromArea->GetExtent(), *eb = area->GetExtent();
+	float sep = Q_max(Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
+	if (sep <= 10.0f || LsIoTeleport(area, fromArea) || LsRideLink(area, fromArea))
+		return 0.0f;
+	return 250.0f + 4.0f * sep;
+}
+
+// ---- one at a time at a ladder -------------------------------------------------------------------
+
+// a ladder a few steps on with a teammate on it or at its foot first: wait back from it, gun the way we came, up to 12 s
+// (Zombie Escape's queue, LsZeHumanTick, for any team). True while it waits
+bool CCSBot::LsLadderQueue(bool log)
+{
+	float now = gpGlobals->time;
+	const CNavLadder *lad = nullptr;
+	Vector entry;
+	if (HasPath() && !IsOnLadder())
+		for (int k = Q_max(1, m_pathIndex); k < m_pathLength && k <= m_pathIndex + 3 && !lad; k++)
+			if (m_path[k].ladder)
+			{
+				lad = m_path[k].ladder;
+				entry = (lad->m_top - pev->origin).Length() < (lad->m_bottom - pev->origin).Length() ? lad->m_top : lad->m_bottom;
+			}
+	bool busy = false;
+	if (lad && (entry - pev->origin).Make2D().IsLengthLessThan(260.0f))
+	{
+		float myD = (entry - pev->origin).Make2D().Length();
+		for (int i = 1; i <= gpGlobals->maxClients && !busy; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p == this || !p->IsAlive() || p->m_iTeam != m_iTeam)
+				continue;
+			bool onIt = p->IsOnLadder() && (p->pev->origin - lad->m_bottom).Make2D().IsLengthLessThan(64.0f);
+			float hisD = (entry - p->pev->origin).Make2D().Length();
+			busy = onIt || (hisD < 48.0f && hisD < myD && Q_fabs(p->pev->origin.z - pev->origin.z) < 60.0f);
+		}
+	}
+	if (busy && !IsAttacking() && (!LsPuppetActive() || !Q_strcmp(m_lsPuppet.holdTag, "lq")))
+	{
+		if (!m_lsLadQueued)
+		{
+			m_lsLadQueued = true;
+			m_lsLadQueueSince = now;
+			LsWhy("waiting my turn at the ladder");
+			if (log)
+				UTIL_LogPrintf("ls_ladder_wait (by %d) (at %.0f %.0f %.0f)\n", entindex(), entry.x, entry.y, entry.z);
+		}
+		if (now - m_lsLadQueueSince < 12.0f)
+		{
+			// (standing where it is a moment at a time - the hold the team code uses, given up the moment anything happens)
+			m_lsPuppet.any = true;
+			m_lsPuppet.holdUntil = now + 0.8f;
+			Q_strlcpy(m_lsPuppet.holdTag, "lq");
+			Vector look = pev->origin + (pev->origin - entry).Normalize() * 300.0f;
+			look.z = pev->origin.z + HalfHumanHeight;
+			SetLookAt("Loner-Strike: ladder queue", &look, PRIORITY_MEDIUM, 0.6f);
+			m_lsStillOnPurposeAt = now;
+			return true;
+		}
+	}
+	if (m_lsLadQueued && (!busy || IsAttacking() || now - m_lsLadQueueSince >= 12.0f))
+	{
+		m_lsLadQueued = false;
+		if (!Q_strcmp(m_lsPuppet.holdTag, "lq"))
+			m_lsPuppet.holdUntil = 0.0f;
+	}
+	return false;
+}
+
 // ---- each think, every mode but Zombie Escape --------------------------------------------------
 
 void CCSBot::LsStuckTick()
@@ -746,13 +827,18 @@ void CCSBot::LsStuckTick()
 	LsStuckWatch(this, m_lastKnownArea);
 	if ((LsSkillOn(cv_bot_ls_soft_crouch) && LsSoftFloorsHere()) || s_softUntil[mi] > 0.0f)
 		LsSoftFloorTick(this, "ls");
-	if (!LsSkillOn(cv_bot_ls_stuck_cut))
+	bool ladder = LsSkillOn(cv_bot_ls_ladder_queue) || m_lsLadQueued;
+	if (!LsSkillOn(cv_bot_ls_stuck_cut) && !ladder)
 		return;
 	static float s_nextAt[MAX_CLIENTS + 1];
 	float now = gpGlobals->time;
 	if (now < s_nextAt[mi] && now > s_nextAt[mi] - 2.0f)
 		return;
 	s_nextAt[mi] = now + RANDOM_FLOAT(0.35f, 0.6f);
+	if (ladder && LsLadderQueue(cv_bot_ls_stuck_log.value > 0.0f))
+		return;
+	if (!LsSkillOn(cv_bot_ls_stuck_cut))
+		return;
 	LsStuckRules r = LsStuckRulesFor(LsModeKind());
 	r.waiting = LsStuckWaiting();
 	// (tests, bot_ls_stuck_log 3: a bot still 30 s and more, what it's doing - why no cut)
