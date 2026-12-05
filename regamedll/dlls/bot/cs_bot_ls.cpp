@@ -174,6 +174,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
+	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
 }
 
 // The bomb sites' letters as the nav names them (BombsiteA / BombsiteB), published once per
@@ -5627,8 +5628,25 @@ void CCSBot::LsDoorButton()
 		if (IsUsingKnife() && !IsUsingGrenade())
 			EquipBestWeapon(MUST_EQUIP);
 		Vector at = BrushCenter(pBreak);
+		// (bot_ls_break_aim, by mode: Zombie Escape's aim - the nearest part of the brush in sight, not its box's middle;
+		// no shot that lands on a fragile floor behind it, and careful ones near one)
+		bool zeAim = LsSkillOn(cv_bot_ls_break_aim), unsafe = false;
+		if (zeAim)
+		{
+			at = LsBreakAimFor(this, pBreak, &unsafe);
+			if (unsafe)
+			{
+				s_breakTriedAt[pBreak->entindex()] = now;
+				giveUp();
+				m_lsBreak = nullptr;
+				m_lsButtonBehind = nullptr;
+				LsWhy("not shooting it: a fragile floor behind");
+				return;
+			}
+		}
 		SetLookAt("Loner-Strike: breaking it", &at, PRIORITY_HIGH, 0.4f);
-		if (IsLookingAtPosition(&at, 6.0f + 14.0f * (1.0f - LsSkill())) && !IsActiveWeaponReloading() && !IsActiveWeaponClipEmpty() && !IsFriendInLineOfFire())
+		if (IsLookingAtPosition(&at, 6.0f + 14.0f * (1.0f - LsSkill())) && !IsActiveWeaponReloading() && !IsActiveWeaponClipEmpty() && !IsFriendInLineOfFire()
+			&& (!zeAim || LsCarefulShot(this)))
 		{
 			// (a pistol or a pump needs the trigger let go between shots)
 			bool semi = IsUsingPistol() || IsUsingShotgun();

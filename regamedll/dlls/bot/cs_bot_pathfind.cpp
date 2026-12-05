@@ -28,7 +28,7 @@
 
 #include "precompiled.h"
 
-bool LsZeSoftCrouch(CCSBot *me);	// (cs_bot_ls_ze.cpp)
+
 
 // Determine actual path positions bot will move between along the path
 bool CCSBot::ComputePathPositions()
@@ -1427,7 +1427,7 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 			}
 		}
 
-		if (!didCrouch && !IsJumping() && !m_lsCrouchWalking && !m_lsHintDuck && !LsZeSoftCrouch(this))	// (Loner-Strike: crouching past a low wall: LsCrouchWalk)
+		if (!didCrouch && !IsJumping() && !m_lsCrouchWalking && !m_lsHintDuck && !LsSoftCrouch(this))	// (Loner-Strike: crouching past a low wall: LsCrouchWalk)
 		{
 			// no crouch areas coming up
 			StandUp();

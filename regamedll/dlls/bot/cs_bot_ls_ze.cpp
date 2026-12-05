@@ -1203,15 +1203,12 @@ static EHANDLE s_zeBreak;
 static float s_zeBreakAt = -1.0f;
 static Vector ZeBreakAt(CBaseEntity *p)
 {
-	return (p->pev->absmin + p->pev->absmax) * 0.5f;
+	return LsBreakMid(p);
 }
-// In sight - a brush's middle is inside it: a line from the eye that gets there or hits the brush itself (IsVisible
-// stopped on the brush's own face, so no barricade, board or glass was ever "seen" and shot)
+// In sight - a brush's middle is inside it (cs_bot_ls_stuck.cpp: LsSeesBrush)
 static bool ZeSeesBrush(CCSBot *me, CBaseEntity *p, const Vector &at)
 {
-	TraceResult tr;
-	UTIL_TraceLine(me->GetEyePosition(), at, ignore_monsters, me->edict(), &tr);
-	return tr.flFraction >= 1.0f || tr.pHit == p->edict();
+	return LsSeesBrush(me, p, at);
 }
 
 // Where to shoot a breakable from here: the nearest point of its box to the eye, a little inside - a big brush entity's
@@ -1222,127 +1219,19 @@ static bool ZeSeesBrush(CCSBot *me, CBaseEntity *p, const Vector &at)
 // shooters broke it through the wall, round after round, before anyone crossed
 static bool ZeFragileFloor(CBaseEntity *p)
 {
-	if (!p || !FClassnameIs(p->pev, "func_breakable") || p->pev->takedamage == DAMAGE_NO || p->pev->health <= 0.0f || p->pev->health > 60.0f
-		|| (p->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) || p->pev->solid == SOLID_NOT)
-		return false;
-	Vector sz = p->pev->absmax - p->pev->absmin;
-	return sz.z <= 40.0f && Q_min(sz.x, sz.y) >= 64.0f;
+	return LsFragileFloor(p);
 }
 
-// a shot from the eye at a point of the barricade, on through it (bullets go through walls) and past it: is it a fragile
-// floor it lands on?
-static bool ZeShotSafe(CCSBot *me, CBaseEntity *p, const Vector &at)
-{
-	if (LsZeOff() & 67108864)
-		return true;
-	Vector eye = me->GetEyePosition();
-	Vector dir = at - eye;
-	if (dir.IsLengthLessThan(1.0f))
-		return true;
-	dir = dir.Normalize();
-	TraceResult tr;
-	UTIL_TraceLine(eye, eye + dir * 2000.0f, ignore_monsters, p->edict(), &tr);
-	if (tr.flFraction >= 1.0f || !tr.pHit)
-		return true;
-	CBaseEntity *pHit = CBaseEntity::Instance(tr.pHit);
-	if (pHit && pHit->edict() == me->edict())
-		return true;
-	return !ZeFragileFloor(pHit);
-}
-
+// (the shared ones: cs_bot_ls_stuck.cpp - the shot safe past a barricade, careful shots near a fragile floor, where to aim)
 static bool s_zeAimUnsafe = false;	// (the last ZeBreakAimFor found no point a shot at keeps off a fragile floor)
-
-// (a fragile floor this near: shots at a barricade only at a walk or slower, and spaced - a moving gun's spread sprayed the floor
-// beside the line: ze_mario_tower_lg's shooters, pacing at the wall, broke the bridge 150 units off, never on the line)
-static std::vector<EHANDLE> s_zeFragile;
-static float s_zeFragileAt = -1.0f;
-static bool ZeFragileNear(const Vector &pos, float r)
-{
-	if (LsZeOff() & 134217728)
-		return false;
-	float now = gpGlobals->time;
-	if (s_zeFragileAt < 0.0f || now - s_zeFragileAt > 3.0f || now < s_zeFragileAt)
-	{
-		s_zeFragileAt = now;
-		s_zeFragile.clear();
-		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
-			if (ZeFragileFloor(pB))
-			{
-				EHANDLE h;
-				h = pB;
-				s_zeFragile.push_back(h);
-			}
-	}
-	for (EHANDLE &h : s_zeFragile)
-	{
-		CBaseEntity *pB = h;
-		if (!pB || !ZeFragileFloor(pB))
-			continue;
-		const Vector &lo = pB->pev->absmin, &hi = pB->pev->absmax;
-		float dx = Q_max(0.0f, Q_max(lo.x - pos.x, pos.x - hi.x)), dy = Q_max(0.0f, Q_max(lo.y - pos.y, pos.y - hi.y)), dz = Q_max(0.0f, Q_max(lo.z - pos.z, pos.z - hi.z));
-		if (dx * dx + dy * dy + dz * dz < r * r)
-			return true;
-	}
-	return false;
-}
-
-static float s_zeCarefulShotAt[MAX_CLIENTS + 1];
 static bool ZeCarefulShot(CCSBot *me)
 {
-	if (!ZeFragileNear(me->pev->origin, 450.0f))
-		return true;
-	int i = me->entindex();
-	float now = gpGlobals->time;
-	if (i < 1 || i > MAX_CLIENTS || me->pev->velocity.Length() > 150.0f)
-		return false;
-	if (now < s_zeCarefulShotAt[i] && now > s_zeCarefulShotAt[i] - 2.0f)
-		return false;
-	s_zeCarefulShotAt[i] = now + 0.15f;
-	return true;
+	return LsCarefulShot(me);
 }
 
 static Vector ZeBreakAimFor(CCSBot *me, CBaseEntity *p)
 {
-	s_zeAimUnsafe = false;
-	Vector mid = ZeBreakAt(p);
-	if (LsZeOff() & 1048576)
-		return mid;
-	Vector eye = me->GetEyePosition();
-	const Vector &lo = p->pev->absmin, &hi = p->pev->absmax;
-	Vector near(Q_max(lo.x + 4.0f, Q_min(hi.x - 4.0f, eye.x)), Q_max(lo.y + 4.0f, Q_min(hi.y - 4.0f, eye.y)), Q_max(lo.z + 4.0f, Q_min(hi.z - 4.0f, eye.z)));
-	// (the eye inside the box - an odd-shaped brush entity's box takes in the floor in front of its walls: the nearest box
-	// point is the eye itself, and the bot aimed at nothing. ze_mario_tower_lg's 2000-health wall lost 300 health in
-	// six minutes of "shooting" - so look round for the brush itself, the nearest part of it a line from the eye hits)
-	if ((near - eye).IsLengthLessThan(48.0f) && !(LsZeOff() & 8388608))
-	{
-		float best = 1.0e9f;
-		Vector hit = mid;
-		for (int k = 0; k < 16; k++)
-		{
-			float yaw = k * (M_PI / 8.0f);
-			for (int up = -1; up <= 1; up++)
-			{
-				Vector dir(Q_cos(yaw), Q_sin(yaw), up * 0.35f);
-				TraceResult tr;
-				UTIL_TraceLine(eye, eye + dir * 400.0f, ignore_monsters, me->edict(), &tr);
-				if (tr.flFraction < 1.0f && tr.pHit == p->edict() && tr.flFraction < best && ZeShotSafe(me, p, tr.vecEndPos))
-				{
-					best = tr.flFraction;
-					// (a point a hand's width off is no point to look at - the bot's aim never settled on it, it never
-					// fired: further along the same line, through the brush)
-					hit = (LsZeOff() & 8388608) ? tr.vecEndPos : eye + dir.Normalize() * Q_max(tr.flFraction * 400.0f * dir.Length(), 160.0f);
-				}
-			}
-		}
-		if (best < 1.0f)
-			return hit;
-		s_zeAimUnsafe = !ZeShotSafe(me, p, mid);
-		return mid;
-	}
-	if (ZeSeesBrush(me, p, near) && ZeShotSafe(me, p, near))
-		return near;
-	s_zeAimUnsafe = !ZeShotSafe(me, p, mid);
-	return mid;
+	return LsBreakAimFor(me, p, &s_zeAimUnsafe);
 }
 
 static void ZeBreakSeen(CBaseEntity *p)
@@ -2263,9 +2152,7 @@ static int ZeBoostOf(const CNavArea *from, const CNavArea *to)
 // Links up nobody climbs (a bot ran at it and fell back - LsAreaStuck): out of every path for two minutes. A learned
 // nav can carry one - ze_blackmesa_cave's humans ran at a 350-unit wall under the balcony, its ladder 600 units on,
 // shooting, for half a minute each
-struct ZeBadLink { unsigned int from, to; float until; };
-static std::vector<ZeBadLink> s_zeBadLinks;
-static int s_zeBadLinksFor = -1;
+// (the list is the shared one, every mode's: cs_bot_ls_stuck.cpp)
 void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 {
 	if (!s_zeOn || !from || !to)
@@ -2276,19 +2163,7 @@ void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 	to->GetClosestPointOnArea(&pa, &pb);
 	if (pb.z - pa.z <= JumpCrouchHeight + 4.0f || (s_zeBoostFor == g_lsNavLoads && ZeBoostOf(from, to) >= 0))
 		return;
-	if (s_zeBadLinksFor != g_lsNavLoads)
-		s_zeBadLinks.clear();
-	s_zeBadLinksFor = g_lsNavLoads;
-	float now = gpGlobals->time;
-	for (auto &b : s_zeBadLinks)
-		if (b.from == from->GetID() && b.to == to->GetID())
-		{
-			b.until = now + 120.0f;
-			return;
-		}
-	if (s_zeBadLinks.size() >= 64)
-		s_zeBadLinks.erase(s_zeBadLinks.begin());
-	s_zeBadLinks.push_back({ from->GetID(), to->GetID(), now + 120.0f });
+	LsStuckCutAdd(from, to, 120.0f);
 	// (and the same ledge's other links: from the floor round there up onto it, or onto what's beside it at its
 	// height - ze_blackmesa_cave's balcony had six, found one at a time 5 s each)
 	int more = 0;
@@ -2308,14 +2183,11 @@ void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 				B->GetClosestPointOnArea(&qa, &qb);
 				if (qb.z - qa.z <= JumpCrouchHeight + 4.0f || Q_fabs(qb.z - topZ) > 40.0f || (s_zeBoostFor == g_lsNavLoads && ZeBoostOf(A, B) >= 0))
 					continue;
-				if (s_zeBadLinks.size() >= 64)
+				if (LsStuckCutCount() >= 64)
 					break;
-				bool have = false;
-				for (auto &x : s_zeBadLinks)
-					have = have || (x.from == A->GetID() && x.to == B->GetID());
-				if (!have)
+				if (!LsStuckCutHas(A, B))
 				{
-					s_zeBadLinks.push_back({ A->GetID(), B->GetID(), now + 120.0f });
+					LsStuckCutAdd(A, B, 120.0f);
 					more++;
 				}
 			}
@@ -2331,199 +2203,40 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 {
 	if (!s_zeOn || !from || !to)
 		return;
-	if (s_zeBadLinksFor != g_lsNavLoads)
-		s_zeBadLinks.clear();
-	s_zeBadLinksFor = g_lsNavLoads;
-	float now = gpGlobals->time;
-	for (auto &b : s_zeBadLinks)
-		if (b.from == from->GetID() && b.to == to->GetID())
-		{
-			b.until = now + 120.0f;
-			return;
-		}
-	if (s_zeBadLinks.size() >= 64)
-		s_zeBadLinks.erase(s_zeBadLinks.begin());
-	s_zeBadLinks.push_back({ from->GetID(), to->GetID(), now + 120.0f });
+	LsStuckCutAdd(from, to, 120.0f);
 	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a body can't get through - a clip)\n", int(from->GetID()), int(to->GetID()));
 }
 
 // (each think: a human standing still on its path, the next point near and level, a body's hull blocked toward it where a
-// line isn't - a clip - takes the link out and goes round)
-static float s_zeStillSince[MAX_CLIENTS + 1];
-static Vector s_zeStillAt[MAX_CLIENTS + 1];
-static unsigned int s_zeStillLink[MAX_CLIENTS + 1];	// (the link it's been at all that time: a new one restarts the clock)	// (where it was when the clock started: a jiggle on the spot is still still)
+// line isn't - a clip - takes the link out and goes round; so does a teleport's link, a drop or any link it's stood at
+// long: the shared check, cs_bot_ls_stuck.cpp, with Zombie Escape's waits and switches)
 static bool ZeClipCheck(CCSBot *me)
 {
-	int mi = me->entindex();
-	if (mi < 1 || mi > MAX_CLIENTS || (LsZeOff() & 268435456) || !me->HasPath() || !(me->pev->flags & FL_ONGROUND) || me->IsOnLadder())
+	if (LsZeOff() & 268435456)
 		return false;
-	float now = gpGlobals->time;
-	if ((me->pev->origin - s_zeStillAt[mi]).Make2D().IsLengthGreaterThan(48.0f))
-	{
-		s_zeStillSince[mi] = now;
-		s_zeStillAt[mi] = me->pev->origin;
-		return false;
-	}
-	if (now - s_zeStillSince[mi] < 3.0f || now < s_zeStillSince[mi])
-		return false;
-	int i = me->LsPathIndex();
-	if (i < 1 || i >= me->LsPathLength())
-		return false;
-	CNavArea *from = me->LsPathArea(i - 1), *to = me->LsPathArea(i);
-	Vector next = me->LsPathPos(i);
-	unsigned int linkKey = (from ? from->GetID() * 65536u : 0u) + (to ? to->GetID() : 0u);
-	if (linkKey != s_zeStillLink[mi])
-	{
-		s_zeStillLink[mi] = linkKey;
-		s_zeStillSince[mi] = now;
-		return false;
-	}
-	Vector d = next - me->pev->origin;
-	d.z = 0.0f;
-	float dist = d.Length();
-	// (a teleport's link - the next point thousands away - it stands still at for 6 s: the trigger isn't where a body gets.
-	// ze_mario_tower_lg's lower level links to the end through the fall catcher under the map, over a player clip;
-	// its humans stood at the clip till the clock ran out)
-	if (from && to && from != to && dist > 600.0f && now - s_zeStillSince[mi] >= 6.0f && me->LsZeHoldFor() == 0 && LsRidePhase(me) == 0
-		&& !LsZeBoosting(me) && !(LsZeOff() & 536870912))
-	{
-		s_zeStillSince[mi] = now;
-		ZeBadLevelLink(from, to);
-		if (cv_bot_ls_trace.value > 1.0f)
-			me->LsTraceNote("ze teleport link: can't get in, link out");
-		me->DestroyPath();
-		return true;
-	}
-	// (a drop - the next area far below - it stands at 8 s without going over: over a railing, or a clip above it, a body
-	// doesn't make. ze_blackmesa_cave's way down to the water from the spawn: the nav drops over a railing, the humans
-	// jiggled at it till a zombie had them, and the map's way down, a ladder a few steps on, was never taken)
-	// (or any link at all it's been at 12 s, getting nowhere: a gap jump it doesn't make - ze_blackmesa_cave's catwalk, a
-	// 100-unit jump across where the catwalk itself turns through a gap in the railing a few steps on)
-	if (from && to && from != to && dist <= 300.0f && now - s_zeStillSince[mi] >= 12.0f && me->LsZeHoldFor() == 0 && LsRidePhase(me) == 0
-		&& !LsZeBoosting(me) && !(LsZeOff() & 1073741824) && !me->IsAttacking())
-	{
-		s_zeStillSince[mi] = now;
-		ZeBadLevelLink(from, to);
-		if (cv_bot_ls_trace.value > 1.0f)
-			me->LsTraceNote("ze link: stuck at it 12 s, link out");
-		me->DestroyPath();
-		return true;
-	}
-	if (from && to && from != to && dist <= 300.0f && now - s_zeStillSince[mi] >= 8.0f && to->GetZ(&next) < me->GetFeetZ() - 100.0f
-		&& me->LsZeHoldFor() == 0 && LsRidePhase(me) == 0 && !LsZeBoosting(me) && !(LsZeOff() & 1073741824))
-	{
-		s_zeStillSince[mi] = now;
-		ZeBadLevelLink(from, to);
-		if (cv_bot_ls_trace.value > 1.0f)
-			me->LsTraceNote("ze drop: stuck at it, link out");
-		me->DestroyPath();
-		return true;
-	}
-	if (!from || !to || from == to || dist < 8.0f || dist > 300.0f || Q_fabs(next.z - me->GetFeetZ()) > 20.0f)
-		return false;
-	Vector dir = d * (1.0f / dist);
-	bool ducked = (me->pev->flags & FL_DUCKING) != 0;
-	Vector a = me->pev->origin, b = a + dir * Q_min(dist, 64.0f);
-	TraceResult th, tl;
-	UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
-	if (th.fStartSolid || th.flFraction >= 1.0f || !th.pHit || th.pHit != ENT(0))
-		return false;
-	// (not a step or a sill: a step up higher, still blocked)
-	Vector up(0, 0, StepHeight + 2.0f);
-	UTIL_TraceHull(a + up, b + up, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
-	if (!th.fStartSolid && th.flFraction >= 1.0f)
-		return false;
-	Vector eyeLow(a.x, a.y, me->GetFeetZ() + 24.0f);
-	UTIL_TraceLine(eyeLow, eyeLow + dir * Q_min(dist, 64.0f), ignore_monsters, me->edict(), &tl);
-	if (tl.flFraction < 1.0f)
-		return false;
-	s_zeStillSince[mi] = now;
-	ZeBadLevelLink(from, to);
-	// (and the nav's other links across the same wall from round here - a clip wall the nav crossed in several places:
-	// each one blocked to a body the same way)
-	for (CNavArea *A : TheNavAreaList)
-	{
-		if ((*A->GetCenter() - me->pev->origin).Make2D().IsLengthGreaterThan(250.0f))
-			continue;
-		for (int dr = 0; dr < NUM_DIRECTIONS; dr++)
-			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dr); k++)
-			{
-				CNavArea *B = A->GetAdjacentArea((NavDirType)dr, k);
-				if (!B || B == A || (A == from && B == to))
-					continue;
-				Vector pb;
-				B->GetClosestPointOnArea(&me->pev->origin, &pb);
-				Vector d2 = pb - me->pev->origin;
-				d2.z = 0.0f;
-				float l2 = d2.Length();
-				if (l2 < 8.0f || l2 > 400.0f || Q_fabs(pb.z - me->GetFeetZ()) > 20.0f || DotProduct(d2 * (1.0f / l2), dir) < 0.5f)
-					continue;
-				Vector dir2 = d2 * (1.0f / l2);
-				TraceResult t2, t3;
-				UTIL_TraceHull(a, a + dir2 * Q_min(l2, 64.0f), ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &t2);
-				if (t2.fStartSolid || t2.flFraction >= 1.0f || t2.pHit != ENT(0))
-					continue;
-				UTIL_TraceLine(eyeLow, eyeLow + dir2 * Q_min(l2, 64.0f), ignore_monsters, me->edict(), &t3);
-				if (t3.flFraction < 1.0f)
-					continue;
-				ZeBadLevelLink(A, B);
-			}
-	}
-	if (cv_bot_ls_trace.value > 1.0f)
-		me->LsTraceNote("ze clip: link out, going round");
-	me->DestroyPath();
-	return true;
+	LsStuckRules r;
+	r.tag = "ze";
+	r.cut = ZeBadLevelLink;
+	r.clipSecs = 3.0f;
+	r.teleSecs = (LsZeOff() & 536870912) ? 0.0f : 6.0f;
+	r.levelSecs = (LsZeOff() & 1073741824) ? 0.0f : 12.0f;
+	r.dropSecs = (LsZeOff() & 1073741824) ? 0.0f : 8.0f;
+	r.cutSecs = 120.0f;
+	r.waiting = me->LsZeHoldFor() != 0 || LsRidePhase(me) != 0 || LsZeBoosting(me);
+	return LsStuckCheck(me, r);
 }
 
 static bool ZeBadLinkOut(const CNavArea *from, const CNavArea *to)
 {
-	if (s_zeBadLinks.empty() || s_zeBadLinksFor != g_lsNavLoads)
-		return false;
-	float now = gpGlobals->time;
-	for (auto &b : s_zeBadLinks)
-		if (b.from == from->GetID() && b.to == to->GetID())
-			return now < b.until && now > b.until - 121.0f;
-	return false;
+	return LsStuckCutOut(from, to);
 }
 
 // Areas over a floor any touch at a run or any hit breaks (ZeFragileFloor): dear while it stands, like a gate - the
 // long way round if there's one. ze_mario_tower_lg's bridge past the wall drops whoever's on it when anyone steps on
 // it a little hard (a seam's two-unit dip is enough); the way on past the clip wall it leads to is a teleport east
-static std::vector<std::pair<unsigned int, EHANDLE>> s_zeFragileAreas;
-static int s_zeFragileAreasFor = -1;
 static bool ZeOverFragile(const CNavArea *area)
 {
-	if (s_zeFragileAreasFor != g_lsNavLoads)
-	{
-		s_zeFragileAreasFor = g_lsNavLoads;
-		s_zeFragileAreas.clear();
-		std::vector<CBaseEntity *> fr;
-		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
-			if (ZeFragileFloor(pB))
-				fr.push_back(pB);
-		if (!fr.empty())
-			for (CNavArea *A : TheNavAreaList)
-			{
-				for (CBaseEntity *pB : fr)
-				{
-					const Vector &lo = pB->pev->absmin, &hi = pB->pev->absmax;
-					Vector c = *A->GetCenter();
-					if (c.x < lo.x || c.x > hi.x || c.y < lo.y || c.y > hi.y || Q_fabs(c.z - hi.z) > 24.0f)
-						continue;
-					EHANDLE h;
-					h = pB;
-					s_zeFragileAreas.push_back({ A->GetID(), h });
-					break;
-				}
-			}
-	}
-	for (auto &f : s_zeFragileAreas)
-		if (f.first == area->GetID())
-		{
-			CBaseEntity *pB = f.second;
-			return pB && ZeFragileFloor(pB);
-		}
-	return false;
+	return LsOverFragile(area);
 }
 
 // Path cost: a boost takes two - dear, and no way at all for a zombie or a human with nobody else left
@@ -2539,9 +2252,8 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 		dist += 6000.0f;
 	if (ZeClipDear(fromArea, area))
 		dist += cv_bot_ls_ze_clip_cost.value;
-	if (!s_zeFragileAreas.empty() || s_zeFragileAreasFor != g_lsNavLoads)
-		if (!(cv_bot_ls_ze_fragile_cost.value <= 0.0f) && ZeOverFragile(area))
-			dist += cv_bot_ls_ze_fragile_cost.value;
+	if (LsFragileCosts() && ZeOverFragile(area))
+		dist += cv_bot_ls_ze_fragile_cost.value;
 	int bl = (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads) ? -1 : ZeBoostOf(fromArea, area);
 	if (bl < 0)
 		return dist;
@@ -2562,7 +2274,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 
 bool LsZeBoostCosts()
 {
-	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || (!s_zeBadLinks.empty() && s_zeBadLinksFor == g_lsNavLoads)
+	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || LsStuckCuts()
 		|| (!s_zeGateLinks.empty() && s_zeGateLinksFor == g_lsNavLoads));
 }
 
@@ -3791,66 +3503,16 @@ void LsZeClimbJump(CCSBot *me)
 // A floor that breaks when run over (a func_breakable "breakable by touch": it breaks when something touches it at a
 // speed of 100 times its health or more) is crossed crouched - slow enough that it holds. ze_mario_tower_lg's bridge
 // past the 2000-health wall, health 1: the humans ran on, it dropped them 700 units down to a dead end
-static float s_zeSoftUntil[MAX_CLIENTS + 1];
-static CBaseEntity *ZeTouchFloorAt(CCSBot *me, const Vector &at)
-{
-	TraceResult tr;
-	Vector a(at.x, at.y, me->GetFeetZ() + 8.0f), b(at.x, at.y, me->GetFeetZ() - 40.0f);
-	UTIL_TraceLine(a, b, ignore_monsters, me->edict(), &tr);
-	if (tr.flFraction >= 1.0f || !tr.pHit)
-		return nullptr;
-	CBaseEntity *p = CBaseEntity::Instance(tr.pHit);
-	if (!p || !FClassnameIs(p->pev, "func_breakable") || !(p->pev->spawnflags & SF_BREAK_TOUCH) || p->pev->takedamage == DAMAGE_NO
-		|| p->pev->health > 2.4f || p->pev->solid == SOLID_NOT)
-		return nullptr;
-	return p;
-}
-
+// (the shared one: cs_bot_ls_stuck.cpp)
 bool LsZeSoftCrouch(CCSBot *me)
 {
-	int mi = me->entindex();
-	return s_zeOn && mi >= 1 && mi <= MAX_CLIENTS && s_zeSoftUntil[mi] > 0.0f;
+	return s_zeOn && LsSoftCrouch(me);
 }
 
 static void ZeSoftFloor(CCSBot *me)
 {
-	int mi = me->entindex();
-	if (mi < 1 || mi > MAX_CLIENTS || (LsZeOff() & 16777216))
-		return;
-	float now = gpGlobals->time;
-	bool soft = false;
-	if ((me->pev->flags & FL_ONGROUND) && !me->IsOnLadder())
-	{
-		Vector v = me->pev->velocity;
-		v.z = 0.0f;
-		Vector dir = v.IsLengthGreaterThan(20.0f) ? v.Normalize() : Vector(0, 0, 0);
-		// (looked for far enough ahead to slow down in time: at a run a crouch takes a quarter second and more to bring
-		// it under 100 - ze_mario_tower_lg's humans ran out of the broken wall onto the bridge at 220)
-		soft = ZeTouchFloorAt(me, me->pev->origin);
-		for (float ahead : { 48.0f, 110.0f, 180.0f, 260.0f })
-			soft = soft || (dir.Length() > 0.5f && ZeTouchFloorAt(me, me->pev->origin + dir * ahead));
-	}
-	if (soft)
-	{
-		if (s_zeSoftUntil[mi] <= 0.0f && cv_bot_ls_trace.value > 1.0f)
-			me->LsTraceNote("ze soft floor: crouched across");
-		s_zeSoftUntil[mi] = now + 0.6f;
-		me->Crouch();
-		static float s_noteAt[MAX_CLIENTS + 1];
-		if (cv_bot_ls_trace.value > 1.0f && !(me->pev->flags & FL_DUCKING) && now - s_noteAt[mi] > 0.25f)
-		{
-			s_noteAt[mi] = now;
-			char note[128];
-			Q_snprintf(note, sizeof(note), "ze soft floor: not ducked, speed %.0f crouching %d button %d", me->pev->velocity.Length2D(), int(me->IsCrouching()),
-				int((me->pev->button & IN_DUCK) != 0));
-			me->LsTraceNote(note);
-		}
-	}
-	else if (s_zeSoftUntil[mi] > 0.0f && (now >= s_zeSoftUntil[mi] || now < s_zeSoftUntil[mi] - 5.0f))
-	{
-		s_zeSoftUntil[mi] = 0.0f;
-		me->StandUp();
-	}
+	if (!(LsZeOff() & 16777216))
+		LsSoftFloorTick(me, "ze");
 }
 
 bool CCSBot::LsZeHumanTick()
