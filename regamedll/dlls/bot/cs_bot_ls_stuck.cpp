@@ -449,6 +449,8 @@ void LsSoftFloorTick(CCSBot *me, const char *tag)
 			Q_snprintf(note, sizeof(note), "%s soft floor: crouched across", tag);
 			me->LsTraceNote(note);
 		}
+		if (s_softUntil[mi] <= 0.0f && cv_bot_ls_stuck_log.value > 0.0f)
+			UTIL_LogPrintf("ls_soft_crouch (by %d) (speed %.0f) (at %.0f %.0f %.0f)\n", mi, me->pev->velocity.Length2D(), me->pev->origin.x, me->pev->origin.y, me->pev->origin.z);
 		s_softUntil[mi] = now + 0.6f;
 		me->Crouch();
 		static float s_noteAt[MAX_CLIENTS + 1];
@@ -681,6 +683,27 @@ void CCSBot::LsStuckTick()
 	s_nextAt[mi] = now + RANDOM_FLOAT(0.35f, 0.6f);
 	LsStuckRules r = LsStuckRulesFor(LsModeKind());
 	r.waiting = LsStuckWaiting();
+	// (tests, bot_ls_stuck_log 3: a bot still 30 s and more, what it's doing - why no cut)
+	if (cv_bot_ls_stuck_log.value >= 3.0f)
+	{
+		static Vector s_dAt[MAX_CLIENTS + 1];
+		static float s_dSince[MAX_CLIENTS + 1], s_dLog[MAX_CLIENTS + 1];
+		if ((pev->origin - s_dAt[mi]).Make2D().IsLengthGreaterThan(48.0f) || now < s_dSince[mi])
+		{
+			s_dAt[mi] = pev->origin;
+			s_dSince[mi] = now;
+		}
+		else if (now - s_dSince[mi] > 30.0f && now - s_dLog[mi] > 10.0f)
+		{
+			s_dLog[mi] = now;
+			int pi = m_pathIndex;
+			float dn = (HasPath() && pi >= 0 && pi < m_pathLength) ? (m_path[pi].pos - pev->origin).Length2D() : -1.0f;
+			UTIL_LogPrintf("ls_stuck_still (by %d) (secs %.0f) (state %s) (path %d %d/%d) (next %.0f) (ground %d) (ladder %d %d) (free %d) (hide %d) (follow %d) (stunt %d) (goal %d) (attack %d) (busy %d) (bomb %d) (at %.0f %.0f %.0f)\n",
+				mi, now - s_dSince[mi], m_state ? m_state->GetName() : "-", int(HasPath()), pi, m_pathLength, dn, int((pev->flags & FL_ONGROUND) != 0),
+				int(IsOnLadder()), int(IsUsingLadder()), int(LsFree()), int(IsAtHidingSpot()), int(IsFollowing()), int(LsStuntActive()), LsModeGoalNow(),
+				int(IsAttacking()), int(IsBusy()), int(IsCarryingBomb()), pev->origin.x, pev->origin.y, pev->origin.z);
+		}
+	}
 	r.dry = cv_bot_ls_stuck_log.value >= 2.0f;
 	// (tests: a ladder a few steps on with a teammate on it or at its foot first - is crowding at ladders common enough
 	// in this mode to queue? - "ls_ladder_crowd" once a ladder a bot)

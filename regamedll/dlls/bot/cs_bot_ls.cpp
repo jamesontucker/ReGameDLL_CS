@@ -5641,6 +5641,8 @@ void CCSBot::LsDoorButton()
 				m_lsBreak = nullptr;
 				m_lsButtonBehind = nullptr;
 				LsWhy("not shooting it: a fragile floor behind");
+				if (cv_bot_ls_stuck_log.value > 0.0f)
+					UTIL_LogPrintf("ls_break_unsafe (by %d) (ent %d)\n", entindex(), pBreak->entindex());
 				return;
 			}
 		}
@@ -5651,7 +5653,13 @@ void CCSBot::LsDoorButton()
 			// (a pistol or a pump needs the trigger let go between shots)
 			bool semi = IsUsingPistol() || IsUsingShotgun();
 			if (!semi || LsTriggerTap())
+			{
 				PrimaryAttack();
+				// (tests: shots at something in the way, and whether it broke - "ls_break_shot")
+				static int s_shots = 0;
+				if (cv_bot_ls_stuck_log.value > 0.0f && (++s_shots % 10) == 1)
+					UTIL_LogPrintf("ls_break_shot (by %d) (ent %d) (health %.0f) (zeaim %d) (shots %d)\n", entindex(), pBreak->entindex(), pBreak->pev->health, int(zeAim), s_shots);
+			}
 		}
 		return;
 	}
