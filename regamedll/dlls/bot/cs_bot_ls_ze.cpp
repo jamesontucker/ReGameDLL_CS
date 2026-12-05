@@ -974,6 +974,7 @@ struct ZeClipLink { unsigned int from, to; };
 static std::vector<ZeClipLink> s_zeClipDear;
 static int s_zeClipDearFor = -1;
 cvar_t cv_bot_ls_ze_ride_alone = { "bot_ls_ze_ride_alone", "1", FCVAR_SERVER, 1.0f, nullptr };	// (the escape ride's start pressed by whoever's there when nobody else is near; 0 off)
+cvar_t cv_bot_ls_ze_end_step = { "bot_ls_ze_end_step", "1", FCVAR_SERVER, 1.0f, nullptr };	// (off an arrived ride straight into the end's trigger; 0 off)
 cvar_t cv_bot_ls_ze_gap_cost = { "bot_ls_ze_gap_cost", "1", FCVAR_SERVER, 1.0f, nullptr };	// (gap jumps dearer than walks; 0 off)
 cvar_t cv_bot_ls_ze_clip_cost = { "bot_ls_ze_clip_cost", "0", FCVAR_SERVER, 0.0f, nullptr };	// (off: 780 links on ze_blackmesa_cave, most of them good - round 46)
 static void ZeClipDearRead()
@@ -2249,6 +2250,8 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 // (each think: a human standing still on its path, the next point near and level, a body's hull blocked toward it where a
 // line isn't - a clip - takes the link out and goes round; so does a teleport's link, a drop or any link it's stood at
 // long: the shared check, cs_bot_ls_stuck.cpp, with Zombie Escape's waits and switches)
+static float s_zeEndUntil[MAX_CLIENTS + 1];	// (off an arrived ride into the end's trigger till then - ZeEndStep)
+static Vector s_zeEndAt[MAX_CLIENTS + 1];
 static bool ZeClipCheck(CCSBot *me)
 {
 	if (LsZeOff() & 268435456)
@@ -3289,7 +3292,9 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f;
 	// (or whoever's there - one alone, even - with nobody a short run off, after 20 s: ze_blackmesa_cave's lone human sat on
 	// the heli, the rest a long way back or dead, till the zombies got there; waiting on them was waiting for nothing)
-	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && now - s_zeRideNearSince > 20.0f;
+	// (only when none of the rest can get here at all: on ze_moon_palace_b3 pressing with the pack a long walk back sent the
+	// train off without them - 0 of 16 rounds won with it, 2 of 12 without)
+	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && coming <= near && now - s_zeRideNearSince > 20.0f;
 	return near * 10 >= coming * 7 || twoLong || noneSoon || left < delay + 40.0f;
 }
 
@@ -3570,6 +3575,37 @@ static void ZeSoftFloor(CCSBot *me)
 		LsSoftFloorTick(me, "ze");
 }
 
+// (straight at the end's trigger off an arrived ride: no nav there - see the arrival in LsZeHumanTick's ride part)
+static bool ZeEndStep(CCSBot *me)
+{
+	int mi = me->entindex();
+	float now = gpGlobals->time;
+	if (mi < 1 || mi > MAX_CLIENTS || now >= s_zeEndUntil[mi] || now < s_zeEndUntil[mi] - 7.0f)
+		return false;
+	// (nothing else moving it meanwhile: the walk to the end's switch over the nav went the other way, off the heli's
+	// far end, onto the floor 500 below)
+	if (me->HasPath())
+		me->DestroyPath();
+	Vector to = s_zeEndAt[mi];
+	Vector look(to.x, to.y, me->GetEyePosition().z);
+	me->SetLookAt("Loner-Strike: ze end trigger", &look, PRIORITY_HIGH, 0.5f);
+	// (at a run: a walk's jump off the edge drops short of it - 115 a second fell 16 units shy of blackmesa's trigger)
+	me->Run();
+	me->LsMoveTowards(&to);
+	// (at the edge, no floor ahead: jump, out over it)
+	Vector d = to - me->pev->origin;
+	d.z = 0.0f;
+	if (d.IsLengthGreaterThan(1.0f) && (me->pev->flags & FL_ONGROUND))
+	{
+		Vector ahead = me->pev->origin + d.Normalize() * 40.0f;
+		TraceResult tr;
+		UTIL_TraceLine(ahead, ahead - Vector(0, 0, 120.0f), ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction >= 1.0f)
+			me->Jump(MUST_JUMP);
+	}
+	return true;
+}
+
 bool CCSBot::LsZeHumanTick()
 {
 	if (!s_zeOn)
@@ -3579,6 +3615,8 @@ bool CCSBot::LsZeHumanTick()
 		return false;
 	ZeBreakFire(this);
 	ZeSoftFloor(this);
+	if (ZeEndStep(this))
+		return true;
 	if (!(LsZeOff() & 64))
 		ZeClimbJump(this);
 	float now = gpGlobals->time;
@@ -3665,7 +3703,27 @@ bool CCSBot::LsZeHumanTick()
 	bool riding = false;
 	// (got there - the ride stood still at the far end: off, on foot again for the rest, the end's switch)
 	if (s_zeRide >= 0 && LsRideArrived(this))
+	{
 		m_lsZeRodeFor = s_zeRoundAt;
+		// (and the end's own trigger a step or a jump off it, where no nav goes - ze_blackmesa_cave's heli stops 50 units
+		// short of the trigger that ends the round, over a drop: off the edge into it, straight)
+		if (cv_bot_ls_ze_end_step.value > 0.0f && me >= 1 && me <= MAX_CLIENTS)
+			for (auto &sw : s_zeSw)
+			{
+				CBaseEntity *pSw = sw.ent;
+				if (!sw.end || sw.kind != ZE_SW_WALK || !pSw)
+					continue;
+				Vector c = (pSw->pev->absmin + pSw->pev->absmax) * 0.5f;
+				if ((c - pev->origin).Make2D().IsLengthLessThan(500.0f) && Q_fabs(c.z - pev->origin.z) < 200.0f)
+				{
+					s_zeEndAt[me] = c;
+					s_zeEndUntil[me] = now + 6.0f;
+					DestroyPath();
+					LsWhy("ze: off the ride into the end's trigger");
+					break;
+				}
+			}
+	}
 	// (the ride that's the escape stands still till a button sets it going, a while after - blackmesa's heli 40 s,
 	// moon_palace's train 22.5 s: pressed once the humans are near enough to be on it by then, by the one nearest
 	// the button - off the ride a moment if it's on, back on in the time the button gives)

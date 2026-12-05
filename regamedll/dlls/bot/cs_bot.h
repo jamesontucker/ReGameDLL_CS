@@ -2014,6 +2014,7 @@ public:
 	Vector LsPathPos(int i) const { return m_path[i].pos; }
 	CNavArea *LsPathArea(int i) const { return m_path[i].area; }
 	const CNavLadder *LsPathLadder(int i) const { return m_path[i].ladder; }
+	void LsMoveTowards(const Vector *pos) { MoveTowardsPosition(pos); }
 	bool LsZeCover(const Vector &goal);			// the back of the pack holding a moment for the rest (m_lsZeHoldFor 4)
 	void LsZeBoostTick();
 private:

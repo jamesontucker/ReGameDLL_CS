@@ -98,6 +98,7 @@ extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
+extern cvar_t cv_bot_ls_ze_end_step;
 extern cvar_t cv_bot_ls_ze_ride_alone;
 extern cvar_t cv_bot_ls_ze_ladder_mend;
 extern cvar_t cv_bot_ls_ze_gap_cost;
@@ -171,6 +172,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
+	CVAR_REGISTER(&cv_bot_ls_ze_end_step);
 	CVAR_REGISTER(&cv_bot_ls_ze_ride_alone);
 	CVAR_REGISTER(&cv_bot_ls_ze_ladder_mend);
 	CVAR_REGISTER(&cv_bot_ls_ze_gap_cost);
