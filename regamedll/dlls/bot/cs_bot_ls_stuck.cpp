@@ -205,8 +205,18 @@ static void LsStuckWatch(CCSBot *me, const CNavArea *now)
 		return;
 	unsigned int was = s_prevArea[i], is = now ? now->GetID() : 0u;
 	s_prevArea[i] = is;
-	if (!was || !is || was == is || s_cutLog.empty() || s_cutsFor != g_lsNavLoads)
+	if (!was || !is || was == is || s_cutsFor != g_lsNavLoads)
 		return;
+	// (somebody got across a link that's out: it was only blocked a while - back in the paths. Every mode but Zombie
+	// Escape, whose tick doesn't come here)
+	for (size_t k = 0; k < s_cuts.size(); k++)
+		if (s_cuts[k].from == was && s_cuts[k].to == is)
+		{
+			s_cuts.erase(s_cuts.begin() + k);
+			if (cv_bot_ls_stuck_log.value > 0.0f)
+				UTIL_LogPrintf("ls_stuck_uncut %u %u (by %d)\n", was, is, i);
+			break;
+		}
 	for (auto &c : s_cutLog)
 		if (c.from == was && c.to == is && !c.recrossed)
 		{
@@ -309,6 +319,15 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	UTIL_TraceHull(a + up, b + up, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
 	if (!th.fStartSolid && th.flFraction >= 1.0f)
 		return false;
+	// (and not something to jump onto or over: a clip stands higher than a crouch-jump - fun_allinone's low walls
+	// the bots jump were taken out, and crossed while out)
+	if (r.clipNeedsTall)
+	{
+		Vector hi(0, 0, JumpCrouchHeight + 2.0f);
+		UTIL_TraceHull(a + hi, b + hi, ignore_monsters, head_hull, me->edict(), &th);
+		if (!th.fStartSolid && th.flFraction >= 1.0f)
+			return false;
+	}
 	Vector eyeLow(a.x, a.y, me->GetFeetZ() + 24.0f);
 	UTIL_TraceLine(eyeLow, eyeLow + dir * Q_min(dist, 64.0f), ignore_monsters, me->edict(), &tl);
 	if (tl.flFraction < 1.0f)
@@ -383,6 +402,7 @@ static LsStuckRules LsStuckRulesFor(int kind)
 	r.resetWhenWaiting = true;
 	r.advanceWhenAt = true;
 	r.skipMovers = true;
+	r.clipNeedsTall = true;
 	r.clip = true;
 	switch (kind)
 	{
@@ -695,8 +715,7 @@ void CCSBot::LsStuckTick()
 	int mi = entindex();
 	if (mi < 1 || mi > MAX_CLIENTS)
 		return;
-	if (cv_bot_ls_stuck_log.value > 0.0f)
-		LsStuckWatch(this, m_lastKnownArea);
+	LsStuckWatch(this, m_lastKnownArea);
 	if (LsSkillOn(cv_bot_ls_soft_crouch) && (LsSoftFloorsHere() || s_softUntil[mi] > 0.0f))
 		LsSoftFloorTick(this, "ls");
 	if (!LsSkillOn(cv_bot_ls_stuck_cut))
