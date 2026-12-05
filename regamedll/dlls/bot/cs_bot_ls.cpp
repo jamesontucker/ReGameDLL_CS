@@ -80,6 +80,8 @@ extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
+extern cvar_t cv_bot_ls_ze_fragile_cost;
+extern cvar_t cv_bot_ls_ze_ladder_queue;
 extern cvar_t cv_bot_ls_nav_boost;
 extern cvar_t cv_bot_ls_learn_dbg;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive;
@@ -139,6 +141,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
+	CVAR_REGISTER(&cv_bot_ls_ze_fragile_cost);
+	CVAR_REGISTER(&cv_bot_ls_ze_ladder_queue);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)

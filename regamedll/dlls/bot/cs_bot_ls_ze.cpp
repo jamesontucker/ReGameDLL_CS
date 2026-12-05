@@ -47,6 +47,10 @@ cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
 cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (what a path pays to go over a floor that breaks at a touch or a hit - the long way round if there is one; 0 off)
+cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "6000", FCVAR_SERVER, 6000.0f, nullptr };
+// (humans queue at a ladder someone's on, guns back the way they came; 0 off)
+cvar_t cv_bot_ls_ze_ladder_queue = { "bot_ls_ze_ladder_queue", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
 static bool s_zeOn = false;
@@ -2402,6 +2406,46 @@ static bool ZeBadLinkOut(const CNavArea *from, const CNavArea *to)
 	return false;
 }
 
+// Areas over a floor any touch at a run or any hit breaks (ZeFragileFloor): dear while it stands, like a gate - the
+// long way round if there's one. ze_mario_tower_lg's bridge past the wall drops whoever's on it when anyone steps on
+// it a little hard (a seam's two-unit dip is enough); the way on past the clip wall it leads to is a teleport east
+static std::vector<std::pair<unsigned int, EHANDLE>> s_zeFragileAreas;
+static int s_zeFragileAreasFor = -1;
+static bool ZeOverFragile(const CNavArea *area)
+{
+	if (s_zeFragileAreasFor != g_lsNavLoads)
+	{
+		s_zeFragileAreasFor = g_lsNavLoads;
+		s_zeFragileAreas.clear();
+		std::vector<CBaseEntity *> fr;
+		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+			if (ZeFragileFloor(pB))
+				fr.push_back(pB);
+		if (!fr.empty())
+			for (CNavArea *A : TheNavAreaList)
+			{
+				for (CBaseEntity *pB : fr)
+				{
+					const Vector &lo = pB->pev->absmin, &hi = pB->pev->absmax;
+					Vector c = *A->GetCenter();
+					if (c.x < lo.x || c.x > hi.x || c.y < lo.y || c.y > hi.y || Q_fabs(c.z - hi.z) > 24.0f)
+						continue;
+					EHANDLE h;
+					h = pB;
+					s_zeFragileAreas.push_back({ A->GetID(), h });
+					break;
+				}
+			}
+	}
+	for (auto &f : s_zeFragileAreas)
+		if (f.first == area->GetID())
+		{
+			CBaseEntity *pB = f.second;
+			return pB && ZeFragileFloor(pB);
+		}
+	return false;
+}
+
 // Path cost: a boost takes two - dear, and no way at all for a zombie or a human with nobody else left
 float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
 {
@@ -2413,6 +2457,9 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 	// to it, to hold there and press what opens it; ze_safe_base4's walls a trigger breaks are its only ways on)
 	if (ZeGateLinkShut(fromArea, area))
 		dist += 6000.0f;
+	if (!s_zeFragileAreas.empty() || s_zeFragileAreasFor != g_lsNavLoads)
+		if (!(cv_bot_ls_ze_fragile_cost.value <= 0.0f) && ZeOverFragile(area))
+			dist += cv_bot_ls_ze_fragile_cost.value;
 	int bl = (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads) ? -1 : ZeBoostOf(fromArea, area);
 	if (bl < 0)
 		return dist;
@@ -3747,6 +3794,64 @@ bool CCSBot::LsZeHumanTick()
 	if (IsOnLadder() || !LsFree())
 		return true;
 	int me = entindex();
+
+	// a ladder on the way with another human on it or at its foot/top ahead of this one: one at a time - wait back from
+	// it, gun on the way we came, instead of bunching on its top. ze_blackmesa_cave's humans queued round the one
+	// invisible ladder down from the spawn and the first zombies took them there, a dozen in a round
+	if (cv_bot_ls_ze_ladder_queue.value > 0.0f && HasPath())
+	{
+		const CNavLadder *lad = nullptr;
+		Vector entry;
+		for (int k = Q_max(1, LsPathIndex()); k < LsPathLength() && k <= LsPathIndex() + 3 && !lad; k++)
+			if (LsPathLadder(k))
+			{
+				lad = LsPathLadder(k);
+				entry = (LsPathLadder(k)->m_top - pev->origin).Length() < (LsPathLadder(k)->m_bottom - pev->origin).Length() ? lad->m_top : lad->m_bottom;
+			}
+		static float s_queueSince[MAX_CLIENTS + 1];
+		bool busy = false;
+		if (lad && (entry - pev->origin).Make2D().IsLengthLessThan(260.0f))
+		{
+			float myD = (entry - pev->origin).Make2D().Length();
+			for (int i = 1; i <= gpGlobals->maxClients && !busy; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!p || p == this || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
+					continue;
+				Vector d = p->pev->origin - lad->m_bottom;
+				bool onIt = p->IsOnLadder() && d.Make2D().IsLengthLessThan(64.0f);
+				float hisD = (entry - p->pev->origin).Make2D().Length();
+				busy = onIt || (hisD < 48.0f && hisD < myD && Q_fabs(p->pev->origin.z - pev->origin.z) < 60.0f);
+			}
+		}
+		if (busy && me >= 1 && me <= MAX_CLIENTS)
+		{
+			if (m_lsZeHoldFor != 5)
+			{
+				m_lsZeHoldFor = 5;
+				s_queueSince[me] = now;
+				LsModeClearGoals(LS_GOAL_DEFEND, 0);
+				Vector back = pev->origin + (pev->origin - entry).Normalize() * 24.0f;
+				back.z = pev->origin.z;
+				LsModeSetGoal(LS_GOAL_DEFEND, back, 80.0f, 0, 85, 0.0f);
+				LsWhy("ze: waiting my turn at the ladder");
+			}
+			if (now - s_queueSince[me] < 12.0f)
+			{
+				// (gun back the way we came)
+				Vector look = pev->origin + (pev->origin - entry).Normalize() * 300.0f;
+				look.z = pev->origin.z + HalfHumanHeight;
+				if (!IsAttacking())
+					SetLookAt("Loner-Strike: ze ladder queue", &look, PRIORITY_MEDIUM, 0.6f);
+				return true;
+			}
+		}
+		if (m_lsZeHoldFor == 5 && (!busy || now - s_queueSince[me] >= 12.0f))
+		{
+			LsModeClearGoals(LS_GOAL_DEFEND, 0);
+			m_lsZeHoldFor = 0;
+		}
+	}
 
 	// holding, or waiting on a ride: fire on the zombie the others fire on
 	if (m_lsZeHoldFor != 0 || LsRidePhase(this) != 0)
