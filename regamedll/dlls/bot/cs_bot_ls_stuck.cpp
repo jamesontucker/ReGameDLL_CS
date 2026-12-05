@@ -234,6 +234,7 @@ static void LsStuckWatch(CCSBot *me, const CNavArea *now)
 // Each think (Zombie Escape's humans: from its own tick): a bot standing still on its path at the same link. A body's
 // hull blocked toward the next point where a line isn't (a clip) takes the link out; so does a teleport's link it can't
 // get into, a drop it stands at without going over, or any link it's stood at long enough
+static float s_softUntil[MAX_CLIENTS + 1];	// (crouched till then: a floor that breaks at a run, or a low gap - LsSoftCrouch)
 static float s_stillSince[MAX_CLIENTS + 1];
 static Vector s_stillAt[MAX_CLIENTS + 1];
 static unsigned int s_stillLink[MAX_CLIENTS + 1];	// (the link it's been at all that time: a new one restarts the clock)
@@ -318,11 +319,35 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
 	if (th.fStartSolid || th.flFraction >= 1.0f || !th.pHit || th.pHit != ENT(0))
 		return false;
+	// (a slope a body walks up - the clip ramp a mapper lays over stairs - isn't a wall)
+	if (th.vecPlaneNormal.z >= 0.7f)
+		return false;
 	// (not a step or a sill: a step up higher, still blocked)
 	Vector up(0, 0, StepHeight + 2.0f);
 	UTIL_TraceHull(a + up, b + up, ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &th);
-	if (!th.fStartSolid && th.flFraction >= 1.0f)
+	if (!th.fStartSolid && (th.flFraction >= 1.0f || th.vecPlaneNormal.z >= 0.7f))
 		return false;
+	// (nor a low gap a crouched body gets through - ze_glacial_facility_dp's way out of the spawn is one: the cut took it
+	// out two minutes at a time, and its first switch got pressed half as often)
+	if (!ducked)
+	{
+		Vector ca(a.x, a.y, me->GetFeetZ() + 18.0f + 1.0f), cb(b.x, b.y, ca.z);
+		UTIL_TraceHull(ca, cb, ignore_monsters, head_hull, me->edict(), &th);
+		if (!th.fStartSolid && th.flFraction >= 1.0f)
+		{
+			// (crouched through it, then)
+			s_softUntil[mi] = now + 1.5f;
+			s_stillSince[mi] = now;
+			me->Crouch();
+			if (cv_bot_ls_trace.value > 1.0f)
+			{
+				char buf[96];
+				Q_snprintf(buf, sizeof(buf), "%s low gap: crouched through", r.tag);
+				me->LsTraceNote(buf);
+			}
+			return false;
+		}
+	}
 	// (and not something to jump onto or over: a clip stands higher than a crouch-jump - fun_allinone's low walls
 	// the bots jump were taken out, and crossed while out)
 	if (r.clipNeedsTall)
@@ -360,7 +385,7 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 				Vector dir2 = d2 * (1.0f / l2);
 				TraceResult t2, t3;
 				UTIL_TraceHull(a, a + dir2 * Q_min(l2, 64.0f), ignore_monsters, ducked ? head_hull : human_hull, me->edict(), &t2);
-				if (t2.fStartSolid || t2.flFraction >= 1.0f || t2.pHit != ENT(0))
+				if (t2.fStartSolid || t2.flFraction >= 1.0f || t2.pHit != ENT(0) || t2.vecPlaneNormal.z >= 0.7f)
 					continue;
 				UTIL_TraceLine(eyeLow, eyeLow + dir2 * Q_min(l2, 64.0f), ignore_monsters, me->edict(), &t3);
 				if (t3.flFraction < 1.0f)
@@ -430,7 +455,6 @@ static LsStuckRules LsStuckRulesFor(int kind)
 // A floor that breaks when run over (a func_breakable "breakable by touch": it breaks when something touches it at a
 // speed of 100 times its health or more) is crossed crouched - slow enough that it holds. ze_mario_tower_lg's bridge
 // past the 2000-health wall, health 1: the humans ran on, it dropped them 700 units down to a dead end
-static float s_softUntil[MAX_CLIENTS + 1];
 static bool LsTouchFloor(CBaseEntity *p)
 {
 	return p && FClassnameIs(p->pev, "func_breakable") && (p->pev->spawnflags & SF_BREAK_TOUCH) && p->pev->takedamage != DAMAGE_NO
@@ -720,7 +744,7 @@ void CCSBot::LsStuckTick()
 	if (mi < 1 || mi > MAX_CLIENTS)
 		return;
 	LsStuckWatch(this, m_lastKnownArea);
-	if (LsSkillOn(cv_bot_ls_soft_crouch) && (LsSoftFloorsHere() || s_softUntil[mi] > 0.0f))
+	if ((LsSkillOn(cv_bot_ls_soft_crouch) && LsSoftFloorsHere()) || s_softUntil[mi] > 0.0f)
 		LsSoftFloorTick(this, "ls");
 	if (!LsSkillOn(cv_bot_ls_stuck_cut))
 		return;
