@@ -48,7 +48,7 @@ int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack co
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
 cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (what a path pays to go over a floor that breaks at a touch or a hit - the long way round if there is one; 0 off)
-cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "6000", FCVAR_SERVER, 6000.0f, nullptr };
+cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "20000", FCVAR_SERVER, 20000.0f, nullptr };
 // (humans queue at a ladder someone's on, guns back the way they came; 0 off)
 cvar_t cv_bot_ls_ze_ladder_queue = { "bot_ls_ze_ladder_queue", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
@@ -940,6 +940,7 @@ static bool ZeGateLinkShut(const CNavArea *from, const CNavArea *to)
 struct ZeClipLink { unsigned int from, to; };
 static std::vector<ZeClipLink> s_zeClipDear;
 static int s_zeClipDearFor = -1;
+cvar_t cv_bot_ls_ze_gap_cost = { "bot_ls_ze_gap_cost", "1", FCVAR_SERVER, 1.0f, nullptr };	// (gap jumps dearer than walks; 0 off)
 cvar_t cv_bot_ls_ze_clip_cost = { "bot_ls_ze_clip_cost", "0", FCVAR_SERVER, 0.0f, nullptr };	// (off: 780 links on ze_blackmesa_cave, most of them good - round 46)
 static void ZeClipDearRead()
 {
@@ -2539,6 +2540,16 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 		dist += 6000.0f;
 	if (ZeClipDear(fromArea, area))
 		dist += cv_bot_ls_ze_clip_cost.value;
+	// (a jump across a gap - areas apart, no floor between - costs more than the walk, and a long one a lot more:
+	// people take the floor when there is one. Deathrun's rule (LsDrLinkCost), for Zombie Escape too, steeper:
+	// ze_blackmesa_cave's humans jumped 100 units across beside a catwalk that turns through a gap in its railing)
+	if (cv_bot_ls_ze_gap_cost.value > 0.0f && !LsDrCosts())
+	{
+		const Extent *ea = fromArea->GetExtent(), *eb = area->GetExtent();
+		float sep = Q_max(Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
+		if (sep > 10.0f && !LsIoTeleport(area, fromArea) && !LsRideLink(area, fromArea))
+			dist += cv_bot_ls_ze_gap_cost.value * (250.0f + 4.0f * sep);
+	}
 	if (!s_zeFragileAreas.empty() || s_zeFragileAreasFor != g_lsNavLoads)
 		if (!(cv_bot_ls_ze_fragile_cost.value <= 0.0f) && ZeOverFragile(area))
 			dist += cv_bot_ls_ze_fragile_cost.value;

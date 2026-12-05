@@ -80,6 +80,7 @@ extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
+extern cvar_t cv_bot_ls_ze_gap_cost;
 extern cvar_t cv_bot_ls_ze_clip_cost;
 extern cvar_t cv_bot_ls_tele_dropin;
 extern cvar_t cv_bot_ls_ze_fragile_cost;
@@ -143,6 +144,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
+	CVAR_REGISTER(&cv_bot_ls_ze_gap_cost);
 	CVAR_REGISTER(&cv_bot_ls_ze_clip_cost);
 	CVAR_REGISTER(&cv_bot_ls_tele_dropin);
 	CVAR_REGISTER(&cv_bot_ls_ze_fragile_cost);
