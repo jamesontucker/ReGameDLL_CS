@@ -3,14 +3,16 @@
 *
 *   - stuck-link cuts: a link a bot stands at getting nowhere (a player clip the nav was learned across, a teleport's
 *     link it can't get into, a drop over a railing, any link it's stood at long enough) is out of every path for a while,
-*     for everyone
+*     for everyone; outside Zombie Escape it is back the moment anybody crosses it, never where a door or other brush
+*     entity stands across, and a clip must be higher than a crouch-jump
 *   - soft-floor crouch: across a floor that breaks when run over, crouched
 *   - breakable aim: the nearest part of a breakable's brush in sight (not its box's middle), no shot that lands on a
-*     fragile floor behind it, careful shots near one
-*   - the fragile-floor path cost, and one at a time at a ladder
+*     fragile floor behind it, careful shots near one (outside Zombie Escape: only
+*     the aim point moves - the middle as before where every other shot would land on a fragile floor)
+*   - the fragile-floor path cost (one at a time at a ladder stays Zombie Escape's: bot_ls_ze_ladder_queue)
 *
 *   Each skill is on per mode (one bit a mode, LSK_*): bot_ls_stuck_cut, bot_ls_soft_crouch, bot_ls_break_aim,
-*   bot_ls_fragile_cost, bot_ls_ladder_queue. Zombie Escape keeps its own switches (bot_ls_ze_off's bits,
+*   bot_ls_fragile_cost (+ bot_ls_fragile_amount). Zombie Escape keeps its own switches (bot_ls_ze_off's bits,
 *   bot_ls_ze_fragile_cost, bot_ls_ze_ladder_queue) and calls these from cs_bot_ls_ze.cpp: its bits here are ignored.
 */
 #include "precompiled.h"
@@ -18,14 +20,16 @@
 
 // Mode bits: 1 Classic on a stock map, 2 Classic on any other de_/cs_/as_/es_ map, 4 Fun (map I/O on: fun_ maps), 8 Jailbreak
 // (jail_/jb_ maps), 16 Zombie Plague, 32 Deathrun, 64 Zombie Escape (its own switches), 128 anything else
-// (bot_ls_stuck_cut: 0 off everywhere; the default leaves stock Classic maps exactly as they were)
-cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "190", FCVAR_SERVER, 190.0f, nullptr };
-cvar_t cv_bot_ls_soft_crouch = { "bot_ls_soft_crouch", "190", FCVAR_SERVER, 190.0f, nullptr };
-cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "190", FCVAR_SERVER, 190.0f, nullptr };
+// Defaults by the A/B sims (round 47): stock Classic maps exactly as they were (no cut was ever called for there); stuck-link
+// cuts on custom Classic maps, Fun and Zombie Plague - not Jailbreak (prisoners at their shut cells are waiting, and cut
+// links had more of them leave the cells) nor Deathrun (its course code owns gaps, drops and waits); soft floors and the
+// breakable aim in every mode but stock Classic and the rest. 0 off everywhere
+cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "22", FCVAR_SERVER, 22.0f, nullptr };
+cvar_t cv_bot_ls_soft_crouch = { "bot_ls_soft_crouch", "62", FCVAR_SERVER, 62.0f, nullptr };
+cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", FCVAR_SERVER, 62.0f, nullptr };
 cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (what a path pays there, outside Zombie Escape - its own is bot_ls_ze_fragile_cost)
 cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVER, 6000.0f, nullptr };
-cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
 // logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
 cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", FCVAR_SERVER, 0.0f, nullptr };
@@ -37,7 +41,6 @@ void LsStuckRegister()
 	CVAR_REGISTER(&cv_bot_ls_break_aim);
 	CVAR_REGISTER(&cv_bot_ls_fragile_cost);
 	CVAR_REGISTER(&cv_bot_ls_fragile_amount);
-	CVAR_REGISTER(&cv_bot_ls_ladder_queue);
 	CVAR_REGISTER(&cv_bot_ls_stuck_log);
 }
 
