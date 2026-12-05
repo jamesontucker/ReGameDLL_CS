@@ -275,7 +275,7 @@ int CCSBot::LsStuntThreat(const CBasePlayer *pPlayer) const
 	if (j >= 1 && j <= MAX_CLIENTS)
 	{
 		const LsStunt &o = s_lsStunt[j];
-		if (o.userid && o.mode == ST_DUEL && now < o.until && o.who != entindex() && LsStOf(pPlayer) == &o)
+		if (o.userid && o.mode == ST_DUEL && now < o.until && o.who != const_cast<CCSBot *>(this)->entindex() && LsStOf(pPlayer) == &o)
 			return 1;
 	}
 	const LsStunt *s = LsStOf(this);
