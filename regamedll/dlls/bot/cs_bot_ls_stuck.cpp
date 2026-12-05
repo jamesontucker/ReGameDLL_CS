@@ -27,7 +27,7 @@ cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f
 cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVER, 6000.0f, nullptr };
 cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
-// logged, never made - a dry run)
+// logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
 cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 void LsStuckRegister()
@@ -174,7 +174,7 @@ static const char *s_cutWhy = "";
 static void LsStuckCutLink(const CNavArea *from, const CNavArea *to)
 {
 	LsCutsFresh();
-	bool dry = cv_bot_ls_stuck_log.value >= 2.0f;
+	bool dry = cv_bot_ls_stuck_log.value > 1.5f && cv_bot_ls_stuck_log.value < 2.5f;
 	if (!dry)
 		LsStuckCutAdd(from, to, s_cutSecs);
 	s_cutsMade++;
@@ -241,6 +241,9 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	int i = me->LsPathIndex();
 	if (i < 1 || i >= me->LsPathLength())
 		return false;
+	// (standing on the next point and getting no further: it's the link on from there it can't take)
+	if (r.advanceWhenAt && i + 1 < me->LsPathLength() && (me->LsPathPos(i) - me->pev->origin).Make2D().IsLengthLessThan(32.0f))
+		i++;
 	CNavArea *from = me->LsPathArea(i - 1), *to = me->LsPathArea(i);
 	Vector next = me->LsPathPos(i);
 	unsigned int linkKey = (from ? from->GetID() * 65536u : 0u) + (to ? to->GetID() : 0u);
@@ -344,8 +347,11 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 bool CCSBot::LsStuckWaiting() const
 {
 	float now = gpGlobals->time;
-	if (!LsFree() || IsAtHidingSpot() || m_state == &m_followState || IsFollowing() || LsStuntActive() || LsZpHolds()
-		|| m_lsZeHoldFor != 0 || now - m_lsStillOnPurposeAt < 1.5f || m_isWaitingForHostage || IsActiveWeaponReloading())
+	// (not LsFree: carrying the bomb to a site, or a task, is going somewhere - only what has it stand still is a wait)
+	if (IsAttacking() || IsBuying() || IsDefusingBomb() || m_state == &m_plantBombState || m_state == &m_defuseBombState || IsSniping()
+		|| LsPuppetActive() || LsOrderActive() || m_lsSaving || m_isWaitingToTossGrenade || IsUsingLadder() || IsAtHidingSpot()
+		|| m_state == &m_followState || IsFollowing() || LsStuntActive() || LsZpHolds() || m_lsZeHoldFor != 0
+		|| now - m_lsStillOnPurposeAt < 1.5f || m_isWaitingForHostage || IsActiveWeaponReloading())
 		return true;
 	int g = LsModeGoalNow();
 	if (g == LS_GOAL_HOLD || g == LS_GOAL_DEFEND || g == LS_GOAL_MEETING || g == LS_GOAL_RIDE)
@@ -361,6 +367,7 @@ static LsStuckRules LsStuckRulesFor(int kind)
 	r.tag = "stuck";
 	r.cut = LsStuckCutLink;
 	r.resetWhenWaiting = true;
+	r.advanceWhenAt = true;
 	r.clip = true;
 	switch (kind)
 	{
@@ -707,7 +714,7 @@ void CCSBot::LsStuckTick()
 				int(IsAttacking()), int(IsBusy()), int(IsCarryingBomb()), pev->origin.x, pev->origin.y, pev->origin.z);
 		}
 	}
-	r.dry = cv_bot_ls_stuck_log.value >= 2.0f;
+	r.dry = cv_bot_ls_stuck_log.value > 1.5f && cv_bot_ls_stuck_log.value < 2.5f;
 	// (tests: a ladder a few steps on with a teammate on it or at its foot first - is crowding at ladders common enough
 	// in this mode to queue? - "ls_ladder_crowd" once a ladder a bot)
 	if (cv_bot_ls_stuck_log.value > 0.0f && HasPath())

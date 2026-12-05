@@ -2219,6 +2219,7 @@ struct LsStuckRules
 	bool clip = true;						// the clip check (a body blocked where a line isn't)
 	bool waiting = false;					// still on purpose: no cut
 	bool resetWhenWaiting = false;			// ... and the clock starts again (Zombie Escape's runs on)
+	bool advanceWhenAt = false;				// on the next point already: the link after it is the one (Zombie Escape: as it was)
 	bool dry = false;						// (tests: logged, the path kept)
 };
 bool LsStuckCheck(CCSBot *me, const LsStuckRules &r);
