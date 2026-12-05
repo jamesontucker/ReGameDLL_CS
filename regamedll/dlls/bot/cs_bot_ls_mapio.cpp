@@ -32,7 +32,7 @@
 
 #include "precompiled.h"
 
-// (Loner-Strike: drop-in links into a floor-wide teleport that has a floor under it too; 0 off)
+// (Loner-Strike: drop-in links into a floor-wide teleport that has a floor under it too - Zombie Escape only; 0 off)
 cvar_t cv_bot_ls_tele_dropin = { "bot_ls_tele_dropin", "1", FCVAR_SERVER, 1.0f, nullptr };
 #include <vector>
 #include <algorithm>
@@ -1020,7 +1020,7 @@ static void Build()
 			// floor nobody walks to: ze_mario_tower_lg's teleport onto the far side of its clip wall is a sheet
 			// over a pit, dropped onto from the walkway beside it, and was "not reached from any floor")
 			bool underWalked = !t.under.empty();
-			if (t.under.empty() || (!t.thin && cv_bot_ls_tele_dropin.value > 0.0f))
+			if (t.under.empty() || (!t.thin && cv_bot_ls_tele_dropin.value > 0.0f && LsZeOn()))
 			{
 				std::vector<std::pair<float, int>> drops;
 				for (size_t i = 0; i < n; i++)
