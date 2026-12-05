@@ -2255,7 +2255,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 		dist += 6000.0f;
 	if (ZeClipDear(fromArea, area))
 		dist += cv_bot_ls_ze_clip_cost.value;
-	if (LsFragileCosts() && ZeOverFragile(area))
+	if (LsFragileCosts() && !(cv_bot_ls_ze_fragile_cost.value <= 0.0f) && ZeOverFragile(area))
 		dist += cv_bot_ls_ze_fragile_cost.value;
 	int bl = (s_zeBoosts.empty() || s_zeBoostFor != g_lsNavLoads) ? -1 : ZeBoostOf(fromArea, area);
 	if (bl < 0)

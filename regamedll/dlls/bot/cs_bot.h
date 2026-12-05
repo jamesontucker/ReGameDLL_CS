@@ -2209,7 +2209,7 @@ bool LsZeBoosting(CBasePlayer *bot);
 enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
-extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_ladder_queue, cv_bot_ls_stuck_log;
+extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_ladder_queue, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount;
 void LsStuckRegister();
 struct LsStuckRules
 {
@@ -2919,7 +2919,7 @@ public:
 		m_lsBoost = LsZeBoostCosts();
 		// Loner-Strike: links bots got stuck at, out for a while (every mode: bot_ls_stuck_cut); floors a touch breaks, dear
 		m_lsCut = LsStuckCuts();
-		m_lsFragile = !LsZeOn() && LsSkillOn(cv_bot_ls_fragile_cost) && LsFragileCosts();
+		m_lsFragile = !LsZeOn() && LsSkillOn(cv_bot_ls_fragile_cost) && LsFragileCosts() && cv_bot_ls_fragile_amount.value > 0.0f;
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -3018,7 +3018,7 @@ public:
 			if (m_lsCut && !ladder && LsStuckCutOut(fromArea, area))
 				return -1.0f;
 			if (m_lsFragile && LsOverFragile(area))
-				dist += cv_bot_ls_ze_fragile_cost.value;
+				dist += cv_bot_ls_fragile_amount.value;
 			if (m_lsBoost)
 			{
 				dist = LsZeBoostCost(m_bot, area, ladder ? nullptr : fromArea, dist);
