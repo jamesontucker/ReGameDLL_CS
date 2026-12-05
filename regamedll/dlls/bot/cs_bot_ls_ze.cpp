@@ -937,6 +937,39 @@ static bool ZeGateLinkShut(const CNavArea *from, const CNavArea *to)
 // lines go through clips): dear at nav load, not cut (cutting them cut good links before - round 30's ZeCutClipped).
 // ze_mario_tower_lg's bridge ends at a clip wall the nav runs through; the real way to its far side, a teleport, was
 // 6000 dearer and never taken
+// A nav ladder its generation got no height for (its top at its bottom - a breakable stood across it, ze_mario_tower_lg's
+// "ladder_mario_001" in front of the way up from its west teleports' landing): its func_ladder's height again, bottom to
+// the floor at its foot. Without it the way through those teleports never climbed and the bridge was the only way
+cvar_t cv_bot_ls_ze_ladder_mend = { "bot_ls_ze_ladder_mend", "1", FCVAR_SERVER, 1.0f, nullptr };
+static void ZeLadderMend()
+{
+	if (cv_bot_ls_ze_ladder_mend.value <= 0.0f)
+		return;
+	int mended = 0;
+	for (CNavLadder *L : TheNavLadderList)
+	{
+		if (L->m_top.z - L->m_bottom.z >= 32.0f)
+			continue;
+		for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
+		{
+			const Vector &lo = pL->pev->absmin, &hi = pL->pev->absmax;
+			if (L->m_top.x < lo.x - 24.0f || L->m_top.x > hi.x + 24.0f || L->m_top.y < lo.y - 24.0f || L->m_top.y > hi.y + 24.0f
+				|| L->m_top.z < lo.z - 24.0f || L->m_top.z > hi.z + 24.0f || hi.z - lo.z < 48.0f)
+				continue;
+			float bottom = lo.z;
+			if (L->m_bottomArea)
+				bottom = Q_max(bottom, L->m_bottomArea->GetZ(&L->m_bottom));
+			L->m_bottom.z = bottom;
+			L->m_top.z = Q_max(L->m_top.z, hi.z);
+			L->m_length = L->m_top.z - L->m_bottom.z;
+			mended++;
+			break;
+		}
+	}
+	if (mended)
+		CONSOLE_ECHO("ls_mode ze: %d ladders given their height back (the nav had them flat)\n", mended);
+}
+
 struct ZeClipLink { unsigned int from, to; };
 static std::vector<ZeClipLink> s_zeClipDear;
 static int s_zeClipDearFor = -1;
@@ -1311,6 +1344,7 @@ static void ZeUpkeep()
 		{
 			LsZeNavRepair();
 			ZeLinkAcross();
+			ZeLadderMend();
 			ZeClipDearRead();
 			ZeCutClimbs();
 			ZeHopsFromSpawn();
