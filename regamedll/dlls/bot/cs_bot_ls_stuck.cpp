@@ -682,6 +682,39 @@ void CCSBot::LsStuckTick()
 	LsStuckRules r = LsStuckRulesFor(LsModeKind());
 	r.waiting = LsStuckWaiting();
 	r.dry = cv_bot_ls_stuck_log.value >= 2.0f;
+	// (tests: a ladder a few steps on with a teammate on it or at its foot first - is crowding at ladders common enough
+	// in this mode to queue? - "ls_ladder_crowd" once a ladder a bot)
+	if (cv_bot_ls_stuck_log.value > 0.0f && HasPath())
+	{
+		static const CNavLadder *s_crowdAt[MAX_CLIENTS + 1];
+		const CNavLadder *lad = nullptr;
+		Vector entry;
+		for (int k = Q_max(1, LsPathIndex()); k < LsPathLength() && k <= LsPathIndex() + 3 && !lad; k++)
+			if (LsPathLadder(k))
+			{
+				lad = LsPathLadder(k);
+				entry = (lad->m_top - pev->origin).Length() < (lad->m_bottom - pev->origin).Length() ? lad->m_top : lad->m_bottom;
+			}
+		if (lad && lad != s_crowdAt[mi] && (entry - pev->origin).Make2D().IsLengthLessThan(260.0f))
+		{
+			float myD = (entry - pev->origin).Make2D().Length();
+			bool busy = false;
+			for (int i = 1; i <= gpGlobals->maxClients && !busy; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!p || p == this || !p->IsAlive() || p->m_iTeam != m_iTeam)
+					continue;
+				bool onIt = p->IsOnLadder() && (p->pev->origin - lad->m_bottom).Make2D().IsLengthLessThan(64.0f);
+				float hisD = (entry - p->pev->origin).Make2D().Length();
+				busy = onIt || (hisD < 48.0f && hisD < myD && Q_fabs(p->pev->origin.z - pev->origin.z) < 60.0f);
+			}
+			if (busy)
+			{
+				s_crowdAt[mi] = lad;
+				UTIL_LogPrintf("ls_ladder_crowd (by %d) (at %.0f %.0f %.0f)\n", mi, entry.x, entry.y, entry.z);
+			}
+		}
+	}
 	s_cutSecs = r.cutSecs;
 	LsStuckCheck(this, r);
 }
