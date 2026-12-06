@@ -2982,7 +2982,7 @@ void CCSBot::LsRideTick()
 		}
 		// (no nearer its goal in 12 s - back and forth in a corner, round and round: the wheel given up, on foot a while.
 		// de_crazytank's drivers rocked 40 s in one spot, the goal 2700 off the whole time)
-		if (b.haveGoal && b.vmode != VM_RAM && b.riderWaitSince < 0.0f)
+		if (b.haveGoal && b.vmode != VM_RAM && b.riderWaitSince < 0.0f && !LsRaceOn())
 		{
 			float dGoal = (b.driveGoal - v->pev->origin).Make2D().Length();
 			if (dGoal < b.goalBest - 150.0f || b.goalBestAt > now || now - b.goalBestAt > 60.0f)
