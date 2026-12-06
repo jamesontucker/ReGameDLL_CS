@@ -292,8 +292,21 @@ bool CCSBot::LsBuyCustomWeapon()
 	int fav = GetProfile()->GetWeaponPreferenceCount() ? GetProfile()->GetWeaponPreference(0) : WEAPON_AK47;
 	int favCls = LswClassOfId(fav);
 	float range = favCls == 4 ? 1600.0f : favCls == 2 ? 350.0f : favCls == 1 ? 600.0f : 900.0f;
-	// the stock weapon it'd buy otherwise, for comparison: about 35 damage, 10 a second (a rifle)
-	const float stockDps = favCls == 4 ? 70.0f : favCls == 2 ? 180.0f : favCls == 1 ? 230.0f : 300.0f;
+	// the stock weapon of its favorite kind, weighed the same way (damage, pace, spread)
+	LsCustomWeapon stock;
+	Q_memset(&stock, 0, sizeof(stock));
+	stock.range = 8192.0f;
+	stock.pellets = 1;
+	switch (favCls)
+	{
+	case 0: stock.dmg = 34.0f; stock.rate = 0.25f; stock.spread = 1.2f; stock.rmod = 0.8f; break;
+	case 1: stock.dmg = 26.0f; stock.rate = 0.075f; stock.spread = 1.6f; stock.rmod = 0.84f; break;
+	case 2: stock.dmg = 20.0f; stock.pellets = 9; stock.rate = 0.875f; stock.spread = 3.0f; stock.rmod = 0.7f; break;
+	case 4: stock.dmg = 115.0f; stock.rate = 1.45f; stock.spread = 0.0f; stock.rmod = 0.99f; break;
+	case 5: stock.dmg = 32.0f; stock.rate = 0.1f; stock.spread = 2.0f; stock.rmod = 0.97f; break;
+	default: stock.dmg = 36.0f; stock.rate = 0.0955f; stock.spread = 1.0f; stock.rmod = 0.98f; break;
+	}
+	const float stockDps = Q_max(LsCustomWeaponDps(&stock, range), 1.0f);
 	int money = m_iAccount;
 	int keep = LsSkill() > 0.5f ? 1000 : 650;	// armor and a grenade
 	int best = -1;
