@@ -47,7 +47,7 @@ cvar_t ls_creature_budget    = { "ls_creature_budget", "40", 0, 40.0f, nullptr }
 cvar_t ls_creature_debug     = { "ls_creature_debug", "0", 0, 0.0f, nullptr };
 cvar_t ls_creature_last      = { "ls_creature_last", "0", 0, 0.0f, nullptr };		// the last one spawned (entity index), for plugins
 cvar_t ls_creature_alive     = { "ls_creature_alive", "0", 0, 0.0f, nullptr };		// how many are alive (all providers)
-cvar_t ls_creature_ver       = { "ls_creature_ver", "3", 0, 3.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack
+cvar_t ls_creature_ver       = { "ls_creature_ver", "4", 0, 4.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack; 4: hates class:, ls_creature class
 cvar_t ls_creature_reserve   = { "ls_creature_reserve", "40 60", 0, 0.0f, nullptr };	// model and sound slots creatures always leave free
 cvar_t ls_creature_sounds    = { "ls_creature_sounds", "2", 0, 2.0f, nullptr };		// sounds of each kind a type keeps (idle, alert, ...)
 cvar_t ls_creature_skipped   = { "ls_creature_skipped", "", 0, 0.0f, nullptr };		// types left out this map for want of precache room
@@ -898,8 +898,62 @@ static int LsNameIndex(const char *value, const char **names, int count, int fal
 	return fallback;
 }
 
+// Player classes (gm_classes publishes each player's with "ls_creature class <player> [name]"):
+// names interned to a small id; hates keeps the team in its low bits and a class filter above
+#define LS_CLASS_MAX		64
+#define LS_HATES_TEAM_MASK	3
+#define LS_HATES_CLASS_SHIFT	2
+#define LS_HATES_NOT_CLASS	(1 << 10)	// "!class:<name>": everyone but that class
+static char s_lsClassNames[LS_CLASS_MAX][32];	// [0] unused: no class
+static int s_lsClassCount = 1;
+static int s_lsPlayerClass[MAX_CLIENTS + 1];
+
+// The id of a class name ([a-z0-9_], up to 31), added if new; 0 if bad or the table is full
+static int LsClassId(const char *name)
+{
+	char low[32];
+	int len = 0;
+	for (; name[len]; len++)
+	{
+		char c = name[len];
+		if (c >= 'A' && c <= 'Z')
+			c += 'a' - 'A';
+		if (len >= 31 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+			return 0;
+		low[len] = c;
+	}
+	low[len] = '\0';
+	if (!len)
+		return 0;
+
+	for (int i = 1; i < s_lsClassCount; i++)
+	{
+		if (!Q_strcmp(s_lsClassNames[i], low))
+			return i;
+	}
+
+	if (s_lsClassCount >= LS_CLASS_MAX)
+		return 0;
+
+	Q_strlcpy(s_lsClassNames[s_lsClassCount], low);
+	return s_lsClassCount++;
+}
+
 static int LsHatesFromString(const char *value)
 {
+	// class:<name> (only that class) or !class:<name> (everyone else)
+	bool notClass = (value[0] == '!');
+	if (!Q_strnicmp(value + (notClass ? 1 : 0), "class:", 6))
+	{
+		int id = LsClassId(value + (notClass ? 7 : 6));
+		if (!id)
+		{
+			CONSOLE_ECHO("ls_creature: hates \"%s\": bad class name or too many classes, hating everyone\n", value);
+			return 0;
+		}
+		return (id << LS_HATES_CLASS_SHIFT) | (notClass ? LS_HATES_NOT_CLASS : 0);
+	}
+
 	if (!Q_stricmp(value, "t") || !Q_stricmp(value, "terrorist") || !Q_stricmp(value, "1"))
 		return 1;
 
@@ -2090,6 +2144,7 @@ static void LsPrecacheList()
 void LsCreaturesPrecache()
 {
 	s_mapRunning = false;
+	Q_memset(s_lsPlayerClass, 0, sizeof(s_lsPlayerClass));	// gm_classes publishes again at spawn
 	s_zapSprite = 0;
 	s_waveSprite = 0;
 	LsCreatureTrafficReset();
@@ -2280,11 +2335,21 @@ static bool LsIsHostilePlayer(CBaseEntity *pOther, int hates)
 	if (pPlayer->GetObserverMode() != OBS_NONE || (pPlayer->m_iTeam != TERRORIST && pPlayer->m_iTeam != CT))
 		return false;
 
-	if (hates == 1 && pPlayer->m_iTeam != TERRORIST)
+	int team = hates & LS_HATES_TEAM_MASK;
+	if (team == 1 && pPlayer->m_iTeam != TERRORIST)
 		return false;
 
-	if (hates == 2 && pPlayer->m_iTeam != CT)
+	if (team == 2 && pPlayer->m_iTeam != CT)
 		return false;
+
+	int classId = (hates & ~LS_HATES_NOT_CLASS) >> LS_HATES_CLASS_SHIFT;
+	if (classId)
+	{
+		int index = pPlayer->entindex();
+		int has = (index > 0 && index <= MAX_CLIENTS) ? s_lsPlayerClass[index] : 0;
+		if ((hates & LS_HATES_NOT_CLASS) ? has == classId : has != classId)
+			return false;
+	}
 
 	return true;
 }
@@ -5406,10 +5471,26 @@ void LsCreature_f()
 		return;
 	}
 
+	// gm_classes: a player's class for hates = class:<name> (no name clears it)
+	if (!Q_stricmp(cmd, "class"))
+	{
+		int index = Q_atoi(CMD_ARGV(2));
+		if (CMD_ARGC() < 3 || index < 1 || index > MAX_CLIENTS)
+		{
+			CONSOLE_ECHO("usage: ls_creature class <player index> [class name]\n");
+			return;
+		}
+		s_lsPlayerClass[index] = (CMD_ARGC() > 3 && CMD_ARGV(3)[0]) ? LsClassId(CMD_ARGV(3)) : 0;
+		if (ls_creature_debug.value > 0.0f)
+			CONSOLE_ECHO("ls_creature: player %d class %s\n", index, s_lsPlayerClass[index] ? s_lsClassNames[s_lsPlayerClass[index]] : "(none)");
+		return;
+	}
+
 	CONSOLE_ECHO("ls_creature spawn <type> <x> <y> <z> [yaw] [key=value ...]\n"
 		"ls_creature kill|remove <entity|all|type>\n"
 		"ls_creature target <entity|all|type> <entity index|0>\n"
 		"ls_creature behave <entity|all|type> <idle|wander|patrol|guard|chase|flee> [x y z]\n"
 		"ls_creature adopt <classname> [type]\n"
+		"ls_creature class <player index> [class name]\n"
 		"ls_creature list | types | reload\n");
 }

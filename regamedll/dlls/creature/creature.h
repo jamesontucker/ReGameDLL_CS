@@ -149,7 +149,7 @@ struct LsCreatureType
 	int behaviour;			// LsCreatureBehaviour at home
 	float guardRadius;		// guard/wander/patrol: how far from home it goes
 	int targeting;			// LsCreatureTargeting
-	int hates;				// 0 everyone, 1 terrorists only, 2 CTs only
+	int hates;				// 0 everyone, 1 terrorists only, 2 CTs only; a class filter above (LsHatesFromString)
 	float respawn;			// seconds after death it comes back at home (0 = never)
 	float corpseTime;		// seconds the body stays
 	bool moves;				// false: a turret
