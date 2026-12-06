@@ -877,6 +877,9 @@ struct RBot
 	int stuckTimes = 0;			// backed out of going nowhere, without getting anywhere since
 	Vector stuckAt;
 	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
+	float goalBest = 1.0e9f;	// the nearest the drive has got to its goal, and when (no closer in 12 s: out)
+	float goalBestAt = 0.0f;
+	float riderWaitSince = -1.0f;	// stopped for teammates hopping on since then (6 s at most)
 	int nearPoint = -1;			// the route point it's closing on, and the nearest it's been to it
 	float nearDist = 0.0f;
 	float nearSince = 0.0f;
@@ -1887,6 +1890,31 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 	if (!VcOn() || now < b.footCheckAt)
 		return false;
 	b.footCheckAt = now + 0.5f;
+	// (a vehicle standing in the way of its path - left where its driver got out, across a corridor: that area out
+	// for a while, another way round. de_crazytank's hunters stood against parked tanks 10-20 s)
+	if (me->HasPath() && me->pev->velocity.Make2D().IsLengthLessThan(40.0f) && (me->pev->flags & FL_ONGROUND))
+	{
+		int pi = me->LsPathIndex();
+		if (pi >= 0 && pi < me->LsPathLength())
+		{
+			Vector d = me->LsPathPos(pi) - me->pev->origin;
+			d.z = 0.0f;
+			float dl = d.Length();
+			if (dl > 1.0f)
+			{
+				TraceResult tr;
+				UTIL_TraceHull(me->pev->origin, me->pev->origin + d * (Q_min(dl, 64.0f) / dl), dont_ignore_monsters, human_hull, me->edict(), &tr);
+				if (tr.flFraction < 1.0f && tr.pHit && FClassnameIs(&tr.pHit->v, "func_vehicle") && me->LsPathArea(pi))
+				{
+					me->LsAvoidArea(me->LsPathArea(pi), 20.0f);
+					me->DestroyPath();
+					if (cv_bot_ls_trace.value > 0.0f)
+						CONSOLE_ECHO("ls_ride: %.1f %s vehicle: one parked in the way, round it\n", now, STRING(me->pev->netname));
+					return false;
+				}
+			}
+		}
+	}
 	int idx = me->entindex();
 	float hp = me->pev->health;
 	if (hp < b.lastHp - 0.5f)
@@ -2847,6 +2875,9 @@ void CCSBot::LsRideTick()
 			s_count.getIns++;
 			s_count.drives++;
 			b.lastVehAt = v->pev->origin;
+			b.goalBest = 1.0e9f;
+			b.goalBestAt = now;
+			b.riderWaitSince = -1.0f;
 			SetPhase(this, b, P_DRIVE, "drive: at the wheel");
 			break;
 		}
@@ -2948,6 +2979,27 @@ void CCSBot::LsRideTick()
 			s_count.abandoned++;
 			SetPhase(this, b, P_GETOUT, "drive: wedged, out and on foot");
 			break;
+		}
+		// (no nearer its goal in 12 s - back and forth in a corner, round and round: the wheel given up, on foot a while.
+		// de_crazytank's drivers rocked 40 s in one spot, the goal 2700 off the whole time)
+		if (b.haveGoal && b.vmode != VM_RAM && b.riderWaitSince < 0.0f)
+		{
+			float dGoal = (b.driveGoal - v->pev->origin).Make2D().Length();
+			if (dGoal < b.goalBest - 150.0f || b.goalBestAt > now || now - b.goalBestAt > 60.0f)
+			{
+				b.goalBest = dGoal;
+				b.goalBestAt = now;
+			}
+			else if (now - b.goalBestAt > 12.0f)
+			{
+				b.goalBest = 1.0e9f;
+				b.goalBestAt = now;
+				b.stuckTimes = 0;
+				b.noKartUntil = now + RANDOM_FLOAT(20.0f, 35.0f);
+				s_count.abandoned++;
+				SetPhase(this, b, P_GETOUT, "drive: getting nowhere, out and on foot");
+				break;
+			}
 		}
 		bool arrived = b.haveGoal && b.vmode != VM_RAM && (b.driveGoal - v->pev->origin).Make2D().IsLengthLessThan(160.0f);
 		if (arrived && !b.driveStay)
@@ -3061,7 +3113,7 @@ void CCSBot::LsRideTick()
 	{
 		CFuncVehicle *v = VehOf(m);
 		CBasePlayer *d = v ? DriverOfVeh(v) : nullptr;
-		if (!v || LsVehWrecked(v) || !d || d->m_iTeam != m_iTeam || now - b.since > 15.0f || Q_fabs(v->pev->speed) > 200.0f)
+		if (!v || LsVehWrecked(v) || !d || d->m_iTeam != m_iTeam || now - b.since > 8.0f || Q_fabs(v->pev->speed) > 200.0f)
 		{
 			s_count.passFails++;
 			b.noPassUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
@@ -3424,14 +3476,23 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		pace = Q_min(pace, behindPace);
 		pace = Q_min(pace, teamPace);
 		// (a teammate on its way to ride along: wait for them, a while)
+		// (6 s in all, however many come: de_crazytank's drivers stood 15 s for two who never got on)
+		bool riderComing = false;
 		if (b.vmode != VM_FLEE && b.vmode != VM_ESCAPE && b.vmode != VM_RAM)
-			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
-				if (s_bot[pi].phase == P_PASSTO && s_bot[pi].mover == b.mover && now - s_bot[pi].since < 8.0f)
-				{
-					pace = 0.0f;
-					teamPace = 0.0f;
-					break;
-				}
+			for (int pi = 1; pi <= gpGlobals->maxClients && !riderComing; pi++)
+				riderComing = s_bot[pi].phase == P_PASSTO && s_bot[pi].mover == b.mover && now - s_bot[pi].since < 8.0f;
+		if (!riderComing)
+			b.riderWaitSince = -1.0f;
+		else
+		{
+			if (b.riderWaitSince < 0.0f || b.riderWaitSince > now)
+				b.riderWaitSince = now;
+			if (now - b.riderWaitSince < 6.0f)
+			{
+				pace = 0.0f;
+				teamPace = 0.0f;
+			}
+		}
 		// (backing up: never into its own people behind it)
 		if (reversing)
 			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)

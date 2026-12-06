@@ -2009,6 +2009,7 @@ public:
 	float m_lsLadQueueSince = 0.0f;
 	float m_lsStillOnPurposeAt = -100.0f;			// a mode's code had it stand still on purpose then (a deathrun trap wait)
 	int LsPathIndex() const { return m_pathIndex; }
+	void LsAvoidArea(const CNavArea *area, float secs) { LsForceBadArea(area, secs); }	// (out of its paths a while: a parked vehicle in the way)
 	int LsPathLength() const { return m_pathLength; }
 	Vector LsPathPos(int i) const { return m_path[i].pos; }
 	CNavArea *LsPathArea(int i) const { return m_path[i].area; }
