@@ -2215,7 +2215,7 @@ bool LsZeBoosting(CBasePlayer *bot);
 enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
-extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost;
+extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend;
 float LsGapCost(const CNavArea *area, const CNavArea *fromArea);
 void LsStuckRegister();
 struct LsStuckRules
