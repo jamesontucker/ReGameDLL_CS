@@ -31,9 +31,11 @@ cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", FCVAR_SERVER, 62.0f, nu
 cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (what a path pays there, outside Zombie Escape - its own is bot_ls_ze_fragile_cost)
 cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVER, 6000.0f, nullptr };
-// (one at a time at a ladder a teammate's on, gun back the way it came - Zombie Escape's bot_ls_ze_ladder_queue; a link
-// across a gap costs 250 + 4 x its width, unless it's a teleport or a ride - Zombie Escape's bot_ls_ze_gap_cost)
-cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (one at a time at a ladder a teammate's on, gun back the way it came - Zombie Escape's bot_ls_ze_ladder_queue: custom
+// Classic maps (bit 2) - de_rats4_final's ladders 19 crowdings in 10 min to 3, stuck time 501 s to 229, rounds and kills
+// holding; a link across a gap costs 250 + 4 x its width, unless it's a teleport or a ride - Zombie Escape's
+// bot_ls_ze_gap_cost: off everywhere, de_rats4_final's bots took long ways round (stuck 266 s to 657, kills 36 to 19))
+cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "2", FCVAR_SERVER, 2.0f, nullptr };
 cvar_t cv_bot_ls_gap_cost = { "bot_ls_gap_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
 // logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
