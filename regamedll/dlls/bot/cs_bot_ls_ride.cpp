@@ -2980,8 +2980,10 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_GETOUT, "drive: wedged, out and on foot");
 			break;
 		}
-		// (no nearer its goal in 12 s - back and forth in a corner, round and round: the wheel given up, on foot a while.
+		// (no nearer its goal in 20 s - back and forth in a corner, round and round: the wheel given up, on foot a while.
 		// de_crazytank's drivers rocked 40 s in one spot, the goal 2700 off the whole time)
+		if (b.riderWaitSince >= 0.0f)
+			b.goalBestAt = now;
 		if (b.haveGoal && b.vmode != VM_RAM && b.riderWaitSince < 0.0f && !LsRaceOn())
 		{
 			float dGoal = (b.driveGoal - v->pev->origin).Make2D().Length();
@@ -2990,7 +2992,7 @@ void CCSBot::LsRideTick()
 				b.goalBest = dGoal;
 				b.goalBestAt = now;
 			}
-			else if (now - b.goalBestAt > 12.0f)
+			else if (now - b.goalBestAt > 20.0f)
 			{
 				b.goalBest = 1.0e9f;
 				b.goalBestAt = now;
@@ -3113,7 +3115,7 @@ void CCSBot::LsRideTick()
 	{
 		CFuncVehicle *v = VehOf(m);
 		CBasePlayer *d = v ? DriverOfVeh(v) : nullptr;
-		if (!v || LsVehWrecked(v) || !d || d->m_iTeam != m_iTeam || now - b.since > 8.0f || Q_fabs(v->pev->speed) > 200.0f)
+		if (!v || LsVehWrecked(v) || !d || d->m_iTeam != m_iTeam || now - b.since > 15.0f || Q_fabs(v->pev->speed) > 200.0f)
 		{
 			s_count.passFails++;
 			b.noPassUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
@@ -3476,23 +3478,17 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		pace = Q_min(pace, behindPace);
 		pace = Q_min(pace, teamPace);
 		// (a teammate on its way to ride along: wait for them, a while)
-		// (6 s in all, however many come: de_crazytank's drivers stood 15 s for two who never got on)
 		bool riderComing = false;
 		if (b.vmode != VM_FLEE && b.vmode != VM_ESCAPE && b.vmode != VM_RAM)
 			for (int pi = 1; pi <= gpGlobals->maxClients && !riderComing; pi++)
 				riderComing = s_bot[pi].phase == P_PASSTO && s_bot[pi].mover == b.mover && now - s_bot[pi].since < 8.0f;
-		if (!riderComing)
-			b.riderWaitSince = -1.0f;
-		else
+		if (riderComing)
 		{
-			if (b.riderWaitSince < 0.0f || b.riderWaitSince > now)
-				b.riderWaitSince = now;
-			if (now - b.riderWaitSince < 6.0f)
-			{
-				pace = 0.0f;
-				teamPace = 0.0f;
-			}
+			pace = 0.0f;
+			teamPace = 0.0f;
 		}
+		// (stopped for them on purpose: not a drive going nowhere)
+		b.riderWaitSince = riderComing ? (b.riderWaitSince < 0.0f ? now : b.riderWaitSince) : -1.0f;
 		// (backing up: never into its own people behind it)
 		if (reversing)
 			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
