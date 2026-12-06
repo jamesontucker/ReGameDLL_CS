@@ -54,6 +54,7 @@ void BuyState::OnEnter(CCSBot *me)
 	m_doneBuying = false;
 	m_lsPastFreezeAt = -1.0f;
 	m_lsEquippedDone = false;
+	m_lsCustomTried = false;
 	m_isInitialDelay = true;
 
 	// this will force us to stop holding live grenade
@@ -338,6 +339,27 @@ void BuyState::OnUpdate(CCSBot *me)
 		{
 			m_doneBuying = true;
 			return;
+		}
+
+		// Loner-Strike: a custom weapon (Weapon Studio) the mode offers, when it's worth the money
+		// to this bot: asked once a round; then its own favorites aren't bought over it
+		if (!m_lsCustomTried)
+		{
+			m_lsCustomTried = true;
+			if (me->LsBuyCustomWeapon())
+				return;
+		}
+		if (m_prefIndex < 9999)
+		{
+			for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
+			{
+				const LsCustomWeapon *lsc = LsCustomWeaponOf(me->m_rgpPlayerItems[slot]);
+				if (lsc && (slot == PRIMARY_WEAPON_SLOT || lsc->cls == 0))
+				{
+					m_prefIndex = 9999;
+					break;
+				}
+			}
 		}
 
 		bool isPreferredAllDisallowed = true;

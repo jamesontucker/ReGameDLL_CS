@@ -303,6 +303,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
 	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
 	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
+	AddServerCommand("ls_weapon");	// Loner-Strike: custom weapons (cs_bot_ls_weapons.cpp)
 	AddServerCommand("ls_sj");	// Loner-Strike: what the brain knows of a SoccerJam pitch (cs_bot_ls_soccer.cpp)
 	AddServerCommand("ls_mark");	// Loner-Strike: a moment flagged in the trace
 	AddServerCommand("bot_knives_only");
@@ -744,6 +745,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_mode"))
 	{
 		Bot_LsModeCommand();
+	}
+	else if (FStrEq(pcmd, "ls_weapon"))
+	{
+		LsWeaponCommand();
 	}
 	else if (FStrEq(pcmd, "ls_dr"))
 	{

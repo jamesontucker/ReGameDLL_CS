@@ -89,6 +89,13 @@ void CCSBot::FireWeaponAtEnemy()
 			Vector2D toAimSpot = (m_aimSpot - pev->origin).Make2D();
 			float rangeToEnemy = toAimSpot.NormalizeInPlace();
 
+			// (Loner-Strike: its own custom explosive would catch it too: no shot this close)
+			if (LsCustomTooClose(rangeToEnemy))
+			{
+				m_lsZpNoFire = 9;
+				return;
+			}
+
 			const real_t halfPI = (M_PI / 180.0f);
 			real_t yaw = pev->v_angle[YAW] * halfPI;
 
@@ -208,6 +215,13 @@ void CCSBot::FireWeaponAtEnemy()
 							m_fireWeaponTimestamp = RANDOM_FLOAT(0.15f, 0.5f); // 0.15f, 0.25f
 						}
 					}
+				}
+
+				// (Loner-Strike: a custom weapon's own pace: semi and pump tapped, a burst let go)
+				{
+					float lsDelay = LsCustomFireDelay(rangeToEnemy);
+					if (lsDelay >= 0.0f)
+						m_fireWeaponTimestamp = lsDelay;
 				}
 
 				// subtract system latency
@@ -365,6 +379,9 @@ bool isSniperRifle(CBasePlayerItem *item)
 
 bool CCSBot::IsUsingAWP() const
 {
+	// (Loner-Strike: a custom sniper that kills in one body shot plays as the AWP)
+	if (const LsCustomWeapon *c = LsHeldCustom())
+		return c->cls == 4 && c->dmg >= 100.0f;
 	CBasePlayerWeapon *pCurrentWeapon = GetActiveWeapon();
 	if (pCurrentWeapon && pCurrentWeapon->m_iId == WEAPON_AWP)
 		return true;
@@ -388,6 +405,9 @@ bool CCSBot::DoesActiveWeaponHaveSilencer() const
 // Return true if we are using a sniper rifle
 bool CCSBot::IsUsingSniperRifle() const
 {
+	// (Loner-Strike: a custom weapon is the kind it was made as, whatever its base)
+	if (const LsCustomWeapon *c = LsHeldCustom())
+		return c->cls == 4;
 	CBasePlayerWeapon *pCurrentWeapon = GetActiveWeapon();
 	if (pCurrentWeapon && isSniperRifle(pCurrentWeapon))
 		return true;
@@ -417,6 +437,8 @@ bool CCSBot::IsSniping() const
 // Return true if we are using a shotgun
 bool CCSBot::IsUsingShotgun() const
 {
+	if (const LsCustomWeapon *c = LsHeldCustom())
+		return c->cls == 2;
 	CBasePlayerWeapon *pCurrentWeapon = GetActiveWeapon();
 	if (!pCurrentWeapon)
 		return false;
@@ -430,6 +452,8 @@ bool CCSBot::IsUsingShotgun() const
 // Returns true if using the big 'ol machinegun
 bool CCSBot::IsUsingMachinegun() const
 {
+	if (const LsCustomWeapon *c = LsHeldCustom())
+		return c->cls == 5;
 	CBasePlayerWeapon *pCurrentWeapon = GetActiveWeapon();
 	if (pCurrentWeapon && pCurrentWeapon->m_iId == WEAPON_M249)
 		return true;
@@ -628,6 +652,8 @@ bool CCSBot::IsUsingKnife() const
 // Returns true if we have pistol equipped
 bool CCSBot::IsUsingPistol() const
 {
+	if (const LsCustomWeapon *c = LsHeldCustom())
+		return c->cls == 0;
 	CBasePlayerWeapon *pCurrentWeapon = GetActiveWeapon();
 	if (pCurrentWeapon && pCurrentWeapon->IsPistol())
 		return true;

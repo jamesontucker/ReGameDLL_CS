@@ -140,6 +140,10 @@ void CCSBot::Upkeep()
 				m_aimSpot = m_lastEnemyPosition;
 			}
 
+			// (Loner-Strike: a custom projectile is led, an explosive one aimed at the feet)
+			if (IsEnemyVisible())
+				LsCustomAim(m_aimSpot);
+
 			// add in aim error
 			m_aimSpot.x += m_aimOffset.x;
 			m_aimSpot.y += m_aimOffset.y;
