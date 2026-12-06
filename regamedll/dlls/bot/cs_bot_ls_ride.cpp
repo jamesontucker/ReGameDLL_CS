@@ -1868,11 +1868,16 @@ static bool GunReachable(CCSBot *me, const Gun &g)
 	CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&at, true);
 	if (!from || !to)
 		return false;
-	if (from == to)
-		return true;
 	CNavArea *closest = nullptr;
 	ShortestPathCost cost;
-	return NavAreaBuildPath(from, to, &at, cost, &closest) && closest == to;
+	if (from != to && !(NavAreaBuildPath(from, to, &at, cost, &closest) && closest == to))
+		return false;
+	// (and the path's end within use range of the controls - a stand area that only comes near them, under a tower or
+	// beside a ramp, is a walk that ends out of reach: de_crazytank's bots gave up 15 of 16 times)
+	Vector end;
+	to->GetClosestPointOnArea(&g.useAt, &end);
+	float dz = g.useAt.z - end.z;
+	return (g.useAt - end).Make2D().IsLengthLessThan(72.0f) && dz > -10.0f && dz < 90.0f;
 }
 
 // On foot, every half second: back into the vehicle it left, into a free one to chase or get away,
@@ -2250,11 +2255,11 @@ void CCSBot::LsRideTick()
 				CONSOLE_ECHO("\n");
 			}
 			s_count.gunFails++;
-			if (g && ++g->fails >= 2)
-			{
-				g->fails = 0;
-				g->failUntil = now + 90.0f;	// (two couldn't get on it: left alone a while)
-			}
+			// (two bots that couldn't get on it - not one beaten to it or caught by someone close: nobody tries it again
+			// this map; the guns are read again with the next map)
+			bool reachFail = Q_strcmp(why, "taken") && Q_strcmp(why, "someone close");
+			if (g && reachFail && ++g->fails >= 2)
+				g->failUntil = 1.0e9f;
 			b.noGunUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
 			if (b.gun >= 0 && b.gun < 16)
 			{
