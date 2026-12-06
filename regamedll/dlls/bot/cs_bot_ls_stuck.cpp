@@ -37,6 +37,9 @@ cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVE
 // bot_ls_ze_gap_cost: off everywhere, de_rats4_final's bots took long ways round (stuck 266 s to 657, kills 36 to 19))
 cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "2", FCVAR_SERVER, 2.0f, nullptr };
 cvar_t cv_bot_ls_gap_cost = { "bot_ls_gap_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (flat nav ladders - no height from the nav's generation - get their func_ladder's height back, once a nav: Zombie
+// Escape's bot_ls_ze_ladder_mend, by mode; off by default)
+cvar_t cv_bot_ls_ladder_mend = { "bot_ls_ladder_mend", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
 // logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
 cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", FCVAR_SERVER, 0.0f, nullptr };
@@ -50,6 +53,7 @@ void LsStuckRegister()
 	CVAR_REGISTER(&cv_bot_ls_fragile_amount);
 	CVAR_REGISTER(&cv_bot_ls_ladder_queue);
 	CVAR_REGISTER(&cv_bot_ls_gap_cost);
+	CVAR_REGISTER(&cv_bot_ls_ladder_mend);
 	CVAR_REGISTER(&cv_bot_ls_stuck_log);
 }
 
@@ -787,6 +791,39 @@ float LsGapCost(const CNavArea *area, const CNavArea *fromArea)
 	return 250.0f + 4.0f * sep;
 }
 
+// ---- flat nav ladders mended ---------------------------------------------------------------------
+
+static void LsLadderMend()
+{
+	static int s_for = -1;
+	if (s_for == g_lsNavLoads)
+		return;
+	s_for = g_lsNavLoads;
+	int mended = 0;
+	for (CNavLadder *L : TheNavLadderList)
+	{
+		if (L->m_top.z - L->m_bottom.z >= 32.0f)
+			continue;
+		for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
+		{
+			const Vector &lo = pL->pev->absmin, &hi = pL->pev->absmax;
+			if (L->m_top.x < lo.x - 24.0f || L->m_top.x > hi.x + 24.0f || L->m_top.y < lo.y - 24.0f || L->m_top.y > hi.y + 24.0f
+				|| L->m_top.z < lo.z - 24.0f || L->m_top.z > hi.z + 24.0f || hi.z - lo.z < 48.0f)
+				continue;
+			float bottom = lo.z;
+			if (L->m_bottomArea)
+				bottom = Q_max(bottom, float(L->m_bottomArea->GetZ(&L->m_bottom)));
+			L->m_bottom.z = bottom;
+			L->m_top.z = Q_max(float(L->m_top.z), float(hi.z));
+			L->m_length = L->m_top.z - L->m_bottom.z;
+			mended++;
+			break;
+		}
+	}
+	if (mended)
+		CONSOLE_ECHO("ls: %d ladders given their height back (the nav had them flat)\n", mended);
+}
+
 // ---- one at a time at a ladder -------------------------------------------------------------------
 
 // a ladder a few steps on with a teammate on it or at its foot first: wait back from it, gun the way we came, up to 12 s
@@ -860,6 +897,8 @@ void CCSBot::LsStuckTick()
 	if (mi < 1 || mi > MAX_CLIENTS)
 		return;
 	LsStuckWatch(this, m_lastKnownArea);
+	if (LsSkillOn(cv_bot_ls_ladder_mend))
+		LsLadderMend();
 	if ((LsSkillOn(cv_bot_ls_soft_crouch) && LsSoftFloorsHere()) || s_softUntil[mi] > 0.0f)
 		LsSoftFloorTick(this, "ls");
 	bool ladder = LsSkillOn(cv_bot_ls_ladder_queue) || m_lsLadQueued;
