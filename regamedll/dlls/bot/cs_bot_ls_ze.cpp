@@ -2252,6 +2252,7 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 // long: the shared check, cs_bot_ls_stuck.cpp, with Zombie Escape's waits and switches)
 static float s_zeEndUntil[MAX_CLIENTS + 1];	// (off an arrived ride into the end's trigger till then - ZeEndStep)
 static Vector s_zeEndAt[MAX_CLIENTS + 1];
+static bool s_zeEndJump[MAX_CLIENTS + 1];	// (that one jumps off the edge on the way; the others walk, staying on)
 static bool ZeClipCheck(CCSBot *me)
 {
 	if (LsZeOff() & 268435456)
@@ -3595,7 +3596,12 @@ static bool ZeEndStep(CCSBot *me)
 	// (at the edge, no floor ahead: jump, out over it)
 	Vector d = to - me->pev->origin;
 	d.z = 0.0f;
-	if (d.IsLengthGreaterThan(1.0f) && (me->pev->flags & FL_ONGROUND))
+	if (d.IsLengthLessThan(12.0f) && !s_zeEndJump[mi])
+	{
+		s_zeEndUntil[mi] = now + 0.3f;	// (there: stand)
+		return true;
+	}
+	if (s_zeEndJump[mi] && d.IsLengthGreaterThan(1.0f) && (me->pev->flags & FL_ONGROUND))
 	{
 		Vector ahead = me->pev->origin + d.Normalize() * 40.0f;
 		TraceResult tr;
@@ -3707,7 +3713,11 @@ bool CCSBot::LsZeHumanTick()
 		m_lsZeRodeFor = s_zeRoundAt;
 		// (and the end's own trigger a step or a jump off it, where no nav goes - ze_blackmesa_cave's heli stops 50 units
 		// short of the trigger that ends the round, over a drop: off the edge into it, straight)
-		if (cv_bot_ls_ze_end_step.value > 0.0f && me >= 1 && me <= MAX_CLIENTS)
+		// (one does it - the nearest; the rest move to the part of the ride the end's hurt spares: ze_blackmesa_cave's kill
+		// box has a hole where the heli stops, its east end still in the box - a jumper and two riders at that end died)
+		static float s_endClaimAt = -100.0f;
+		bool jumping = false;
+		if (cv_bot_ls_ze_end_step.value > 0.0f && me >= 1 && me <= MAX_CLIENTS && (now - s_endClaimAt > 10.0f || now < s_endClaimAt))
 			for (auto &sw : s_zeSw)
 			{
 				CBaseEntity *pSw = sw.ent;
@@ -3716,13 +3726,66 @@ bool CCSBot::LsZeHumanTick()
 				Vector c = (pSw->pev->absmin + pSw->pev->absmax) * 0.5f;
 				if ((c - pev->origin).Make2D().IsLengthLessThan(500.0f) && Q_fabs(c.z - pev->origin.z) < 200.0f)
 				{
-					s_zeEndAt[me] = c;
+					// (through it and on, 120 past its middle: turning back over it dropped the jumper short, onto the hurt's
+					// floor below)
+					Vector d = c - pev->origin;
+					d.z = 0.0f;
+					Vector over = c + (d.IsLengthGreaterThan(1.0f) ? d.Normalize() * 120.0f : Vector(0, 0, 0));
+					over.z = c.z;
+					s_zeEndAt[me] = over;
 					s_zeEndUntil[me] = now + 6.0f;
+					s_zeEndJump[me] = true;
+					s_endClaimAt = now;
+					jumping = true;
 					DestroyPath();
 					LsWhy("ze: off the ride into the end's trigger");
 					break;
 				}
 			}
+		CBaseEntity *pRideEnt = LsRideEntity(s_zeRide);
+		if (!jumping && cv_bot_ls_ze_end_step.value > 0.0f && me >= 1 && me <= MAX_CLIENTS && pRideEnt && !s_zeHurts.empty())
+		{
+			// (the nearest spot on the ride, at our height, a body's width clear of every end hurt)
+			const Vector &lo = pRideEnt->pev->absmin, &hi = pRideEnt->pev->absmax;
+			float best = 1.0e9f;
+			Vector bestAt;
+			bool hurtHere = false;
+			for (auto &h : s_zeHurts)
+			{
+				CBaseEntity *pH = h.ent;
+				hurtHere = hurtHere || (pH && ZeInBrush(pH, pev->origin));
+			}
+			if (hurtHere)
+				for (float x = lo.x + 16.0f; x <= hi.x - 16.0f; x += 24.0f)
+					for (float y = lo.y + 16.0f; y <= hi.y - 16.0f; y += 24.0f)
+					{
+						Vector p(x, y, pev->origin.z);
+						bool clear = true;
+						for (auto &h : s_zeHurts)
+						{
+							CBaseEntity *pH = h.ent;
+							if (!pH)
+								continue;
+							for (float ox : { -20.0f, 20.0f })
+								for (float oy : { -20.0f, 20.0f })
+									clear = clear && !ZeInBrush(pH, p + Vector(ox, oy, 0));
+						}
+						float dd = (p - pev->origin).Length2D();
+						if (clear && dd < best)
+						{
+							best = dd;
+							bestAt = p;
+						}
+					}
+			if (hurtHere && best < 1.0e8f)
+			{
+				s_zeEndAt[me] = bestAt;
+				s_zeEndUntil[me] = now + 8.0f;
+				s_zeEndJump[me] = false;
+				DestroyPath();
+				LsWhy("ze: to the part of the ride the end spares");
+			}
+		}
 	}
 	// (the ride that's the escape stands still till a button sets it going, a while after - blackmesa's heli 40 s,
 	// moon_palace's train 22.5 s: pressed once the humans are near enough to be on it by then, by the one nearest
