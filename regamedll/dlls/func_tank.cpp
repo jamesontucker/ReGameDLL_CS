@@ -295,8 +295,14 @@ void CFuncTank::StopControl()
 	}
 }
 
+bool LsGunCanFire(CFuncTank *t);	// Loner-Strike: mounted guns' belts and reloads (ls_vehicles.cpp)
+void LsGunShot(CFuncTank *t);
+
 void CFuncTank::ControllerPostFrame()
 {
+	if (!LsGunCanFire(this))
+		return;
+
 	if (gpGlobals->time < m_flNextAttack)
 		return;
 
@@ -309,6 +315,7 @@ void CFuncTank::ControllerPostFrame()
 
 		m_fireLast = gpGlobals->time - (1.0f / m_fireRate) - 0.01f;
 		Fire(BarrelPosition(), vecForward, m_pController->pev);
+		LsGunShot(this);
 
 		if (m_pController && m_pController->IsPlayer())
 		{

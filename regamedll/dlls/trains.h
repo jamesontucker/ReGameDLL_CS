@@ -144,6 +144,7 @@ public:
 	virtual BOOL OnControls(entvars_t *pev);
 	virtual void Use(CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value);
 	virtual void Blocked(CBaseEntity *pOther);
+	virtual BOOL TakeDamage(entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType);	// Loner-Strike (ls_vehicles.cpp)
 
 public:
 	void EXPORT Next();

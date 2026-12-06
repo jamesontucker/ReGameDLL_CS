@@ -3959,6 +3959,8 @@ void EXT_FUNC ParmsChangeLevel()
 	}
 }
 
+void LsVehFrame();	// Loner-Strike (ls_vehicles.cpp)
+
 void EXT_FUNC StartFrame()
 {
 	LsWatchdogFrame();	// Loner-Strike: a frame came (the watchdog, creature/creature.cpp)
@@ -3972,6 +3974,7 @@ void EXT_FUNC StartFrame()
 	}
 
 	CLocalNav::Think();
+	LsVehFrame();	// Loner-Strike: vehicles take damage when mp_ls_vehicles is on
 
 	gpGlobals->teamplay = 1.0f;
 	g_iSkillLevel = g_pskill ? (int)g_pskill->value : 0;

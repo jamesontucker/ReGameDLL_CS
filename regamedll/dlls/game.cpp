@@ -234,6 +234,7 @@ void GameDLL_EndRound_f()
 }
 
 void LsSurfCheck_f();
+void LsVehicles_Register();	// Loner-Strike: fighting with vehicles, mounted guns (ls_vehicles.cpp)
 
 void GameDLL_SwapTeams_f()
 {
@@ -389,6 +390,7 @@ void EXT_FUNC GameDLLInit()
 	ADD_SERVER_COMMAND("ls_surfcheck", LsSurfCheck_f);	// Loner-Strike: the surf movement check (bot/cs_bot_surf.cpp)
 	ADD_SERVER_COMMAND("ls_creature", LsCreature_f);	// Loner-Strike: creatures (creature/creature.cpp)
 	LsCreatures_RegisterCVars();
+	LsVehicles_Register();
 
 	CVAR_REGISTER(&game_version);
 	CVAR_REGISTER(&maxmoney);
