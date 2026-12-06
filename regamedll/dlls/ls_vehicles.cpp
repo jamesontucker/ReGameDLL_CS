@@ -282,7 +282,7 @@ void LsVehThink(CFuncVehicle *v)
 			continue;
 		// (how hard it hits them: its own speed, less what they're running away at - someone running into a
 		// slow one isn't run down)
-		float closing = Q_fabs(speed) - Q_max(0.0f, DotProduct(p->pev->velocity.Make2D(), nose) * dir);
+		float closing = Q_fabs(speed) - Q_max(0.0f, float(DotProduct(p->pev->velocity.Make2D(), nose) * dir));
 		if (closing < 150.0f || now - s.hitAt[i] < 0.7f)
 			continue;
 		s.hitAt[i] = now;

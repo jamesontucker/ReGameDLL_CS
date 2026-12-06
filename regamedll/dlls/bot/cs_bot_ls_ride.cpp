@@ -1506,7 +1506,7 @@ static bool AwayGoal(CCSBot *me, const Vector &danger, Vector *goal)
 			continue;
 		// (away, not past it: the danger shouldn't be on the way)
 		Vector2D toGoal = (c - me->pev->origin).Make2D().Normalize(), toDanger = (danger - me->pev->origin).Make2D().Normalize();
-		float score = dDanger - 0.3f * dMe - 800.0f * Q_max(0.0f, DotProduct(toGoal, toDanger));
+		float score = dDanger - 0.3f * dMe - 800.0f * Q_max(0.0f, float(DotProduct(toGoal, toDanger)));
 		if (score > best)
 		{
 			best = score;
@@ -2057,7 +2057,7 @@ float LsVehAimMul(CCSBot *me)
 	CBaseEntity *g = me->pev->groundentity ? CBaseEntity::Instance(me->pev->groundentity) : nullptr;
 	if (g && (g->pev->velocity.IsLengthGreaterThan(30.0f) || (g->Classify() == CLASS_VEHICLE && Q_fabs(g->pev->speed) > 30.0f)))
 	{
-		float speed = Q_max(g->pev->velocity.Length(), g->Classify() == CLASS_VEHICLE ? Q_fabs(g->pev->speed) : 0.0f);
+		float speed = Q_max(float(g->pev->velocity.Length()), g->Classify() == CLASS_VEHICLE ? Q_fabs(g->pev->speed) : 0.0f);
 		mul += speed / 300.0f;
 		// (and steering at the same time: a hand off the gun)
 		if (me->m_afPhysicsFlags & PFLAG_ONTRAIN)
@@ -2068,7 +2068,7 @@ float LsVehAimMul(CCSBot *me)
 	{
 		CBaseEntity *eg = e->pev->groundentity ? CBaseEntity::Instance(e->pev->groundentity) : nullptr;
 		if (eg)
-			mul += Q_max(eg->pev->velocity.Length(), eg->Classify() == CLASS_VEHICLE ? Q_fabs(eg->pev->speed) : 0.0f) / 450.0f;
+			mul += Q_max(float(eg->pev->velocity.Length()), eg->Classify() == CLASS_VEHICLE ? Q_fabs(eg->pev->speed) : 0.0f) / 450.0f;
 	}
 	return Q_min(mul, 4.0f);
 }

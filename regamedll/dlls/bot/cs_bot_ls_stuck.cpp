@@ -713,7 +713,7 @@ Vector LsBreakAimFor(CCSBot *me, CBaseEntity *p, bool *unsafe)
 					best = tr.flFraction;
 					// (a point a hand's width off is no point to look at - the bot's aim never settled on it, it never
 					// fired: further along the same line, through the brush)
-					hit = eye + dir.Normalize() * Q_max(tr.flFraction * 400.0f * dir.Length(), 160.0f);
+					hit = eye + dir.Normalize() * Q_max(float(tr.flFraction * 400.0f * dir.Length()), 160.0f);
 				}
 			}
 		}
