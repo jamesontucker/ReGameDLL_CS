@@ -2004,6 +2004,9 @@ public:
 	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
 	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
 	bool LsStuntActive() const;						// an ls_bot stunt or game going (cs_bot_ls_orders.cpp)
+	bool LsLadderQueue(bool log);					// one at a time at a ladder (bot_ls_ladder_queue): true while it waits
+	bool m_lsLadQueued = false;
+	float m_lsLadQueueSince = 0.0f;
 	float m_lsStillOnPurposeAt = -100.0f;			// a mode's code had it stand still on purpose then (a deathrun trap wait)
 	int LsPathIndex() const { return m_pathIndex; }
 	int LsPathLength() const { return m_pathLength; }
@@ -2211,7 +2214,8 @@ bool LsZeBoosting(CBasePlayer *bot);
 enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
-extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount;
+extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost;
+float LsGapCost(const CNavArea *area, const CNavArea *fromArea);
 void LsStuckRegister();
 struct LsStuckRules
 {
@@ -2925,6 +2929,7 @@ public:
 		// Loner-Strike: links bots got stuck at, out for a while (every mode: bot_ls_stuck_cut); floors a touch breaks, dear
 		m_lsCut = LsStuckCuts();
 		m_lsFragile = !LsZeOn() && LsSkillOn(cv_bot_ls_fragile_cost) && LsFragileCosts() && cv_bot_ls_fragile_amount.value > 0.0f;
+		m_lsGap = !LsZeOn() && !LsDrCosts() && LsSkillOn(cv_bot_ls_gap_cost);
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -3022,6 +3027,8 @@ public:
 			// (Zombie Escape: a boost takes two)
 			if (m_lsCut && !ladder && LsStuckCutOut(fromArea, area))
 				return -1.0f;
+			if (m_lsGap && !ladder)
+				dist += LsGapCost(area, fromArea);
 			if (m_lsFragile && LsOverFragile(area))
 				dist += cv_bot_ls_fragile_amount.value;
 			if (m_lsBoost)
@@ -3164,6 +3171,7 @@ private:
 	bool m_lsBoost;
 	bool m_lsCut;
 	bool m_lsFragile;
+	bool m_lsGap;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)
 	Vector m_lsZpEyeAt;
