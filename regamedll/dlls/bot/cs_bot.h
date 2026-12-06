@@ -2343,7 +2343,10 @@ struct LsCustomWeapon
 	int team;
 	int fx;				// LSW_FX_*
 	float fxr;
+	int role;			// 0 gun, 1 utility, 2 movement (a translocator, a hook): never fought with
+	int kind;			// 0 weapon, 1 item (not held: the plugin uses it)
 };
+bool LsCustomNotAGun(const CBasePlayerItem *pItem);	// a utility or movement custom weapon
 void LsWeaponsRegister();
 void LsWeaponsReset();
 void LsWeaponCommand();					// ls_weapon

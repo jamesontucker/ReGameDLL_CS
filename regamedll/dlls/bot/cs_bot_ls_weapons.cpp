@@ -19,6 +19,10 @@
 *   ls_weapon def <n> <base> class=<c> dmg=<d> pellets=<n> rate=<s> spread=<deg> range=<u>
 *             rmod=<keep/500u> clip=<n> reload=<s> proj=<speed|0> mode=<semi|auto|burst|pump|bolt>
 *             cost=<$> team=<0|1|2> fx=<none|tracer|explode|fire|freeze> fxr=<radius>
+*             role=<gun|utility|movement> kind=<weapon|item>
+*
+*   A utility or movement weapon (a translocator, a grappling hook, a mine layer) is never taken
+*   out to fight nor bought; an item is never bought here (the plugin hands bots their items).
 *   ls_weapon offer <n> <0|1>        offered to buy in this mode (to its team)
 *   ls_weapon status
 *
@@ -37,6 +41,15 @@ static int s_lswCount = 0;
 static const char *const LSW_CLASSES[] = { "pistol", "smg", "shotgun", "rifle", "sniper", "mg" };
 static const char *const LSW_MODES[] = { "semi", "auto", "burst", "pump", "bolt" };
 static const char *const LSW_FX[] = { "none", "tracer", "explode", "fire", "freeze" };
+static const char *const LSW_ROLES[] = { "gun", "utility", "movement" };
+static const char *const LSW_KINDS[] = { "weapon", "item" };
+
+// A custom weapon that isn't for fighting (role utility or movement): the bot keeps it holstered.
+bool LsCustomNotAGun(const CBasePlayerItem *pItem)
+{
+	const LsCustomWeapon *c = LsCustomWeaponOf(pItem);
+	return c && c->role != 0 && cv_bot_ls_custom_weapons.value > 0.0f;
+}
 
 static int LswWord(const char *v, const char *const *words, int n, int keep)
 {
@@ -129,7 +142,7 @@ void LsWeaponCommand()
 		{
 			const LsCustomWeapon &c = s_lsw[i];
 			if (c.used)
-				CONSOLE_ECHO("  %d %s %s %s dmg %.0f x%d rate %.3f spread %.1f proj %.0f $%d team %d %s\n", i, c.base, LSW_CLASSES[c.cls], LSW_MODES[c.mode], c.dmg, c.pellets, c.rate, c.spread, c.proj, c.cost, c.team, c.offered ? "offered" : "-");
+				CONSOLE_ECHO("  %d %s %s %s dmg %.0f x%d rate %.3f spread %.1f proj %.0f $%d team %d %s %s %s\n", i, c.base, LSW_CLASSES[c.cls], LSW_MODES[c.mode], c.dmg, c.pellets, c.rate, c.spread, c.proj, c.cost, c.team, c.offered ? "offered" : "-", LSW_ROLES[c.role], LSW_KINDS[c.kind]);
 		}
 		return;
 	}
@@ -197,6 +210,10 @@ void LsWeaponCommand()
 			c.team = clamp(Q_atoi(v), 0, 2);
 		else if (FStrEq(key, "fxr"))
 			c.fxr = clamp(float(Q_atof(v)), 0.0f, 1000.0f);
+		else if (FStrEq(key, "role"))
+			c.role = LswWord(v, LSW_ROLES, ARRAYSIZE(LSW_ROLES), c.role);
+		else if (FStrEq(key, "kind"))
+			c.kind = LswWord(v, LSW_KINDS, ARRAYSIZE(LSW_KINDS), c.kind);
 	}
 	c.used = true;
 	bool had = s_lsw[n].used;
@@ -284,9 +301,9 @@ bool CCSBot::LsBuyCustomWeapon()
 {
 	if (!s_lswCount || cv_bot_ls_custom_weapons.value <= 0.0f)
 		return false;
-	// already holds one: keeps it
+	// already holds one to fight with: keeps it
 	for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
-		if (LsCustomWeaponOf(m_rgpPlayerItems[slot]))
+		if (LsCustomWeaponOf(m_rgpPlayerItems[slot]) && !LsCustomNotAGun(m_rgpPlayerItems[slot]))
 			return false;
 	// its favorite's kind, and the range it fights at with it
 	int fav = GetProfile()->GetWeaponPreferenceCount() ? GetProfile()->GetWeaponPreference(0) : WEAPON_AK47;
@@ -314,7 +331,7 @@ bool CCSBot::LsBuyCustomWeapon()
 	for (int i = 0; i < LSW_MAX; i++)
 	{
 		const LsCustomWeapon &c = s_lsw[i];
-		if (!c.used || !c.offered || (c.team && c.team != m_iTeam))
+		if (!c.used || !c.offered || (c.team && c.team != m_iTeam) || c.role != 0 || c.kind != 0)
 			continue;
 		if (c.cost > money || (c.cls != 0 && money - c.cost < keep && c.cost > 0))
 			continue;

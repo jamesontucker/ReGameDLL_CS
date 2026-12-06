@@ -89,6 +89,13 @@ void CCSBot::FireWeaponAtEnemy()
 			Vector2D toAimSpot = (m_aimSpot - pev->origin).Make2D();
 			float rangeToEnemy = toAimSpot.NormalizeInPlace();
 
+			// (Loner-Strike: a translocator or a hook in hand isn't for shooting: the gun comes out)
+			if (LsCustomNotAGun(m_pActiveItem))
+			{
+				m_lsZpNoFire = 9;
+				EquipBestWeapon(true);
+				return;
+			}
 			// (Loner-Strike: its own custom explosive would catch it too: no shot this close)
 			if (LsCustomTooClose(rangeToEnemy))
 			{
@@ -545,6 +552,9 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 		return;
 
 	CBasePlayerWeapon *pPrimary = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
+	// (Loner-Strike: a utility or movement custom weapon - a translocator, a hook - isn't fought with)
+	if (pPrimary && LsCustomNotAGun(pPrimary))
+		pPrimary = nullptr;
 	if (pPrimary)
 	{
 		WeaponClassType weaponClass = WeaponIDToWeaponClass(pPrimary->m_iId);
@@ -561,7 +571,7 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 		}
 	}
 
-	if (TheCSBots()->AllowPistols())
+	if (TheCSBots()->AllowPistols() && !LsCustomNotAGun(m_rgpPlayerItems[PISTOL_SLOT]))
 	{
 		if (DoEquip(static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PISTOL_SLOT])))
 			return;
@@ -578,7 +588,7 @@ void CCSBot::EquipPistol()
 	if (m_equipTimer.GetElapsedTime() < minEquipInterval)
 		return;
 
-	if (TheCSBots()->AllowPistols() && !IsUsingPistol())
+	if (TheCSBots()->AllowPistols() && !IsUsingPistol() && !LsCustomNotAGun(m_rgpPlayerItems[PISTOL_SLOT]))
 	{
 		CBasePlayerWeapon *pistol = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PISTOL_SLOT]);
 		DoEquip(pistol);
