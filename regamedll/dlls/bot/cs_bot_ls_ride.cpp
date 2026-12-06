@@ -903,6 +903,11 @@ struct RBot
 	int gun = -1;
 	float gunSeenAt = 0.0f;		// last had someone in its arc
 	float noGunUntil = 0.0f;
+	// (each gun, this bot: not again for a while after giving up on it; not at all this map after two times it
+	// couldn't get there - de_crazytank's tower guns, tried and given up eleven times in twelve)
+	float gunNoUntil[16] = {};
+	unsigned char gunMissed[16] = {};
+	int gunMemFor = -1;
 	float gunUseAt = 0.0f;
 	bool gunFire = false;		// (this command: the trigger)
 	float gunBurstUntil = 0.0f;
@@ -2005,9 +2010,20 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 		{
 			int best = -1;
 			float bestD = 900.0f;
+			if (b.gunMemFor != g_lsNavLoads)
+			{
+				b.gunMemFor = g_lsNavLoads;
+				for (int k = 0; k < 16; k++)
+				{
+					b.gunNoUntil[k] = 0.0f;
+					b.gunMissed[k] = 0;
+				}
+			}
 			for (size_t gi = 0; gi < s_guns.size(); gi++)
 			{
 				if (!GunFree(int(gi), idx) || !GunCovers(s_guns[gi], me->GetLastKnownEnemyPosition()))
+					continue;
+				if (gi < 16 && (b.gunMissed[gi] >= 2 || (now < b.gunNoUntil[gi] && now > b.gunNoUntil[gi] - 61.0f)))
 					continue;
 				if (!GunReachable(me, s_guns[gi]))
 					continue;
@@ -2240,6 +2256,12 @@ void CCSBot::LsRideTick()
 				g->failUntil = now + 90.0f;	// (two couldn't get on it: left alone a while)
 			}
 			b.noGunUntil = now + RANDOM_FLOAT(15.0f, 30.0f);
+			if (b.gun >= 0 && b.gun < 16)
+			{
+				b.gunNoUntil[b.gun] = now + 60.0f;
+				if (!Q_strcmp(why, "out of time") && b.gunMissed[b.gun] < 255)
+					b.gunMissed[b.gun]++;
+			}
 			SetPhase(this, b, P_NONE, "gun: gave up on it");
 			break;
 		}

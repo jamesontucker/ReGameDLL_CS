@@ -116,6 +116,11 @@ bool LsSkillOn(const cvar_t &cv)
 // ---- stuck-link cuts ---------------------------------------------------------------------------
 
 struct LsCut { unsigned int from, to; float at, until; bool recrossed; };
+// (a spot - the area a cut link leaves from - cut 3 times this map, or where a cut was crossed again: no more cuts there
+// this map. de_westwood's one clip corner was cut 89 times in 10 min, 12 of them crossed again)
+struct LsCutSpot { unsigned int area; int cuts; bool done; };
+static std::vector<LsCutSpot> s_cutSpots;
+static bool s_cutRefused = false;
 static std::vector<LsCut> s_cuts;	// out of the paths now (64 at most)
 static std::vector<LsCut> s_cutLog;	// (tests: every cut this map, to see who crosses it after)
 static int s_cutsFor = -1;
@@ -127,6 +132,7 @@ static void LsCutsFresh()
 	{
 		s_cuts.clear();
 		s_cutLog.clear();
+		s_cutSpots.clear();
 		s_cutsFor = g_lsNavLoads;
 	}
 }
@@ -183,9 +189,27 @@ bool LsStuckCuts()
 // a cut the generic check made (not Zombie Escape's: its own echo): logged for the tests
 static float s_cutSecs = 90.0f;
 static const char *s_cutWhy = "";
+static LsCutSpot *LsCutSpotOf(unsigned int area)
+{
+	for (auto &c : s_cutSpots)
+		if (c.area == area)
+			return &c;
+	if (s_cutSpots.size() >= 512)
+		return nullptr;
+	s_cutSpots.push_back({ area, 0, false });
+	return &s_cutSpots.back();
+}
 static void LsStuckCutLink(const CNavArea *from, const CNavArea *to)
 {
 	LsCutsFresh();
+	LsCutSpot *spot = LsCutSpotOf(from->GetID());
+	if (spot && spot->done)
+	{
+		s_cutRefused = true;
+		return;
+	}
+	if (spot && ++spot->cuts >= 3)
+		spot->done = true;
 	bool dry = cv_bot_ls_stuck_log.value > 1.5f && cv_bot_ls_stuck_log.value < 2.5f;
 	if (!dry)
 		LsStuckCutAdd(from, to, s_cutSecs);
@@ -225,6 +249,9 @@ static void LsStuckWatch(CCSBot *me, const CNavArea *now)
 		if (s_cuts[k].from == was && s_cuts[k].to == is)
 		{
 			s_cuts.erase(s_cuts.begin() + k);
+			LsCutSpot *spot = LsCutSpotOf(was);
+			if (spot)
+				spot->done = true;
 			if (cv_bot_ls_stuck_log.value > 0.0f)
 				UTIL_LogPrintf("ls_stuck_uncut %u %u (by %d)\n", was, is, i);
 			break;
@@ -297,7 +324,10 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	auto cut = [&](const char *note) {
 		s_stillSince[mi] = now;
 		s_cutWhy = note;
+		s_cutRefused = false;
 		r.cut(from, to);
+		if (s_cutRefused)
+			return false;
 		if (cv_bot_ls_trace.value > 1.0f)
 		{
 			char buf[96];
@@ -371,7 +401,10 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 		return false;
 	s_stillSince[mi] = now;
 	s_cutWhy = "clip: link out, going round";
+	s_cutRefused = false;
 	r.cut(from, to);
+	if (s_cutRefused)
+		return false;
 	// (and the nav's other links across the same wall from round here - a clip wall the nav crossed in several places)
 	for (CNavArea *A : TheNavAreaList)
 	{
