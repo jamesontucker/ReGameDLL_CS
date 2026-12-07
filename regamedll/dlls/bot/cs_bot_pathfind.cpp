@@ -1364,7 +1364,13 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	// a point farther ahead of us down our path.
 	int prevIndex = 0;				// closest index on path just prior to where we are now
 	const float aheadRange = 300.0f;
+	if (LsZeOn())
+		LsZePathBack();
 	int newIndex = FindPathPoint(aheadRange, &m_goalPosition, &prevIndex);
+	// (Loner-Strike, Zombie Escape: never past a step still to climb - on the ground below, the way over it looks
+	// near: ze_jurassicpark4's zombies ran at the rock face over its steps all round)
+	if (LsZeOn())
+		newIndex = LsZePathStep(newIndex, &m_goalPosition);
 
 	// BOTPORT: Why is prevIndex sometimes -1?
 	if (prevIndex < 0)

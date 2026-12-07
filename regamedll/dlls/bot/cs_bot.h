@@ -2014,6 +2014,8 @@ public:
 	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
 	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
 	bool LsStuntActive() const;						// an ls_bot stunt or game going (cs_bot_ls_orders.cpp)
+	void LsZePathBack();							// Zombie Escape: fallen off a step of its path, back to the foot of it on the path
+	int LsZePathStep(int index, Vector *point);		// ...and no further along the path than the next step up to climb
 	void LsZeZombieQueue();						// Zombie Escape's zombies at a ladder's foot: one after the other (bot_ls_ze_ladder_queue)
 	bool LsLadderQueue(bool log);					// one at a time at a ladder (bot_ls_ladder_queue): true while it waits
 	bool m_lsLadQueued = false;

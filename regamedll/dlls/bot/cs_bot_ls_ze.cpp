@@ -3419,6 +3419,28 @@ static void ZeClimbJump(CCSBot *me)
 			}
 		}
 	}
+	// (and any jump at a step that high, whoever called it: tucked too)
+	if (mi >= 1 && mi <= MAX_CLIENTS && !(LsZeOff() & 2))
+	{
+		static float s_ground[MAX_CLIENTS + 1];
+		if (me->pev->flags & FL_ONGROUND)
+			s_ground[mi] = me->GetFeetZ();
+		else if (me->HasPath() && !me->IsOnLadder() && Q_fabs(me->pev->velocity.z) < 220.0f)
+		{
+			int k = me->LsPathIndex();
+			if (k >= 0 && k < me->LsPathLength() && me->LsPathArea(k) && (me->LsPathPos(k) - me->pev->origin).Make2D().IsLengthLessThan(100.0f))
+			{
+				Vector p;
+				me->LsPathArea(k)->GetClosestPointOnArea(&me->pev->origin, &p);
+				float rise = Q_max(p.z, me->LsPathPos(k).z) - s_ground[mi];
+				if (rise > 40.0f && rise < JumpCrouchHeight + 6.0f)
+				{
+					me->Crouch();
+					s_zeTuckUntil[mi] = gpGlobals->time + 0.3f;
+				}
+			}
+		}
+	}
 	if (!me->HasPath() || !(me->pev->flags & FL_ONGROUND) || me->IsOnLadder() || me->IsJumping())
 		return;
 	int i = me->LsPathIndex();
@@ -4397,6 +4419,56 @@ static void ZeTrackFlips()
 		}
 		s_zeSideWas[i] = side;
 	}
+}
+
+// ---- steps ----------------------------------------------------------------------------------
+
+// The floor of a path's area nearest the bot
+static float ZeAreaFloor(const CNavArea *a, const Vector &at)
+{
+	Vector p;
+	a->GetClosestPointOnArea(&at, &p);
+	return p.z;
+}
+
+void CCSBot::LsZePathBack()
+{
+	if (!(pev->flags & FL_ONGROUND) || IsOnLadder() || m_pathIndex < 2 || m_pathIndex >= m_pathLength || m_path[m_pathIndex].ladder || m_path[m_pathIndex - 1].ladder)
+		return;
+	float feet = GetFeetZ();
+	if (ZeAreaFloor(m_path[m_pathIndex - 1].area, pev->origin) < feet + 30.0f)
+		return;
+	for (int j = m_pathIndex - 2; j >= 0 && j >= m_pathIndex - 6; j--)
+	{
+		if (m_path[j + 1].ladder)
+			return;
+		Vector p;
+		m_path[j].area->GetClosestPointOnArea(&pev->origin, &p);
+		if (Q_fabs(p.z - feet) < 24.0f && (p - pev->origin).Make2D().IsLengthLessThan(100.0f))
+		{
+			m_pathIndex = j + 1;
+			return;
+		}
+	}
+}
+
+int CCSBot::LsZePathStep(int index, Vector *point)
+{
+	if (IsOnLadder())
+		return index;
+	float feet = GetFeetZ();
+	for (int j = Q_max(1, m_pathIndex); j < index && j < m_pathLength; j++)
+	{
+		if (m_path[j].ladder)
+			break;
+		float rise = ZeAreaFloor(m_path[j].area, pev->origin) - feet;
+		if (rise > 30.0f && rise < 140.0f)
+		{
+			*point = m_path[j].pos;
+			return j;
+		}
+	}
+	return index;
 }
 
 // ---- beams ----------------------------------------------------------------------------------

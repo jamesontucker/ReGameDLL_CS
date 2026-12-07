@@ -2605,7 +2605,7 @@ void CCSBot::LsRideTick()
 		float waited = now - b.since;
 		// (an escape's ride is waited for longer: it comes when the map says; and it can be a long way off -
 		// ze_blackmesa_cave's heli is 22,000 units of route away, the humans gave up on it on the way)
-		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > (b.stay ? 300.0f : 90.0f)))
+		if (waited > (b.stay ? 120.0f : 50.0f) || (b.joy && waited > 20.0f) || (!there && now - b.startedAt > (b.stay ? 460.0f : 90.0f)))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);
