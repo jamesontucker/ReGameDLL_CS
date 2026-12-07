@@ -1679,6 +1679,12 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 			// (and a look a plugin had it holding goes: it looks where it's going)
 			p.holdUntil = p.crouchUntil = p.lookUntil = 0.0f;
 			p.holdTag[0] = '\0';
+			// (a follow from before is over: still "following", any fight or pause on the way took it back
+			// to whoever it followed)
+			p.followUntil = 0.0f;
+			LsCongaSet(0.0f);
+			if (IsFollowing())
+				StopFollowing();
 		}
 		// (still in the shop: it finishes buying first; the order sends it once it's done)
 		bool buying = chat && IsBuying();
@@ -1736,6 +1742,13 @@ void CCSBot::LsPuppetCommand(const char *what, float now)
 		m_lsCallRound = round;
 		m_lsCallSkipRound = -1;
 		m_lsOrder = LsOrder();
+		// (a follow from before is over: the push never took it out of one)
+		p.followUntil = 0.0f;
+		LsCongaSet(0.0f);
+		if (IsFollowing())
+			StopFollowing();
+		if (m_state == &m_followState && !IsAttacking())
+			Idle();
 		// (a plugin's hold goes; one in a fight keeps fighting - the push waits for it)
 		if (!IsAttacking())
 		{
