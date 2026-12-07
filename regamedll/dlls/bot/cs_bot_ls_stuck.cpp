@@ -354,6 +354,12 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 		return cut("drop: stuck at it, link out");
 	if (!r.clip || (r.waiting && r.resetWhenWaiting) || !from || !to || from == to || dist < 8.0f || dist > 300.0f || Q_fabs(next.z - me->GetFeetZ()) > 20.0f)
 		return false;
+	// (a step jumped up - the next area's edge that much higher - isn't a clip, however long the queue at it:
+	// ze_jurassicpark4's only way up its rocks went out for everyone)
+	Vector edge;
+	to->GetClosestPointOnArea(&me->pev->origin, &edge);
+	if (edge.z > me->GetFeetZ() + StepHeight && edge.z < me->GetFeetZ() + JumpCrouchHeight + 6.0f)
+		return false;
 	Vector dir = d * (1.0f / dist);
 	bool ducked = (me->pev->flags & FL_DUCKING) != 0;
 	Vector a = me->pev->origin, b = a + dir * Q_min(dist, 64.0f);
