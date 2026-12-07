@@ -63,6 +63,7 @@ struct Stop
 	bool rest = false;			// it stops here
 	bool trig = false;			// ...till something sets it going again
 	bool seen = false;			// learned by watching it stand here
+	bool crawl = false;			// ...so slow on from here that this is where people get on (a heli hovering at a pad)
 	float leave = 0.0f;			// its speed on from here (a path's corner sets it; 0: the mover's own)
 	std::vector<int> board;		// areas beside it: getting on and off
 	std::vector<Vector> boardAt;	// ...the point on each nearest the mover
@@ -80,6 +81,8 @@ struct Mover
 	std::vector<char> jump;		// per stop: getting to the next one is a teleport (no ride)
 	float speed = 100.0f;
 	Vector mins, maxs;			// its own box (about its origin)
+	bool cabin = false;			// it has a cabin to get into (read where it crawls by a pad): its middle's place on the mover
+	Vector cabinAt;
 	std::vector<float> floors;	// heights above its origin you can stand at (room for a player over them)
 	std::vector<int> starters;	// switches whose chain reaches it
 	std::vector<int> ghost;		// areas on top of it where the nav was learned (only there while it is)
@@ -415,6 +418,8 @@ static void ReadTrack(Mover &m, CFuncTrackTrain *pTrain)
 		// (a path_track with a speed: the train goes on from it at that - a car called to race off)
 		if (p->pev->speed > 0.0f && m.stops[si].leave <= 0.0f)
 			m.stops[si].leave = p->pev->speed;
+		if (p->pev->speed > 0.0f && p->pev->speed <= 30.0f && p->m_pnext)
+			m.stops[si].crawl = true;
 		p = p->m_pnext;
 	}
 }
@@ -460,9 +465,124 @@ static float FloorAt(CBaseEntity *pEnt, float x, float y)
 	return hi.z;
 }
 
+// A spot on a mover, where it is now (turned with it)
+static Vector OnMoverAt(CBaseEntity *pEnt, const Vector &local)
+{
+	float yaw = pEnt->pev->angles.y * float(M_PI / 180.0);
+	float c = cosf(yaw), s = sinf(yaw);
+	return pEnt->pev->origin + Vector(local.x * c - local.y * s, local.x * s + local.y * c, local.z);
+}
+
+// The cabin of a mover that crawls by a pad (ze_jurassicpark4's heli, which never stops): the lowest floor along its
+// middle with room for a crouched player over it, and where its middle is. Read along its length as the map made it
+static void ReadCabin(Mover &m, CBaseEntity *pEnt)
+{
+	bool crawls = false;
+	for (const Stop &s : m.stops)
+		crawls = crawls || s.crawl;
+	if (!crawls)
+		return;
+	Vector o = pEnt->pev->origin, lo = o + m.mins, hi = o + m.maxs;
+	bool alongX = m.maxs.x - m.mins.x >= m.maxs.y - m.mins.y;
+	float len = alongX ? hi.x - lo.x : hi.y - lo.y;
+	float best = 1.0e9f, sum = 0.0f;
+	int n = 0;
+	for (float t = 12.0f; t < len - 12.0f; t += 16.0f)
+	{
+		Vector w = OnMoverAt(pEnt, Vector(alongX ? m.mins.x + t : (m.mins.x + m.maxs.x) * 0.5f, alongX ? (m.mins.y + m.maxs.y) * 0.5f : m.mins.y + t, 0.0f));
+		float x = w.x, y = w.y;
+		// (a crouched player's middle, up from its underside: in its open air, the model's floor under it)
+		for (float z = lo.z + 19.0f; z < hi.z - 40.0f; z += 4.0f)
+		{
+			TraceResult in;
+			TRACE_MODEL(Vector(x, y, z), Vector(x, y, z + 0.5f), head_hull, pEnt->edict(), &in);
+			if (in.fStartSolid || in.fAllSolid)
+				continue;
+			TraceResult dn;
+			TRACE_MODEL(Vector(x, y, z), Vector(x, y, z - 8.0f), head_hull, pEnt->edict(), &dn);
+			if (dn.flFraction >= 1.0f)
+				continue;	// (below it)
+			TraceResult up;
+			TRACE_MODEL(Vector(x, y, z), Vector(x, y, hi.z + 40.0f), head_hull, pEnt->edict(), &up);
+			if (up.flFraction >= 1.0f)
+				break;	// (on its roof: no cabin here)
+			float fl = dn.vecEndPos.z - 18.0f - o.z;
+			if (fl < best - 12.0f)
+			{
+				best = fl;
+				sum = 0.0f;
+				n = 0;
+			}
+			if (Q_fabs(fl - best) <= 12.0f)
+			{
+				sum += t;
+				n++;
+			}
+			break;
+		}
+	}
+	if (n < 3)
+		return;
+	float at = sum / float(n);
+	m.cabin = true;
+	m.cabinAt = Vector(alongX ? m.mins.x + at : (m.mins.x + m.maxs.x) * 0.5f, alongX ? (m.mins.y + m.maxs.y) * 0.5f : m.mins.y + at, best);
+	m.floors.push_back(best);
+	std::sort(m.floors.begin(), m.floors.end());
+	CONSOLE_ECHO("ls_ride: '%s' has a cabin at %.0f %.0f %.0f, got into where it crawls by\n", m.name, m.cabinAt.x, m.cabinAt.y, m.cabinAt.z);
+}
+
+// A pad a mover crawls by: the floor under and round it, up to a couple of jumps below its cabin
+static void FindPad(Mover &m, Stop &s)
+{
+	s.board.clear();
+	s.boardAt.clear();
+	s.floor = m.cabinAt.z;
+	float top = s.origin.z + s.floor;
+	std::vector<std::pair<float, int>> got;
+	for (size_t i = 0; i < s_areas.size(); i++)
+	{
+		if (s_ghostOf[i] >= 0)
+			continue;
+		Vector close;
+		s_areas[i]->GetClosestPointOnArea(&s.origin, &close);
+		float gap = float((close - s.origin).Make2D().Length());
+		float dz = top - close.z;
+		if (gap > 250.0f || dz > 100.0f || dz < -40.0f)
+			continue;
+		const Extent *e = s_areas[i]->GetExtent();
+		got.push_back({ gap - 0.2f * Q_min(1000.0f, Q_max(e->hi.x - e->lo.x, e->hi.y - e->lo.y)), int(i) });
+	}
+	std::sort(got.begin(), got.end());
+	for (size_t k = 0; k < got.size() && k < 3; k++)
+	{
+		// (beside it, clear of its sides, on the side that has floor)
+		Vector bestAt = s.origin;
+		float bestD = 1.0e9f;
+		for (int a = 0; a < 8; a++)
+		{
+			float r = a * float(M_PI / 4.0);
+			Vector want = s.origin + Vector(cosf(r), sinf(r), 0.0f) * 230.0f, close;
+			s_areas[got[k].second]->GetClosestPointOnArea(&want, &close);
+			float d = float((close - want).Make2D().Length());
+			if (d < bestD)
+			{
+				bestD = d;
+				bestAt = close;
+			}
+		}
+		s.board.push_back(got[k].second);
+		s.boardAt.push_back(bestAt);
+	}
+}
+
 // The areas beside a stop: where you step on from (and off to)
 static void FindBoarding(Mover &m, Stop &s)
 {
+	if (s.crawl && m.cabin)
+	{
+		FindPad(m, s);
+		return;
+	}
 	s.board.clear();
 	s.boardAt.clear();
 	Vector lo, hi;
@@ -643,6 +763,7 @@ static void Build()
 			{
 				m.kind = K_TRACK;
 				ReadTrack(m, static_cast<CFuncTrackTrain *>(pEnt));
+				ReadCabin(m, pEnt);
 			}
 			else if (FStrEq(cls, "func_vehicle"))
 				m.kind = K_VEHICLE;
@@ -2514,6 +2635,8 @@ void CCSBot::LsRideTick()
 			break;
 		}
 		b.spot = mid + b.offset;
+		if (m.cabin && m.stops[b.from].crawl)
+			b.spot = OnMoverAt(pM, m.cabinAt + Vector(clamp(b.offset.x, -70.0f, 70.0f), clamp(b.offset.y, -20.0f, 20.0f), 0.0f));
 		b.move = true;
 		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
 		if (now >= b.gateCheckAt && now - b.since > 1.5f)
@@ -2625,7 +2748,7 @@ void CCSBot::LsRideTick()
 			b.hopAt = now;
 		}
 		b.airDuck = !(pev->flags & FL_ONGROUND) && now - b.hopAt < 1.0f;
-		if (now - b.since > 8.0f && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
+		if (now - b.since > (m.cabin && m.stops[b.from].crawl ? 30.0f : 8.0f) && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);
@@ -3899,7 +4022,7 @@ int LsRideBoardNear(int mover, const Vector &at)
 	{
 		if (m.stops[t].board.empty())
 			continue;
-		float d = (m.stops[t].origin - at).Length() + (m.stops[t].rest ? 0.0f : 50000.0f);
+		float d = (m.stops[t].origin - at).Length() + (m.stops[t].rest || (m.stops[t].crawl && m.cabin) ? 0.0f : 50000.0f);
 		if (d < bestD)
 		{
 			bestD = d;
