@@ -83,6 +83,8 @@ struct Mover
 	Vector mins, maxs;			// its own box (about its origin)
 	bool cabin = false;			// it has a cabin to get into (read where it crawls by a pad): its middle's place on the mover
 	Vector cabinAt;
+	float doorX = 0.0f;			// ...and where along it its sides are open (the doors, either side)
+	float cabinHalf = 40.0f;	// ...and half its length
 	std::vector<float> floors;	// heights above its origin you can stand at (room for a player over them)
 	std::vector<int> starters;	// switches whose chain reaches it
 	std::vector<int> ghost;		// areas on top of it where the nav was learned (only there while it is)
@@ -526,8 +528,37 @@ static void ReadCabin(Mover &m, CBaseEntity *pEnt)
 	float at = sum / float(n);
 	m.cabin = true;
 	m.cabinAt = Vector(alongX ? m.mins.x + at : (m.mins.x + m.maxs.x) * 0.5f, alongX ? (m.mins.y + m.maxs.y) * 0.5f : m.mins.y + at, best);
+	m.cabinHalf = Q_max(24.0f, float(n) * 8.0f - 24.0f);
+	// (the doors: the stretch of it a crouched player gets in from the side through - only read for one lying along x)
+	m.doorX = m.cabinAt.x;
+	if (alongX)
+	{
+		float run0 = 0.0f, bestRun = 0.0f, last = -1.0e9f;
+		for (float x = m.cabinAt.x - m.cabinHalf - 40.0f; x <= m.cabinAt.x + m.cabinHalf + 40.0f; x += 8.0f)
+		{
+			bool open = true;
+			for (int side = -1; side <= 1 && open; side += 2)
+			{
+				TraceResult tr;
+				Vector a = OnMoverAt(pEnt, Vector(x, m.cabinAt.y, best + 18.0f + 14.0f)), b2 = OnMoverAt(pEnt, Vector(x, side > 0 ? m.maxs.y + 40.0f : m.mins.y - 40.0f, best + 18.0f + 14.0f));
+				TRACE_MODEL(a, b2, head_hull, pEnt->edict(), &tr);
+				open = !tr.fStartSolid && tr.flFraction >= 1.0f;
+			}
+			if (!open)
+				continue;
+			if (x - last > 9.0f)
+				run0 = x;
+			last = x;
+			if (x - run0 >= bestRun)
+			{
+				bestRun = x - run0;
+				m.doorX = (x + run0) * 0.5f;
+			}
+		}
+	}
 	m.floors.push_back(best);
 	std::sort(m.floors.begin(), m.floors.end());
+	CONSOLE_ECHO("ls_ride: '%s' doors at %.0f, cabin half %.0f\n", m.name, m.doorX, m.cabinHalf);
 	CONSOLE_ECHO("ls_ride: '%s' has a cabin at %.0f %.0f %.0f, got into where it crawls by\n", m.name, m.cabinAt.x, m.cabinAt.y, m.cabinAt.z);
 }
 
@@ -1184,6 +1215,54 @@ static Vector MoverMid(const Mover &m)
 	Vector mid = (p->pev->absmin + p->pev->absmax) * 0.5f;
 	mid.z = p->pev->absmax.z;
 	return mid;
+}
+
+// Into the cabin of one that crawls by a pad (ze_jurassicpark4's heli): out from under it, beside the door, up on the
+// skid and in, crouched; then in the cabin, out of each other's way
+static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
+{
+	float yaw = pM->pev->angles.y * float(M_PI / 180.0), c = cosf(yaw), s = sinf(yaw);
+	Vector rel = me->pev->origin - pM->pev->origin;
+	float lx = rel.x * c + rel.y * s, ly = -rel.x * s + rel.y * c - m.cabinAt.y;
+	float below = pM->pev->origin.z + m.cabinAt.z - me->GetFeetZ();	// (how far under the cabin's floor)
+	float side = ly >= 0.0f ? 1.0f : -1.0f;
+	float half = (m.maxs.y - m.mins.y) * 0.5f;
+	bool ground = (me->pev->flags & FL_ONGROUND) != 0;
+	Vector to;
+	b.jump = false;
+	b.duck = false;
+	b.walk = false;
+	if (below < 14.0f && Q_fabs(ly) < 72.0f)
+	{
+		// (in: its own place along the cabin)
+		float at = m.cabinAt.x + clamp(b.offset.x, -m.cabinHalf, m.cabinHalf);
+		to = Vector(at, clamp(b.offset.y, -16.0f, 16.0f), 0.0f);
+		b.duck = true;
+		b.walk = true;
+	}
+	else if (below > 60.0f && Q_fabs(ly) < half - 4.0f)
+	{
+		// (under it)
+		to = Vector(lx, side * (half + 60.0f), 0.0f);
+		b.duck = true;
+	}
+	else if (Q_fabs(lx - m.doorX) > 18.0f)
+		to = Vector(m.doorX, below > 60.0f ? side * (half + 50.0f) : ly, 0.0f);
+	else
+	{
+		to = Vector(m.doorX, 0.0f, 0.0f);
+		bool held = me->pev->velocity.Make2D().IsLengthLessThan(60.0f);
+		b.duck = Q_fabs(ly) < 120.0f && below < 40.0f;
+		if (ground && below > 16.0f && Q_fabs(ly) < half + 24.0f && held && gpGlobals->time - b.hopAt > 0.7f)
+		{
+			b.jump = true;
+			b.hopAt = gpGlobals->time;
+			b.duck = false;
+		}
+	}
+	b.airDuck = !ground && below > 16.0f;
+	b.spot = OnMoverAt(pM, Vector(to.x, to.y + m.cabinAt.y, 0.0f));
+	b.move = (me->pev->origin - b.spot).Make2D().IsLengthGreaterThan(b.walk ? 10.0f : 4.0f);
 }
 
 // Starting a ride: the link it's taking
@@ -2583,12 +2662,16 @@ void CCSBot::LsRideTick()
 		// a second; its rider back from pressing its button got to the stop a second late and was left behind)
 		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && pM->pev->velocity.IsLengthGreaterThan(8.0f)
 			&& Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 400.0f && Q_fabs(pev->origin.z - (pM->pev->origin.z + m.stops[b.from].floor)) < 120.0f;
+		// (one that crawls by a pad: only once it crawls - run at while it still flies in, over the lake, they ran into it)
+		bool pad = m.cabin && m.stops[b.from].crawl;
+		if (pad)
+			chase = chase && pM->pev->velocity.IsLengthLessThan(40.0f);
 		if (chase)
 		{
 			SetPhase(this, b, P_BOARD, "ride: after it, on");
 			break;
 		}
-		if (there && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
+		if (there && !pad && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
 		{
 			SetPhase(this, b, P_BOARD, "ride: it's here, on");
 			s_count.waits++;
@@ -2603,10 +2686,20 @@ void CCSBot::LsRideTick()
 		Vector lo, hi;
 		BoxAt(m, m.stops[b.from].origin, &lo, &hi);
 		Vector wait = b.boardFrom;
+		// (a pad: half of them each side of where it crawls by)
+		if (pad && b.from + 1 < int(m.stops.size()))
+		{
+			Vector leg = m.stops[b.from + 1].origin - m.stops[b.from].origin;
+			leg.z = 0.0f;
+			Vector dir = leg.Normalize(), across(-dir.y, dir.x, 0.0f);
+			Vector at = m.stops[b.from].origin + leg * 0.5f + across * ((me & 1) ? 290.0f : -290.0f) + dir * (float((me / 2) % 5) * 40.0f - 80.0f);
+			CNavArea *area = s_areas[m.stops[b.from].board[0]];
+			area->GetClosestPointOnArea(&at, &wait);
+		}
 		Vector c = (lo + hi) * 0.5f;
 		Vector away = (wait - c);
 		away.z = 0;
-		if (away.IsLengthGreaterThan(1.0f))
+		if (!pad && away.IsLengthGreaterThan(1.0f))
 			wait = wait + away.Normalize() * 24.0f;
 		b.spot = wait;
 		b.move = (pev->origin - wait).Make2D().IsLengthGreaterThan(20.0f);
@@ -2650,14 +2743,24 @@ void CCSBot::LsRideTick()
 		}
 		// (it left without us)
 		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 400.0f;
+		if (m.cabin && m.stops[b.from].crawl && pM->pev->velocity.IsLengthGreaterThan(45.0f))
+		{
+			SetPhase(this, b, P_WAIT, "ride: missed it");
+			break;
+		}
 		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
 		{
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
 		}
-		b.spot = mid + b.offset;
 		if (m.cabin && m.stops[b.from].crawl)
-			b.spot = OnMoverAt(pM, m.cabinAt + Vector(clamp(b.offset.x, -70.0f, 70.0f), clamp(b.offset.y, -20.0f, 20.0f), 0.0f));
+		{
+			PadSteer(this, b, m, pM);
+			if (now - b.since > 30.0f)
+				SetPhase(this, b, P_WAIT, "ride: can't get in");
+			break;
+		}
+		b.spot = mid + b.offset;
 		b.move = true;
 		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
 		if (now >= b.gateCheckAt && now - b.since > 1.5f)
@@ -2798,6 +2901,11 @@ void CCSBot::LsRideTick()
 		b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(14.0f);
 		b.walk = true;
 		ResetStuckMonitor();
+		if (m.cabin && b.stay)
+		{
+			PadSteer(this, b, m, pM);
+			break;
+		}
 		// (it waits here for a trigger: the starter, if it's in reach and it's time)
 		int at = -1;
 		for (size_t s = 0; s < m.stops.size(); s++)
