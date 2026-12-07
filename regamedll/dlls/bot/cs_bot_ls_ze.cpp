@@ -3245,12 +3245,17 @@ static float ZeStarterDelay(const ZeSwitch &sw, string_t ride)
 // Time to press the ride's button: most of the humans are near enough to be on it before it goes (the walk left to
 // its stop, at a run, inside the delay), or one has waited by it long enough, or the clock is short
 static float ZeLeft(const Vector &pos);
+bool LsRidePad(int mover, int stop, Vector *at);
+
 static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 {
 	float now = gpGlobals->time;
 	float delay = ZeStarterDelay(s_zeSw[si], pRide->pev->targetname);
 	Vector at = pRide->pev->origin;
 	float reach = Q_min(1500.0f, Q_max(350.0f, 0.5f * 240.0f * delay));
+	// (called to a pad: by the pad, not where it starts - ze_jurassicpark4's heli)
+	if (LsRidePad(s_zeRide, s_zeRideBoard, &at))
+		reach = 900.0f;
 	int humans = 0, near = 0, coming = 0, soon = 0;
 	bool byLeft = !(LsZeOff() & 65536);
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -3837,8 +3842,10 @@ bool CCSBot::LsZeHumanTick()
 		else if (si >= 0 && ZeRideGoTime(si, pRide))
 		{
 			Vector at = ZeSwitchAt(s_zeSw[si]);
-			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
-				LsRideLeave(this, 8.0f);
+			Vector pad;
+			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad);
+			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
+				LsRideLeave(this, far ? 15.0f : 8.0f);
 			if (LsRidePhase(this) == 0 && LsZePress(si))
 				return true;
 		}

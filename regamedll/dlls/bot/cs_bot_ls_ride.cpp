@@ -3937,6 +3937,19 @@ void LsRideBack(CCSBot *me)
 		s_rideAwayUntil[idx] = 0.0f;
 }
 
+// Where a ride is got on as it crawls by (a heli called to a pad, far from where it starts): false for one got on where
+// it stands
+bool LsRidePad(int mover, int stop, Vector *at)
+{
+	if (!LsRideOn() || mover < 0 || mover >= int(s_movers.size()) || stop < 0 || stop >= int(s_movers[mover].stops.size()))
+		return false;
+	const Mover &m = s_movers[mover];
+	if (!m.cabin || !m.stops[stop].crawl || m.stops[stop].boardAt.empty())
+		return false;
+	*at = m.stops[stop].boardAt[0];
+	return true;
+}
+
 // Where the bot waits for the ride (a mode moves it there by its own path)
 bool LsRideWaitSpot(CCSBot *me, Vector *at)
 {
