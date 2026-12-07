@@ -155,6 +155,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
+	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nav_course);

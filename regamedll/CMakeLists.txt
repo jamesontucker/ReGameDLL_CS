@@ -317,6 +317,7 @@ set(GAMEDLL_SRCS
 	"dlls/bot/cs_bot_ls_melee.cpp"
 	"dlls/bot/cs_bot_ls_moves.cpp"
 	"dlls/bot/cs_bot_ls_modes.cpp"
+	"dlls/bot/cs_bot_ls_weapons.cpp"
 	"dlls/bot/cs_bot_surf.cpp"
 	"dlls/bot/cs_bot_ls_deathrun.cpp"
 	"dlls/bot/cs_bot_ls_soccer.cpp"

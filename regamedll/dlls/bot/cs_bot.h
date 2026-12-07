@@ -51,6 +51,8 @@ enum
 // Loner-Strike hacker: the cheats in a bot's kit (cs_bot_ls_hack.cpp)
 enum { LS_HK_WALL = 1, LS_HK_AIM = 2, LS_HK_TRIGGER = 4, LS_HK_SPIN = 8, LS_HK_RECOIL = 16, LS_HK_NOFLASH = 32, LS_HK_BANG = 64 };
 
+struct LsCustomWeapon;	// Loner-Strike: custom weapons (cs_bot_ls_weapons.cpp)
+
 class CCSBot;
 struct LsRoute;
 class BotChatterInterface;
@@ -155,6 +157,7 @@ private:
 	int m_retries;
 	bool m_doneBuying;
 	bool m_lsEquippedDone = false;				// Loner-Strike: the gun out once in freeze time
+	bool m_lsCustomTried = false;				// Loner-Strike: asked about a custom weapon this round
 	float m_lsPastFreezeAt = -1.0f;				// Loner-Strike: first think in the buy state past the freeze time
 	bool m_buyDefuseKit;
 	bool m_buyGrenade;
@@ -1228,7 +1231,13 @@ public:
 	bool LsNwThrowAt(CBasePlayer *pThreat);			// lead, glass, hold: true when it threw
 	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
-	bool LsBuyPistolRound();						// its own pistol-round buy (true: done)
+	bool LsBuyPistolRound();
+	// custom weapons (cs_bot_ls_weapons.cpp)
+	const LsCustomWeapon *LsHeldCustom() const;		// the custom weapon in its hands (null: none)
+	float LsCustomFireDelay(float rangeToEnemy) const;	// its pace with a custom weapon (< 0: stock)
+	void LsCustomAim(Vector &aim) const;			// lead and feet for a custom projectile
+	bool LsCustomTooClose(float rangeToEnemy) const;	// its own blast would reach it
+	bool LsBuyCustomWeapon();						// buys an offered custom weapon worth it						// its own pistol-round buy (true: done)
 	// (end nades)
 	// Loner-Strike moves (cs_bot_ls_moves.cpp)
 	bool LsCornerMoves(Vector *goal);				// a blind corner ahead: jiggle, wide swing or outside line (true: a jiggle moves it)
@@ -2309,6 +2318,43 @@ void Bot_LsRegisterCVars();
 void LsTraceMark();						// ls_mark [note]: a moment flagged in lstrace.csv
 void Bot_LsServerCommand();
 void Bot_LsModeCommand();				// ls_mode (cs_bot_ls_modes.cpp)
+// Loner-Strike: custom weapons (Weapon Studio, gm_customweapons; cs_bot_ls_weapons.cpp)
+const int LSW_IMPULSE = 47400;
+const int LSW_MAX = 32;
+enum { LSW_MODE_SEMI = 0, LSW_MODE_AUTO, LSW_MODE_BURST, LSW_MODE_PUMP, LSW_MODE_BOLT };
+enum { LSW_FX_NONE = 0, LSW_FX_TRACER, LSW_FX_EXPLODE, LSW_FX_FIRE, LSW_FX_FREEZE };
+struct LsCustomWeapon
+{
+	bool used;
+	bool offered;
+	char base[16];
+	int baseId;
+	int cls;			// 0 pistol 1 smg 2 shotgun 3 rifle 4 sniper 5 mg
+	float dmg;
+	int pellets;
+	float rate;
+	float spread;
+	float range;
+	float rmod;
+	int clip;
+	float reload;
+	float proj;			// projectile speed (0: hitscan)
+	int mode;			// LSW_MODE_*
+	int cost;
+	int team;
+	int fx;				// LSW_FX_*
+	float fxr;
+	int role;			// 0 gun, 1 utility, 2 movement (a translocator, a hook): never fought with
+	int kind;			// 0 weapon, 1 item (not held: the plugin uses it)
+};
+bool LsCustomNotAGun(const CBasePlayerItem *pItem);	// a utility or movement custom weapon
+void LsWeaponsRegister();
+void LsWeaponsReset();
+void LsWeaponCommand();					// ls_weapon
+const LsCustomWeapon *LsCustomWeaponOf(const CBasePlayerItem *pItem);
+const LsCustomWeapon *LsHeldCustomWeapon(const CBasePlayer *pPlayer);
+const LsCustomWeapon *LsCustomWeaponAt(int i);
+float LsCustomWeaponDps(const LsCustomWeapon *c, float range);
 void LsModeMapStart();					// a new map: every mode fact forgotten
 const char *LsModeRole(int index);		// the role a mode gave a player ("" none)
 // Loner-Strike Zombie Plague (cs_bot_ls_zombie.cpp): who is on which side by the kit's roles
