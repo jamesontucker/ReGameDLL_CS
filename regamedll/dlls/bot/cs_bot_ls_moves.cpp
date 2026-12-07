@@ -926,6 +926,9 @@ void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 	climb = climb || zeClimb;
 	if (!LsFight() || !area || (IsAttacking() && !zeClimb))
 		return;
+	// (Zombie Escape: pushed off a beam - an area marked precise - isn't a way that can't be walked)
+	if (LsZeOn() && (area->GetAttributes() & NAV_PRECISE))
+		return;
 	float now = gpGlobals->time;
 	// (walking, sneaking or held by a plugin it's only slow, not stuck; nor is a big area,
 	// which takes a walker more than the give-up time to cross - a climb it can't make is a

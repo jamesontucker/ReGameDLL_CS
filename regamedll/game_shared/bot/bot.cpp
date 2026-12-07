@@ -266,6 +266,7 @@ void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short 
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 
 void CBot::ExecuteCommand()
 {
@@ -296,6 +297,8 @@ void CBot::ExecuteCommand()
 
 	// Loner-Strike: Zombie Escape, a boost - the base crouched at a ledge's foot, the climber up off its head (bot/cs_bot_ls_ze.cpp)
 	LsZeBoostDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: Zombie Escape, along the middle of a beam (bot/cs_bot_ls_ze.cpp)
+	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present

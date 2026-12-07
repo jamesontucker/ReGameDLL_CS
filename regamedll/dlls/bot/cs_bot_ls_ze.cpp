@@ -50,6 +50,8 @@ cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullpt
 // (what a path pays to go over a floor that breaks at a touch or a hit - the long way round if there is one; 0 off)
 cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "20000", FCVAR_SERVER, 20000.0f, nullptr };
 // (humans queue at a ladder someone's on, guns back the way they came; 0 off)
+// (along the middle of a beam the nav marks precise; 0 off)
+cvar_t cv_bot_ls_ze_beam = { "bot_ls_ze_beam", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_ze_ladder_queue = { "bot_ls_ze_ladder_queue", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
@@ -4395,6 +4397,139 @@ static void ZeTrackFlips()
 		}
 		s_zeSideWas[i] = side;
 	}
+}
+
+// ---- beams ----------------------------------------------------------------------------------
+
+// Along a beam (a chain of areas the nav marks precise: ze_jurassicpark4's two over its pool): onto it from square in
+// front, then along its middle, no jumps. The path's own look-ahead cuts the corner onto it, and a jump down off a
+// step just before (or a dodge, or a fight) goes over the side. The last word on where it walks, whatever it's looking
+// at or shooting
+static bool ZeBeam(const CNavArea *a)
+{
+	return a && (a->GetAttributes() & NAV_PRECISE);
+}
+
+// the way a beam runs at an area of it (either way)
+static bool ZeBeamAxis(CNavArea *a, Vector *axis)
+{
+	for (int d = 0; d < NUM_DIRECTIONS; d++)
+		for (int k = 0; k < a->GetAdjacentCount((NavDirType)d); k++)
+		{
+			CNavArea *b = a->GetAdjacentArea((NavDirType)d, k);
+			if (!ZeBeam(b))
+				continue;
+			*axis = *b->GetCenter() - *a->GetCenter();
+			axis->z = 0.0f;
+			if (axis->IsLengthLessThan(8.0f))
+				continue;
+			*axis = axis->Normalize();
+			return true;
+		}
+	return false;
+}
+
+void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (!s_zeOn || !bot->IsBot() || !bot->IsAlive() || cv_bot_ls_ze_beam.value <= 0.0f)
+		return;
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	if (me->IsOnLadder() || me->IsUsingLadder())
+		return;
+	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
+	Vector fw(cosf(yaw), sinf(yaw), 0.0f), rt(sinf(yaw), -cosf(yaw), 0.0f);
+	Vector move = fw * *forward + rt * *strafe;
+	float speed = float(move.Length());
+	Vector at = me->pev->origin;
+	CNavArea *here = TheNavAreaGrid.GetNavArea(&at);
+	bool on = ZeBeam(here) && Q_fabs(here->GetZ(&at) - me->GetFeetZ()) < 60.0f;
+	Vector axis, to;
+	if (on)
+	{
+		*buttons &= ~IN_JUMP;
+		if (speed < 1.0f || !ZeBeamAxis(here, &axis))
+			return;
+		// (which way along it: its path's, else the way it was going)
+		Vector want = move;
+		if (me->HasPath())
+			for (int i = Q_max(0, me->LsPathIndex() - 1); i + 1 < me->LsPathLength(); i++)
+				if (me->LsPathArea(i) == here)
+				{
+					want = *me->LsPathArea(i + 1)->GetCenter() - *here->GetCenter();
+					break;
+				}
+		if (DotProduct(want, axis) < 0.0f)
+			axis = axis * -1.0f;
+		Vector rel = at - *here->GetCenter();
+		rel.z = 0.0f;
+		float along = float(DotProduct(rel, axis));
+		Vector off = rel - axis * along;
+		// (off its middle: back onto it first)
+		to = *here->GetCenter() + axis * (along + (off.IsLengthGreaterThan(18.0f) ? 24.0f : 60.0f));
+	}
+	else
+	{
+		if (!me->HasPath())
+			return;
+		int k = -1;
+		for (int i = Q_max(0, me->LsPathIndex() - 1); i < me->LsPathLength() && i <= me->LsPathIndex() + 7; i++)
+			if (ZeBeam(me->LsPathArea(i)))
+			{
+				k = i;
+				break;
+			}
+			else if (me->LsPathLadder(i))
+				return;
+		if (k < 0)
+			return;
+		CNavArea *b = me->LsPathArea(k);
+		if (!ZeBeamAxis(b, &axis))
+			return;
+		// (in from this end: away from where it came from)
+		Vector in = k > 0 ? *b->GetCenter() - *me->LsPathArea(k - 1)->GetCenter() : *b->GetCenter() - at;
+		if (DotProduct(in, axis) < 0.0f)
+			axis = axis * -1.0f;
+		float half = Q_fabs(axis.y) > Q_fabs(axis.x) ? 0.5f * b->GetSizeY() / Q_fabs(axis.y) : 0.5f * b->GetSizeX() / Q_fabs(axis.x);
+		Vector entry = *b->GetCenter() - axis * half;
+		Vector rel = at - entry;
+		rel.z = 0.0f;
+		float along = float(DotProduct(rel, axis));
+		Vector off = rel - axis * along;
+		if (rel.IsLengthGreaterThan(230.0f) || along > 24.0f || Q_fabs(entry.z - me->GetFeetZ()) > 80.0f)
+			return;
+		// (no jumping at it - but up a step on the way)
+		int pi = me->LsPathIndex();
+		if (pi >= 0 && pi < me->LsPathLength() && me->LsPathPos(pi).z < me->GetFeetZ() + StepHeight)
+			*buttons &= ~IN_JUMP;
+		if (speed < 1.0f || along < -150.0f)
+			return;
+		if (off.IsLengthGreaterThan(14.0f))
+		{
+			// (square in front of it first, well back from the edge)
+			to = entry + axis * Q_min(along + 20.0f, -24.0f);
+			if (along > -20.0f)
+				to = entry - axis * 40.0f;
+			speed = Q_min(speed, 160.0f);
+		}
+		else
+			to = entry + axis * (along + 60.0f);
+	}
+	Vector dir = to - at;
+	dir.z = 0.0f;
+	if (dir.IsLengthLessThan(1.0f))
+		return;
+	dir = dir.Normalize();
+	*forward = float(DotProduct(dir, fw)) * speed;
+	*strafe = float(DotProduct(dir, rt)) * speed;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+	if (*forward > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (*forward < -1.0f)
+		*buttons |= IN_BACK;
+	if (*strafe > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (*strafe < -1.0f)
+		*buttons |= IN_MOVELEFT;
 }
 
 // Zombies at the foot of a ladder up: one after the other, each on once the one before is well up it. All at
