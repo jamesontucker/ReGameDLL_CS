@@ -2558,6 +2558,27 @@ void CCSBot::LsRideTick()
 	case P_WAIT:
 	{
 		bool there = (pev->origin - b.boardFrom).Make2D().IsLengthLessThan(260.0f) && Q_fabs(pev->origin.z - b.boardFrom.z) < 120.0f;
+		// (still a long way from the escape's ride, and its path takes another ride there - ze_jurassicpark4's car: that
+		// one first)
+		if (b.stay && !there && m_pathLength >= 2 && (pev->origin - b.boardFrom).IsLengthGreaterThan(1500.0f))
+		{
+			int take = -1;
+			for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 4 && take < 0; i++)
+			{
+				const CNavArea *A = m_path[i - 1].area, *B = m_path[i].area;
+				if (m_path[i].ladder || A == B)
+					continue;
+				int k = LinkOf(B, A);
+				if (k >= 0 && s_links[k].mover != b.mover && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
+					take = k;
+			}
+			if (take >= 0)
+			{
+				SetPhase(this, b, P_NONE, nullptr);
+				Begin(this, b, take);
+				break;
+			}
+		}
 		// (an escape's ride gone slowly off, still close: run after it and on - ze_moon_palace_b3's train leaves at 64
 		// a second; its rider back from pressing its button got to the stop a second late and was left behind)
 		bool chase = b.stay && pM->pev->velocity.IsLengthLessThan(200.0f) && pM->pev->velocity.IsLengthGreaterThan(8.0f)

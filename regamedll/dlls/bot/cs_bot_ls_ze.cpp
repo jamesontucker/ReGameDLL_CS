@@ -2245,6 +2245,12 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 {
 	if (!s_zeOn || !from || !to)
 		return;
+	// (a step jumped up stays: a queue at it, or a push off it, isn't a wall)
+	Vector pa, pb;
+	from->GetClosestPointOnArea(to->GetCenter(), &pa);
+	to->GetClosestPointOnArea(&pa, &pb);
+	if (pb.z - pa.z > StepHeight && pb.z - pa.z < JumpCrouchHeight + 6.0f)
+		return;
 	LsStuckCutAdd(from, to, 120.0f);
 	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a body can't get through - a clip)\n", int(from->GetID()), int(to->GetID()));
 }
@@ -3419,28 +3425,6 @@ static void ZeClimbJump(CCSBot *me)
 			}
 		}
 	}
-	// (and any jump at a step that high, whoever called it: tucked too)
-	if (mi >= 1 && mi <= MAX_CLIENTS && !(LsZeOff() & 2))
-	{
-		static float s_ground[MAX_CLIENTS + 1];
-		if (me->pev->flags & FL_ONGROUND)
-			s_ground[mi] = me->GetFeetZ();
-		else if (me->HasPath() && !me->IsOnLadder() && Q_fabs(me->pev->velocity.z) < 220.0f)
-		{
-			int k = me->LsPathIndex();
-			if (k >= 0 && k < me->LsPathLength() && me->LsPathArea(k) && (me->LsPathPos(k) - me->pev->origin).Make2D().IsLengthLessThan(100.0f))
-			{
-				Vector p;
-				me->LsPathArea(k)->GetClosestPointOnArea(&me->pev->origin, &p);
-				float rise = Q_max(p.z, me->LsPathPos(k).z) - s_ground[mi];
-				if (rise > 40.0f && rise < JumpCrouchHeight + 6.0f)
-				{
-					me->Crouch();
-					s_zeTuckUntil[mi] = gpGlobals->time + 0.3f;
-				}
-			}
-		}
-	}
 	if (!me->HasPath() || !(me->pev->flags & FL_ONGROUND) || me->IsOnLadder() || me->IsJumping())
 		return;
 	int i = me->LsPathIndex();
@@ -4503,12 +4487,84 @@ static bool ZeBeamAxis(CNavArea *a, Vector *axis)
 	return false;
 }
 
+// Up a step higher than a plain jump (over 40): whoever called the jump, the last word on it - the legs pulled up in the
+// air, pushing on at the step. Set any earlier, the path's own "stand up" took the crouch back off a zombie, and
+// ze_jurassicpark4's zombies hopped at its 48-unit rocks for minutes
+static bool ZeStepDrive(CCSBot *me, float *forward, float *strafe, unsigned short *buttons)
+{
+	int mi = me->entindex();
+	if (mi < 1 || mi > MAX_CLIENTS || (LsZeOff() & 2) || me->pev->waterlevel >= 2)
+		return false;
+	static float s_ground[MAX_CLIENTS + 1];
+	bool ground = (me->pev->flags & FL_ONGROUND) != 0;
+	if (ground)
+		s_ground[mi] = me->GetFeetZ();
+	int k = me->LsPathIndex();
+	if (!me->HasPath() || k < 0 || k >= me->LsPathLength() || me->LsPathLadder(k) || !me->LsPathArea(k))
+		return false;
+	Vector at = me->pev->origin, p;
+	me->LsPathArea(k)->GetClosestPointOnArea(&at, &p);
+	Vector to = me->LsPathPos(k) - at;
+	to.z = 0.0f;
+	float rise = Q_max(float(p.z), float(me->LsPathPos(k).z)) - s_ground[mi];
+	if (rise < 36.0f || rise > JumpCrouchHeight + 6.0f || to.IsLengthGreaterThan(90.0f) || (p - at).Make2D().IsLengthGreaterThan(60.0f))
+		return false;
+	// (the area itself straight ahead: a path's point can sit to the side of it)
+	Vector into = *me->LsPathArea(k)->GetCenter() - at;
+	into.z = 0.0f;
+	Vector dir = to.IsLengthGreaterThan(20.0f) ? to.Normalize() : into.IsLengthGreaterThan(1.0f) ? into.Normalize() : Vector(0, 0, 0);
+	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
+	*forward = (dir.x * cosf(yaw) + dir.y * sinf(yaw)) * 250.0f;
+	*strafe = (dir.x * sinf(yaw) - dir.y * cosf(yaw)) * 250.0f;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_DUCK);
+	if (*forward > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (*forward < -1.0f)
+		*buttons |= IN_BACK;
+	if (*strafe > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (*strafe < -1.0f)
+		*buttons |= IN_MOVELEFT;
+	static float s_jumpAt[MAX_CLIENTS + 1];
+	float now = gpGlobals->time;
+	if (ground)
+	{
+		// (held up at its face: jump - not faster than a jump takes)
+		*buttons &= ~IN_JUMP;
+		if (me->pev->velocity.Make2D().IsLengthLessThan(80.0f) && (now - s_jumpAt[mi] > 0.8f || now < s_jumpAt[mi]))
+		{
+			s_jumpAt[mi] = now;
+			*buttons |= IN_JUMP;
+		}
+	}
+	else
+		*buttons |= IN_DUCK;
+	return true;
+}
+
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	if (!s_zeOn || !bot->IsBot() || !bot->IsAlive() || cv_bot_ls_ze_beam.value <= 0.0f)
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
+	if (cv_bot_ls_trace.value > 1.0f)
+	{
+		static float s_noteAt[MAX_CLIENTS + 1];
+		int ni = me->entindex();
+		if (ni >= 1 && ni <= MAX_CLIENTS && (gpGlobals->time - s_noteAt[ni] > 0.5f || gpGlobals->time < s_noteAt[ni]))
+		{
+			s_noteAt[ni] = gpGlobals->time;
+			float ny = me->pev->v_angle.y * float(M_PI / 180.0);
+			int k = me->LsPathIndex();
+			char note[128];
+			Q_snprintf(note, sizeof(note), "ze drive: %.0f %.0f btn %d path %d/%d ladder %d using %d ride %d stuck %d", *forward * cosf(ny) + *strafe * sinf(ny), *forward * sinf(ny) - *strafe * cosf(ny),
+				int(*buttons), k, me->HasPath() ? me->LsPathLength() : 0, me->HasPath() && k >= 0 && k < me->LsPathLength() && me->LsPathLadder(k) ? 1 : 0, me->IsUsingLadder() ? 1 : 0, LsRidePhase(me), 0);
+			me->LsTraceNote(note);
+		}
+	}
 	if (me->IsOnLadder() || me->IsUsingLadder())
+		return;
+	if (ZeStepDrive(me, forward, strafe, buttons))
 		return;
 	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
 	Vector fw(cosf(yaw), sinf(yaw), 0.0f), rt(sinf(yaw), -cosf(yaw), 0.0f);
