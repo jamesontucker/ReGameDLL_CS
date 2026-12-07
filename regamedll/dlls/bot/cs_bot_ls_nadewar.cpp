@@ -39,6 +39,10 @@ struct LsNw
 	float scanAt = 0.0f;
 	int life = -1;					// (its skill noted in the trace once a life)
 	float noteAt = 0.0f;
+	float divideAt = 0.0f;			// next look for someone across a divide
+	float wayAt = 0.0f;				// the way to one looked up (which takes a path search) not before then
+	int wayTo = 0;
+	bool noWay = false;
 };
 static LsNw s_lsNw[MAX_CLIENTS + 1];
 
@@ -294,6 +298,109 @@ bool CCSBot::LsNwThrowAt(CBasePlayer *pThreat)
 	return false;
 }
 
+// Someone seen through a see-through wall (a pane or a fence, a func_wall drawn thin): in plain view to a
+// player, though nothing is shot or walked through it, and the bots' own sight stops at it
+static bool LsNwThroughPane(CCSBot *me, CBasePlayer *p)
+{
+	Vector from = me->GetEyePosition();
+	edict_t *ignore = me->edict();
+	bool pane = false;
+	for (int hop = 0; hop < 3; hop++)
+	{
+		TraceResult tr;
+		UTIL_TraceLine(from, p->pev->origin, ignore_monsters, ignore, &tr);
+		if (tr.fStartSolid || tr.fAllSolid)
+			return false;
+		if (tr.flFraction >= 1.0f)
+			return pane;
+		if (FNullEnt(tr.pHit) || tr.pHit->v.rendermode == kRenderNormal || tr.pHit->v.renderamt >= 250.0f
+			|| !(FClassnameIs(tr.pHit, "func_wall") || FClassnameIs(tr.pHit, "func_breakable") || FClassnameIs(tr.pHit, "func_wall_toggle")))
+			return false;
+		pane = true;
+		from = tr.vecEndPos;
+		ignore = tr.pHit;
+	}
+	return false;
+}
+
+// A fun map's grenade room with a wall down its middle (fun_allinone: grenades on the floor either side of a
+// see-through wall 160 high): nobody gets across and nothing's shot across, the grenades are lobbed over. At
+// someone seen through it; or, behind a solid one, where it saw them a few seconds ago when there's no way there
+void CCSBot::LsNwDivide()
+{
+	float now = gpGlobals->time;
+	LsNw &w = s_lsNw[entindex()];
+	if (now < w.divideAt && w.divideAt < now + 5.0f)
+		return;
+	if (infiniteGrenades.value > 0.0f || IsEnemyVisible() || m_isWaitingToTossGrenade || IsOnLadder())
+		return;
+	w.divideAt = now + RANDOM_FLOAT(0.4f, 0.8f);
+	float skill = LsSkill();
+	CBasePlayer *pBest = nullptr;
+	bool bestPane = false;
+	float bestD = 1.0e9f;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || p == this || !p->IsAlive() || !IsEnemy(p))
+			continue;
+		float d = float((p->pev->origin - pev->origin).Length());
+		if (d < 260.0f || d > 1200.0f)
+			continue;
+		bool pane = LsNwThroughPane(this, p);
+		if (!pane && !(GetEnemy() == p && GetTimeSinceLastSawEnemy() < 8.0f))
+			continue;
+		if (!pane)
+			d += 600.0f;
+		if (d < bestD)
+		{
+			bestD = d;
+			pBest = p;
+			bestPane = pane;
+		}
+	}
+	if (!pBest)
+		return;
+	// (round it: no wall to throw over, the way there is walked)
+	if (!bestPane)
+	{
+		if (now >= w.wayAt || w.wayAt > now + 5.0f || w.wayTo != pBest->entindex())
+		{
+			w.wayAt = now + 3.0f;
+			w.wayTo = pBest->entindex();
+			CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&pBest->pev->origin);
+			PathCost cost(this);
+			w.noWay = m_lastKnownArea && to && NavAreaTravelDistance(m_lastKnownArea, to, cost) < 0.0f;
+		}
+		if (!w.noWay)
+			return;
+	}
+	if (!IsUsingHEGrenade())
+	{
+		SelectItem("weapon_hegrenade");
+		w.divideAt = now + 0.7f;
+		return;
+	}
+	bool glass;
+	Vector target = bestPane ? LsNwTarget(this, pBest, &glass) : GetLastKnownEnemyPosition();
+	// (a throw over a wall is never dead on)
+	float off = 25.0f + 110.0f * (1.0f - skill);
+	target = target + Vector(RANDOM_FLOAT(-off, off), RANDOM_FLOAT(-off, off), 0.0f);
+	Vector aim, burst;
+	float err = 0.0f;
+	bool ok = LsNwPlan(target, &aim, &burst, &err);
+	if (now >= w.noteAt)
+	{
+		w.noteAt = now + 2.0f;
+		LsTraceNote(UTIL_VarArgs("nadewar: divide plan %s err %.0f range %.0f%s", ok ? "ok" : "none", err, float((target - pev->origin).Length()), bestPane ? " pane" : ""));
+	}
+	if (ok && err < 140.0f + 100.0f * (1.0f - skill))
+	{
+		ThrowGrenade(&aim);
+		LsWhy("nadewar: over the divide");
+	}
+}
+
 // Each think after the state machine: lobs at someone just gone behind cover, and getting away
 // from a grenade landing near it
 void CCSBot::LsNwPostUpdate()
@@ -424,4 +531,7 @@ void CCSBot::LsNwPostUpdate()
 			}
 		}
 	}
+
+	// ---- a wall between the teams: over it ----
+	LsNwDivide();
 }

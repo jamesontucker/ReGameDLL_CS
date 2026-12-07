@@ -4397,6 +4397,72 @@ static void ZeTrackFlips()
 	}
 }
 
+// Zombies at the foot of a ladder up: one after the other, each on once the one before is well up it. All at
+// once they jammed at its foot, pushing each other off it (ze_jurassicpark4's only way out of its pool). One
+// that's waited a while shoves in; a human within reach comes first
+void CCSBot::LsZeZombieQueue()
+{
+	if (!s_zeOn || cv_bot_ls_ze_ladder_queue.value <= 0.0f || !IsAlive() || IsOnLadder() || !HasPath() || !LsZpZombie())
+		return;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	static float s_since[MAX_CLIENTS + 1], s_shove[MAX_CLIENTS + 1];
+	float now = gpGlobals->time;
+	if (s_since[me] > now)
+		s_since[me] = 0.0f;
+	if (s_shove[me] > now + 10.0f)
+		s_shove[me] = 0.0f;
+	const CNavLadder *lad = nullptr;
+	for (int k = Q_max(1, LsPathIndex()); k < LsPathLength() && k <= LsPathIndex() + 2 && !lad; k++)
+		lad = LsPathLadder(k);
+	float myD = lad ? float((lad->m_bottom - pev->origin).Make2D().Length()) : 0.0f;
+	if (!lad || myD > 220.0f || Q_fabs(GetFeetZ() - lad->m_bottom.z) > 70.0f || now < s_shove[me]
+		|| (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(300.0f)))
+	{
+		s_since[me] = 0.0f;
+		return;
+	}
+	bool busy = false;
+	for (int i = 1; i <= gpGlobals->maxClients && !busy; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p == this || !UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) == LS_ZP_HUMAN)
+			continue;
+		float hisD = float((lad->m_bottom - p->pev->origin).Make2D().Length());
+		float up = float(p->pev->origin.z - lad->m_bottom.z);
+		if (up < -40.0f || up > 150.0f)
+			continue;
+		busy = (p->IsOnLadder() && hisD < 64.0f) || (hisD < 60.0f && hisD < myD);
+	}
+	if (!busy)
+	{
+		s_since[me] = 0.0f;
+		return;
+	}
+	if (s_since[me] <= 0.0f)
+	{
+		s_since[me] = now;
+		LsWhy("ze: waiting its turn at the ladder");
+	}
+	if (now - s_since[me] > 6.0f)
+	{
+		s_shove[me] = now + 3.0f;
+		return;
+	}
+	ClearMovement();
+	ResetStuckMonitor();
+	m_lsStillOnPurposeAt = now;
+	// (out of the way of the one going up)
+	if (myD < 80.0f)
+	{
+		Vector back = pev->origin - lad->m_bottom;
+		back.z = 0.0f;
+		back = pev->origin + back.Normalize() * 60.0f;
+		MoveTowardsPosition(&back);
+	}
+}
+
 // Mid-fight on the run for the escape: a human doesn't stand and trade with a zombie unless it has others with it
 // (a crowd at a hold, or two or more within reach). Otherwise it keeps moving, shooting as it goes: on along its way
 // with the zombie behind or beside it, back toward the others with one in the way ahead or someone just infected

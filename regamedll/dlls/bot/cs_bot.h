@@ -1228,6 +1228,7 @@ public:
 	bool LsNadeOnly() const;						// deathmatch with nothing but a knife and grenades (Gun Game's HE level)
 	bool LsNadeWar() const;						// Grenade War: grenades that come back, nothing to shoot with (cs_bot_ls_nadewar.cpp)
 	bool LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *err);	// a throw landing by a spot, banked if need be
+	void LsNwDivide();							// a grenade room with a wall down its middle: lobbed over it
 	bool LsNwThrowAt(CBasePlayer *pThreat);			// lead, glass, hold: true when it threw
 	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
@@ -2013,6 +2014,7 @@ public:
 	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
 	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
 	bool LsStuntActive() const;						// an ls_bot stunt or game going (cs_bot_ls_orders.cpp)
+	void LsZeZombieQueue();						// Zombie Escape's zombies at a ladder's foot: one after the other (bot_ls_ze_ladder_queue)
 	bool LsLadderQueue(bool log);					// one at a time at a ladder (bot_ls_ladder_queue): true while it waits
 	bool m_lsLadQueued = false;
 	float m_lsLadQueueSince = 0.0f;
