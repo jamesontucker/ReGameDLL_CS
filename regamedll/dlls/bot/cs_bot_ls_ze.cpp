@@ -3845,7 +3845,7 @@ bool CCSBot::LsZeHumanTick()
 			Vector pad;
 			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad);
 			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
-				LsRideLeave(this, far ? 15.0f : 8.0f);
+				LsRideLeave(this, far ? 25.0f : 8.0f);
 			if (LsRidePhase(this) == 0 && LsZePress(si))
 				return true;
 		}
