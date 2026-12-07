@@ -3953,7 +3953,9 @@ bool CCSBot::LsZeHumanTick()
 		}
 	}
 	// (the back of the pack covers the rest, LsZeCover)
-	if (runs && LsZeCover(goal))
+	// (not on a beam: the others are behind it)
+	bool onBeam = m_lastKnownArea && (m_lastKnownArea->GetAttributes() & NAV_PRECISE);
+	if (runs && !onBeam && LsZeCover(goal))
 		return true;
 	// (the pack: one far ahead of the others, with no zombie on it, waits for them - a few seconds at a time - so the
 	// guns are together when the zombies come; it goes on as soon as they're up or a zombie comes. Half the humans
@@ -4007,7 +4009,7 @@ bool CCSBot::LsZeHumanTick()
 			s_waitTick[wi] = now;
 			waitLeft = s_waited[wi] < 45.0f;
 		}
-		if (ahead && waitLeft && !zombieNear && !IsAttacking() && (m_lsZeHoldFor == 3 || now >= m_lsZeWaitAgainAt))
+		if (ahead && waitLeft && !onBeam && !zombieNear && !IsAttacking() && (m_lsZeHoldFor == 3 || now >= m_lsZeWaitAgainAt))
 		{
 			if (m_lsZeHoldFor != 3)
 			{
@@ -4519,6 +4521,9 @@ void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sho
 	if (on)
 	{
 		*buttons &= ~IN_JUMP;
+		// (nobody stops on it: one that does shuts it for all the rest)
+		if (speed < 120.0f && me->HasPath() && me->LsPathLength() > 1)
+			speed = 230.0f;
 		if (speed < 1.0f || !ZeBeamAxis(here, &axis))
 			return;
 		// (which way along it: its path's, else the way it was going)
@@ -4624,7 +4629,7 @@ void CCSBot::LsZeZombieQueue()
 	for (int k = Q_max(1, LsPathIndex()); k < LsPathLength() && k <= LsPathIndex() + 2 && !lad; k++)
 		lad = LsPathLadder(k);
 	float myD = lad ? float((lad->m_bottom - pev->origin).Make2D().Length()) : 0.0f;
-	if (!lad || myD > 220.0f || Q_fabs(GetFeetZ() - lad->m_bottom.z) > 70.0f || now < s_shove[me]
+	if (!lad || myD > 120.0f || Q_fabs(GetFeetZ() - lad->m_bottom.z) > 70.0f || now < s_shove[me]
 		|| (IsEnemyVisible() && GetEnemy() && (GetEnemy()->pev->origin - pev->origin).IsLengthLessThan(300.0f)))
 	{
 		s_since[me] = 0.0f;
@@ -4638,9 +4643,10 @@ void CCSBot::LsZeZombieQueue()
 			continue;
 		float hisD = float((lad->m_bottom - p->pev->origin).Make2D().Length());
 		float up = float(p->pev->origin.z - lad->m_bottom.z);
-		if (up < -40.0f || up > 150.0f)
+		if (up < -40.0f || up > 120.0f)
 			continue;
-		busy = (p->IsOnLadder() && hisD < 64.0f) || (hisD < 60.0f && hisD < myD);
+		// (only one that's on it: the nearest at its foot may be there for something else)
+		busy = p->IsOnLadder() && hisD < 64.0f;
 	}
 	if (!busy)
 	{
@@ -4652,9 +4658,9 @@ void CCSBot::LsZeZombieQueue()
 		s_since[me] = now;
 		LsWhy("ze: waiting its turn at the ladder");
 	}
-	if (now - s_since[me] > 6.0f)
+	if (now - s_since[me] > 2.5f)
 	{
-		s_shove[me] = now + 3.0f;
+		s_shove[me] = now + 4.0f;
 		return;
 	}
 	ClearMovement();
