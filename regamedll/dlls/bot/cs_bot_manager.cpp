@@ -258,6 +258,7 @@ void CCSBotManager::ServerActivate()
 	m_gameScenario = SCENARIO_DEATHMATCH;
 	LsModeMapStart();	// Loner-Strike: a mode's goals and zones were for the last map
 	LsApiMapStart();
+	LsWeaponsReset();	// Loner-Strike: the last map's custom weapons (the plugin tells this map's, if it's here)
 	LsStuntMapStart();	// Loner-Strike: and the fun orders' state	// Loner-Strike: and a plugin's overrides
 
 	LoadNavigationMap();

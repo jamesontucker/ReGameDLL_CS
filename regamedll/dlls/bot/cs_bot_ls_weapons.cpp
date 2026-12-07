@@ -118,13 +118,27 @@ float LsCustomWeaponDps(const LsCustomWeapon *c, float range)
 	{
 		// the share of a cone's pellets that land on a 32-wide body at this range
 		float coneHalf = range * Q_tan(c->spread * float(M_PI) / 180.0f);
-		float hit = coneHalf > 16.0f ? 16.0f / coneHalf : 1.0f;
+		// (a blast needs no more than to land near)
+		float body = 16.0f + (c->fx == LSW_FX_EXPLODE ? 0.5f * c->fxr : 0.0f);
+		float hit = coneHalf > body ? body / coneHalf : 1.0f;
 		pellets *= Q_max(hit, 0.08f);
 	}
 	if (range > c->range)
 		return 0.0f;
 	float dmg = c->dmg * Q_pow(c->rmod, range / 500.0f) * pellets;
 	return dmg / Q_max(c->rate, 0.03f);
+}
+
+// How quickly it can kill someone at a range: 1 / (the shots 100 health takes, at its pace). Damage
+// a second alone has nothing good to say of a rocket that kills in one hit and reloads slowly.
+static float LsCustomWeaponKillRate(const LsCustomWeapon *c, float range)
+{
+	float perShot = LsCustomWeaponDps(c, range) * Q_max(c->rate, 0.03f);
+	if (perShot < 1.0f)
+		return 0.0f;
+	// (half a shot's wait for getting the first one off)
+	float shots = float(int(99.0f / perShot)) + 0.5f;
+	return 1.0f / Q_max(shots * Q_max(c->rate, 0.03f), 0.02f);
 }
 
 void LsWeaponCommand()
@@ -324,6 +338,7 @@ bool CCSBot::LsBuyCustomWeapon()
 	default: stock.dmg = 36.0f; stock.rate = 0.0955f; stock.spread = 1.0f; stock.rmod = 0.98f; break;
 	}
 	const float stockDps = Q_max(LsCustomWeaponDps(&stock, range), 1.0f);
+	const float stockKill = Q_max(LsCustomWeaponKillRate(&stock, range), 0.1f);
 	int money = m_iAccount;
 	int keep = LsSkill() > 0.5f ? 1000 : 650;	// armor and a grenade
 	int best = -1;
@@ -336,7 +351,8 @@ bool CCSBot::LsBuyCustomWeapon()
 		if (c.cost > money || (c.cls != 0 && money - c.cost < keep && c.cost > 0))
 			continue;
 		float dps = LsCustomWeaponDps(&c, range);
-		float score = dps / stockDps;
+		// (the better of the two: a steady stream, or a quick kill)
+		float score = Q_max(dps / stockDps, LsCustomWeaponKillRate(&c, range) / stockKill);
 		if (c.cls == favCls)
 			score *= 1.35f;
 		else if (c.cls == 4 || favCls == 4)
