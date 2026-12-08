@@ -3285,12 +3285,26 @@ bool P::Drive(CCSBot *me, Bot *b)
 		}
 		if (!(mine && me->IsMovingTo()) && now >= b->nextTry)
 		{
-			// (fifteen seconds of trying and no nearer, no fight on: there's no way there. The next one)
+			// (fifteen seconds of trying and no nearer, no fight on: this one gives up on it, the next stop. Only a
+			// stop the nav has no way to from where it stands is passed over by everyone for the rest of the map -
+			// one bot stuck in a doorway had put dust2's sites off limits to every bot, every round after)
 			if (now - b->progAt > 15.0f || NoWay(g.stops[b->stop].at))
 			{
-				if (!NoWay(g.stops[b->stop].at))
-					s_noWay.push_back(g.stops[b->stop].at);
-				Note("skip team=%s bot=\"%s\" group=%d stop=%d (no way there) dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop, d);
+				bool noWay = NoWay(g.stops[b->stop].at);
+				if (!noWay)
+				{
+					Vector on = OnNav(g.stops[b->stop].at);
+					CNavArea *from = me->GetLastKnownArea();
+					CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&on);
+					ShortestPathCost cost;
+					if (!from || !to || (from != to && !NavAreaBuildPath(from, to, &on, cost)))
+					{
+						s_noWay.push_back(g.stops[b->stop].at);
+						noWay = true;
+					}
+				}
+				Note("skip team=%s bot=\"%s\" group=%d stop=%d (%s) dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop,
+					noWay ? "no way there" : "gave up on it", d);
 				Next(me, b);
 				return true;
 			}
