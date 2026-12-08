@@ -4463,6 +4463,40 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 			return j;
 		}
 	}
+	// (a point further on that only a line gets to: an invisible wall between - player clip along a deck's edge, as all
+	// over ze_dustwood_lb, whose humans pushed at it at every corner. The next point of the path a body gets to)
+	if (!(pev->flags & FL_ONGROUND) || index < 1 || index >= m_pathLength)
+		return index;
+	auto open = [&](const Vector &to) {
+		Vector a = pev->origin, b = to;
+		a.z = feet + StepHeight + 19.0f;
+		b.z = to.z + StepHeight + 19.0f;
+		TraceResult tr;
+		UTIL_TraceHull(a, b, ignore_monsters, head_hull, edict(), &tr);
+		return tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z >= 0.5f || !(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0));
+	};
+	if (!open(*point))
+	{
+		int first = Q_max(1, Q_min(m_pathIndex, m_pathLength - 1));
+		for (int j = Q_min(index, m_pathLength - 1); j >= first; j--)
+		{
+			if (m_path[j].ladder)
+				continue;
+			if (j == first || open(m_path[j].pos))
+			{
+				*point = m_path[j].pos;
+				// (right at it: a little on into its area, not stopped on the line)
+				if ((*point - pev->origin).Make2D().IsLengthLessThan(24.0f))
+				{
+					Vector c = *m_path[j].area->GetCenter() - *point;
+					c.z = 0.0f;
+					if (c.IsLengthGreaterThan(8.0f))
+						*point = *point + c.Normalize() * Q_min(60.0f, float(c.Length()));
+				}
+				break;
+			}
+		}
+	}
 	return index;
 }
 
@@ -4808,7 +4842,7 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	bool toPack = false;
 	float mineLeft = -1.0f;
 	// (the run goal is only refreshed while it isn't fighting - LsZeHumanTick waits for it: the run it was on, kept)
-	bool onRun = now < m_lsZeRunUntil + 30.0f && m_lsZeHoldFor == 0;
+	bool onRun = now < m_lsZeRunUntil + 120.0f && m_lsZeHoldFor == 0;
 	if (onRun)
 	{
 		Vector toGoal = m_lsZeRunGoal - pev->origin;
