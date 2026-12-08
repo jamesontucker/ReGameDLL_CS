@@ -1753,6 +1753,16 @@ void LsIoNavChanged()
 	s_navLoads = -1;
 }
 
+// A new map: nothing read is kept (ServerActivate, before its nav loads)
+void LsIoMapStart()
+{
+	s_navLoads = -1;
+	s_ready = false;
+	s_map[0] = 0;
+	s_areas.clear();
+	s_idx.clear();
+}
+
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
 {
 	return LsIoLinkOf(area, fromArea) >= 0;
