@@ -1323,15 +1323,21 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 
 // A Zombie Escape human's ferry that only goes back the way it came: ze_dustwood_lb's humans, over the pit with a path left
 // from before, took it back to the zombies
-float LsZeLeftAt(const Vector &pos);
+bool LsZeEscapeAt(Vector *at);
+static int s_offMover[MAX_CLIENTS + 1];
+static float s_offAt[MAX_CLIENTS + 1];
 static bool GoesBack(CCSBot *me, int k)
 {
 	const Link &l = s_links[k];
 	const Mover &m = s_movers[l.mover];
 	if (!m.ferry || LsZpSide(me->entindex()) != LS_ZP_HUMAN || m.stops[l.from].boardAt.empty() || m.stops[l.to].boardAt.empty())
 		return false;
-	float a = LsZeLeftAt(m.stops[l.from].boardAt[0]), b = LsZeLeftAt(m.stops[l.to].boardAt[0]);
-	return a >= 0.0f && (b < 0.0f || b > a + 100.0f);
+	// (only the one it just came over on)
+	int me1 = me->entindex();
+	if (s_offMover[me1] != l.mover || gpGlobals->time < s_offAt[me1] || gpGlobals->time - s_offAt[me1] > 120.0f)
+		return false;
+	Vector at;
+	return LsZeEscapeAt(&at) && (m.stops[l.to].boardAt[0] - at).Length() > (m.stops[l.from].boardAt[0] - at).Length() + 200.0f;
 }
 
 // Starting a ride: the link it's taking
@@ -3127,6 +3133,12 @@ void CCSBot::LsRideTick()
 		{
 			float LsZeLeftAt(const Vector &pos);
 			float l0 = LsZeLeftAt(m.stops[0].boardAt[0]), l1 = LsZeLeftAt(m.stops[1].boardAt[0]);
+			Vector esc;
+			if (LsZeEscapeAt(&esc))
+			{
+				l0 = (m.stops[0].boardAt[0] - esc).Length();
+				l1 = (m.stops[1].boardAt[0] - esc).Length();
+			}
 			int want = l1 >= 0.0f && (l0 < 0.0f || l1 < l0) ? 1 : 0;
 			if ((pM->pev->origin - m.stops[want].origin).IsLengthLessThan(48.0f))
 			{
@@ -3225,6 +3237,8 @@ void CCSBot::LsRideTick()
 			// (the way it was on led to the ferry: a new one)
 			if (m.ferry && LsZpSide(entindex()) == LS_ZP_HUMAN)
 			{
+				s_offMover[entindex()] = b.mover;
+				s_offAt[entindex()] = now;
 				DestroyPath();
 				Idle();
 			}

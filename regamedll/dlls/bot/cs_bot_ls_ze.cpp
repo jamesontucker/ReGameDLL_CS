@@ -4391,6 +4391,16 @@ static float ZeLeftOf(const Vector &pos)
 	return ZeLeft(pos);
 }
 
+// Where the ride that's the escape is got on
+bool LsZeEscapeAt(Vector *at)
+{
+	CBaseEntity *pRide = s_zeOn && s_zeRide >= 0 ? LsRideEntity(s_zeRide) : nullptr;
+	if (!pRide)
+		return false;
+	*at = (pRide->pev->absmin + pRide->pev->absmax) * 0.5f;
+	return true;
+}
+
 float LsZeLeftAt(const Vector &pos)
 {
 	return s_zeOn && s_zeLeftNav == g_lsNavLoads ? ZeLeftOf(pos) : -1.0f;
