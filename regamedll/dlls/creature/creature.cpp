@@ -2986,8 +2986,13 @@ void CLsCreature::Touch(CBaseEntity *pOther)
 // Creatures don't block each other (a horde squeezes through a door; one stopped in a choke
 // doesn't jam the rest, and two never end up stuck inside each other): the engine asks this for
 // every collision and trace. No creatures: always yes, as stock
+bool LsZeRidersPass(edict_t *pA, edict_t *pB);	// bot/cs_bot_ls_ze.cpp
+
 int LsCreatureShouldCollide(edict_t *pentTouched, edict_t *pentOther)
 {
+	// (Zombie Escape: riders in the escape's ride don't wedge each other)
+	if (LsZeRidersPass(pentTouched, pentOther))
+		return 0;
 	if (!s_listLive || !pentTouched || !pentOther)
 		return 1;
 

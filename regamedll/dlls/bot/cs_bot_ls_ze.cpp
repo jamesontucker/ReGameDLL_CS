@@ -4465,6 +4465,27 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 	return index;
 }
 
+// Two humans in the escape's ride pass through each other, as Zombie Escape servers' semiclip has it: the engine moves a
+// train's riders one by one, and one carried into the next stops the train for good (ze_jurassicpark4's heli hung by its
+// pad with eleven aboard). People and bots alike; zombies still block, and are blocked
+bool LsZeRidersPass(edict_t *pA, edict_t *pB)
+{
+	if (!s_zeOn || s_zeRide < 0 || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))
+		return false;
+	int a = ENTINDEX(pA), b = ENTINDEX(pB);
+	if (a < 1 || a > gpGlobals->maxClients || b < 1 || b > gpGlobals->maxClients || LsZpSide(a) != LS_ZP_HUMAN || LsZpSide(b) != LS_ZP_HUMAN)
+		return false;
+	CBaseEntity *pRide = LsRideEntity(s_zeRide);
+	if (!pRide)
+		return false;
+	const Vector &lo = pRide->pev->absmin, &hi = pRide->pev->absmax;
+	for (edict_t *p : { pA, pB })
+		if (p->v.origin.x < lo.x - 16.0f || p->v.origin.x > hi.x + 16.0f || p->v.origin.y < lo.y - 16.0f || p->v.origin.y > hi.y + 16.0f
+			|| p->v.origin.z < lo.z - 16.0f || p->v.origin.z > hi.z + 80.0f)
+			return false;
+	return true;
+}
+
 // ---- beams ----------------------------------------------------------------------------------
 
 // Along a beam (a chain of areas the nav marks precise: ze_jurassicpark4's two over its pool): onto it from square in
