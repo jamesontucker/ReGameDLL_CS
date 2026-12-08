@@ -3480,7 +3480,11 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// took its heli at 2 minutes, alone, and the other ten stood on the empty pad till the clock ran out)
 	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && coming <= near && now - s_zeRideNearSince > 20.0f
 		&& (humans <= near || left < delay + 150.0f);
-	return near * 10 >= coming * 7 || twoLong || noneSoon || left < delay + 40.0f;
+	// (most of the ones that can come are here - and with time on the clock, most of all of them, or a minute and a half of
+	// waiting: ze_dustwood_lb's heli went with the three by it, the other six came by two minutes later and made the end's
+	// pad twenty seconds before the clock ran out)
+	bool most = near * 10 >= coming * 7 && (left < delay + 200.0f || near * 10 >= humans * 7 || now - s_zeRideNearSince > 90.0f || (LsZeOff() & 8388608));
+	return most || twoLong || noneSoon || left < delay + 40.0f;
 }
 
 static void ZeLeftEnsure(const Vector &goal);
