@@ -3224,6 +3224,25 @@ static bool ZeSomeoneCloser(CCSBot *me, const Vector &at, float mine)
 
 // Goes to press it (a button: use it; a trigger: walk in; a breakable: shoot it): true, on it
 static bool s_zeShutting = false;
+// What a switch shuts behind the humans is standing open now: a floor whole, a door out of the way (a door that starts
+// "open" can be drawn hidden and start shut - ze_armyescape_b10_v2's nuke room)
+static bool ZeBehindOpen(const ZeSwitch &sw)
+{
+	CBaseEntity *pB = sw.behind;
+	if (!pB)
+		return false;
+	if (sw.drops)
+		return pB->pev->solid != SOLID_NOT && pB->pev->health > 0.0f;
+	if (static_cast<CBaseToggle *>(pB)->m_toggle_state != TS_AT_BOTTOM)
+		return false;
+	Vector mid = (pB->pev->absmin + pB->pev->absmax) * 0.5f;
+	mid.z = pB->pev->absmax.z + 8.0f;
+	CNavArea *a = TheNavAreaGrid.GetNavArea(&mid, 400.0f);
+	if (!a)
+		return true;
+	float floor = a->GetZ(&mid);
+	return pB->pev->absmin.z > floor + 60.0f || pB->pev->absmax.z < floor + 8.0f;
+}
 bool CCSBot::LsZePress(int si)
 {
 	ZeSwitch &sw = s_zeSw[si];
@@ -3232,7 +3251,7 @@ bool CCSBot::LsZePress(int si)
 		return false;
 	// (one that shuts the way behind is pressed only once all are past it - LsZeShutBehind: as a way ahead's opener,
 	// ze_armyescape_b10_v2's bridge was blown with the humans on it)
-	if (sw.behind && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f)
+	if (sw.behind && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
 		return false;
 	float now = gpGlobals->time;
 	int me = entindex();
@@ -5190,8 +5209,8 @@ bool CCSBot::LsZeShutBehind()
 		CBaseEntity *pB = sw.behind;
 		if (!pB || !ZeReady(sw) || (ZeSwitchAt(sw) - pev->origin).IsLengthGreaterThan(400.0f))
 			continue;
-		if (sw.drops ? (pB->pev->solid == SOLID_NOT || pB->pev->health <= 0.0f) : static_cast<CBaseToggle *>(pB)->m_toggle_state != TS_AT_BOTTOM)
-			continue;	// (done)
+		if (!ZeBehindOpen(sw))
+			continue;	// (done, or shut to begin with)
 		ZeLeftEnsure(s_zeAt);
 		// (the walk left from it: least over its top, or its doorway)
 		Vector lo = pB->pev->absmin, hi = pB->pev->absmax;
