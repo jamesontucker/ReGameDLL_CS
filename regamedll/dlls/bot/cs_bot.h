@@ -1993,6 +1993,7 @@ public:
 	bool LsZeHumanTick();							// a human's think (true: it ran the play, ZP's holdouts stand aside)
 	CBaseEntity *LsZeGateAhead(float within, float back, Vector *hold);	// shut across its path ahead (nullptr none)
 	bool LsZePress(int si);							// off to press a switch (true: on it)
+	bool LsZeShutBehind();
 	bool LsZeEndTime(int si);						// the end's switch goes now
 	float m_lsZeThinkAt = 0.0f;
 	float m_lsZeRepathAt = 0.0f;

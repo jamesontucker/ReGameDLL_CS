@@ -40,6 +40,7 @@ bool LsNavStroll(class CNavArea *A, class CNavArea *B);	// (cs_bot_ls_deathrun.c
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
 cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_shut = { "bot_ls_ze_shut", "1", FCVAR_SERVER, 1.0f, nullptr };	// the way shut behind the humans (a door closed, a bridge blown)
 cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr };	// humans walk through each other
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
@@ -90,6 +91,8 @@ struct ZeSwitch
 	float firstNear = -1.0f;				// (an end switch: a human first got near it then)
 	float since = -1.0f;					// claimed by this one since
 	float skipUntil = 0.0f;					// not tried again till then (no getting to it)
+	EntityHandle<CBaseEntity> behind;		// what it shuts behind the humans: a floor it drops (a bridge), a door it closes
+	bool drops = false;
 };
 static std::vector<ZeSwitch> s_zeSw;
 
@@ -347,6 +350,30 @@ static void ZeRead()
 		for (auto &h : s_zeHurts)
 			if (ZeReaches(sw, ((CBaseEntity *)h.ent)->pev->targetname))
 				sw.end = true;
+		// (or shuts the way behind them: breaks a floor only a trigger breaks - a bridge, blown once they're over - or closes
+		// a door that stands open - ze_armyescape_b10_v2's start gate)
+		if (!sw.end && kind == ZE_SW_USE)
+			for (const char *n : sw.reach)
+			{
+				for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByTargetname(pT, n)) != nullptr && !sw.behind;)
+				{
+					Vector lo = pT->pev->absmin, hi = pT->pev->absmax;
+					if (FClassnameIs(pT->pev, "func_breakable") && (pT->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && hi.x - lo.x >= 96.0f && hi.y - lo.y >= 96.0f)
+					{
+						Vector top((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, hi.z);
+						CNavArea *a = TheNavAreaGrid.GetNavArea(&top, 80.0f);
+						if (a && Q_fabs(a->GetZ(&top) - hi.z) < 70.0f)
+						{
+							sw.behind = pT;
+							sw.drops = true;
+						}
+					}
+					else if (!Q_strncmp(STRING(pT->pev->classname), "func_door", 9) && (pT->pev->spawnflags & SF_DOOR_START_OPEN))
+						sw.behind = pT;
+				}
+				if (sw.behind)
+					break;
+			}
 		s_zeSw.push_back(sw);
 	};
 	for (auto cls : s_use)
@@ -3984,6 +4011,10 @@ bool CCSBot::LsZeHumanTick()
 		return true;
 	m_lsZePressSi = -1;
 
+	// the way shut behind the team: once every human is past it, the one by its switch presses it
+	if (!s_zeEnd && !riding && s_zeHaveZone && cv_bot_ls_ze_shut.value > 0.0f && LsZeShutBehind())
+		return true;
+
 	// the end's switch on the way, the others near enough: pressed
 	if (!s_zeEnd && !riding)
 		for (size_t i = 0; i < s_zeSw.size(); i++)
@@ -5140,6 +5171,67 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		LsWhy(infectedNear ? "ze: someone turned by me: back to the others" : "ze: alone with one in the way: back to the others");
 	}
 	return true;
+}
+
+// The way shut behind the humans - a door that stands open closed, a bridge blown - by the one by its switch, once every
+// human is past it (by the walk left to the escape) and none is on it or in it; never with one still to come
+bool CCSBot::LsZeShutBehind()
+{
+	float now = gpGlobals->time;
+	for (size_t i = 0; i < s_zeSw.size(); i++)
+	{
+		ZeSwitch &sw = s_zeSw[i];
+		CBaseEntity *pB = sw.behind;
+		if (!pB || !ZeReady(sw) || (ZeSwitchAt(sw) - pev->origin).IsLengthGreaterThan(400.0f))
+			continue;
+		if (sw.drops ? (pB->pev->solid == SOLID_NOT || pB->pev->health <= 0.0f) : static_cast<CBaseToggle *>(pB)->m_toggle_state != TS_AT_BOTTOM)
+			continue;	// (done)
+		ZeLeftEnsure(s_zeAt);
+		// (the walk left from it: least over its top, or its doorway)
+		Vector lo = pB->pev->absmin, hi = pB->pev->absmax;
+		float at = -1.0f;
+		for (float x = lo.x; x <= hi.x + 1.0f; x += Q_max(32.0f, (hi.x - lo.x) / 8.0f))
+			for (float y = lo.y; y <= hi.y + 1.0f; y += Q_max(32.0f, (hi.y - lo.y) / 8.0f))
+			{
+				Vector p(x, y, sw.drops ? hi.z : lo.z + 8.0f);
+				CNavArea *a = TheNavAreaGrid.GetNavArea(&p, 120.0f);
+				if (!a)
+					continue;
+				Vector c = *a->GetCenter();
+				float l = ZeLeftOf(c);
+				if (l >= 0.0f && (at < 0.0f || l < at))
+					at = l;
+			}
+		float mine = ZeLeftOf(pev->origin);
+		if (at < 0.0f || mine < 0.0f || mine > at - 60.0f)
+			continue;
+		bool all = true;
+		for (int k = 1; k <= gpGlobals->maxClients && all; k++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(k);
+			if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(k) != LS_ZP_HUMAN)
+				continue;
+			float l = ZeLeftOf(p->pev->origin);
+			Vector o = p->pev->origin;
+			bool in = o.x > lo.x - 80.0f && o.x < hi.x + 80.0f && o.y > lo.y - 80.0f && o.y < hi.y + 80.0f && o.z > lo.z - 100.0f && o.z < hi.z + 120.0f;
+			all = l >= 0.0f && l < at - 60.0f && !in;
+		}
+		if (!all)
+			continue;
+		if (cv_bot_ls_trace.value > 0.0f && sw.claim != entindex())
+		{
+			char note[96];
+			Q_snprintf(note, sizeof(note), "ze: shutting the way behind (%s), all past", STRING(pB->pev->targetname));
+			LsTraceNote(note);
+		}
+		(void)now;
+		if (LsZePress(int(i)))
+		{
+			LsWhy(sw.drops ? "ze: blowing the way behind us" : "ze: shutting the door behind us");
+			return true;
+		}
+	}
+	return false;
 }
 
 // The end goes off now: most of the humans are near it, or one waited long enough by it, or
