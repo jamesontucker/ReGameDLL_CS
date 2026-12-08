@@ -1216,11 +1216,9 @@ static void RepairLinks(size_t n, const char *who)
 						lastTo = dest;
 						continue;
 					}
+					// (not in the course's own links, s_out: where the course goes is worked out without them)
 					area->ConnectTo(dest, (NavDirType)dir);
 					LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
-					int j = Index(dest);
-					if (j >= 0)
-						s_out[i].push_back(j);
 					lastTo = dest;
 					made++;
 				}
@@ -1514,6 +1512,7 @@ struct Runner
 	bool done = false;				// got to the end: the plain brain from here
 	int waypoint = -1;				// the area it's walking to now (a stretch of the course at a time)
 	float moveState = -1.0f;		// the MoveTo it sent (its state time)
+	float airAt = -9.0f;			// a strafe jump ahead (cs_bot_ls_airmove.cpp)
 	float holdUntil = 0.0f;			// standing still till then
 	Vector holdLook;
 	int waitTrap = -1;				// the trap it's waiting at (or waited at: then it goes)
@@ -1848,6 +1847,8 @@ bool CCSBot::LsDrJumpArmed() const
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return false;
 	const Runner &r = s_run[idx];
+	if (LsAirJumping(idx) || gpGlobals->time - r.airAt < 0.4f)
+		return true;	// (a strafe jump's run-up, or lining up for one)
 	return r.gapArmed && !r.tele && gpGlobals->time - r.armedAt < 0.4f;
 }
 
@@ -2773,7 +2774,7 @@ void CCSBot::LsDrPathTick()
 			}
 			if (air > 0)
 			{
-				r.armedAt = now;
+				r.armedAt = r.airAt = now;
 				m_goalPosition = land;
 				if (LsAirJumping(idx))
 				{
@@ -2979,6 +2980,15 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 bool LsDrDeadlySpot(const Vector &floor)
 {
 	return DeadlyAt(s_hurts, floor);
+}
+
+// A link that's a short cut along the course: both ends on it without the link, the far one a good way on
+bool LsDrShortcut(const CNavArea *from, const CNavArea *to)
+{
+	int a = Index(from), b = Index(to);
+	if (a < 0 || b < 0 || size_t(a) >= s_toEnd.size() || size_t(b) >= s_toEnd.size() || s_deadly[b])
+		return false;
+	return s_prog[a] >= 0.0f && s_prog[b] >= 0.0f && s_toEnd[a] >= 0.0f && s_toEnd[b] >= 0.0f && s_toEnd[b] < s_toEnd[a] - 300.0f;
 }
 
 // (a map with no course of its own: its deadly triggers read for the strafe jumps)

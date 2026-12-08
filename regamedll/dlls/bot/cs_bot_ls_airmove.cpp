@@ -24,6 +24,8 @@ cvar_t cv_bot_ls_airmove = { "bot_ls_airmove", "0", FCVAR_SERVER, 0.0f, nullptr 
 bool LsDrDeadlySpot(const Vector &floor);
 bool LsDrHolding(int idx);
 void LsDrHurtsRead();
+bool LsDrShortcut(const CNavArea *from, const CNavArea *to);
+bool LsDrOn();
 void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Vector2D &dir, bool on);	// (cs_bot_ls_deathrun.cpp)
 
 namespace LsAir
@@ -99,6 +101,8 @@ struct Jump
 	bool checked = false, abort = false, link = false;	// link: a path's, let go when the path doesn't keep asking
 	bool hop = false, chain = false;	// hopping along to j.land: one flight, or hop after hop
 	int hops = 0;
+	Vector hop0;						// where its first hop went, and when (ls_air's count)
+	float hop0At = 0.0f;
 	float cap = 9999.0f;
 	bool asked = false, freed = false, fight = false;	// fight: a flight in a fight (low gravity)
 	int most = 99;						// (hops at most)
@@ -702,6 +706,7 @@ static Fail s_fail[MAX_CLIENTS + 1];
 static std::vector<char> s_longFrom;	// (by area id: has one of those links)
 static bool s_anyTeam = false;			// (fun and hide and seek maps: both teams')
 static int s_longFor = -1;				// (the nav load they're for)
+static float s_hopDist = 0.0f, s_hopTime = 0.0f;
 static int s_fights = 0, s_rushes = 0;
 static int s_hopped = 0, s_hopRuns = 0;
 static int s_took[4], s_made[4], s_missed[4], s_aborted, s_dropped;
@@ -759,7 +764,9 @@ bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land)
 	if (cv_bot_ls_airmove.value <= 0.0f)
 		return false;
 	GapInfo g;
-	if (!Measure(p, d, &g) || g.gap < 130.0f || g.room < 100.0f || g.depth < 24.0f)
+	// (narrower ones today's check has looked at: what it turned down - a small block a run carries past, a hole behind -
+	// isn't taken here)
+	if (!Measure(p, d, &g) || g.gap < 168.0f || g.room < 100.0f || g.depth < 24.0f)
 		return false;
 	Hands h = HandsFor(1.0f);
 	float T = 0.7f, v0 = (g.room >= 200.0f && !g.narrow) ? 264.0f : 235.0f;
@@ -796,6 +803,10 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea)
 	if (!l)
 		return false;
 	int idx = bot->entindex();
+	// (deathrun: only as a short cut along the course, never onto floor the course doesn't reach without it - dojo's led
+	// the runners off down a branch that killed them, 137 deaths to 32)
+	if (LsDrOn() && !LsDrShortcut(fromArea, area))
+		return true;
 	if (cv_bot_ls_airmove.value <= 0.0f || (bot->m_iTeam != CT && !s_anyTeam))
 		return true;
 	// (missed it twice lately: not again for a while)
@@ -1384,6 +1395,11 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 			if (off)
 			{
 				s_hopped += j.hops;
+				if (j.hops >= 2 && j.hop0At > 0.0f)
+				{
+					s_hopDist += (bot->pev->origin - j.hop0).Make2D().Length();
+					s_hopTime += now - j.hop0At;
+				}
 				j.on = false;
 				return;
 			}
@@ -1452,6 +1468,11 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 			k.jump = true;
 			k.forward = 0.0f;
 			me->Jump(MUST_JUMP);
+			if (!j.hops)
+			{
+				j.hop0 = bot->pev->origin;
+				j.hop0At = now;
+			}
 			j.hops++;
 			j.air = true;
 			j.edge = bot->pev->origin - Vector(0, 0, 36.0f);
@@ -1615,8 +1636,8 @@ void LsAirCommand()
 	}
 	else if (FStrEq(what, "stop"))
 		s_testSkill = -1.0f;
-	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d with the knife), hops %d; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
-		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_hopped, s_fastTime, s_fastCmds);
+	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d with the knife), hops %d at %.0f u/s; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
+		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_hopped, s_hopDist / Q_max(0.1f, s_hopTime), s_fastTime, s_fastCmds);
 	for (int b = 0; b < 3; b++)
 		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving), stuck %.1f\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), s_band[b][3]);
 	CONSOLE_ECHO("ls_air: test %.2f, %d of %d jumps, mark %.0f noise %.1f fast %d\n", s_testSkill, s_next, s_total, s_mark, s_noise, s_fast);
