@@ -663,6 +663,18 @@ static void FindBoarding(Mover &m, Stop &s)
 		}
 		if (dz > 44.0f || dz < -90.0f)
 			continue;
+		// (a ferry: not through the wall it runs along - ze_dustwood_lb's humans stood in the next room, by its far end)
+		if (m.kind == K_TRAIN && m.loop && m.stops.size() == 2)
+		{
+			Vector onIt, edge(0, 0, top);
+			edge.x = clamp(float(close.x), float(lo.x) + 8.0f, float(hi.x) - 8.0f);
+			edge.y = clamp(float(close.y), float(lo.y) + 8.0f, float(hi.y) - 8.0f);
+			onIt = edge + Vector(0, 0, 48.0f);
+			TraceResult tr;
+			UTIL_TraceLine(close + Vector(0, 0, 48.0f), onIt, ignore_monsters, nullptr, &tr);
+			if (tr.fStartSolid || (tr.flFraction < 1.0f && (FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0))))
+				continue;
+		}
 		got.push_back({ gap + Q_fabs(dz) * 0.5f, int(i) });
 	}
 	if (got.size() > cand.size())
