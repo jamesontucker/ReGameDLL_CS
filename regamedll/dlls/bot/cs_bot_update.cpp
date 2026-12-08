@@ -89,8 +89,21 @@ void CCSBot::Upkeep()
 				}
 
 				// (Loner-Strike: crouched, they're half as tall: a scoped shot at where the chest would be stood up goes over)
-				if (aimBlocked)
-					m_aimSpot.z -= feetOffset * 0.25f + (LsFight() && IsUsingSniperRifle() && LsScopeHelp() > 0.0f && (m_enemy->pev->flags & FL_DUCKING) ? 8.0f : 0.0f);
+				// (Loner-Strike: a scoped rifle at someone standing out in the open: the AWP at the middle of the chest - stock's
+				// "chest" sat a quarter of the feet below the middle, the stomach and the legs, and a leg shot doesn't kill;
+				// the scout, which needs the head, at the head for a good player and the chest for a newer one)
+				bool lsScopedAim = LsFight() && IsUsingSniperRifle() && IsUsingScope() && LsScopeHelp() > 0.0f && IsEnemyPartVisible(CHEST);
+				if (lsScopedAim)
+				{
+					bool ducked = (m_enemy->pev->flags & FL_DUCKING) != 0;
+					float eyes = m_enemy->pev->view_ofs.z;
+					if (IsUsingAWP() || !IsEnemyPartVisible(HEAD))
+						m_aimSpot.z += (ducked ? 5.0f : 11.0f) - 4.0f * (1.0f - LsSkill());
+					else
+						m_aimSpot.z += eyes - 2.0f - (ducked ? 6.0f : 14.0f) * Q_max(0.0f, 0.7f - LsSkill()) / 0.7f;
+				}
+				else if (aimBlocked)
+					m_aimSpot.z -= feetOffset * 0.25f;
 
 				// (Loner-Strike: the head showing: aimed about the middle of the chest, a little
 				// higher for a good player; the recoil climbs from there. Stomach height (stock) gave

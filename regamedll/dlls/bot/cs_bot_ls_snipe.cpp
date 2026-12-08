@@ -898,7 +898,9 @@ bool CCSBot::LsSnipeHoldFire()
 	Vector fwd = gpGlobals->v_forward;
 	// up and down as well as across (the trigger only looked across)
 	Vector at = eye + fwd * range;
-	if (Q_fabs(at.z - m_aimSpot.z - 14.0f) > 20.0f + 25.0f * (1.0f - skill))
+	// (the crosshair over them or under their feet: the better ones wait till it's on the body)
+	float lo = m_enemy->pev->origin.z - 30.0f * (1.0f - 0.6f * skill), hi = m_enemy->pev->origin.z + m_enemy->pev->view_ofs.z + 6.0f - 8.0f * skill;
+	if (at.z < lo || at.z > hi)
 		return true;
 	if (Q_fabs(m_lookYawVel) > 12.0f + 30.0f * (1.0f - skill))
 		return true;
