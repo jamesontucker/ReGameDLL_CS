@@ -2280,6 +2280,20 @@ bool CCSBot::LsDrActivatorTick()
 		for (Trap &t : s_traps)
 			t.usedThisRound = false;
 	}
+	// (runners stood at a gate only he can open: back from the fight to open it - temple's runners waited at its
+	// second gate while he'd gone to fight)
+	if (a.fighting)
+		for (const DoorLink &dl : s_doorLinks)
+		{
+			if (dl.trap >= 0 || dl.trapT < 0 || size_t(dl.trapT) >= s_traps.size() || !DoorShut(dl) || !ButtonReady(s_traps[dl.trapT]))
+				continue;
+			for (int i = 1; i <= gpGlobals->maxClients && a.fighting; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (p && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - dl.at).Make2D().IsLengthLessThan(260.0f))
+					a.fighting = false;
+			}
+		}
 	if (a.fighting || IsOnLadder())
 		return false;
 	// (a runner close by, in sight: a fight; one seen across the course doesn't take it off its
@@ -3009,6 +3023,8 @@ void CCSBot::LsDrPathTick()
 				float z;
 				Vector n;
 				Vector q(pev->origin.x + d.x * a, pev->origin.y + d.y * a, pev->origin.z);
+				if (UTIL_PointContents(q) == CONTENTS_SOLID)
+					break;	// (a wall or a corner on the line: no hole this way - the spawn room's corner read as one)
 				if (GroundBelow(q, 150.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 					continue;
 				if (r.floorWaitSince <= 0.0f)
@@ -3346,7 +3362,11 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 		else
 		{
-			wish = (r.landing.Make2D() - o);
+			// (lined up first: on the line through the landing, square to the edge - from off to the side, a run at it
+			// slantwise came down off the side of temple's strip, a 128-wide walkway over lava)
+			Vector2D perp(-r.gapDir.y, r.gapDir.x);
+			float lat = DotProduct(r.landing.Make2D() - o, perp);
+			wish = r.gapDir * Q_max(toEdge, 16.0f) + perp * lat;
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
 			// (takes off as late as the jump needs: a long one - stepping stones near a running jump's
@@ -3386,7 +3406,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
 					mateInWay = along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (past the edge: over the gap or on the landing)
 				}
-				if (mateInWay)
+				if (mateInWay || Q_fabs(lat) > 20.0f)
 					paced = false;
 				if (paced)
 				{
