@@ -3293,11 +3293,16 @@ bool P::Drive(CCSBot *me, Bot *b)
 				bool noWay = NoWay(g.stops[b->stop].at);
 				if (!noWay)
 				{
+					// (no way from where it stands nor from the side's spawn - one standing somewhere odd, on a
+					// ledge or in a doorway the mesh doesn't join up, isn't proof)
 					Vector on = OnNav(g.stops[b->stop].at);
 					CNavArea *from = me->GetLastKnownArea();
 					CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&on);
+					const Vector *spawn = LsEnemySpawn(me->m_iTeam == CT ? TERRORIST : CT);
+					CNavArea *home = spawn ? TheNavAreaGrid.GetNearestNavArea(spawn) : nullptr;
 					ShortestPathCost cost;
-					if (!from || !to || (from != to && !NavAreaBuildPath(from, to, &on, cost)))
+					auto way = [&](CNavArea *a) { return a && to && (a == to || NavAreaBuildPath(a, to, &on, cost)); };
+					if (to && !way(from) && !way(home))
 					{
 						s_noWay.push_back(g.stops[b->stop].at);
 						noWay = true;
