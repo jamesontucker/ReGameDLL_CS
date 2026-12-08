@@ -100,6 +100,8 @@ struct Jump
 	bool hop = false, chain = false;	// hopping along to j.land: one flight, or hop after hop
 	int hops = 0;
 	float cap = 9999.0f;
+	bool asked = false;
+	int most = 99;						// (hops at most)
 	float ready = 0.0f, skill = 1.0f;	// (its next jump off the ground: how late)
 	float keepAt = 0.0f, backTo = 0.0f, stuckAt = 0.0f, fastSecs = 0.0f;
 	float msec = 0.0f;
@@ -903,6 +905,8 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 // Along the way: hop after hop where a zombie chases or a human runs, one long flight after another where there's
 // little gravity and a lot of air control (scoutzknivez). A think
 static float s_nextHop[MAX_CLIENTS + 1];
+static float s_askedHop[MAX_CLIENTS + 1];	// asked to hop along (gm_humanbots' gm_hb_bhop: ls_air hop), when
+static int s_askedHops[MAX_CLIENTS + 1];
 
 static bool LsAirLowGravity()
 {
@@ -912,21 +916,37 @@ static bool LsAirLowGravity()
 void CCSBot::LsAirHopTick()
 {
 	int idx = entindex(), which = int(cv_bot_ls_airmove_hop.value);
-	if (which <= 0 || cv_bot_ls_airmove.value <= 0.0f || idx < 1 || idx > MAX_CLIENTS || !IsAlive() || s_testSkill != -1.0f)
+	if (idx < 1 || idx > MAX_CLIENTS || !IsAlive() || s_testSkill != -1.0f)
 		return;
 	struct LsAir::Jump &j = s_jump[idx];
 	float now = gpGlobals->time;
+	if (cv_bot_ls_airmove.value <= 0.0f)
+		which = 0;
 	bool low = (which & 1) && LsAirLowGravity();
 	bool zombies = !low && (which & 2) && (LsZpOn() || LsZeOn());
-	if ((!low && !zombies) || (j.on && !j.hop))
+	// (asked: a good player's few hops on a quiet run, whatever the mode - nobody about, not the last one left)
+	bool asked = !low && !zombies && ((j.on && j.hop && j.asked) || Q_fabs(now - s_askedHop[idx]) < 0.6f);
+	if ((!low && !zombies && !asked) || (j.on && !j.hop))
 		return;
+	if (asked && !j.on)
+	{
+		int mates = 0;
+		for (int c = 1; c <= gpGlobals->maxClients; c++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(c);
+			if (p && p != this && p->IsAlive() && p->m_iTeam == m_iTeam)
+				mates++;
+		}
+		if (!mates || !LsCalm() || !IsRunning())
+			return;
+	}
 	// (bot_ls_airmove_hop + 4: terrorists only, 8: counter-terrorists only - to measure one side against the other)
-	if (((which & 4) && m_iTeam != TERRORIST) || ((which & 8) && m_iTeam != CT))
+	if (!asked && (((which & 4) && m_iTeam != TERRORIST) || ((which & 8) && m_iTeam != CT)))
 		return;
 	if (s_nextHop[idx] > now + 30.0f)
 		s_nextHop[idx] = 0.0f;	// (a new map's clock)
 	float skill = Clamp(SkillOf(this), 0.0f, 1.0f);
-	if (!j.on && (now < s_nextHop[idx] || skill < (low ? 0.2f : 0.7f)))
+	if (!j.on && ((now < s_nextHop[idx] && !asked) || skill < (low ? 0.2f : 0.7f)))
 		return;
 	bool ground = (pev->flags & FL_ONGROUND) != 0;
 	if (j.on && !ground && !j.chain)
@@ -1005,6 +1025,10 @@ void CCSBot::LsAirHopTick()
 	Arm(this, h, flight, feet, m_path[best].pos, 40.0f);
 	j.hop = true;
 	j.chain = !low;
+	j.asked = asked;
+	j.most = asked ? Q_max(3, s_askedHops[idx]) : 99;
+	if (asked)
+		s_askedHop[idx] = -99.0f;
 	j.skill = skill;
 	j.kind = STRAFE;
 	j.mark = 0.0f;
@@ -1186,7 +1210,7 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 		// landed (or fallen past it), or it's gone on too long
 		if (j.hop)
 		{
-			bool off = me->IsOnLadder() || bot->pev->waterlevel >= 2 || (ground && now - j.jumpAt > 0.15f && ((j.air && !j.chain) || now - j.keepAt > 0.35f || now - j.startAt > 12.0f || me->IsAttacking()));
+			bool off = me->IsOnLadder() || bot->pev->waterlevel >= 2 || (ground && now - j.jumpAt > 0.15f && ((j.air && (!j.chain || j.hops >= j.most)) || now - j.keepAt > 0.35f || now - j.startAt > 12.0f || me->IsAttacking()));
 			if (off)
 			{
 				s_hopped += j.hops;
@@ -1330,6 +1354,7 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 // ls_air test <skill> <jumps> <label> : every bot jumps the lanes in turn (skill 0-1; -2 the deathrun jump before this), lsair.csv
 // ls_air set mark|noise|fast <value>
 // ls_air stop
+// ls_air hop <player> <hops>    : that bot hops along its way, if it can and it pays (gm_humanbots)
 void LsAirCommand()
 {
 	const char *what = CMD_ARGC() > 1 ? CMD_ARGV(1) : "";
@@ -1353,6 +1378,16 @@ void LsAirCommand()
 			t = Try();
 		Q_strlcpy(s_labelBuf, CMD_ARGC() > 4 ? CMD_ARGV(4) : "");
 		s_label = s_labelBuf;
+	}
+	else if (FStrEq(what, "hop") && CMD_ARGC() >= 4)
+	{
+		int idx = Q_atoi(CMD_ARGV(2));
+		if (idx >= 1 && idx <= MAX_CLIENTS)
+		{
+			s_askedHop[idx] = gpGlobals->time;
+			s_askedHops[idx] = Q_atoi(CMD_ARGV(3));
+		}
+		return;
 	}
 	else if (FStrEq(what, "set") && CMD_ARGC() >= 4)
 	{
