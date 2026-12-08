@@ -156,6 +156,10 @@ void CCSBotManager::StartFrame()
 	if (UTIL_BotsInGame() > 0)
 		LsHintsStep();
 
+	// (Loner-Strike: the map's plans)
+	if (UTIL_BotsInGame() > 0)
+		LsPlansStep();
+
 	// (Loner-Strike: on a surf map with bot_ls_surf, where surfing gets you, worked out a little at a time)
 	if (UTIL_BotsInGame() > 0)
 		LsSurfStep();
@@ -300,6 +304,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_kill");
 	AddServerCommand("bot_kick");
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
+	AddServerCommand("ls_plan");	// Loner-Strike (cs_bot_ls_plans.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
 	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
 	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
@@ -742,6 +747,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_bot"))
 	{
 		Bot_LsServerCommand();
+	}
+	else if (FStrEq(pcmd, "ls_plan"))
+	{
+		Bot_LsPlanCommand();
 	}
 	else if (FStrEq(pcmd, "ls_mode"))
 	{
@@ -1796,6 +1805,7 @@ CNavArea *CCSBotManager::GetRandomAreaInZone(const Zone *zone) const
 void CCSBotManager::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther)
 {
 	LS_PROF("OnEvent");
+	LsPlansEvent(event, pEntity, pOther);	// Loner-Strike: Tactics
 	switch (event)
 	{
 	case EVENT_BOMB_PLANTED:

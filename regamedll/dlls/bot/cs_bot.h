@@ -1172,6 +1172,24 @@ public:
 	bool LsExecuting();								// a T in the round's site push: no dawdling
 	bool LsRushing() { return LsRetakeRush() || LsExecuting(); }
 	bool LsLurksOtherSite();						// a T who goes for the other site this round (a lurker, mostly)
+	// Tactics (cs_bot_ls_plans.cpp): a person's plan for the map
+	friend struct LsPlans;
+	void LsPlanTick();								// to its next stop, unless something matters more
+	bool LsPlanIdle();								// nothing on: the plan's next step (true: on it)
+	void LsPlanPostUpdate();
+	bool LsPlanAimTick();
+	bool LsPlanOn() const;							// carrying one out
+	bool LsPlanMoving() const;						// and not (yet) holding a spot for it
+	bool LsPlanThrowing() const;					// its throw, right now
+	bool LsPlanLetGo() const;
+	void LsPlanFlashed(int kind, const Vector &burst);
+	bool LsPlanHoldYaw(float *yaw) const;			// where to look from the spot it's holding
+	void LsPlanPush(const CCSBotManager::Zone *site, const Vector &dest);	// its last leg into a site: the team's push
+	void LsPlanNoTail();							// no tagging along with another bot
+	bool LsPlanStays() const;						// told not to rotate
+	void LsPlanGun();								// the gun its part wants
+	static void LsPlanCalled(int team);				// a person called one: what they asked before is over
+	enum { LS_NADE_PLAN = 9 };						// m_lsNadePhase: a saved throw, a plan's
 	void LsExecuteTick();							// Ts staging near the site, then going in together
 	void LsHideNearBomb(const Vector &bomb);		// guarding the planted bomb: a spot near it no teammate has (stock: the same best spot for all)								// at the site with the bomb: plant now, or walk in to a better spot first
 	bool LsFetchesBomb();							// one of the nearest two Ts to a dropped bomb
@@ -2189,6 +2207,19 @@ void LsSightStep();
 void LsHintsRegister();
 void LsHintsStep();
 bool LsHintsCosts();
+// Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
+void LsPlansRegister();
+void LsPlansStep();
+bool LsPlansActive(int team);			// a side is carrying one out
+bool LsClanMates(CBasePlayer *a, CBasePlayer *b);	// (cs_bot_ls.cpp: the same clan tag)
+int LsPlanSite(int team);				// the bomb site it goes to (-1 none)
+void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther);
+Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *src);	// a grenade leaving a hand: its speed
+void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
+void Bot_LsPlanCommand();				// ls_plan
+int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke
+bool LsModeActs();						// a scripted mode has the bots doing something
+void LsTSiteSet(int zone);				// the Ts' site this round, set
 float LsHintAreaCost(const CNavArea *area, int team);
 bool LsHintSpotWrongSide(CBaseEntity *me, const HidingSpot *spot);
 bool LsHintSpotYaw(const Vector &spot, float *yaw);
