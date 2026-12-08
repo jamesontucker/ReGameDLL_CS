@@ -357,7 +357,10 @@ void HideState::OnUpdate(CCSBot *me)
 		CBasePlayer *pCamper = UTIL_GetClosestPlayer(&m_hidingSpot, &range);
 
 		const float closeRange = 75.0f;
-		if (pCamper && pCamper != me && range < closeRange && me->IsVisible(pCamper, CHECK_FOV))
+		// (Loner-Strike: a teammate passing the spot of a sniper's opening hold - its spawn's in the way of it: they
+		// move on; the hold isn't swapped for any hiding spot 750 units round)
+		bool lsMateOnHold = LsFight() && pCamper && me->LsOpeningOn() && me->BotRelationship(pCamper) == CCSBot::BOT_TEAMMATE;
+		if (pCamper && pCamper != me && range < closeRange && !lsMateOnHold && me->IsVisible(pCamper, CHECK_FOV))
 		{
 			// player is in our hiding spot
 			me->PrintIfWatched("Someone's in my hiding spot - picking another...\n");
