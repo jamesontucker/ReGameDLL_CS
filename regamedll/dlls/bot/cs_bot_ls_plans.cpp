@@ -1958,20 +1958,17 @@ void P::Meetings(int team)
 	}
 	if (!there)
 		return;
-	// (how long it's worth waiting: for those on their way, as far as the last of them has to come; the ones
-	// in a fight aren't on their way, and a person doesn't stand about for them for long)
-	float most = s.post ? 8.0f : clamp(far_ * 1.4f / 230.0f + 3.0f, 4.0f, 20.0f);
+	// (how long it's worth waiting: as long as the last of those on their way needs to walk it, and a little;
+	// the ones in a fight aren't on their way, and nobody stands about for them for long)
 	if (s.meetUntil <= 0.0f)
-		s.meetUntil = now + (s.post ? 8.0f : 25.0f);
-	float waited = now - since;
-	bool rest = need > there && there + fighting == need && there * 2 >= need && waited > 4.0f;
-	bool late = !s.post && far_ > 0.0f && waited > 5.0f && waited > most && there * 2 >= need;
+		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f));
+	bool rest = need > there && there + fighting == need && there * 2 >= need && now - since > 4.0f;
 	bool early = Ended(s, bits, since);
-	if (there == need || early || rest || late || now >= s.meetUntil)
+	if (there == need || early || rest || now >= s.meetUntil)
 	{
 		s.syncs.push_back(RoundTime());
 		Note("sync team=%s plan=\"%s\" meet=%d there=%d of=%d%s time=%.1f", TeamName(team), s.plan.name.c_str(), k, there, need,
-			there == need ? "" : early ? " (early)" : rest ? " (the rest are fighting)" : late ? " (the rest are a way off)" : " (timeout)", RoundTime());
+			there == need ? "" : early ? " (early)" : rest ? " (the rest are fighting)" : " (timeout)", RoundTime());
 		s.meets++;
 		s.meetUntil = 0.0f;
 	}
