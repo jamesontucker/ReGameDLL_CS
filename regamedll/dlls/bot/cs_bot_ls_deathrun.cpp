@@ -3207,6 +3207,24 @@ void LsDrCommand()
 	CONSOLE_ECHO("ls_dr: course end %.0f %.0f %.0f at %.0f units, %d areas reached of %d, %d teleport links, %d deaths remembered\n",
 		s_end.x, s_end.y, s_end.z, s_course, int(std::count_if(s_prog.begin(), s_prog.end(), [](float v) { return v >= 0.0f; })),
 		int(s_areas.size()), int(s_teles.size()), int(s_deaths.size()));
+	// (how the course meets the terrorist's side: his start reached from the runners' over the course, and how far the
+	// course's end is from anywhere he can walk to - a finished course comes out where he is)
+	{
+		float nearT = -1.0f;
+		for (size_t i = 0; i < s_areas.size(); i++)
+			if (s_progT[i] >= 0.0f)
+			{
+				float d = (*s_areas[i]->GetCenter() - s_end).Length();
+				if (nearT < 0.0f || d < nearT)
+					nearT = d;
+			}
+		int bothSides = 0;
+		for (size_t i = 0; i < s_areas.size(); i++)
+			if (s_prog[i] >= 0.0f && s_progT[i] >= 0.0f)
+				bothSides++;
+		CONSOLE_ECHO("ls_dr: terrorist start %s from the runners' start; course end %.0f units from his side; %d areas both sides reach; %d deadly areas\n",
+			(s_tStartIdx >= 0 && s_prog[s_tStartIdx] >= 0.0f) ? "reached" : "not reached", nearT, bothSides, int(std::count(s_deadly.begin(), s_deadly.end(), 1)));
+	}
 	for (size_t i = 0; i < s_traps.size(); i++)
 	{
 		const Trap &t = s_traps[i];
