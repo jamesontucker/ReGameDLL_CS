@@ -1228,7 +1228,10 @@ public:
 	bool LsNadeOnly() const;						// deathmatch with nothing but a knife and grenades (Gun Game's HE level)
 	bool LsNadeWar() const;						// Grenade War: grenades that come back, nothing to shoot with (cs_bot_ls_nadewar.cpp)
 	bool LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *err);	// a throw landing by a spot, banked if need be
-	void LsNwDivide();							// a grenade room with a wall down its middle: lobbed over it
+	bool LsNadeRoom() const;						// in a grenade room: no gun, them across a wall nobody gets round
+	void LsNwRoomTick();							// ...in one or not
+	void LsNwRoomMove();							// ...on the move on its own side of it
+	void LsNwDivide();							// ...over the wall
 	bool LsNwThrowAt(CBasePlayer *pThreat);			// lead, glass, hold: true when it threw
 	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns

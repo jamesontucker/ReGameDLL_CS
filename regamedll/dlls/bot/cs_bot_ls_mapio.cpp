@@ -2051,8 +2051,8 @@ void CCSBot::LsIoTick()
 	}
 	if (now < b.reactAt)
 		return;
-	// (fighting: the fight's the thing)
-	if (IsAttacking() || m_isEnemyVisible)
+	// (fighting: the fight's the thing - a grenade room's too, over the wall: cs_bot_ls_nadewar.cpp)
+	if (IsAttacking() || m_isEnemyVisible || LsNadeRoom())
 	{
 		b.task = T_NONE;
 		return;
