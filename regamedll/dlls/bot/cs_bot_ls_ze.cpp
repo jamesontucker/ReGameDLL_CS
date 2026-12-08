@@ -3843,7 +3843,8 @@ bool CCSBot::LsZeHumanTick()
 		{
 			Vector at = ZeSwitchAt(s_zeSw[si]);
 			Vector pad;
-			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad);
+			// (or one that takes its time to go once called: there's time to get back to it)
+			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad) || ZeStarterDelay(s_zeSw[si], pRide->pev->targetname) >= 15.0f;
 			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
 				LsRideLeave(this, far ? 25.0f : 8.0f);
 			if (LsRidePhase(this) == 0 && LsZePress(si))
