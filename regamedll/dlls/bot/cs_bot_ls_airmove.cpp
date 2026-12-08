@@ -23,6 +23,7 @@ cvar_t cv_bot_ls_airmove = { "bot_ls_airmove", "0", FCVAR_SERVER, 0.0f, nullptr 
 
 bool LsDrDeadlySpot(const Vector &floor);
 bool LsDrHolding(int idx);
+void LsDrHurtsRead();
 void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Vector2D &dir, bool on);	// (cs_bot_ls_deathrun.cpp)
 
 namespace LsAir
@@ -99,7 +100,7 @@ struct Jump
 	bool hop = false, chain = false;	// hopping along to j.land: one flight, or hop after hop
 	int hops = 0;
 	float cap = 9999.0f;
-	float landAt = 0.0f, ready = 0.0f, skill = 1.0f;	// (its next jump off the ground: how late)
+	float ready = 0.0f, skill = 1.0f;	// (its next jump off the ground: how late)
 	float keepAt = 0.0f, backTo = 0.0f, stuckAt = 0.0f, fastSecs = 0.0f;
 	float msec = 0.0f;
 };
@@ -693,6 +694,7 @@ static std::vector<Link> s_long;		// links only a strafe or a long jump makes (m
 struct Fail { int to = -1, n = 0; float at = -99.0f, askAt = -99.0f, off = -99.0f; };
 static Fail s_fail[MAX_CLIENTS + 1];
 static std::vector<char> s_longFrom;	// (by area id: has one of those links)
+static bool s_anyTeam = false;			// (fun and hide and seek maps: both teams')
 static int s_longFor = -1;				// (the nav load they're for)
 static int s_hopped = 0, s_hopRuns = 0;
 static int s_took[4], s_made[4], s_missed[4], s_aborted, s_dropped;
@@ -740,6 +742,7 @@ void LsAirLinksClear()
 	s_long.clear();
 	s_longFrom.clear();
 	s_longFor = g_lsNavLoads;
+	s_anyTeam = false;
 	for (Fail &f : s_fail)
 		f = Fail();
 }
@@ -786,7 +789,7 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea)
 	if (!l)
 		return false;
 	int idx = bot->entindex();
-	if (cv_bot_ls_airmove.value <= 0.0f || bot->m_iTeam != CT)
+	if (cv_bot_ls_airmove.value <= 0.0f || (bot->m_iTeam != CT && !s_anyTeam))
 		return true;
 	// (missed it twice lately: not again for a while)
 	if (s_fail[idx].to == l->to && s_fail[idx].n >= 2 && gpGlobals->time - s_fail[idx].at < 60.0f)
@@ -879,7 +882,10 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 		return l ? 1 : 0;
 	GapInfo g;
 	// (what today's running jump does surely, it does: this is for the ones it doesn't)
-	if (!Measure(p, d, &g) || (!l && (g.gap < 160.0f && !(g.land.z - g.edge.z > 20.0f && g.gap > 135.0f))))
+	// (a link of its own: what was measured when it was made)
+	if (l)
+		g = l->g;
+	if (!l && (!Measure(p, d, &g) || (g.gap < 160.0f && !(g.land.z - g.edge.z > 20.0f && g.gap > 135.0f))))
 		return 0;
 	if (LsAirStart(bot, g, true))
 		return 1;
@@ -920,7 +926,7 @@ void CCSBot::LsAirHopTick()
 	if (s_nextHop[idx] > now + 30.0f)
 		s_nextHop[idx] = 0.0f;	// (a new map's clock)
 	float skill = Clamp(SkillOf(this), 0.0f, 1.0f);
-	if (!j.on && (now < s_nextHop[idx] || skill < (low ? 0.2f : 0.85f)))
+	if (!j.on && (now < s_nextHop[idx] || skill < (low ? 0.2f : 0.7f)))
 		return;
 	bool ground = (pev->flags & FL_ONGROUND) != 0;
 	if (j.on && !ground && !j.chain)
@@ -931,7 +937,7 @@ void CCSBot::LsAirHopTick()
 		return;
 	// the farthest point of its path it can go straight to (a flight: one about as far as it flies)
 	float g = Q_max(50.0f, CVAR_GET_FLOAT("sv_gravity") * (pev->gravity > 0.0f ? pev->gravity : 1.0f));
-	float flight = 2.0f * 268.0f / g, most = low ? 1.05f * pev->maxspeed * flight : 900.0f, least = low ? 260.0f : 330.0f;
+	float flight = 2.0f * 268.0f / g, most = low ? 1.05f * pev->maxspeed * flight : 1200.0f, least = low ? 260.0f : 600.0f;	// (hops pay from about three: one jump's slowdown costs what it gains)
 	if (j.on)
 		least = 200.0f;
 	Vector feet = pev->origin - Vector(0, 0, (pev->flags & FL_DUCKING) ? 18.0f : 36.0f);
@@ -1006,6 +1012,113 @@ void CCSBot::LsAirHopTick()
 	// (how often: a keen one's most of the time, nobody's every time)
 	s_nextHop[idx] = now + flight + RANDOM_FLOAT(0.5f, 2.0f) + (low ? 5.0f : 3.0f) * (1.0f - LsTrait(0xa2)) * RANDOM_FLOAT(0.4f, 1.2f);
 	LsWhy(low ? "air: a long flight" : "air: hops along");
+}
+
+// Fun and hide and seek maps (deathrun and Zombie Escape have their own: cs_bot_ls_deathrun.cpp): the wide gaps
+// linked once a nav, a few areas a frame, and the path's jumps over them. Never on the classic maps
+static int s_linkFor = -1;
+static size_t s_linkAt = 0;
+
+static bool LsAirMapKind()
+{
+	if (LsDrOn() || LsZeOn())
+		return false;
+	const char *map = STRING(gpGlobals->mapname);
+	return !Q_strnicmp(map, "fun_", 4) || !Q_strnicmp(map, "hns_", 4);
+}
+
+// Each frame (CCSBotManager::StartFrame)
+void LsAirStep()
+{
+	// (after the map's first seconds: its mode's settings, its nav and the map I/O's own links are in by then)
+	if (cv_bot_ls_airmove.value <= 0.0f || gpGlobals->time < 8.0f || TheNavAreaList.empty() || !LsAirMapKind() || (s_linkFor == g_lsNavLoads && s_linkAt >= TheNavAreaList.size()))
+		return;
+	if (s_linkFor != g_lsNavLoads)
+	{
+		s_linkFor = g_lsNavLoads;
+		s_linkAt = 0;
+		LsAirLinksClear();
+		s_anyTeam = true;
+		LsDrHurtsRead();
+	}
+	size_t i = 0, until = s_linkAt + 2;
+	for (CNavArea *area : TheNavAreaList)
+	{
+		if (i++ < s_linkAt)
+			continue;
+		if (i > until)
+			break;
+		if (s_long.size() >= 200)
+			continue;
+		const Extent *e = area->GetExtent();
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+		{
+			bool ns = dir == NORTH || dir == SOUTH;
+			Vector2D dv;
+			DirectionToVector2D((NavDirType)dir, &dv);
+			float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
+			CNavArea *lastTo = nullptr;
+			for (float t = from + 12.5f; t < to; t += 25.0f)
+			{
+				Vector p, land;
+				p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x) - dv.x * 12.0f;
+				p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) - dv.y * 12.0f : t;
+				p.z = area->GetZ(&p);
+				if (!LsAirLongGap(p, dv, &land))
+					continue;
+				Vector at = land + Vector(0, 0, 8.0f);
+				CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+				if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
+					continue;
+				// (kept first: a link the path search can't look up would be anyone's)
+				size_t had = s_long.size();
+				LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+				if (s_long.size() > had)
+					area->ConnectTo(dest, (NavDirType)dir);
+				lastTo = dest;
+			}
+		}
+	}
+	s_linkAt = until;
+	if (s_linkAt >= TheNavAreaList.size() && !s_long.empty())
+	{
+		CONSOLE_ECHO("Loner-Strike: %d links only a strafe jump makes\n", int(s_long.size()));
+		LsIoNavChanged();
+	}
+}
+
+// In path movement: one of those links next
+void CCSBot::LsAirPathTick()
+{
+	if (cv_bot_ls_airmove.value <= 0.0f || s_long.empty() || !s_anyTeam || !LsAirMapKind() || m_pathLength < 2 || IsAttacking() || IsUsingLadder())
+		return;
+	for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 2; i++)
+	{
+		const CNavArea *A = m_path[i - 1].area, *B = m_path[i].area;
+		if (m_path[i].ladder || !A || !B || m_lastKnownArea == B)
+			continue;
+		const Link *l = LongLink(A->GetID(), B->GetID());
+		if (!l)
+			continue;
+		if ((pev->origin - l->g.edge).Make2D().IsLengthGreaterThan(340.0f) || Q_fabs(pev->origin.z - l->g.edge.z) > 120.0f)
+			return;
+		Vector2D d = (l->g.land - l->g.edge).Make2D();
+		d.NormalizeInPlace();
+		int air = LsAirLink(this, A, B, l->g.edge - Vector(d.x * 10.0f, d.y * 10.0f, 0.0f), d);
+		if (air < 0)
+		{
+			LsForceBadArea(B, 45.0f);
+			DestroyPath();
+			LsWhy("air: can't make that jump, another way");
+		}
+		else if (air > 0)
+		{
+			// (on it: the jump's keys; not yet: lines up behind the edge)
+			m_goalPosition = LsAirJumping(entindex()) ? l->g.land : l->g.edge - Vector(d.x * 60.0f, d.y * 60.0f, 0.0f);
+			ResetStuckMonitor();
+		}
+		return;
+	}
 }
 
 // A jump from a floor edge to a floor spot, for whoever wants one (a recorded way in): the least jump this bot's
@@ -1133,14 +1246,14 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 		{
 			// (down: the next jump, on the very command for the best; a frame or more late costs speed)
 			j.air = false;
-			j.landAt = now;
-			j.ready = now + (RANDOM_FLOAT(0, 1) < j.skill * j.skill ? 0.0f : RANDOM_FLOAT(0.01f, 0.05f + 0.1f * (1.0f - j.skill)));
+			// (a mouse wheel's worth of tries at it: on the frame, or one or two late)
+			j.ready = now + (RANDOM_FLOAT(0, 1) < Clamp(0.8f + 0.667f * (j.skill - 0.7f), 0.5f, 1.0f) ? 0.0f : 0.01f * float(RANDOM_LONG(1, 2)) - 0.002f);
 		}
 		Vector2D to = j.land.Make2D() - bot->pev->origin.Make2D();
 		k.forward = 1.0f;
 		if (j.hops == 0 || now >= j.ready)
 			TurnTo(j, YawOf(to), 360.0f, dt);
-		if (now >= j.ready && speed > (j.ready > j.landAt ? 0.95f : 0.8f) * top && !j.abort)
+		if (now >= j.ready && speed > (j.hops ? 0.5f : 0.9f) * top && !j.abort)
 		{
 			k.jump = true;
 			k.forward = 0.0f;

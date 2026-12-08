@@ -140,6 +140,8 @@ bool LsMoverFloor(const TraceResult &result)
 	return s_lsCourseLearning && LsFloorTop(result);
 }
 
+static bool LsDrSeparated(const CNavArea *a, const CNavArea *b);
+
 namespace LsDr
 {
 
@@ -396,6 +398,23 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 		s_jumpSpeed = 0.0f;
 		if (ok)
 			return true;
+	}
+	// (or a strafe or a long jump's: bot_ls_airmove, cs_bot_ls_airmove.cpp - the link's only for those who make it)
+	Vector far;
+	Vector2D d;
+	DirectionToVector2D((NavDirType)dir, &d);
+	const Vector &p = *node->GetPosition();
+	if (runup && LsAirLongGap(p, d, &far))
+	{
+		float L = GenerationStepSize * ceilf(((far - p).Make2D().Length() - 8.0f) / GenerationStepSize);
+		float gz;
+		Vector n, col(p.x + d.x * L, p.y + d.y * L, far.z + 24.0f);
+		if (GroundBelow(col, 48.0f, &gz, &n) && n.z >= 0.7f && Q_fabs(gz - far.z) < 18.0f && !DeadlyAt(s_learnHurts, Vector(col.x, col.y, gz)))
+		{
+			*land = Vector(col.x, col.y, gz);
+			*landNormal = n;
+			return true;
+		}
 	}
 	return false;
 }
@@ -1187,10 +1206,16 @@ static void RepairLinks(size_t n, const char *who)
 						continue;
 					Vector at = land + Vector(0, 0, 8.0f);
 					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
-					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
+					if (!dest || dest == area || dest == lastTo || DeadlyAt(s_hurts, *dest->GetCenter()) || Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
 						continue;
-					if (Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
+					if (area->IsConnected(dest, NUM_DIRECTIONS))
+					{
+						// (linked already - learned with the strafe jumps on: still only for those who make it)
+						if (LsDrSeparated(area, dest) && (land - p).Make2D().Length() > 210.0f)
+							LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+						lastTo = dest;
 						continue;
+					}
 					area->ConnectTo(dest, (NavDirType)dir);
 					LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
 					int j = Index(dest);
@@ -2954,6 +2979,12 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 bool LsDrDeadlySpot(const Vector &floor)
 {
 	return DeadlyAt(s_hurts, floor);
+}
+
+// (a map with no course of its own: its deadly triggers read for the strafe jumps)
+void LsDrHurtsRead()
+{
+	DeadlyHurts(s_hurts);
 }
 
 bool LsDrHolding(int idx)
