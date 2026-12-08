@@ -1031,7 +1031,8 @@ bool CCSBot::LsRadioAnswer()
 	case EVENT_RADIO_STICK_TOGETHER_TEAM:
 	case EVENT_RADIO_REGROUP_TEAM:
 		// (a person's order stands: another bot's "follow me" doesn't pull it off)
-		if (LsOrderActive() || LsPuppetActive() || m_lsPlantOrderRound == LsRoundSerial())
+		// (nor off a plan the team's carrying out: only a person's does that)
+		if (LsOrderActive() || LsPuppetActive() || m_lsPlantOrderRound == LsRoundSerial() || (m_radioSubject->IsBot() && LsPlanOn()))
 			return true;
 		if (!m_radioSubject->IsBot() || LsMatch())
 			return false;
