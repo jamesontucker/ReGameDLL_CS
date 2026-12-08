@@ -4460,7 +4460,8 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 		if (rise > 20.0f && rise < 400.0f)
 		{
 			*point = m_path[j].pos;
-			return j;
+			index = j;
+			break;
 		}
 	}
 	// (a point further on that only a line gets to: an invisible wall between - player clip along a deck's edge, as all
@@ -4493,6 +4494,7 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 					if (c.IsLengthGreaterThan(8.0f))
 						*point = *point + c.Normalize() * Q_min(60.0f, float(c.Length()));
 				}
+				index = Q_min(index, j);
 				break;
 			}
 		}
@@ -4894,6 +4896,20 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	}
 	if (!HasPath())
 		return false;
+	if (cv_bot_ls_trace.value > 0.0f)
+	{
+		static float s_noteAt[MAX_CLIENTS + 1];
+		int ni = entindex();
+		if (ni >= 1 && ni <= MAX_CLIENTS && (now - s_noteAt[ni] > 1.0f || now < s_noteAt[ni]))
+		{
+			s_noteAt[ni] = now;
+			char note[128];
+			int k = Q_min(m_pathIndex, m_pathLength - 1);
+			Q_snprintf(note, sizeof(note), "zerun: pack %d run %d left %.0f foe %.0f path %d/%d next %.0f %.0f %.0f at %.0f %.0f", int(toPack), int(onRun), mineLeft, ZeLeftOf(pEnemy->pev->origin),
+				m_pathIndex, m_pathLength, m_path[k].pos.x, m_path[k].pos.y, m_path[k].pos.z, m_goalPosition.x, m_goalPosition.y);
+			LsTraceNote(note);
+		}
+	}
 	Run();
 	if (UpdatePathMovement(NO_SPEED_CHANGE) != PROGRESSING)
 		DestroyPath();
