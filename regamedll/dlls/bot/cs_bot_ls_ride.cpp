@@ -4577,3 +4577,24 @@ void LsRideCommand()
 			b.joy ? " (joyride)" : "", b.stay ? " (staying on)" : "", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, b.spot.x, b.spot.y, b.spot.z, b.lastHit);
 	}
 }
+
+// A new map: nothing read is kept - a ride's areas, links and stops were the last nav's (ServerActivate, before its nav loads)
+void LsRideMapStart()
+{
+	s_ready = false;
+	s_map[0] = 0;
+	s_navFor = -1;
+	s_roundFor = -2.0f;
+	s_rebuildAt = -1.0f;
+	s_areas.clear();
+	s_links.clear();
+	s_linkFrom.clear();
+	s_ghostOf.clear();
+	s_movers.clear();
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+	{
+		s_bot[i].phase = P_NONE;
+		s_bot[i].mover = -1;
+		s_bot[i].link = -1;
+	}
+}
