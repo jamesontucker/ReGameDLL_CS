@@ -575,6 +575,11 @@ void CCSBot::LsNadeUpdate()
 		if (now - m_lsNadePhaseAt > 1.6f)
 			m_lsNadePhase = 0;
 		return;
+	case LS_NADE_PLAN:
+		// (a plan's saved throw: cs_bot_ls_plans.cpp sees to it)
+		if (!LsPlanThrowing())
+			m_lsNadePhase = 0;
+		return;
 	}
 
 	if (now < m_lsNadeNextThink)
@@ -823,6 +828,7 @@ static int LsDecentBuy(int team)
 // the round the last pistol round was (LsTeamPlan: the one after is a force)
 static int s_lastPistol = -100;
 static bool LsPistolRound();
+static bool LsScrimEconomy();
 
 // Every player on the team still has about the start money: the first round of a half (or
 // of the map) whatever the start money is
@@ -894,6 +900,29 @@ static int LsTeamPlan(int team)
 	s_at[slot] = gpGlobals->time;
 	s_plan[slot] = plan;
 	return plan;
+}
+
+// What kind of round it is for a side: 1 a pistol round, 2 broke (saving), 0 neither. Asked as the round
+// starts, before anyone's bought
+int LsRoundMoney(int team)
+{
+	static int s_round = -1, s_kind[2];
+	int slot = LsTeamSlot(team);
+	if (s_round != LsRoundSerial())
+	{
+		s_round = LsRoundSerial();
+		s_kind[0] = s_kind[1] = -1;
+	}
+	if (s_kind[slot] >= 0 || !CSGameRules())
+		return Q_max(0, s_kind[slot]);
+	if (LsPistolRound())
+		return s_kind[slot] = 1;
+	if (LsScrimEconomy())
+	{
+		cvar_t *call = CVAR_GET_POINTER(team == CT ? "gm_scrim_buy_ct" : "gm_scrim_buy_t");
+		return s_kind[slot] = (call && int(call->value) == 1) ? 2 : 0;
+	}
+	return s_kind[slot] = LsTeamPlan(team) == LS_SAVE ? 2 : 0;
 }
 
 // A mode that hands out or limits the guns (Loner-Strike's gm_weapons: knife, pistols,

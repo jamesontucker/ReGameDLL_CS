@@ -189,6 +189,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
+	LsPlansRegister();	// (cs_bot_ls_plans.cpp: bot_ls_plans)
 	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
 }
 
@@ -650,6 +651,14 @@ const CCSBotManager::Zone *LsTSite()
 	return TheCSBots()->GetZone(Q_min(s_tSiteZone, TheCSBots()->GetZoneCount() - 1));
 }
 
+// A plan's site (cs_bot_ls_plans.cpp): the team's this round
+void LsTSiteSet(int zone)
+{
+	LsTSite();
+	s_tSiteZone = zone;
+	s_tSiteDeaths = 0;
+}
+
 // A person called the site for the team ("rush b", "go a"): the team's site this round, kept
 // (two deaths there don't switch it); a rush goes in at once, without gathering first
 static int s_callRound = -1;
@@ -695,8 +704,8 @@ void LsTSiteDeath(CBasePlayer *pVictim)
 		|| TheCSBots()->GetElapsedRoundTime() > 60.0f || gpGlobals->time == s_tSiteLastDeath)
 		return;
 	s_tSiteLastDeath = gpGlobals->time;
-	// (a person's call stands: they decide when to switch)
-	if (s_callRound == LsRoundSerial())
+	// (a person's call stands: they decide when to switch; so does a plan that goes there)
+	if (s_callRound == LsRoundSerial() || LsPlanSite(TERRORIST) >= 0)
 		return;
 	if ((pVictim->pev->origin - site->m_center).IsLengthGreaterThan(1300.0f))
 		return;

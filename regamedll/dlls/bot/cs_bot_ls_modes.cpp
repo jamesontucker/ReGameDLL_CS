@@ -454,6 +454,11 @@ void LsModeMapStart()
 	s_lsTargetsAt = 0.0f;
 }
 
+bool LsModeActs()
+{
+	return s_lsModeOn;
+}
+
 bool LsModeNoBuy()
 {
 	return s_lsNoBuy;

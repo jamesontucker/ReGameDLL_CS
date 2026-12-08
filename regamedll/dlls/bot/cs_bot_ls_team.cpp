@@ -389,7 +389,7 @@ void CCSBot::LsTeamTick()
 	// careful mostly go, a camper anchoring its own site mostly stays, a newer player often
 	// doesn't read it at all; in a match nearly all of them go. Decided once per hit
 	if (m_iTeam == CT && s_hitRound == round && s_hitCount >= 2 && now - s_hitAt < 12.0f && m_lsRotateHitAt != s_hitStart
-		&& !TheCSBots()->IsBombPlanted() && LsFree() && !IsAttacking() && !LsOrderActive() && !LsSolo())
+		&& !TheCSBots()->IsBombPlanted() && LsFree() && !IsAttacking() && !LsOrderActive() && !LsSolo() && !LsPlanStays())
 	{
 		m_lsRotateHitAt = s_hitStart;
 		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(s_hitZone);
@@ -462,7 +462,7 @@ void CCSBot::LsTeamTick()
 
 	// a CT side well ahead on numbers, half a minute in, no plant: the bold go and find them
 	// (4 v 2: the clock's on the Ts, but so is the win)
-	if (m_iTeam == CT && m_lsTempoPushRound != round && !TheCSBots()->IsBombPlanted() && LsTempo() >= 2.0f && LsFree() && !IsHiding()
+	if (m_iTeam == CT && m_lsTempoPushRound != round && !TheCSBots()->IsBombPlanted() && LsTempo() >= 2.0f && LsFree() && !IsHiding() && !LsPlanOn()
 		&& TheCSBots()->GetElapsedRoundTime() > 30.0f && TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB)
 	{
 		m_lsTempoPushRound = round;
@@ -503,7 +503,7 @@ void CCSBot::LsTeamTick()
 
 	// a CT AWPer early in the round takes a perch over the site it's going to hold (once a
 	// round; a sniper who knows the map; not with an order on, nor in a fight)
-	if (m_iTeam == CT && m_lsPerchRound != round && LsGunClass(this) == LSG_SNIPER && !TheCSBots()->IsBombPlanted() && LsFree()
+	if (m_iTeam == CT && m_lsPerchRound != round && LsGunClass(this) == LSG_SNIPER && !TheCSBots()->IsBombPlanted() && LsFree() && !LsPlanOn()
 		&& TheCSBots()->GetElapsedRoundTime() < 25.0f && LsSkill() > 0.3f && !CSGameRules()->IsFreezePeriod() && now >= m_lsPerchTryAt)
 	{
 		m_lsPerchTryAt = now + 2.0f;
@@ -582,7 +582,7 @@ void CCSBot::LsTeamTick()
 
 	// the carrier sticks with a teammate for a while early on (people with the bomb go with
 	// someone, not alone through mid), then goes to plant once at a site or when the time's up
-	if (m_iTeam == TERRORIST && IsCarryingBomb() && !CSGameRules()->IsFreezePeriod() && !LsOrderActive())
+	if (m_iTeam == TERRORIST && IsCarryingBomb() && !CSGameRules()->IsFreezePeriod() && !LsOrderActive() && !LsPlanOn())
 	{
 		if (m_lsCarrierFollowUntil > 0.0f)
 		{
@@ -632,7 +632,7 @@ void CCSBot::LsTeamTick()
 	// the carrier, on its way to plant: people don't go through the door first with the bomb,
 	// nor chase someone they just saw; it lets a teammate go ahead (a few seconds at a time, a
 	// few times a round, while there's time) and leaves the chasing to others
-	if (m_iTeam == TERRORIST && IsCarryingBomb() && !IsAttacking() && !LsOrderActive() && !CSGameRules()->IsFreezePeriod()
+	if (m_iTeam == TERRORIST && IsCarryingBomb() && !IsAttacking() && !LsOrderActive() && !CSGameRules()->IsFreezePeriod() && !LsPlanOn()
 		&& IsMovingTo() && now >= m_lsCarrierCheckAt)
 	{
 		m_lsCarrierCheckAt = now + 1.0f;
@@ -1040,7 +1040,8 @@ bool CCSBot::LsRadioAnswer()
 	case EVENT_RADIO_NEED_BACKUP:
 	case EVENT_RADIO_TAKING_FIRE:
 	{
-		if (!LsFree())
+		// (nor off a plan on its way somewhere: the one closest to it helps of its own accord)
+		if (!LsFree() || LsPlanMoving() || LsPlanStays())
 			return true;
 		if (LsLoner() && RANDOM_FLOAT(0.0f, 1.0f) < 0.6f)
 			return true;
@@ -1251,6 +1252,33 @@ void CCSBot::LsExecuteGo(const CCSBotManager::Zone *site)
 	LsWhy(m_lsRole == LSR_ENTRY ? "execute: entry" : m_lsRole == LSR_FLANK ? "execute: flank" : "execute: trade");
 }
 
+// A plan's last leg into the site: it's in the push, as if it had staged (cs_bot_ls_plans.cpp moves it)
+void CCSBot::LsPlanPush(const CCSBotManager::Zone *site, const Vector &dest)
+{
+	int round = LsRoundSerial();
+	float now = gpGlobals->time;
+	LsExecuteRound(site);
+	m_lsExecSite = site;
+	if (m_lsRoleRound != round)
+	{
+		m_lsRoleRound = round;
+		m_lsRole = LsPickRole();
+		// (the plan says where: no perch of its own)
+		if (m_lsRole == LSR_SNIPER)
+			m_lsRole = LSR_TRADE;
+		m_lsPushArrived = false;
+		m_lsPushGoAt = now;
+		m_lsTradeGoAt = 0.0f;
+	}
+	s_execGoAt = s_execGoAt > 0.0f ? s_execGoAt : now;
+	m_lsPushRound = round;
+	m_lsPushDest = dest;
+	if (IsCarryingBomb())
+		SetTask(PLANT_BOMB);
+	else if (GetTask() != SEEK_AND_DESTROY)
+		SetTask(SEEK_AND_DESTROY);
+}
+
 // A perch over a site for an AWPer, from the map knowledge: somewhere outside it with a good
 // long view into it (500-1800 units off), high ground better, not seen from everywhere, on
 // its own side (a T's on the way in, a CT's toward its spawn); held a while
@@ -1346,6 +1374,9 @@ void CCSBot::LsExecuteTick()
 	LS_PROF("LsExecuteTick");
 	if (!LsFight() || !LsTeamGame() || m_iTeam != TERRORIST || !IsAlive() || TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB
 		|| TheCSBots()->IsBombPlanted() || CSGameRules()->IsFreezePeriod() || LsOrderActive() || m_lsPlantOrderRound == LsRoundSerial())
+		return;
+	// (on a plan's way there: the push is its last leg)
+	if (LsPlanOn() && m_lsPushRound != LsRoundSerial())
 		return;
 	// (one on its way to a dropped bomb gets it first: the go, or a wait at the stage, pulled
 	// it off the bomb, the fetch check sent it back, and it went to and fro till the time ran

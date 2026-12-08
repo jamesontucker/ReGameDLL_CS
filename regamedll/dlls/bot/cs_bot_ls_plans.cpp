@@ -1,0 +1,3315 @@
+/*
+*
+*   Loner-Strike: Tactics (maps/<map>.lsp) - plans people make for a map, that the bots carry out
+*   (the app's Tactics page; docs/notes/Tactics.md). No file, or bot_ls_plans 0: the bots play as
+*   they always did.
+*
+*   bot_ls_plans  0 never, 1 some rounds (default), 2 every round one fits
+*
+*   lsp 1
+*   throw id=1 kind=smoke at=x,y,z view=pitch,yaw vel=x,y,z pv=x,y,z land=x,y,z how=stand|duck|jump|run name=...
+*   plan t|ct [when=any|pistol|broke] [often=never|rarely|normal|often] [modes=a,b] [size=] [min=]
+*        [extras=big|even|free|1-4] [buy=save|force] [deadline=secs] [limit=times a half] name=Long split
+*   group 3 [for=awp|entry|support|lurk|bomb|caller|anchor|rotator] [pri=1-9] [need=1] [gun=awp|rifle|smg|cheap|save]
+*        [move=walk] [knife=1] [job=entry|trade|flank|bait|alive] [rotate=never] name=Long
+*   who name=...                        (the group before it: a bot by name, if it's there)
+*   stop x y z [do=go|wait|hold] [for=secs] [until=secs into the round] [group=1-4] [or=contact,kill,smoke]
+*        [throw=flash,smoke,he,#1] [on=contact] [yaw=]       (a group's first: where it sets off from)
+*   post x y z [yaw=]                   (the group's spots once the bomb's down: Ts hold them, CTs meet there first)
+*   finish name=...                     (the plan's an early part: the caller picks one of these after it)
+*   else name=...                       (the plan for when the deadline's gone by)
+*   book t|ct order|mix                 (the side's playbook: how its gun rounds go)
+*   book t|ct pistol|won|lost|gun|slump|last [name=...]   (no name: a round of normal play)
+*   Anything else - another side, a word it doesn't know - is left alone.
+*
+*   ls_plan list | reload | throws | call <t|ct> <odds 0-100> <words> | go <t|ct> | forget <t|ct>
+*           force <t|ct> <plan|none|book|off> [rounds] | sim <rounds> <t> <ct> | simstop
+*           savethrow <player> [name] | delthrow <name>
+*   Answers: the cvar ls_plan_ev "<serial> <what> <result> <text>". Log lines: LS_PLAN ..., LS_PLANSIM {json}
+*
+*   Who does what: LsPlans::Step (every side, a few times a second): the pick, the groups, the meetings,
+*   when it's dropped. CCSBot::LsPlanTick (each bot): to its next stop, unless anything matters more.
+*
+*/
+
+#include "precompiled.h"
+#include <vector>
+#include <string>
+#include <algorithm>
+
+cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
+cvar_t cv_ls_plan_t = { "ls_plan_t", "", 0, 0.0f, nullptr };		// what each side is running ("!...": a person called it), for plugins
+cvar_t cv_ls_plan_ct = { "ls_plan_ct", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_plan_mode = { "ls_plan_mode", "", 0, 0.0f, nullptr };	// the game mode's id (gm_tactics): plans made for some modes only
+cvar_t cv_ls_plan_ev = { "ls_plan_ev", "", 0, 0.0f, nullptr };
+
+enum { PA_GO, PA_WAIT, PA_HOLD };							// what's done at a stop
+enum { PW_ANY, PW_PISTOL, PW_BROKE };						// when a plan is used
+enum { PB_PISTOL, PB_WON, PB_LOST, PB_GUN, PB_SLUMP, PB_LAST, PB_SLOTS };
+enum { PH_NONE, PH_GO, PH_WAIT, PH_HOLD, PH_DONE, PH_OUT };	// where a bot is in it
+enum { SV_NONE, SV_WALK, SV_SETTLE, SV_AIM, SV_RUN, SV_AIR, SV_OUT, SV_PLAIN };	// a throw on its way
+enum { HOW_STAND, HOW_DUCK, HOW_JUMP, HOW_RUN };
+enum { K_ANY, K_AWP, K_ENTRY, K_SUPPORT, K_LURK, K_BOMB, K_CALLER, K_ANCHOR, K_ROTATOR };
+static const char *const s_kindName[] = { "any", "awp", "entry", "support", "lurk", "bomb", "caller", "anchor", "rotator" };
+enum { G_ANY, G_AWP, G_RIFLE, G_SMG, G_CHEAP, G_SAVE };
+static const char *const s_gunName[] = { "any", "awp", "rifle", "smg", "cheap", "save" };
+enum { J_NONE, J_ENTRY, J_TRADE, J_FLANK, J_BAIT, J_ALIVE };
+static const char *const s_jobName[] = { "none", "entry", "trade", "flank", "bait", "alive" };
+enum { OR_CONTACT = 1, OR_KILL = 2, OR_SMOKE = 4 };
+enum { X_AUTO, X_BIG, X_EVEN, X_FREE, X_GROUP };			// (X_GROUP + a group)
+static const char *const s_howName[] = { "stand", "duck", "jump", "run" };
+static const char *const s_slotName[PB_SLOTS] = { "pistol", "won", "lost", "gun", "slump", "last" };
+
+static const int MAX_PLANS = 64, MAX_GROUPS = 4, MAX_STOPS = 12, MAX_THROWS = 64, MAX_FINISH = 6, MAX_BOOK = 32;
+static const int MAX_FILE = 256 * 1024;
+static const int NAME_LEN = 40;
+
+struct LsPlans
+{
+	struct Stop
+	{
+		Vector at;
+		int act = PA_GO;
+		int thr[3] = {};			// weapon ids (flash, smoke, he), or -id of a saved throw
+		bool onContact = false;		// (thrown at the first sign of them)
+		float secs = 0.0f, until = 0.0f;	// a wait: that long; till then in the round
+		int group = -1;				// a wait for that group only
+		int orBits = 0;				// what else ends a wait
+		int meet = -1;				// which of the plan's meetings a wait is (the last stop's is none)
+		bool hasYaw = false;
+		float yaw = 0.0f;
+	};
+	struct Group
+	{
+		int count = 1;
+		std::string name;
+		std::vector<Stop> stops, post;
+		int site = -1;				// the bomb site its last stop is in
+		int kind = 0, pri = 5, gun = 0, job = 0;
+		bool need = false, walk = false, knife = false, stays = false;
+		std::string who;			// a bot by name
+	};
+	struct Plan
+	{
+		int team = 0, when = PW_ANY, often = 2;
+		std::string name;
+		std::vector<Group> groups;
+		std::vector<std::string> finish;
+		std::string other, modes;	// the plan for past its deadline; the modes it's for
+		int site = -1;				// where most of it goes
+		int least = 0, extras = 0, buy = 0, limit = 0;
+		float deadline = 0.0f;
+	};
+	struct Throw
+	{
+		int id = 0, kind = 0, how = HOW_STAND;
+		Vector at, vel, pv, land;	// where they stood, the grenade's speed, theirs, where it went off
+		float pitch = 0.0f, yaw = 0.0f;
+		std::string name;
+	};
+	struct BookLine { int slot; std::string name; };
+	struct Book { bool order = false; std::vector<BookLine> lines; };
+	struct Result { std::string name; int team; int won, lost, lostRow, uses; bool wonLast; };
+
+	// a side's round
+	struct Side
+	{
+		bool on = false, assigned = false;
+		Plan plan;
+		std::string first;			// the plan it began with (a finish has its own name)
+		std::string why;
+		float startAt = 0.0f;
+		int startAlive = 0;
+		int odds = 100;				// a person's call: how likely each bot goes along
+		int meets = 0;				// meetings behind it
+		float meetUntil = 0.0f;
+		unsigned char thrown[MAX_GROUPS][MAX_STOPS] = {};	// (a bit for each of a stop's throws)
+		int reached[MAX_GROUPS] = {}, had[MAX_GROUPS] = {};
+		float contactAt = -1.0f, killAt = -1.0f, smokeAt = -1.0f, goAt = -1.0f, looseAt = -1.0f;
+		bool post = false;
+		float balanceAt = 0.0f;
+		// for the record
+		std::vector<float> syncs;
+		int throws = 0, missed = 0, deaths = 0;
+		bool died = false;
+		Vector deathAt;
+		float deathTime = 0.0f;
+		std::string drop;
+		float dropTime = 0.0f;
+		Vector dropAt;
+		std::vector<Vector> deathSpots;
+	};
+	// what it remembers from round to round
+	struct Memory
+	{
+		int pistolRound = -100, losses = 0, orderAt = 0;
+		bool won = false;
+		int force = 0;				// 1 a plan, 2 none, 3 the book
+		std::string forceName;
+		int forceLeft = 0;			// rounds (-1 till told otherwise)
+		std::string call;			// a person's, for the next round
+		int callOdds = 100;
+	};
+	struct Bot
+	{
+		int uid = 0, round = -1, phase = PH_NONE;
+		int group = 0, slot = 0, stop = 0, tries = 0;
+		Vector dest;
+		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f;
+		int reserve = 0;			// (a group's gun wish: the group + 1)
+		float stamp = -1.0f;		// the state it was put in (its time): still in it?
+		// a throw
+		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0;
+		bool svOnGo = false, letGo = false;
+		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f;
+		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
+		Vector svTo;
+	};
+	// the last throw of each player
+	struct Thrown
+	{
+		int uid = 0, kind = 0, how = 0;
+		float time = -100.0f;
+		Vector at, vel, pv, pos, want;
+		float pitch = 0.0f, yaw = 0.0f;
+		bool flying = false, landed = false, planned = false;
+		EntityHandle<CBaseEntity> ent;
+	};
+
+	static void Note(const char *fmt, ...);
+	static void Answer(const char *fmt, ...);
+	static int Slot(int team) { return team == CT ? 1 : 0; }
+	static int TeamOf(int slot) { return slot ? CT : TERRORIST; }
+	static const char *TeamName(int team) { return team == CT ? "CT" : "T"; }
+	static float RoundTime() { return TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f; }
+
+	static bool ReadFile(std::string *out);
+	static bool WriteFile(const std::string &text);
+	static void Parse(const std::string &text);
+	static void Load();
+	static Plan *Find(int team, const std::string &name);
+	static Plan *Match(int team, const char *words);
+	static Throw *FindThrow(int id);
+
+	static bool Usable(int team);
+	static bool Fits(const Plan &p, int kind);
+	static float Weight(const Plan &p, int kind);
+	static Plan *PickWeighted(int team, int kind);
+	static bool PickBook(int team, int kind, Plan **out, std::string *why);
+	static void Pick(int team);
+	static void Start(int team, const Plan &p, const char *why, bool keepRecord);
+	static void Assign(int team, bool midRound);
+	static void Drop(int team, const char *why);
+	static void Meetings(int team);
+	static void Balance(int team);
+	static void Reserve(int team);
+	static void PassOn(int team);
+	static bool Post(int team);
+	static float KindScore(CCSBot *me, int kind, const std::string &who);
+	static bool WaitOver(CCSBot *me, Bot *b);
+	static bool Ended(const Side &s, int bits, float since);
+	static int Heads(int team);
+	static void Finish(int team, bool must = false);
+	static void SideStep(int team);
+	static void NewRound();
+	static void EndRound(int winner);
+	static void Step();
+	static void Flights();
+	static bool LastRound();
+
+	static Bot *Of(const CCSBot *me);
+	static int Members(int team, CCSBot **out, int most);
+	static Vector Spread(const Vector &at, int slot);
+	static void Out(CCSBot *me, Bot *b, const char *why);
+	static void SendGo(CCSBot *me, Bot *b);
+	static void Next(CCSBot *me, Bot *b);
+	static void Arrive(CCSBot *me, Bot *b);
+	static void Wait(CCSBot *me, Bot *b);
+	static void Hold(CCSBot *me, Bot *b);
+	static bool Drive(CCSBot *me, Bot *b);
+	static bool ClaimThrow(CCSBot *me, Bot *b);
+	static bool ThrowTick(CCSBot *me, Bot *b);
+	static void ThrowEnd(CCSBot *me, Bot *b, const char *how);
+	static bool StretchTarget(CCSBot *me, const Stop &from, const Stop *to, float frac, Vector *out);
+	static bool Busy(CCSBot *me);
+
+	static void CmdSave();
+	static void CmdDelete();
+	static void SimLine(const char *winner);
+};
+
+typedef LsPlans P;
+
+static std::vector<P::Plan> s_plans;
+static std::vector<P::Throw> s_throws;
+static P::Book s_book[2];
+static std::vector<P::Result> s_results;
+static P::Side s_side[2];
+static P::Memory s_mem[2];
+static P::Bot s_bots[MAX_CLIENTS + 1];
+static P::Thrown s_thrown[MAX_CLIENTS + 1];
+static char s_map[64] = "";
+static unsigned int s_hash = 0;
+static int s_round = -1;
+static int s_navLoads = -1;
+static float s_nextStep = 0.0f, s_beganAt = 0.0f;
+static bool s_picked = false, s_ended = true;
+static int s_flying = 0;
+static int s_evSerial = 0;
+static int s_planted = -1;		// the site the bomb went down at this round
+// the simulator
+static int s_simLeft = 0, s_simDone = 0, s_simWins[2] = {}, s_simRuns[2] = {};
+static bool s_simWait = false;
+
+// ---- small helpers -------------------------------------------------------------------------
+
+void P::Note(const char *fmt, ...)
+{
+	char text[700];
+	va_list ap;
+	va_start(ap, fmt);
+	Q_vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	UTIL_LogPrintf("LS_PLAN %s\n", text);
+}
+
+void P::Answer(const char *fmt, ...)
+{
+	char text[160], out[192];
+	va_list ap;
+	va_start(ap, fmt);
+	Q_vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	Q_snprintf(out, sizeof(out), "%d %s", ++s_evSerial, text);
+	CVAR_SET_STRING("ls_plan_ev", out);
+	CONSOLE_ECHO("ls_plan: %s\n", text);
+}
+
+// a name from a file or chat: no control characters, quotes or anything a console or JSON minds
+static std::string CleanName(const char *s)
+{
+	std::string out;
+	for (; *s && (int)out.size() < NAME_LEN; s++)
+	{
+		unsigned char c = (unsigned char)*s;
+		if (c < 32 || c == 127 || c == '"' || c == '\\' || c == ';' || c == '%')
+			continue;
+		out += char(c);
+	}
+	while (!out.empty() && out[out.size() - 1] == ' ')
+		out.erase(out.size() - 1);
+	while (!out.empty() && out[0] == ' ')
+		out.erase(0, 1);
+	// (cut mid-letter: the rest of a UTF-8 letter goes)
+	size_t k = out.size();
+	while (k > 0 && ((unsigned char)out[k - 1] & 0xC0) == 0x80)
+		k--;
+	if (k > 0 && ((unsigned char)out[k - 1] & 0xC0) == 0xC0)
+	{
+		unsigned char lead = (unsigned char)out[k - 1];
+		size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+		if (out.size() - (k - 1) < need)
+			out.erase(k - 1);
+	}
+	return out;
+}
+
+// letters and digits, single spaces, lowercase: how names are compared
+static std::string Plain(const char *s)
+{
+	std::string out;
+	for (; *s; s++)
+	{
+		unsigned char c = (unsigned char)*s;
+		if (c == '\'')
+			continue;
+		if (c >= 'A' && c <= 'Z')
+			out += char(c + 32);
+		else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128)
+			out += char(c);
+		else if (!out.empty() && out[out.size() - 1] != ' ')
+			out += ' ';
+	}
+	while (!out.empty() && out[out.size() - 1] == ' ')
+		out.erase(out.size() - 1);
+	return out;
+}
+
+static const char *NadeName(int id)
+{
+	return id == WEAPON_FLASHBANG ? "flash" : id == WEAPON_SMOKEGRENADE ? "smoke" : id == WEAPON_HEGRENADE ? "he" : "none";
+}
+
+static int NadeId(const char *s)
+{
+	return !Q_stricmp(s, "flash") ? WEAPON_FLASHBANG : !Q_stricmp(s, "smoke") ? WEAPON_SMOKEGRENADE : !Q_stricmp(s, "he") ? WEAPON_HEGRENADE : 0;
+}
+
+static int WordIn(const char *v, const char *const *names, int n)
+{
+	for (int i = 0; i < n; i++)
+		if (!Q_stricmp(v, names[i]))
+			return i;
+	return 0;
+}
+#define WORD_IN(v, names) WordIn(v, names, (int)(sizeof(names) / sizeof(names[0])))
+
+// a word in a comma list
+static bool InList(const std::string &list, const char *word)
+{
+	std::string want = std::string(",") + word + ",";
+	return word[0] && (("," + list + ",").find(want) != std::string::npos);
+}
+
+static int TeamWord(const char *s)
+{
+	return !Q_stricmp(s, "t") ? TERRORIST : !Q_stricmp(s, "ct") ? CT : 0;
+}
+
+static bool GoodNum(float f)
+{
+	return f > -16384.0f && f < 16384.0f;	// (nan is neither)
+}
+
+static bool ReadFloats(const char *s, float *out, int n)
+{
+	for (int i = 0; i < n; i++)
+	{
+		char *end = nullptr;
+		out[i] = strtof(s, &end);
+		if (end == s || !GoodNum(out[i]))
+			return false;
+		s = end;
+		if (i + 1 < n)
+		{
+			if (*s != ',')
+				return false;
+			s++;
+		}
+	}
+	return *s == '\0';
+}
+
+static bool ReadVec(const char *s, Vector *v)
+{
+	float f[3];
+	if (!ReadFloats(s, f, 3))
+		return false;
+	*v = Vector(f[0], f[1], f[2]);
+	return true;
+}
+
+static int ZoneAt(const Vector &at)
+{
+	if (!TheCSBots() || TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB)
+		return -1;
+	int best = -1;
+	float bestD = 500.0f;
+	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+	{
+		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
+		float d = zone->m_extent.Contains(&at) ? 0.0f : float((zone->m_center - at).Length2D());
+		if (d < bestD && Q_fabs(zone->m_center.z - at.z) < 300.0f)
+		{
+			bestD = d;
+			best = z;
+		}
+	}
+	return best;
+}
+
+static Vector OnNav(const Vector &at)
+{
+	CNavArea *area = TheNavAreaGrid.GetNavArea(&at);
+	if (!area)
+		area = TheNavAreaGrid.GetNearestNavArea(&at);
+	if (!area)
+		return at;
+	Vector out;
+	area->GetClosestPointOnArea(&at, &out);
+	return out;
+}
+
+static void Publish(int slot, const char *name, bool called)
+{
+	char out[64];
+	Q_snprintf(out, sizeof(out), "%s%s", called ? "!" : "", name);
+	CVAR_SET_STRING(slot ? "ls_plan_ct" : "ls_plan_t", out);
+}
+
+// a line for the app's simulator: in the log and on the console
+static void SimPrint(const char *what, const std::string &json)
+{
+	UTIL_LogPrintf("%s %s\n", what, json.c_str());
+	SERVER_PRINT((std::string(what) + " " + json + "\n").c_str());
+}
+
+static int Uid(CBasePlayer *p)
+{
+	return p ? GETPLAYERUSERID(p->edict()) : 0;
+}
+
+static bool OnTeam(CBasePlayer *p, int team)
+{
+	return p && !FNullEnt(p->pev) && p->m_iTeam == team && p->IsAlive();
+}
+
+// ---- the file ------------------------------------------------------------------------------
+
+bool P::ReadFile(std::string *out)
+{
+	char rel[128];
+	Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
+	int len = 0;
+	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	if (!data)
+		return false;
+	out->assign((const char *)data, (size_t)Q_max(0, Q_min(len, MAX_FILE)));
+	FREE_FILE(data);
+	size_t nul = out->find('\0');
+	if (nul != std::string::npos)
+		out->resize(nul);
+	return true;
+}
+
+bool P::WriteFile(const std::string &text)
+{
+	char gd[64] = "", path[MAX_OSPATH], tmp[MAX_OSPATH];
+	GET_GAME_DIR(gd);
+	Q_snprintf(path, sizeof(path), "%s/maps/%s.lsp", gd, STRING(gpGlobals->mapname));
+	Q_snprintf(tmp, sizeof(tmp), "%s.part", path);
+	FILE *f = fopen(tmp, "wb");
+	if (!f)
+		return false;
+	bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+	ok = fclose(f) == 0 && ok;
+	if (!ok)
+	{
+		remove(tmp);
+		return false;
+	}
+	remove(path);
+	if (rename(tmp, path) != 0)
+	{
+		remove(tmp);
+		return false;
+	}
+	return true;
+}
+
+P::Plan *P::Find(int team, const std::string &name)
+{
+	std::string want = Plain(name.c_str());
+	for (Plan &p : s_plans)
+		if (p.team == team && Plain(p.name.c_str()) == want)
+			return &p;
+	return nullptr;
+}
+
+P::Throw *P::FindThrow(int id)
+{
+	for (Throw &t : s_throws)
+		if (t.id == id)
+			return &t;
+	return nullptr;
+}
+
+// The plan some words mean: its whole name, else all of its name's words said in order
+P::Plan *P::Match(int team, const char *words)
+{
+	std::string said = Plain(words);
+	if (said.empty())
+		return nullptr;
+	Plan *best = nullptr;
+	size_t bestLen = 0;
+	for (Plan &p : s_plans)
+	{
+		std::string name = Plain(p.name.c_str());
+		if (p.team != team || name.empty())
+			continue;
+		if (said == name)
+			return &p;
+		if ((" " + said + " ").find(" " + name + " ") != std::string::npos && name.size() > bestLen)
+		{
+			best = &p;
+			bestLen = name.size();
+		}
+	}
+	return best;
+}
+
+void P::Parse(const std::string &text)
+{
+	s_plans.clear();
+	s_throws.clear();
+	s_book[0] = Book();
+	s_book[1] = Book();
+	int bad = 0, lineNo = 0;
+	bool head = false;
+	Plan *plan = nullptr;		// (the plan the lines belong to: null once one couldn't be read)
+	Group *group = nullptr;
+	bool other = false;			// (in a plan for a side this game doesn't have: its lines are left alone)
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+		pos = nl == std::string::npos ? text.size() : nl + 1;
+		lineNo++;
+		// its name runs to the end of the line
+		std::string name;
+		size_t at = line.find(" name=");
+		if (at != std::string::npos)
+		{
+			name = CleanName(line.c_str() + at + 6);
+			line.resize(at);
+		}
+		std::vector<std::string> w;
+		size_t i = 0;
+		while (i < line.size())
+		{
+			size_t s = line.find_first_not_of(" \t\r", i);
+			if (s == std::string::npos)
+				break;
+			size_t e = line.find_first_of(" \t\r", s);
+			w.push_back(line.substr(s, e == std::string::npos ? std::string::npos : e - s));
+			i = e == std::string::npos ? line.size() : e;
+		}
+		if (w.empty() || w[0].compare(0, 2, "//") == 0)
+			continue;
+		if (!head)
+		{
+			if (w[0] != "lsp")
+			{
+				CONSOLE_ECHO("Loner-Strike: maps/%s.lsp isn't a tactics file; no plans.\n", s_map);
+				return;
+			}
+			head = true;
+			continue;
+		}
+		auto key = [&](const char *k) -> const char * {
+			size_t n = Q_strlen(k);
+			for (size_t j = 1; j < w.size(); j++)
+				if (w[j].size() > n && w[j].compare(0, n, k) == 0 && w[j][n] == '=')
+					return w[j].c_str() + n + 1;
+			return "";
+		};
+		bool ok = true;
+		const std::string &what = w[0];
+		if (other && (what == "group" || what == "stop" || what == "post" || what == "who" || what == "finish" || what == "else"))
+			continue;
+		if (what == "plan")
+		{
+			plan = nullptr;
+			group = nullptr;
+			int team = w.size() > 1 ? TeamWord(w[1].c_str()) : 0;
+			other = !team && w.size() > 1;
+			if (other)
+				continue;
+			if (!team || name.empty() || (int)s_plans.size() >= MAX_PLANS || Find(team, name))
+				ok = false;
+			else
+			{
+				Plan p;
+				p.team = team;
+				p.name = name;
+				const char *v = key("when");
+				p.when = !Q_stricmp(v, "pistol") ? PW_PISTOL : !Q_stricmp(v, "broke") ? PW_BROKE : PW_ANY;
+				v = key("often");
+				p.often = !Q_stricmp(v, "never") ? 0 : !Q_stricmp(v, "rarely") ? 1 : !Q_stricmp(v, "often") ? 3 : 2;
+				p.modes = key("modes");
+				p.least = clamp(Q_atoi(key("min")), 0, 32);
+				v = key("extras");
+				p.extras = !Q_stricmp(v, "big") ? X_BIG : !Q_stricmp(v, "even") ? X_EVEN : !Q_stricmp(v, "free") ? X_FREE
+					: (v[0] >= '1' && v[0] <= '4' && !v[1]) ? X_GROUP + v[0] - '1' : X_AUTO;
+				v = key("buy");
+				p.buy = !Q_stricmp(v, "save") ? G_SAVE : !Q_stricmp(v, "force") ? G_CHEAP : G_ANY;
+				p.limit = clamp(Q_atoi(key("limit")), 0, 99);
+				if (!ReadFloats(key("deadline"), &p.deadline, 1) || p.deadline < 0.0f)
+					p.deadline = 0.0f;
+				s_plans.push_back(p);
+				plan = &s_plans.back();
+			}
+		}
+		else if (what == "group")
+		{
+			group = nullptr;
+			int n = w.size() > 1 ? Q_atoi(w[1].c_str()) : 0;
+			if (!plan || n < 1 || n > 16 || (int)plan->groups.size() >= MAX_GROUPS)
+				ok = false;
+			else
+			{
+				plan->groups.push_back(Group());
+				group = &plan->groups.back();
+				group->count = n;
+				group->name = name;
+				group->kind = WORD_IN(key("for"), s_kindName);
+				group->pri = key("pri")[0] ? clamp(Q_atoi(key("pri")), 1, 9) : 5;
+				group->need = Q_atoi(key("need")) > 0;
+				group->gun = WORD_IN(key("gun"), s_gunName);
+				group->walk = !Q_stricmp(key("move"), "walk");
+				group->knife = Q_atoi(key("knife")) > 0;
+				group->job = WORD_IN(key("job"), s_jobName);
+				group->stays = !Q_stricmp(key("rotate"), "never");
+			}
+		}
+		else if (what == "stop" || what == "post")
+		{
+			float f[3];
+			std::vector<Stop> *list = !group ? nullptr : what == "post" ? &group->post : &group->stops;
+			ok = list && (int)list->size() < MAX_STOPS && w.size() >= 4;
+			for (int j = 0; ok && j < 3; j++)
+				ok = ReadFloats(w[j + 1].c_str(), &f[j], 1);
+			if (ok)
+			{
+				Stop s;
+				s.at = Vector(f[0], f[1], f[2]);
+				const char *v = key("do");
+				s.act = !Q_stricmp(v, "wait") ? PA_WAIT : !Q_stricmp(v, "hold") ? PA_HOLD : PA_GO;
+				std::string list2 = key("throw");
+				for (size_t a = 0, n = 0; a < list2.size() && n < 3;)
+				{
+					size_t e = list2.find(',', a);
+					std::string one = list2.substr(a, e == std::string::npos ? std::string::npos : e - a);
+					a = e == std::string::npos ? list2.size() : e + 1;
+					int id = one[0] == '#' ? -Q_max(0, Q_atoi(one.c_str() + 1)) : NadeId(one.c_str());
+					if (id)
+						s.thr[n++] = id;
+				}
+				s.onContact = !Q_stricmp(key("on"), "contact");
+				if (!ReadFloats(key("for"), &s.secs, 1) || s.secs < 0.0f || s.secs > 600.0f)
+					s.secs = 0.0f;
+				if (!ReadFloats(key("until"), &s.until, 1) || s.until < 0.0f || s.until > 600.0f)
+					s.until = 0.0f;
+				v = key("group");
+				s.group = (v[0] >= '1' && v[0] <= '4' && !v[1]) ? v[0] - '1' : -1;
+				std::string ors = key("or");
+				s.orBits = (InList(ors, "contact") ? OR_CONTACT : 0) | (InList(ors, "kill") ? OR_KILL : 0) | (InList(ors, "smoke") ? OR_SMOKE : 0);
+				v = key("yaw");
+				if (v[0] && ReadFloats(v, &s.yaw, 1) && Q_fabs(s.yaw) <= 720.0f)
+					s.hasYaw = true;
+				list->push_back(s);
+			}
+		}
+		else if (what == "who")
+		{
+			ok = group != nullptr;
+			if (ok)
+				group->who = name;
+		}
+		else if (what == "else")
+		{
+			ok = plan != nullptr;
+			if (ok)
+				plan->other = name;
+		}
+		else if (what == "finish")
+		{
+			if (!plan || name.empty() || (int)plan->finish.size() >= MAX_FINISH)
+				ok = false;
+			else
+				plan->finish.push_back(name);
+		}
+		else if (what == "book")
+		{
+			int team = w.size() > 1 ? TeamWord(w[1].c_str()) : 0;
+			const char *v = w.size() > 2 ? w[2].c_str() : "";
+			Book &b = s_book[Slot(team)];
+			int slot = -1;
+			for (int j = 0; j < PB_SLOTS; j++)
+				if (!Q_stricmp(v, s_slotName[j]))
+					slot = j;
+			if (!team)
+				ok = false;
+			else if (!Q_stricmp(v, "order") || !Q_stricmp(v, "mix"))
+				b.order = !Q_stricmp(v, "order");
+			else if (slot >= 0)
+			{
+				ok = (int)b.lines.size() < MAX_BOOK;
+				if (ok)
+					b.lines.push_back({ slot, name });
+			}
+		}
+		else if (what == "throw")
+		{
+			Throw t;
+			t.id = Q_atoi(key("id"));
+			t.kind = NadeId(key("kind"));
+			float view[2] = {};
+			const char *h = key("how");
+			for (int j = 0; j < 4; j++)
+				if (!Q_stricmp(h, s_howName[j]))
+					t.how = j;
+			ok = t.id > 0 && t.kind && !name.empty() && (int)s_throws.size() < MAX_THROWS && !FindThrow(t.id) && ReadVec(key("at"), &t.at)
+				&& ReadFloats(key("view"), view, 2) && ReadVec(key("vel"), &t.vel) && ReadVec(key("land"), &t.land)
+				&& Q_fabs(view[0]) <= 90.0f && Q_fabs(view[1]) <= 360.0f && t.vel.Length() < 2000.0f;
+			if (ok)
+			{
+				if (!ReadVec(key("pv"), &t.pv) || t.pv.Length() > 1000.0f)
+					t.pv = Vector(0, 0, 0);
+				t.pitch = view[0];
+				t.yaw = view[1];
+				t.name = name;
+				s_throws.push_back(t);
+			}
+		}
+		// (anything else: a newer app's; left alone)
+		if (!ok)
+		{
+			bad++;
+			if (bad <= 10)
+				CONSOLE_ECHO("Loner-Strike: maps/%s.lsp line %d isn't right; skipped.\n", s_map, lineNo);
+		}
+	}
+	// a group with nowhere to go, a plan with no groups: out; the meetings counted; the sites
+	for (Plan &p : s_plans)
+	{
+		p.groups.erase(std::remove_if(p.groups.begin(), p.groups.end(), [](const Group &g) { return g.stops.empty(); }), p.groups.end());
+		int most = 0, size = 0;
+		for (Group &g : p.groups)
+		{
+			size += g.count;
+			int meet = 0;
+			for (size_t k = 0; k + 1 < g.stops.size(); k++)
+				if (k > 0 && g.stops[k].act == PA_WAIT && g.stops[k].secs <= 0.0f && g.stops[k].until <= 0.0f && g.stops[k].group < 0)
+					g.stops[k].meet = meet++;
+			g.site = ZoneAt(g.stops.back().at);
+			if (g.site >= 0 && g.count > most)
+			{
+				most = g.count;
+				p.site = g.site;
+			}
+		}
+		// (a plan for a few isn't picked for one, unless it says so)
+		if (p.least <= 0)
+			p.least = Q_min(2, size);
+	}
+	s_plans.erase(std::remove_if(s_plans.begin(), s_plans.end(), [](const Plan &p) { return p.groups.empty(); }), s_plans.end());
+	CONSOLE_ECHO("Loner-Strike: tactics for %s: %d plans, %d saved throws%s.\n", s_map, (int)s_plans.size(), (int)s_throws.size(),
+		bad ? UTIL_VarArgs(", %d lines skipped", bad) : "");
+}
+
+// Read again at every round's start (the app may have saved); parsed only when it changed
+void P::Load()
+{
+	std::string text;
+	bool there = ReadFile(&text);
+	unsigned int h = 2166136261u;
+	for (size_t i = 0; i < text.size(); i++)
+		h = (h ^ (unsigned char)text[i]) * 16777619u;
+	if (!there)
+		h = 0;
+	if (h == s_hash && s_navLoads == g_lsNavLoads)
+		return;
+	s_hash = h;
+	s_navLoads = g_lsNavLoads;
+	if (there)
+		Parse(text);
+	else
+	{
+		s_plans.clear();
+		s_throws.clear();
+		s_book[0] = Book();
+		s_book[1] = Book();
+	}
+}
+
+// ---- the pick ------------------------------------------------------------------------------
+
+bool P::Usable(int team)
+{
+	if (s_plans.empty() || !LsFight() || LsSolo() || !TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
+		return false;
+	int sc = TheCSBots()->GetScenario();
+	if (sc != CCSBotManager::SCENARIO_DEFUSE_BOMB && sc != CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
+		return false;
+	if (team == CT ? CSGameRules()->m_bCTCantBuy : CSGameRules()->m_bTCantBuy)
+		return false;
+	return !CCSBot::LsWeaponModeOn() && !LsModeActs() && !LsZpOn() && !LsZeOn() && !LsDrOn() && !LsSjOn() && !LsLastStand() && !LsRaceOn();
+}
+
+// everyone on the side who's alive, people too
+int P::Heads(int team)
+{
+	int n = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+		if (OnTeam(UTIL_PlayerByIndex(i), team))
+			n++;
+	return n;
+}
+
+// Enough of them, the right mode, not used up this half
+static bool Allowed(const P::Plan &p)
+{
+	if (P::Heads(p.team) < p.least)
+		return false;
+	if (!p.modes.empty() && !InList(p.modes, cv_ls_plan_mode.string ? cv_ls_plan_mode.string : ""))
+		return false;
+	if (p.limit > 0)
+		for (const P::Result &r : s_results)
+			if (r.team == p.team && r.name == p.name && r.uses >= p.limit)
+				return false;
+	return true;
+}
+
+bool P::Fits(const Plan &p, int kind)
+{
+	return p.often > 0 && (p.when == PW_ANY || p.when == kind) && Allowed(p);
+}
+
+float P::Weight(const Plan &p, int kind)
+{
+	if (!Fits(p, kind))
+		return 0.0f;
+	float w = float(p.often) * (p.when == PW_ANY ? 1.0f : 2.0f);
+	for (const Result &r : s_results)
+	{
+		if (r.team != p.team || r.name != p.name)
+			continue;
+		w *= r.wonLast ? 1.4f : r.lostRow >= 2 ? 0.35f : 0.8f;
+	}
+	return w;
+}
+
+P::Plan *P::PickWeighted(int team, int kind)
+{
+	float total = 0.0f;
+	for (const Plan &p : s_plans)
+		if (p.team == team)
+			total += Weight(p, kind);
+	if (total <= 0.0f)
+		return nullptr;
+	float roll = RANDOM_FLOAT(0.0f, total);
+	Plan *last = nullptr;
+	for (Plan &p : s_plans)
+	{
+		float w = p.team == team ? Weight(p, kind) : 0.0f;
+		if (w <= 0.0f)
+			continue;
+		last = &p;
+		if (roll < w)
+			break;
+		roll -= w;
+	}
+	return last;
+}
+
+// the half's or the match's last round, or either side one win from it
+bool P::LastRound()
+{
+	CHalfLifeMultiplay *g = CSGameRules();
+	if (g->m_iMaxRounds > 0 && g->m_iMaxRounds - g->m_iTotalRoundsPlayed == 1)
+		return true;
+	return g->m_iMaxRoundsWon > 1 && (g->m_iNumTerroristWins == g->m_iMaxRoundsWon - 1 || g->m_iNumCTWins == g->m_iMaxRoundsWon - 1);
+}
+
+// The side's playbook for this round (true: it says; a null plan is "play normally")
+bool P::PickBook(int team, int kind, Plan **out, std::string *why)
+{
+	Memory &m = s_mem[Slot(team)];
+	const Book &b = s_book[Slot(team)];
+	auto has = [&](int slot) {
+		for (const BookLine &l : b.lines)
+			if (l.slot == slot && (l.name.empty() || (Find(team, l.name) && Allowed(*Find(team, l.name)))))
+				return true;
+		return false;
+	};
+	int slot = PB_GUN;
+	if (kind == PW_PISTOL)
+		slot = PB_PISTOL;
+	else if (LastRound() && has(PB_LAST))
+		slot = PB_LAST;
+	else if (LsRoundSerial() == m.pistolRound + 1 && has(m.won ? PB_WON : PB_LOST))
+		slot = m.won ? PB_WON : PB_LOST;
+	else if (m.losses >= 2 && has(PB_SLUMP))
+		slot = PB_SLUMP;
+	if (!has(slot))
+		return false;
+	std::vector<const BookLine *> lines;
+	for (const BookLine &l : b.lines)
+		if (l.slot == slot && (l.name.empty() || (Find(team, l.name) && Allowed(*Find(team, l.name)))))
+			lines.push_back(&l);
+	const BookLine *pick = nullptr;
+	if (slot == PB_GUN && b.order)
+		pick = lines[(size_t)(m.orderAt++) % lines.size()];
+	else
+	{
+		float total = 0.0f;
+		auto weight = [&](const BookLine *l) {
+			Plan *p = l->name.empty() ? nullptr : Find(team, l->name);
+			return p ? (float)Q_max(1, p->often) : 2.0f;
+		};
+		for (const BookLine *l : lines)
+			total += weight(l);
+		float roll = RANDOM_FLOAT(0.0f, total);
+		for (const BookLine *l : lines)
+		{
+			pick = l;
+			roll -= weight(l);
+			if (roll < 0.0f)
+				break;
+		}
+	}
+	*out = pick->name.empty() ? nullptr : Find(team, pick->name);
+	*why = std::string("book-") + s_slotName[slot];
+	return true;
+}
+
+void P::Pick(int team)
+{
+	Memory &m = s_mem[Slot(team)];
+	if (!Usable(team))
+		return;
+	int kind = LsRoundMoney(team);		// 0 any, 1 pistol, 2 broke
+	// (a pistol round is a half's first: the playbook starts over)
+	if (kind == PW_PISTOL)
+	{
+		m.pistolRound = LsRoundSerial();
+		m.losses = 0;
+		m.orderAt = 0;
+		for (Result &r : s_results)
+			if (r.team == team)
+				r.uses = 0;
+	}
+	CCSBot *bots[MAX_CLIENTS];
+	if (!Members(team, bots, MAX_CLIENTS))
+		return;
+	Plan *plan = nullptr;
+	std::string why;
+	if (m.force)
+	{
+		if (m.forceLeft > 0)
+			m.forceLeft--;
+		int force = m.force;
+		if (m.forceLeft == 0)
+			m.force = 0;
+		if (force == 1)
+		{
+			plan = Find(team, m.forceName);
+			why = "forced";
+		}
+		else if (force == 3)
+		{
+			if (!PickBook(team, kind, &plan, &why))
+			{
+				plan = PickWeighted(team, kind);
+				why = "weighted";
+			}
+		}
+	}
+	else if (!m.call.empty())
+	{
+		plan = Find(team, m.call);
+		why = "called";
+		m.call.clear();
+		s_side[Slot(team)].odds = m.callOdds;
+	}
+	else if (cv_bot_ls_plans.value > 0.0f)
+	{
+		bool always = cv_bot_ls_plans.value >= 2.0f;
+		bool strict = LsMatch() && !s_book[Slot(team)].lines.empty();
+		if (always || strict || RANDOM_FLOAT(0.0f, 1.0f) < 0.6f)
+		{
+			// (a match keeps to its playbook; on a pub it's a habit, not a rule)
+			if (!((strict || RANDOM_FLOAT(0.0f, 1.0f) < 0.7f) && PickBook(team, kind, &plan, &why)))
+			{
+				plan = PickWeighted(team, kind);
+				why = "weighted";
+			}
+		}
+	}
+	if (plan)
+	{
+		Start(team, *plan, why.c_str(), false);
+		Reserve(team);
+	}
+	else
+		Note("none team=%s kind=%d%s", TeamName(team), kind, why.compare(0, 4, "book") == 0 ? " (the playbook says so)" : "");
+}
+
+void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
+{
+	Side &s = s_side[Slot(team)];
+	if (!keepRecord)
+		s.first = p.name;
+	s.plan = p;
+	s.on = true;
+	s.assigned = false;
+	s.why = why;
+	s.startAt = gpGlobals->time;
+	Publish(Slot(team), p.name.c_str(), !Q_strcmp(why, "called"));
+	s.meets = 0;
+	s.meetUntil = 0.0f;
+	s.balanceAt = 0.0f;
+	s.drop.clear();
+	s.post = false;
+	for (int g = 0; g < MAX_GROUPS; g++)
+	{
+		s.reached[g] = s.had[g] = 0;
+		for (int k = 0; k < MAX_STOPS; k++)
+			s.thrown[g][k] = 0;
+	}
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (pPlayer && pPlayer->m_iTeam == team)
+			s_bots[i] = Bot();
+	}
+	// (the team's site for the round is the plan's: everything else goes by that)
+	if (team == TERRORIST && p.site >= 0)
+		LsTSiteSet(p.site);
+	Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f", TeamName(team), p.name.c_str(), why, LsRoundMoney(team), RoundTime());
+}
+
+// ---- who goes where ------------------------------------------------------------------------
+
+int P::Members(int team, CCSBot **out, int most)
+{
+	int n = 0;
+	for (int i = 1; i <= gpGlobals->maxClients && n < most; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (OnTeam(pPlayer, team) && pPlayer->IsBot())
+			out[n++] = static_cast<CCSBot *>(pPlayer);
+	}
+	return n;
+}
+
+P::Bot *P::Of(const CCSBot *me)
+{
+	int i = const_cast<CCSBot *>(me)->entindex();
+	if (i < 1 || i > MAX_CLIENTS)
+		return nullptr;
+	Bot &b = s_bots[i];
+	if (b.phase == PH_NONE || b.round != LsRoundSerial() || b.uid != Uid(const_cast<CCSBot *>(me)))
+		return nullptr;
+	return &b;
+}
+
+// how far one can see from the group's stops (an AWPer goes where it's furthest)
+static float GroupView(const P::Group &g)
+{
+	float best = 0.0f;
+	for (size_t k = g.stops.size() > 1 ? 1 : 0; k < g.stops.size(); k++)
+	{
+		Vector eye = OnNav(g.stops[k].at) + Vector(0, 0, 54.0f);
+		for (int d = 0; d < 16; d++)
+		{
+			float a = float(d) * float(M_PI) / 8.0f;
+			TraceResult tr;
+			UTIL_TraceLine(eye, eye + Vector(cosf(a), sinf(a), 0.0f) * 4000.0f, ignore_monsters, ignore_glass, nullptr, &tr);
+			best = Q_max(best, float(tr.flFraction) * 4000.0f);
+		}
+	}
+	return best;
+}
+
+// How well a bot suits a job asked for by kind (the best there is gets it, whoever's on)
+float P::KindScore(CCSBot *me, int kind, const std::string &who)
+{
+	int style = me->LsStyle();
+	float score = RANDOM_FLOAT(0.0f, 0.1f);
+	if (!who.empty() && Plain(STRING(me->pev->netname)).find(Plain(who.c_str())) != std::string::npos)
+		return 100.0f;
+	switch (kind)
+	{
+	case K_AWP:
+		return score + (LsGunClass(me) == LSG_SNIPER ? 3.0f : 0.0f) + (style == LS_STYLE_AWPER ? 2.0f : 0.0f) + (me->m_iAccount >= 4750 ? 1.0f : 0.0f) + me->LsSkill();
+	case K_ENTRY:
+		return score + me->LsEntryScore();
+	case K_SUPPORT:
+		return score + me->LsTeamwork() + (me->HasGrenade() ? 0.5f : 0.0f) + (style == LS_STYLE_NADER ? 1.0f : 0.0f);
+	case K_LURK:
+		return score + (style == LS_STYLE_LURKER || style == LS_STYLE_NINJA ? 2.0f : 0.0f) + 0.5f * me->LsSkill() + 0.5f * (1.0f - me->LsTeamwork());
+	case K_BOMB:
+		return score + (me->IsCarryingBomb() ? 10.0f : 0.0f);
+	case K_CALLER:
+		return score + 0.5f * me->LsSkill() + me->LsTeamwork();
+	case K_ANCHOR:
+		return score + (style == LS_STYLE_CAMPER || style == LS_STYLE_CAREFUL ? 1.5f : 0.0f) + 0.5f * me->LsSkill() + 0.5f * (1.0f - me->LsAggro());
+	case K_ROTATOR:
+		return score + me->LsTeamwork() + 0.5f * me->LsAggro();
+	}
+	return score;
+}
+
+// A group's gun wish, as the round starts: whoever suits it buys that (LsPlansBuy)
+void P::Reserve(int team)
+{
+	Side &s = s_side[Slot(team)];
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	for (int g = 0; g < (int)s.plan.groups.size(); g++)
+	{
+		const Group &gr = s.plan.groups[g];
+		if (gr.gun == G_ANY && gr.kind != K_AWP)
+			continue;
+		for (int k = 0; k < gr.count; k++)
+		{
+			CCSBot *best = nullptr;
+			float bestScore = -1e9f;
+			for (int i = 0; i < n; i++)
+			{
+				Bot &b = s_bots[bots[i]->entindex()];
+				if (b.reserve)
+					continue;
+				float sc = KindScore(bots[i], gr.kind == K_ANY && gr.gun == G_AWP ? (int)K_AWP : gr.kind, gr.who);
+				if (sc > bestScore)
+				{
+					bestScore = sc;
+					best = bots[i];
+				}
+			}
+			if (best)
+				s_bots[best->entindex()].reserve = g + 1;
+		}
+	}
+}
+
+void P::Assign(int team, bool midRound)
+{
+	Side &s = s_side[Slot(team)];
+	s.assigned = true;
+	s.startAlive = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+		if (OnTeam(UTIL_PlayerByIndex(i), team))
+			s.startAlive++;
+	CCSBot *all[MAX_CLIENTS];
+	int total = Members(team, all, MAX_CLIENTS);
+	std::vector<CCSBot *> bots;
+	for (int i = 0; i < total; i++)
+	{
+		CCSBot *me = all[i];
+		// (under a person's order, or going its own way on this call: not in it)
+		if (me->LsOrderActive() || me->LsStuntActive() || me->m_bIsVIP)
+			continue;
+		if (s.odds < 100 && RANDOM_LONG(1, 100) > s.odds)
+			continue;
+		bots.push_back(me);
+	}
+	std::vector<Group> &gs = s.plan.groups;
+	int n = (int)bots.size(), ng = (int)gs.size();
+	// how many each group gets: the biggest first when there are too few; evenly when more
+	int room[MAX_GROUPS] = {};
+	int order[MAX_GROUPS];
+	for (int g = 0; g < ng; g++)
+		order[g] = g;
+	std::stable_sort(order, order + ng, [&](int a, int b) { return gs[a].pri != gs[b].pri ? gs[a].pri < gs[b].pri : gs[a].count > gs[b].count; });
+	int left = n;
+	// (one on each job it can't do without, first)
+	for (int k = 0; k < ng && left > 0; k++)
+	{
+		if (gs[order[k]].need)
+		{
+			room[order[k]] = 1;
+			left--;
+		}
+	}
+	for (int k = 0; k < ng; k++)
+	{
+		int g = order[k];
+		int more = Q_min(left, gs[g].count - room[g]);
+		room[g] += more;
+		left -= more;
+	}
+	// the extras: by the plan's rule (Ts with the biggest group, CTs spread out, unless it says)
+	int extras = s.plan.extras == X_AUTO ? (team == CT ? X_EVEN : X_BIG) : s.plan.extras;
+	if (left > 0 && extras == X_FREE)
+		left = 0;
+	else if (extras == X_BIG || (extras >= X_GROUP && extras - X_GROUP < ng))
+	{
+		int big = extras == X_BIG ? 0 : extras - X_GROUP;
+		for (int g = 1; extras == X_BIG && g < ng; g++)
+			if (gs[g].count > gs[big].count)
+				big = g;
+		room[big] += left;
+		left = 0;
+	}
+	for (int k = 0; left > 0; k = (k + 1) % ng, left--)
+		room[order[k]]++;
+
+	int put[MAX_CLIENTS];
+	int taken[MAX_GROUPS] = {};
+	for (int i = 0; i < n; i++)
+		put[i] = -1;
+	auto place = [&](int i, int g) {
+		put[i] = g;
+		room[g]--;
+		taken[g]++;
+	};
+	// jobs asked for by kind or by name: whoever suits each best (a gun bought for one first)
+	for (int i = 0; i < n && !midRound; i++)
+	{
+		int g = s_bots[bots[i]->entindex()].reserve - 1;
+		if (g >= 0 && g < ng && room[g] > 0)
+			place(i, g);
+	}
+	for (int pass = 0; pass < 2; pass++)
+	{
+		for (int k = 0; k < ng; k++)
+		{
+			int g = order[k];
+			if (gs[g].who.empty() != (pass == 1) || (pass == 1 && gs[g].kind == K_ANY))
+				continue;
+			while (room[g] > 0)
+			{
+				int best = -1;
+				float bestScore = pass == 0 ? 50.0f : -1e9f;
+				for (int i = 0; i < n; i++)
+				{
+					if (put[i] >= 0)
+						continue;
+					// (the bomb isn't sent off on someone else's job away from a site)
+					if (bots[i]->IsCarryingBomb() && gs[g].site < 0 && gs[g].kind != K_BOMB && s.plan.site >= 0)
+						continue;
+					float sc = KindScore(bots[i], gs[g].kind, gs[g].who);
+					if (sc > bestScore)
+					{
+						bestScore = sc;
+						best = i;
+					}
+				}
+				if (best < 0)
+					break;
+				place(best, g);
+			}
+		}
+	}
+	// the carrier with a group headed for a site (the plan's first)
+	for (int i = 0; i < n && team == TERRORIST; i++)
+	{
+		if (!bots[i]->IsCarryingBomb() || put[i] >= 0)
+			continue;
+		int best = -1;
+		for (int g = 0; g < ng; g++)
+			if (room[g] > 0 && gs[g].site >= 0 && (best < 0 || (gs[g].site == s.plan.site && gs[best].site != s.plan.site)
+				|| (gs[g].site == gs[best].site && gs[g].count > gs[best].count)))
+				best = g;
+		if (best >= 0)
+			place(i, best);
+	}
+	if (!midRound && ng > 1)
+	{
+		float view[MAX_GROUPS];
+		for (int g = 0; g < ng; g++)
+			view[g] = GroupView(gs[g]);
+		for (int i = 0; i < n; i++)
+		{
+			if (put[i] >= 0)
+				continue;
+			int style = bots[i]->LsStyle();
+			int best = -1;
+			if (LsGunClass(bots[i]) == LSG_SNIPER)
+			{
+				for (int g = 0; g < ng; g++)
+					if (room[g] > 0 && (best < 0 || view[g] > view[best]))
+						best = g;
+			}
+			else if (style == LS_STYLE_LURKER || style == LS_STYLE_NINJA)
+			{
+				for (int g = 0; g < ng; g++)
+					if (room[g] > 0 && gs[g].count == 1 && best < 0)
+						best = g;
+			}
+			if (best >= 0)
+				place(i, best);
+		}
+	}
+	// the rest: each the group whose first stop is nearest it
+	for (;;)
+	{
+		int bi = -1, bg = -1;
+		float bd = 1e9f;
+		for (int i = 0; i < n; i++)
+		{
+			if (put[i] >= 0)
+				continue;
+			for (int g = 0; g < ng; g++)
+			{
+				if (room[g] <= 0)
+					continue;
+				const Stop &to = gs[g].stops[gs[g].stops.size() > 1 && midRound ? 1 : 0];
+				float d = float((to.at - bots[i]->pev->origin).Length2D());
+				if (d < bd)
+				{
+					bd = d;
+					bi = i;
+					bg = g;
+				}
+			}
+		}
+		if (bi < 0)
+			break;
+		place(bi, bg);
+	}
+
+	float now = gpGlobals->time;
+	for (int g = 0; g < ng; g++)
+	{
+		// the rushers first, the bomb behind
+		std::vector<CCSBot *> in;
+		for (int i = 0; i < n; i++)
+			if (put[i] == g)
+				in.push_back(bots[i]);
+		std::stable_sort(in.begin(), in.end(), [](CCSBot *a, CCSBot *b) { return a->LsEntryScore() > b->LsEntryScore(); });
+		s.had[g] = (int)in.size();
+		// (an entry or a bait goes first, a trader a beat behind, one staying alive last)
+		float behind = gs[g].job == J_TRADE ? 0.8f : gs[g].job == J_ALIVE ? 2.0f : 0.0f;
+		std::string who;
+		for (size_t k = 0; k < in.size(); k++)
+		{
+			CCSBot *me = in[k];
+			Bot &b = s_bots[me->entindex()];
+			b = Bot();
+			b.uid = Uid(me);
+			b.round = LsRoundSerial();
+			b.phase = PH_GO;
+			b.group = g;
+			b.slot = (int)k;
+			b.stop = gs[g].stops.size() > 1 ? 1 : 0;
+			b.dest = Spread(gs[g].stops[b.stop].at, b.slot);
+			b.startAt = now + behind + (k == 0 ? 0.0f : RANDOM_FLOAT(0.15f, 0.45f) * float(Q_min((int)k, 4)));
+			who += (k ? "," : "") + std::string(STRING(me->pev->netname));
+		}
+		Note("group team=%s group=%d \"%s\" bots=%d who=%s", TeamName(team), g, gs[g].name.c_str(), (int)in.size(), who.c_str());
+	}
+	// a grenade the plan calls for that nobody in the group has, bought if there's still time
+	for (int g = 0; g < ng && !midRound; g++)
+	{
+		for (const Stop &st : gs[g].stops)
+		for (int thr : st.thr)
+		{
+			const Throw *t = thr < 0 ? FindThrow(-thr) : nullptr;
+			int kind = thr > 0 ? thr : t ? t->kind : 0;
+			if (!kind)
+				continue;
+			bool have = false;
+			CCSBot *buyer = nullptr;
+			for (int i = 0; i < n; i++)
+			{
+				if (put[i] != g)
+					continue;
+				have = have || bots[i]->LsHasNade(kind);
+				if (bots[i]->m_iAccount >= 300 && bots[i]->CanPlayerBuy(false) && (!buyer || bots[i]->m_iAccount > buyer->m_iAccount))
+					buyer = bots[i];
+			}
+			if (!have && buyer)
+				buyer->ClientCommand(kind == WEAPON_FLASHBANG ? "flash" : kind == WEAPON_SMOKEGRENADE ? "sgren" : "hegren");
+		}
+	}
+}
+
+// People count in the group they walk with: early on, a group with more than its number and a person
+// along lets one of its bots (still on its first leg) go to a group that's short
+void P::Balance(int team)
+{
+	Side &s = s_side[Slot(team)];
+	float now = gpGlobals->time;
+	if (now < s.balanceAt || RoundTime() > 12.0f || RoundTime() < 3.0f || s.plan.groups.size() < 2)
+		return;
+	s.balanceAt = now + 2.0f;
+	int ng = (int)s.plan.groups.size();
+	int have[MAX_GROUPS] = {}, people[MAX_GROUPS] = {};
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	for (int i = 0; i < n; i++)
+	{
+		Bot *b = Of(bots[i]);
+		if (b && b->phase < PH_DONE)
+			have[b->group]++;
+	}
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!OnTeam(p, team) || p->IsBot())
+			continue;
+		float best = 500.0f;
+		int with = -1;
+		for (int k = 0; k < n; k++)
+		{
+			Bot *b = Of(bots[k]);
+			float d = float((bots[k]->pev->origin - p->pev->origin).Length());
+			if (b && b->phase < PH_DONE && d < best)
+			{
+				best = d;
+				with = b->group;
+			}
+		}
+		if (with >= 0)
+		{
+			have[with]++;
+			people[with]++;
+		}
+	}
+	for (int from = 0; from < ng; from++)
+	{
+		if (!people[from] || have[from] <= s.plan.groups[from].count)
+			continue;
+		for (int to = 0; to < ng; to++)
+		{
+			if (have[to] >= s.plan.groups[to].count)
+				continue;
+			for (int i = n - 1; i >= 0; i--)
+			{
+				Bot *b = Of(bots[i]);
+				if (!b || b->group != from || b->phase != PH_GO || b->stop > 1 || bots[i]->IsCarryingBomb())
+					continue;
+				Note("balance bot=\"%s\" from=%d to=%d (a person's with them)", STRING(bots[i]->pev->netname), from, to);
+				b->group = to;
+				b->slot = have[to];
+				b->stop = s.plan.groups[to].stops.size() > 1 ? 1 : 0;
+				b->dest = Spread(s.plan.groups[to].stops[b->stop].at, b->slot);
+				b->stamp = -1.0f;
+				b->nextTry = 0.0f;
+				return;
+			}
+		}
+	}
+}
+
+// ---- the round -----------------------------------------------------------------------------
+
+void P::Drop(int team, const char *why)
+{
+	Side &s = s_side[Slot(team)];
+	if (!s.on)
+		return;
+	s.on = false;
+	Publish(Slot(team), "", false);
+	s.drop = why;
+	s.dropTime = RoundTime();
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	Vector mid(0, 0, 0);
+	for (int i = 0; i < n; i++)
+	{
+		mid = mid + bots[i]->pev->origin * (1.0f / float(n));
+		Bot *b = Of(bots[i]);
+		if (!b)
+			continue;
+		bool mine = b->stamp >= 0.0f && bots[i]->GetStateTimestamp() == b->stamp;
+		bool still = (b->phase == PH_WAIT || b->phase == PH_HOLD) && mine && bots[i]->IsHiding();
+		if (b->sv != SV_NONE)
+			ThrowEnd(bots[i], b, "dropped");
+		b->phase = PH_NONE;
+		// (what the plan had it doing is over: its own game; one fighting carries on)
+		if ((still || (mine && bots[i]->IsMovingTo())) && !bots[i]->IsAttacking())
+			bots[i]->Idle();
+	}
+	s.dropAt = mid;
+	Note("drop team=%s plan=\"%s\" why=\"%s\" time=%.1f", TeamName(team), s.plan.name.c_str(), why, s.dropTime);
+}
+
+// Something that ends a wait early has happened since (a person's "go" always does)
+bool P::Ended(const Side &s, int bits, float since)
+{
+	return s.goAt >= since || ((bits & OR_CONTACT) && s.contactAt >= since) || ((bits & OR_KILL) && s.killAt >= since)
+		|| ((bits & OR_SMOKE) && s.smokeAt >= since);
+}
+
+// A wait of its own (so long, till a time, for one group) is over
+bool P::WaitOver(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	const Stop &st = s.plan.groups[b->group].stops[b->stop];
+	float now = gpGlobals->time;
+	if (st.meet >= 0)
+		return s.meets > st.meet;
+	if (Ended(s, st.orBits, b->hereAt))
+		return true;
+	if (st.secs > 0.0f && now - b->hereAt >= st.secs)
+		return true;
+	if (st.until > 0.0f && RoundTime() >= st.until)
+		return true;
+	if (st.group >= 0)
+	{
+		if (now - b->hereAt > 25.0f)
+			return true;
+		CCSBot *bots[MAX_CLIENTS];
+		int n = Members(me->m_iTeam, bots, MAX_CLIENTS);
+		for (int i = 0; i < n; i++)
+		{
+			Bot *o = Of(bots[i]);
+			if (o && o->group == st.group && o->phase == PH_GO)
+				return false;
+		}
+		return true;
+	}
+	// (nothing to wait by: the plan's last word was "wait")
+	return st.secs <= 0.0f && st.until <= 0.0f;
+}
+
+// A job it can't do without (or a lone one that matters) whose bot is down: the nearest of a group that
+// can spare one takes it over
+void P::PassOn(int team)
+{
+	Side &s = s_side[Slot(team)];
+	int ng = (int)s.plan.groups.size();
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	int live[MAX_GROUPS] = {};
+	for (int i = 0; i < n; i++)
+	{
+		Bot *b = Of(bots[i]);
+		if (b && b->phase != PH_OUT)
+			live[b->group]++;
+	}
+	for (int g = 0; g < ng; g++)
+	{
+		const Group &gr = s.plan.groups[g];
+		if (live[g] || !s.had[g] || !(gr.need || gr.pri == 1))
+			continue;
+		s.had[g] = 0;
+		CCSBot *best = nullptr;
+		float bestD = 1e9f;
+		int at = clamp(s.reached[g] + 1, 0, (int)gr.stops.size() - 1);
+		for (int i = 0; i < n; i++)
+		{
+			Bot *b = Of(bots[i]);
+			if (!b || b->phase >= PH_DONE || live[b->group] < 2 || Busy(bots[i]) || (bots[i]->IsCarryingBomb() && gr.site < 0))
+				continue;
+			float d = float((gr.stops[at].at - bots[i]->pev->origin).Length2D());
+			if (d < bestD)
+			{
+				bestD = d;
+				best = bots[i];
+			}
+		}
+		if (!best)
+			continue;
+		Bot *b = Of(best);
+		if (b->sv != SV_NONE)
+			ThrowEnd(best, b, "another job");
+		b->group = g;
+		b->slot = 0;
+		b->stop = at;
+		b->phase = PH_GO;
+		b->tries = 0;
+		b->best = 1e9f;
+		b->stamp = -1.0f;
+		b->nextTry = 0.0f;
+		b->dest = Spread(gr.stops[at].at, 0);
+		s.had[g] = 1;
+		Note("passed team=%s group=%d \"%s\" to=\"%s\" stop=%d time=%.1f", TeamName(team), g, gr.name.c_str(), STRING(best->pev->netname), at, RoundTime());
+	}
+}
+
+// The bomb's down: the plan's spots for after it (Ts hold them; CTs meet there, then go together)
+bool P::Post(int team)
+{
+	Side &s = s_side[Slot(team)];
+	if (s.post || (team == CT && TheCSBots()->GetBombTimeLeft() < 28.0f))
+		return false;
+	Plan after;
+	after.team = team;
+	after.name = s.plan.name;
+	after.least = 1;
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	int to[MAX_CLIENTS + 1], count = 0;
+	for (int i = 0; i < n; i++)
+	{
+		to[i] = -1;
+		Bot *b = Of(bots[i]);
+		if (!b || b->phase == PH_OUT || s.plan.groups[b->group].post.empty())
+			continue;
+		const Stop &p = s.plan.groups[b->group].post[(size_t)b->slot % s.plan.groups[b->group].post.size()];
+		if ((p.at - bots[i]->pev->origin).IsLengthGreaterThan(team == CT ? 2600.0f : 2000.0f))
+			continue;
+		// (each spot a group of its own; more than four: shared)
+		int g = -1;
+		for (size_t k = 0; k < after.groups.size(); k++)
+			if (after.groups[k].stops.back().at == p.at)
+				g = (int)k;
+		if (g < 0 && (int)after.groups.size() < MAX_GROUPS)
+		{
+			Group ng;
+			Stop start = p;
+			start.act = PA_GO;
+			ng.stops.push_back(start);
+			Stop st = p;
+			st.act = team == CT ? PA_WAIT : PA_HOLD;
+			st.meet = team == CT ? 0 : -1;
+			ng.stops.push_back(st);
+			after.groups.push_back(ng);
+			g = (int)after.groups.size() - 1;
+		}
+		to[i] = g >= 0 ? g : 0;
+		count++;
+	}
+	if (!count)
+		return false;
+	std::string why = s.why;
+	s.plan = after;
+	s.post = true;
+	s.meets = 0;
+	s.meetUntil = 0.0f;
+	for (int i = 0; i < n; i++)
+	{
+		Bot &b = s_bots[bots[i]->entindex()];
+		if (to[i] < 0)
+		{
+			b.phase = PH_NONE;
+			continue;
+		}
+		int uid = b.uid;
+		b = Bot();
+		b.uid = uid;
+		b.round = LsRoundSerial();
+		b.phase = PH_GO;
+		b.group = to[i];
+		b.stop = 1;
+		b.dest = Spread(after.groups[to[i]].stops[1].at, 0);
+	}
+	Note("post team=%s plan=\"%s\" bots=%d time=%.1f", TeamName(team), after.name.c_str(), count, RoundTime());
+	return true;
+}
+
+void P::Meetings(int team)
+{
+	Side &s = s_side[Slot(team)];
+	float now = gpGlobals->time;
+	int k = s.meets;
+	int need = 0, there = 0, later = 0, bits = 0;
+	float far_ = 0.0f, since = 1e9f;
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	for (int i = 0; i < n; i++)
+	{
+		Bot *b = Of(bots[i]);
+		if (!b || b->phase >= PH_DONE)
+			continue;
+		const Group &g = s.plan.groups[b->group];
+		int at = -1;
+		for (size_t j = 0; j < g.stops.size(); j++)
+		{
+			if (g.stops[j].meet == k)
+				at = (int)j;
+			if (g.stops[j].meet > k && (int)j >= b->stop)
+				later++;
+		}
+		if (at < 0)
+			continue;
+		if (b->stop > at)
+			continue;
+		need++;
+		if (b->stop == at && b->phase == PH_WAIT)
+		{
+			there++;
+			bits |= g.stops[at].orBits;
+			since = Q_min(since, b->hereAt);
+		}
+		else
+			far_ = Q_max(far_, float((g.stops[at].at - bots[i]->pev->origin).Length2D()));
+	}
+	if (!need)
+	{
+		// (nobody left to meet: on to the next one, if any)
+		if (later)
+		{
+			s.meets++;
+			s.meetUntil = 0.0f;
+		}
+		return;
+	}
+	if (!there)
+		return;
+	if (s.meetUntil <= 0.0f)
+		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 30.0f));
+	bool early = Ended(s, bits, since);
+	if (there == need || early || now >= s.meetUntil)
+	{
+		s.syncs.push_back(RoundTime());
+		Note("sync team=%s plan=\"%s\" meet=%d there=%d of=%d%s time=%.1f", TeamName(team), s.plan.name.c_str(), k, there, need,
+			there == need ? "" : early ? " (early)" : " (timeout)", RoundTime());
+		s.meets++;
+		s.meetUntil = 0.0f;
+	}
+}
+
+// The early part's over: the caller picks how to finish, by what the team has found out
+void P::Finish(int team, bool must)
+{
+	Side &s = s_side[Slot(team)];
+	if (s.plan.finish.empty() || !s.assigned)
+		return;
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS), in = 0, there = 0;
+	CCSBot *caller = nullptr;
+	float bestCall = -1.0f;
+	for (int i = 0; i < n; i++)
+	{
+		Bot *b = Of(bots[i]);
+		if (!b || b->phase == PH_OUT)
+			continue;
+		in++;
+		if (b->phase == PH_DONE || (b->phase == PH_HOLD && b->stop + 1 >= (int)s.plan.groups[b->group].stops.size()))
+			there++;
+		float c = 0.5f * bots[i]->LsSkill() + bots[i]->LsTeamwork();
+		if (c > bestCall)
+		{
+			bestCall = c;
+			caller = bots[i];
+		}
+	}
+	if (!in || !caller)
+		return;
+	if (!must && there < in && !(there * 2 >= in && RoundTime() > 50.0f) && LsTimeLeft() > 65.0f)
+		return;
+	Plan *best = nullptr;
+	float bestScore = -1e9f;
+	for (const std::string &name : s.plan.finish)
+	{
+		Plan *p = Find(team, name);
+		if (!p || p->name == s.plan.name)
+			continue;
+		float score = RANDOM_FLOAT(0.0f, 0.8f) * (1.3f - caller->LsSkill()) + 0.2f * float(p->often);
+		if (p->site >= 0)
+		{
+			const Vector c = TheCSBots()->GetZone(p->site)->m_center;
+			float known = 0.0f, walk = 0.0f;
+			for (int i = 0; i < n; i++)
+			{
+				if (bots[i]->GetTimeSinceLastSawEnemy() < 30.0f && (bots[i]->GetLastKnownEnemyPosition() - c).IsLengthLessThan(1500.0f))
+					known += 1.0f;
+				walk += float((bots[i]->pev->origin - c).Length2D()) / float(n);
+			}
+			// (Ts: away from where they're known to be, and where mates died; CTs: to it)
+			for (const Vector &d : s.deathSpots)
+				if ((d - c).IsLengthLessThan(1300.0f))
+					known += 1.5f;
+			// (enemies down there: fewer left to hold it)
+			if (team == TERRORIST)
+				for (const Vector &d : s_side[1].deathSpots)
+					if ((d - c).IsLengthLessThan(1300.0f))
+						known -= 1.0f;
+			score += (team == TERRORIST ? -0.8f : 0.8f) * known - walk / 4000.0f;
+		}
+		if (score > bestScore)
+		{
+			bestScore = score;
+			best = p;
+		}
+	}
+	if (!best)
+	{
+		s.plan.finish.clear();
+		return;
+	}
+	Plan to = *best;
+	Note("finish team=%s from=\"%s\" to=\"%s\" caller=\"%s\" time=%.1f", TeamName(team), s.plan.name.c_str(), to.name.c_str(),
+		STRING(caller->pev->netname), RoundTime());
+	Start(team, to, "finish", true);
+	Assign(team, true);
+}
+
+void P::SideStep(int team)
+{
+	Side &s = s_side[Slot(team)];
+	if (!s.on)
+		return;
+	if (cv_bot_ls_plans.value <= 0.0f && !s_simLeft && s.why != "forced")
+	{
+		Drop(team, "turned off");
+		return;
+	}
+	if (CSGameRules()->IsFreezePeriod())
+		return;
+	if (!s.assigned)
+		Assign(team, false);
+	int alive = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+		if (OnTeam(UTIL_PlayerByIndex(i), team))
+			alive++;
+	if (TheCSBots()->IsRoundOver())
+		return;
+	float now = gpGlobals->time;
+	// (they've met the other side)
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS);
+	for (int i = 0; i < n; i++)
+		if (bots[i]->IsEnemyVisible() || bots[i]->GetTimeSinceAttacked() < 1.0f)
+			s.contactAt = now;
+	if (s.post)
+	{
+		// (after the plant: till a defuse, or till they've met and go)
+		if (!TheCSBots()->IsBombPlanted() || TheCSBots()->GetBombDefuser() || (team == CT && (s.meets > 0 || TheCSBots()->GetBombTimeLeft() < 24.0f)))
+			Drop(team, "after the plant: on to it");
+		else
+			Meetings(team);
+		return;
+	}
+	// (a dropped bomb: one fetches it; nobody has in ten seconds, it's over)
+	bool loose = team == TERRORIST && RoundTime() > 1.0f && TheCSBots()->GetLooseBomb() && !LsBombGiftHeld();
+	s.looseAt = !loose ? -1.0f : s.looseAt < 0.0f ? now : s.looseAt;
+	if (TheCSBots()->IsBombPlanted())
+	{
+		if (!Post(team))
+			Drop(team, "planted");
+	}
+	else if (alive * 2 < s.startAlive)
+		Drop(team, "half down");
+	else if (loose && now - s.looseAt > 10.0f)
+		Drop(team, "bomb dropped");
+	else if (team == TERRORIST && LsTimeLeft() < 35.0f)
+		Drop(team, "time short");
+	if (!s.on || s.post)
+		return;
+	if (s.plan.deadline > 0.0f && RoundTime() > s.plan.deadline)
+	{
+		// (gone by with some of them not on their way in yet)
+		bool going = true;
+		for (int i = 0; i < n; i++)
+		{
+			Bot *b = Of(bots[i]);
+			if (b && b->phase < PH_DONE && b->stop + 1 < (int)s.plan.groups[b->group].stops.size())
+				going = false;
+		}
+		s.plan.deadline = going ? s.plan.deadline : 0.0f;
+		Plan *o = s.plan.other.empty() ? nullptr : Find(team, s.plan.other);
+		if (!going && o)
+		{
+			Plan to = *o;
+			Note("deadline team=%s from=\"%s\" to=\"%s\" time=%.1f", TeamName(team), s.plan.name.c_str(), to.name.c_str(), RoundTime());
+			Start(team, to, "deadline", true);
+			Assign(team, true);
+			return;
+		}
+		if (!going && s.plan.finish.empty())
+		{
+			Drop(team, "deadline");
+			return;
+		}
+		if (!going)
+		{
+			Finish(team, true);
+			return;
+		}
+	}
+	Balance(team);
+	PassOn(team);
+	Meetings(team);
+	Finish(team);
+}
+
+void P::NewRound()
+{
+	if (!s_ended)
+		EndRound(0);
+	s_round = LsRoundSerial();
+	s_beganAt = gpGlobals->time;
+	s_picked = false;
+	s_ended = false;
+	s_planted = -1;
+	for (int k = 0; k < 2; k++)
+	{
+		if (s_side[k].on || (k ? cv_ls_plan_ct : cv_ls_plan_t).string[0])
+			Publish(k, "", false);
+		s_side[k] = Side();
+	}
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_bots[i] = Bot();
+	Load();
+	if (s_simWait)
+		s_simWait = false;
+}
+
+static std::string Json(const P::Side &s)
+{
+	if (s.first.empty())
+		return "null";
+	char buf[200];
+	std::string out = "{\"plan\":\"" + s.first + "\"";
+	if (s.plan.name != s.first)
+		out += ",\"finish\":\"" + s.plan.name + "\"";
+	out += ",\"why\":\"" + s.why + "\",\"sync\":[";
+	for (size_t i = 0; i < s.syncs.size(); i++)
+	{
+		Q_snprintf(buf, sizeof(buf), "%s%.1f", i ? "," : "", s.syncs[i]);
+		out += buf;
+	}
+	Q_snprintf(buf, sizeof(buf), "],\"throws\":%d,\"missed\":%d,\"deaths\":%d", s.throws, s.missed, s.deaths);
+	out += buf;
+	if (s.died)
+	{
+		Q_snprintf(buf, sizeof(buf), ",\"first_death\":[%.0f,%.0f,%.0f],\"first_death_at\":%.1f", s.deathAt.x, s.deathAt.y, s.deathAt.z, s.deathTime);
+		out += buf;
+	}
+	if (!s.drop.empty())
+	{
+		Q_snprintf(buf, sizeof(buf), ",\"drop\":\"%s\",\"drop_at\":%.1f,\"drop_spot\":[%.0f,%.0f,%.0f]", s.drop.c_str(), s.dropTime, s.dropAt.x, s.dropAt.y, s.dropAt.z);
+		out += buf;
+	}
+	return out + "}";
+}
+
+// The round's over (winner 0: nobody, a restart or a draw)
+void P::EndRound(int winner)
+{
+	if (s_ended)
+		return;
+	s_ended = true;
+	for (int k = 0; k < 2; k++)
+	{
+		Side &s = s_side[k];
+		Memory &m = s_mem[k];
+		if (!winner)
+			continue;
+		m.won = winner == TeamOf(k);
+		m.losses = m.won ? 0 : m.losses + 1;
+		if (s.first.empty())
+			continue;
+		Result *r = nullptr;
+		for (Result &x : s_results)
+			if (x.team == TeamOf(k) && x.name == s.first)
+				r = &x;
+		if (!r)
+		{
+			s_results.push_back({ s.first, TeamOf(k), 0, 0, 0, 0, false });
+			r = &s_results.back();
+		}
+		r->wonLast = m.won;
+		r->uses++;
+		r->won += m.won ? 1 : 0;
+		r->lost += m.won ? 0 : 1;
+		r->lostRow = m.won ? 0 : r->lostRow + 1;
+	}
+	bool sim = s_simLeft > 0 && !s_simWait && winner;
+	if (sim || !s_side[0].first.empty() || !s_side[1].first.empty())
+	{
+		char head[200];
+		if (sim)
+		{
+			s_simDone++;
+			s_simWins[winner == CT ? 1 : 0]++;
+			s_simLeft--;
+		}
+		Q_snprintf(head, sizeof(head), "{\"round\":%d,\"map\":\"%s\",\"winner\":\"%s\",\"secs\":%.1f,\"planted\":%d,\"t\":",
+			sim ? s_simDone : s_round, s_map, winner == CT ? "ct" : winner == TERRORIST ? "t" : "none", RoundTime(), s_planted);
+		std::string j = std::string(head) + Json(s_side[0]) + ",\"ct\":" + Json(s_side[1]) + "}";
+		if (sim)
+			SimPrint("LS_PLANSIM", j);
+		else
+			UTIL_LogPrintf("LS_PLANROUND %s\n", j.c_str());
+		if (sim && s_simLeft <= 0)
+		{
+			SimPrint("LS_PLANSIM_END", UTIL_VarArgs("{\"rounds\":%d,\"t\":%d,\"ct\":%d}", s_simDone, s_simWins[0], s_simWins[1]));
+			s_mem[0].force = s_mem[1].force = 0;
+			s_simLeft = 0;
+			Answer("sim done %d %d %d", s_simDone, s_simWins[0], s_simWins[1]);
+		}
+	}
+	for (int k = 0; k < 2; k++)
+		s_side[k].on = false;
+}
+
+// Where the grenades in the air go off
+void P::Flights()
+{
+	int flying = 0;
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		Thrown &t = s_thrown[i];
+		if (!t.flying)
+			continue;
+		CBaseEntity *e = t.ent;
+		bool gone = !e || (e->pev->effects & EF_NODRAW) || (e->pev->flags & FL_KILLME) || gpGlobals->time - t.time > 12.0f || gpGlobals->time < t.time;
+		if (!gone)
+		{
+			t.pos = e->pev->origin;
+			gone = t.kind == WEAPON_SMOKEGRENADE ? (gpGlobals->time > e->pev->dmgtime + 0.2f && e->pev->velocity.IsLengthLessThan(1.0f))
+				: gpGlobals->time >= e->pev->dmgtime + 0.05f;
+		}
+		if (!gone)
+		{
+			flying++;
+			continue;
+		}
+		t.flying = false;
+		t.landed = true;
+		CBasePlayer *by = UTIL_PlayerByIndex(i);
+		if (t.kind == WEAPON_SMOKEGRENADE && by && (by->m_iTeam == CT || by->m_iTeam == TERRORIST))
+			s_side[Slot(by->m_iTeam)].smokeAt = gpGlobals->time;
+		if (t.planned)
+			Note("landed who=%d kind=%s at=%.0f,%.0f,%.0f off=%.0f", i, NadeName(t.kind), t.pos.x, t.pos.y, t.pos.z, float((t.pos - t.want).Length()));
+	}
+	s_flying = flying;
+}
+
+void P::Step()
+{
+	if (!gpGlobals->mapname || !TheCSBots() || !CSGameRules())
+		return;
+	float now = gpGlobals->time;
+	if (Q_strcmp(s_map, STRING(gpGlobals->mapname)) != 0)
+	{
+		Q_strlcpy(s_map, STRING(gpGlobals->mapname));
+		s_hash = 0;
+		s_navLoads = -1;
+		s_round = -1;
+		s_nextStep = 0.0f;
+		s_ended = true;
+		s_simLeft = 0;
+		s_flying = 0;
+		s_plans.clear();
+		s_throws.clear();
+		s_results.clear();
+		for (int k = 0; k < 2; k++)
+		{
+			s_book[k] = Book();
+			s_side[k] = Side();
+			s_mem[k] = Memory();
+		}
+		for (int i = 0; i <= MAX_CLIENTS; i++)
+		{
+			s_bots[i] = Bot();
+			s_thrown[i] = Thrown();
+		}
+	}
+	if (s_flying)
+		Flights();
+	if (s_nextStep > now + 1.0f)
+		s_nextStep = 0.0f;
+	if (now < s_nextStep || TheNavAreaList.empty())
+		return;
+	s_nextStep = now + 0.2f;
+	if (s_round != LsRoundSerial())
+		NewRound();
+	if (s_plans.empty())
+		return;
+	if (!s_picked && now - s_beganAt > 0.3f)
+	{
+		s_picked = true;
+		for (int k = 0; k < 2; k++)
+			if (!s_side[k].on)
+				Pick(TeamOf(k));
+	}
+	if (!s_picked)
+		return;
+	for (int k = 0; k < 2; k++)
+		SideStep(TeamOf(k));
+}
+
+// ---- one bot -------------------------------------------------------------------------------
+
+// a spot at the stop for each of the group: the first right on it, the others round it
+Vector P::Spread(const Vector &at, int slot)
+{
+	Vector base = OnNav(at);
+	if (slot == 0)
+		return base;
+	for (int k = 0; k < 6; k++)
+	{
+		float a = RANDOM_FLOAT(0.0f, 2.0f * float(M_PI)), r = RANDOM_FLOAT(50.0f, 140.0f);
+		Vector p = base + Vector(cosf(a) * r, sinf(a) * r, 16.0f);
+		CNavArea *area = TheNavAreaGrid.GetNavArea(&p);
+		if (!area || (area->GetAttributes() & NAV_JUMP))
+			continue;
+		p.z = area->GetZ(&p);
+		if (Q_fabs(p.z - base.z) > 48.0f)
+			continue;
+		TraceResult tr;
+		UTIL_TraceLine(base + Vector(0, 0, 40.0f), p + Vector(0, 0, 40.0f), ignore_monsters, nullptr, &tr);
+		if (tr.flFraction >= 1.0f)
+			return p;
+	}
+	return base;
+}
+
+void P::Out(CCSBot *me, Bot *b, const char *why)
+{
+	if (b->sv != SV_NONE)
+		ThrowEnd(me, b, "out");
+	b->phase = PH_OUT;
+	Note("out team=%s bot=\"%s\" why=\"%s\" time=%.1f", TeamName(me->m_iTeam), STRING(me->pev->netname), why, RoundTime());
+}
+
+void P::SendGo(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	const Group &g = s.plan.groups[b->group];
+	bool last = b->stop + 1 >= (int)g.stops.size();
+	// (a T's last leg into the site: the team's push, the same as their own)
+	if (last && me->m_iTeam == TERRORIST && g.site >= 0 && g.stops[b->stop].act != PA_HOLD && s.plan.finish.empty()
+		&& TheCSBots()->GetZone(g.site) == LsTSite())
+		me->LsPlanPush(TheCSBots()->GetZone(g.site), b->dest);
+	else if (me->GetTask() != CCSBot::SEEK_AND_DESTROY)
+		me->SetTask(CCSBot::SEEK_AND_DESTROY);
+	me->SetDisposition(CCSBot::ENGAGE_AND_INVESTIGATE);
+	me->MoveTo(&b->dest, FASTEST_ROUTE);
+	me->Run();
+	b->stamp = me->GetStateTimestamp();
+	b->nextTry = gpGlobals->time + 1.0f;
+	me->LsWhy(UTIL_VarArgs("plan: to stop %d of group %d", b->stop, b->group));
+}
+
+void P::Next(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	const Group &g = s.plan.groups[b->group];
+	if (b->stop + 1 >= (int)g.stops.size())
+	{
+		b->phase = PH_DONE;
+		Note("done team=%s bot=\"%s\" group=%d time=%.1f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, RoundTime());
+		me->Idle();
+		return;
+	}
+	b->stop++;
+	b->phase = PH_GO;
+	b->tries = 0;
+	b->best = 1e9f;
+	b->dest = Spread(g.stops[b->stop].at, b->slot);
+	SendGo(me, b);
+}
+
+void P::Wait(CCSBot *me, Bot *b)
+{
+	me->SetTask(CCSBot::HOLD_POSITION);
+	me->Hide(me->GetLastKnownArea(), 40.0f, 150.0f, true);
+	me->SetDisposition(CCSBot::OPPORTUNITY_FIRE);
+	b->stamp = me->GetStateTimestamp();
+	b->nextTry = gpGlobals->time + 1.5f;
+	me->LsWhy("plan: waiting for everyone");
+}
+
+// Holding a stop, its eyes on the way the other side comes
+void P::Hold(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	Stop &st = s.plan.groups[b->group].stops[b->stop];
+	if (!st.hasYaw)
+	{
+		st.hasYaw = true;
+		Vector here = OnNav(st.at);
+		const Vector *from = LsEnemySpawn(me->m_iTeam);
+		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&here);
+		CNavArea *start = from ? TheNavAreaGrid.GetNearestNavArea(from) : nullptr;
+		Vector look = from ? *from : here + Vector(100, 0, 0);
+		ShortestPathCost cost;
+		if (start && to && start != to && NavAreaBuildPath(start, to, &here, cost))
+		{
+			Vector eye = here + Vector(0, 0, 50.0f);
+			int guard = 0;
+			for (CNavArea *a = to->GetParent(); a && guard < 400; a = a->GetParent(), guard++)
+			{
+				Vector c = *a->GetCenter() + Vector(0, 0, 50.0f);
+				TraceResult tr;
+				UTIL_TraceLine(eye, c, ignore_monsters, ignore_glass, nullptr, &tr);
+				if (tr.flFraction < 1.0f && (look - here).IsLengthGreaterThan(200.0f) && guard > 0)
+					break;
+				look = c;
+			}
+		}
+		st.yaw = UTIL_VecToYaw(look - here);
+	}
+	bool last = b->stop + 1 >= (int)s.plan.groups[b->group].stops.size();
+	float secs = last ? clamp(LsTimeLeft() + 10.0f, 10.0f, 180.0f) : Q_max(2.0f, b->until - gpGlobals->time);
+	bool bombCt = me->m_iTeam == CT && TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB;
+	me->SetTask(bombCt ? CCSBot::GUARD_BOMB_ZONE : CCSBot::HOLD_POSITION);
+	// (the first on the stop itself, the others in cover close by)
+	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&st.at);
+	if (b->slot == 0 || !area)
+		me->Hide(&b->dest, secs, true);
+	else
+		me->Hide(area, secs, 350.0f, true);
+	me->SetDisposition(CCSBot::OPPORTUNITY_FIRE);
+	b->stamp = me->GetStateTimestamp();
+	b->nextTry = gpGlobals->time + 3.0f;
+	me->LsWhy("plan: holding");
+}
+
+void P::Arrive(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	const Group &g = s.plan.groups[b->group];
+	const Stop &st = g.stops[b->stop];
+	float now = gpGlobals->time;
+	bool last = b->stop + 1 >= (int)g.stops.size();
+	Note("at team=%s bot=\"%s\" group=%d stop=%d time=%.1f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop, RoundTime());
+	b->hereAt = now;
+	s.reached[b->group] = Q_max(s.reached[b->group], b->stop);
+	if (!st.onContact)
+		ClaimThrow(me, b);
+	if (st.act == PA_WAIT && !last && !WaitOver(me, b))
+	{
+		b->phase = PH_WAIT;
+		// (a newer player doesn't always think of it)
+		float skill = me->LsSkill();
+		float forget = (skill < 0.35f ? 0.5f : skill < 0.6f ? 0.12f : 0.0f) * (LsMatch() ? 0.4f : 1.0f);
+		b->until = RANDOM_FLOAT(0.0f, 1.0f) < forget ? now + RANDOM_FLOAT(0.5f, 2.0f) : 0.0f;
+		if (b->sv == SV_NONE || b->svOnGo)
+			Wait(me, b);
+		return;
+	}
+	bool hold = st.act == PA_HOLD || (last && !s.plan.finish.empty());
+	// (the bomb's carrier doesn't sit on it at the end of the plan)
+	if (hold && !(last && me->IsCarryingBomb() && s.plan.finish.empty()))
+	{
+		b->phase = PH_HOLD;
+		b->until = now + (st.secs > 0.0f ? st.secs : 15.0f);
+		b->tries = 0;
+		if (b->sv == SV_NONE)
+			Hold(me, b);
+		return;
+	}
+	if (b->sv == SV_NONE)
+		Next(me, b);
+}
+
+// Something that comes before any plan
+bool P::Busy(CCSBot *me)
+{
+	float now = gpGlobals->time;
+	if (me->IsAttacking() || me->IsEnemyVisible() || me->IsBlind() || me->IsOnLadder() || me->IsUsingLadder() || me->IsBuying()
+		|| me->IsEscapingFromBomb() || me->IsDefusingBomb() || me->GetHostageEscortCount() > 0
+		|| me->m_state == &me->m_plantBombState || me->m_state == &me->m_fetchBombState)
+		return true;
+	if (me->GetTimeSinceLastSawEnemy() < 3.0f || me->GetTimeSinceAttacked() < 3.0f)
+		return true;
+	// (gone to help a teammate, taking cover, seeing to a noise: for a moment)
+	if (now - me->m_lsTradeAt < 4.0f && now >= me->m_lsTradeAt)
+		return true;
+	if (me->m_state == &me->m_investigateNoiseState && now - me->GetStateTimestamp() < 5.0f)
+		return true;
+	return false;
+}
+
+// What the plan has it doing now (true: that's what it's doing; false: something else comes first)
+bool P::Drive(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	float now = gpGlobals->time;
+	if (b->phase >= PH_DONE || b->phase == PH_NONE)
+		return false;
+	if (Busy(me))
+	{
+		if (b->sv != SV_NONE && !(b->svOnGo && b->sv == SV_WALK))
+			ThrowEnd(me, b, "a fight");
+		return false;
+	}
+	const Group &g = s.plan.groups[b->group];
+	const Stop &st = g.stops[b->stop];
+	bool mine = b->stamp >= 0.0f && me->GetStateTimestamp() == b->stamp;
+	// (in cover on its own account after a fight: left there a while)
+	if (!mine && me->IsHiding() && Q_min(me->GetTimeSinceLastSawEnemy(), me->GetTimeSinceAttacked()) < 9.0f)
+		return false;
+	if (b->sv != SV_NONE && ThrowTick(me, b))
+		return true;
+	switch (b->phase)
+	{
+	case PH_GO:
+	{
+		if (now < b->startAt)
+		{
+			me->ResetStuckMonitor();
+			return true;
+		}
+		Vector to = b->dest - me->pev->origin;
+		float d = float(to.Length2D());
+		if (d < 110.0f && Q_fabs(to.z) < 90.0f)
+		{
+			Arrive(me, b);
+			return true;
+		}
+		// (the carrier's in the site: that'll do)
+		if (b->stop + 1 >= (int)g.stops.size() && me->IsCarryingBomb() && me->IsAtBombsite() && g.site >= 0)
+		{
+			Next(me, b);
+			return true;
+		}
+		if (!(mine && me->IsMovingTo()) && now >= b->nextTry)
+		{
+			if (d < b->best - 200.0f)
+			{
+				b->best = d;
+				b->tries = 0;
+			}
+			// (no way there: the next one)
+			if (++b->tries > 5)
+			{
+				Note("skip team=%s bot=\"%s\" group=%d stop=%d (no way there) dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop, d);
+				Next(me, b);
+				return true;
+			}
+			SendGo(me, b);
+		}
+		// (quietly till they've met someone; the knife out to run, if asked)
+		if (s.contactAt < 0.0f)
+		{
+			if (g.walk)
+				me->Walk();
+			else if (g.knife && !me->IsUsingKnife() && !me->LsNadeBusy())
+			{
+				me->m_lsKnifeOkUntil = now + 2.0f;
+				me->EquipKnife();
+			}
+			if (g.knife)
+				me->m_lsKnifeOkUntil = now + 2.0f;
+		}
+		return true;
+	}
+	case PH_WAIT:
+		if (WaitOver(me, b) || (b->until > 0.0f && now >= b->until))
+		{
+			// (everyone to their own moment: the better ones are quick)
+			if (b->startAt < now - 3.0f)
+				b->startAt = now + RANDOM_FLOAT(0.05f, 0.3f) + RANDOM_FLOAT(0.0f, 0.8f) * (1.0f - me->LsSkill());
+			if (now < b->startAt)
+				return true;
+			if (b->sv != SV_NONE && b->svOnGo)
+			{
+				b->svOnGo = false;
+				b->svAt = now;
+				b->svUntil = now + 8.0f;
+				return true;
+			}
+			Next(me, b);
+			return true;
+		}
+		if (!(mine && me->IsHiding()) && now >= b->nextTry)
+			Wait(me, b);
+		// (its throw went to someone who didn't live to make it)
+		if (b->sv == SV_NONE && !st.onContact && now - b->hereAt > 4.0f)
+			ClaimThrow(me, b);
+		return true;
+	case PH_HOLD:
+	{
+		bool last = b->stop + 1 >= (int)g.stops.size();
+		// (a throw kept for when they come)
+		if (st.onContact && b->sv == SV_NONE && now - s.contactAt < 6.0f && s.contactAt > 0.0f && (g.stops[b->stop].at - me->pev->origin).IsLengthLessThan(600.0f))
+			ClaimThrow(me, b);
+		if (!last && st.until > 0.0f && RoundTime() >= st.until)
+			b->until = now;
+		if (!last && now >= b->until)
+		{
+			Next(me, b);
+			return true;
+		}
+		if (!(mine && me->IsHiding()) && now >= b->nextTry)
+		{
+			// (no way to hold there: it plays on as it likes)
+			if (++b->tries > 8)
+				b->phase = PH_DONE;
+			else
+				Hold(me, b);
+		}
+		return true;
+	}
+	}
+	return false;
+}
+
+// ---- throws --------------------------------------------------------------------------------
+
+// The stop's throw: this one takes it, if it has the grenade and thinks of it
+bool P::ClaimThrow(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	const Stop &st = s.plan.groups[b->group].stops[b->stop];
+	float skill = me->LsSkill(), now = gpGlobals->time;
+	const Throw *t = nullptr;
+	int kind = 0, bit = 0;
+	for (int k = 0; k < 3 && !kind; k++)
+	{
+		unsigned char &done = s.thrown[b->group][b->stop];
+		if (!st.thr[k] || (done & (1 << k)))
+			continue;
+		t = st.thr[k] < 0 ? FindThrow(-st.thr[k]) : nullptr;
+		int id = st.thr[k] > 0 ? st.thr[k] : t ? t->kind : 0;
+		if (!id || !me->LsHasNade(id) || (t && (t->at - me->pev->origin).IsLengthGreaterThan(1200.0f)))
+			continue;
+		bit = 1 << k;
+		done |= bit;
+		kind = id;
+	}
+	if (!kind)
+		return false;
+	float miss = (skill < 0.35f ? 0.35f : skill < 0.7f ? 0.2f : 0.03f) * (LsMatch() ? 0.6f : 1.0f);
+	if (RANDOM_FLOAT(0.0f, 1.0f) < miss)
+	{
+		s.missed++;
+		Note("forgot team=%s bot=\"%s\" kind=%s stop=%d", TeamName(me->m_iTeam), STRING(me->pev->netname), NadeName(kind), b->stop);
+		return false;
+	}
+	b->svBit = bit;
+	b->sv = SV_WALK;
+	b->svStop = b->stop;
+	b->svKind = kind;
+	b->svSaved = t ? t->id : 0;
+	// (a flash or HE at a meeting goes when they do; a smoke as soon as it's there)
+	b->svOnGo = st.meet >= 0 && s.meets <= st.meet && kind != WEAPON_SMOKEGRENADE;
+	b->svAt = now + RANDOM_FLOAT(0.1f, 0.4f) + (skill < 0.5f ? RANDOM_FLOAT(0.5f, 3.0f) * (1.0f - skill) : 0.0f);
+	b->svUntil = now + (t ? 14.0f : 9.0f);
+	b->svPhaseAt = now;
+	b->letGo = false;
+	// (how well it throws: its hand is off by this much, the same way as any of its grenades)
+	float bad = Q_min(1.0f, (1.0f - skill) * (1.2f - me->LsTrait(42)));
+	bad = bad * bad * (LsMatch() ? 0.5f : 1.0f);
+	b->errYaw = RANDOM_FLOAT(-6.0f, 6.0f) * bad;
+	b->errPitch = RANDOM_FLOAT(-4.0f, 4.0f) * bad;
+	b->errSpeed = 1.0f + RANDOM_FLOAT(-0.05f, 0.05f) * bad;
+	return true;
+}
+
+void P::ThrowEnd(CCSBot *me, Bot *b, const char *how)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	bool done = !Q_strcmp(how, "thrown");
+	Note("throw team=%s bot=\"%s\" kind=%s saved=%d stop=%d how=\"%s\" time=%.1f", TeamName(me->m_iTeam), STRING(me->pev->netname), NadeName(b->svKind),
+		b->svSaved, b->svStop, how, RoundTime());
+	if (done)
+		s.throws++;
+	else
+	{
+		s.missed++;
+		// (called off by a fight: someone else may still throw it)
+		if (b->svBit && b->group < MAX_GROUPS && b->svStop < MAX_STOPS)
+			s.thrown[b->group][b->svStop] &= ~b->svBit;
+		b->svBit = 0;
+	}
+	b->sv = SV_NONE;
+	b->letGo = false;
+	b->svOnGo = false;
+	b->nextTry = 0.0f;
+	b->stamp = -1.0f;
+	if (me->m_lsNadePhase == CCSBot::LS_NADE_PLAN)
+		me->m_lsNadePhase = 0;
+	if (!me->m_lsNadePhase && me->IsUsingGrenade())
+		me->EquipBestWeapon(MUST_EQUIP);
+	me->StandUp();
+}
+
+// A spot some way along the next stretch (as the app draws it)
+bool P::StretchTarget(CCSBot *me, const Stop &from, const Stop *to, float frac, Vector *out)
+{
+	Vector a = OnNav(from.at);
+	Vector z;
+	if (to)
+		z = OnNav(to->at);
+	else
+	{
+		// (the last stop: the way the other side comes)
+		const Vector *enemy = LsEnemySpawn(me->m_iTeam);
+		if (!enemy)
+			return false;
+		z = *enemy;
+	}
+	CNavArea *sa = TheNavAreaGrid.GetNearestNavArea(&a), *za = TheNavAreaGrid.GetNearestNavArea(&z);
+	if (!sa || !za)
+		return false;
+	std::vector<Vector> way;
+	ShortestPathCost cost;
+	if (sa != za && NavAreaBuildPath(sa, za, &z, cost))
+	{
+		int guard = 0;
+		for (CNavArea *p = za->GetParent(); p && p != sa && guard < 500; p = p->GetParent(), guard++)
+			way.push_back(*p->GetCenter());
+		std::reverse(way.begin(), way.end());
+	}
+	way.push_back(z);
+	float total = 0.0f;
+	Vector prev = a;
+	for (const Vector &p : way)
+	{
+		total += float((p - prev).Length2D());
+		prev = p;
+	}
+	float left = Q_min(total * 0.55f, 850.0f) * frac;
+	prev = a;
+	for (const Vector &p : way)
+	{
+		float l = float((p - prev).Length2D());
+		if (left <= l && l > 1.0f)
+		{
+			*out = prev + (p - prev) * (left / l) + Vector(0, 0, 10.0f);
+			return true;
+		}
+		left -= l;
+		prev = p;
+	}
+	*out = z + Vector(0, 0, 10.0f);
+	return true;
+}
+
+// Its throw, a step on (true: that's what it's doing; false: nothing to do yet, carry on)
+bool P::ThrowTick(CCSBot *me, Bot *b)
+{
+	Side &s = s_side[Slot(me->m_iTeam)];
+	const Group &g = s.plan.groups[b->group];
+	float now = gpGlobals->time;
+	if (b->svOnGo)
+		return false;
+	if (now > b->svUntil)
+	{
+		ThrowEnd(me, b, "took too long");
+		return false;
+	}
+	const Throw *t = b->svSaved ? FindThrow(b->svSaved) : nullptr;
+	if (b->svSaved && !t)
+	{
+		ThrowEnd(me, b, "gone");
+		return false;
+	}
+	if (!t)
+	{
+		// ---- just a flash, smoke or HE toward the next stretch
+		if (b->sv == SV_WALK)
+		{
+			if (now < b->svAt)
+				return true;
+			const Stop &st = g.stops[b->svStop];
+			const Stop *to = b->svStop + 1 < (int)g.stops.size() ? &g.stops[b->svStop + 1] : nullptr;
+			static const float fracs[] = { 1.0f, 0.75f, 1.3f, 0.5f };
+			Vector target, aim, burst;
+			bool ok = false, unsafe = false;
+			for (float f : fracs)
+			{
+				if (!StretchTarget(me, st, to, f, &target) || !me->LsPlanThrow(b->svKind, target, 260.0f, &aim, &burst))
+					continue;
+				if ((b->svKind == WEAPON_FLASHBANG && !me->LsFlashSafe(burst, false)) || (b->svKind == WEAPON_HEGRENADE && !LsHeSafe(me, burst)))
+				{
+					unsafe = true;
+					continue;
+				}
+				ok = true;
+				break;
+			}
+			if (!ok)
+			{
+				// (a teammate in the way of it: a moment, then never mind)
+				if (unsafe && now < b->svAt + 2.5f)
+					return true;
+				ThrowEnd(me, b, unsafe ? "a teammate's there" : "no throw lands there");
+				return false;
+			}
+			me->m_lsNadeBurst = burst;
+			b->svTo = burst;
+			me->LsNadeStart(b->svKind, aim, 4.0f);
+			b->sv = SV_PLAIN;
+			b->svPhaseAt = now;
+			b->svUntil = Q_max(b->svUntil, now + 7.0f);
+			me->LsWhy("plan: throwing");
+			return true;
+		}
+		// (called off by the grenade code: an enemy, walked on)
+		if (b->sv == SV_PLAIN && me->m_lsNadePhase == 0)
+		{
+			ThrowEnd(me, b, "called off");
+			return false;
+		}
+		me->ResetStuckMonitor();
+		return true;
+	}
+
+	// ---- a saved one: to the very spot, the same view, and let go the same way
+	Vector flat = t->at - me->pev->origin;
+	float d = float(flat.Length2D());
+	if (b->sv > SV_WALK && me->m_lsNadePhase != CCSBot::LS_NADE_PLAN)
+	{
+		ThrowEnd(me, b, "called off");
+		return false;
+	}
+	switch (b->sv)
+	{
+	case SV_WALK:
+		if (now < b->svAt && d > 60.0f)
+			b->svAt = now;
+		if (d < 50.0f && Q_fabs(flat.z) < 72.0f)
+		{
+			me->SelectItem(b->svKind == WEAPON_FLASHBANG ? "weapon_flashbang" : b->svKind == WEAPON_SMOKEGRENADE ? "weapon_smokegrenade" : "weapon_hegrenade");
+			me->m_lsNadePhase = CCSBot::LS_NADE_PLAN;
+			b->svTo = t->at;
+			// (a running throw: from a few steps back, if there's floor)
+			if (t->how == HOW_RUN && t->pv.Length2D() > 50.0f)
+			{
+				Vector back = t->at - t->pv * (110.0f / float(t->pv.Length2D()));
+				TraceResult tr;
+				UTIL_TraceHull(t->at, back, ignore_monsters, human_hull, me->edict(), &tr);
+				if (tr.flFraction >= 1.0f && !tr.fStartSolid && TheNavAreaGrid.GetNavArea(&back))
+					b->svTo = back;
+			}
+			me->DestroyPath();
+			b->sv = SV_SETTLE;
+			b->svPhaseAt = now;
+			return true;
+		}
+		if (!(b->stamp >= 0.0f && me->GetStateTimestamp() == b->stamp && me->IsMovingTo()) && now >= b->nextTry)
+		{
+			Vector to = OnNav(t->at);
+			me->MoveTo(&to, FASTEST_ROUTE);
+			b->stamp = me->GetStateTimestamp();
+			b->nextTry = now + 1.0f;
+		}
+		return true;
+	case SV_SETTLE:
+		if (float((b->svTo - me->pev->origin).Length2D()) < 5.0f || now - b->svPhaseAt > 2.0f)
+		{
+			b->sv = SV_AIM;
+			b->svPhaseAt = now;
+		}
+		return true;
+	case SV_AIM:
+	{
+		CBasePlayerWeapon *w = me->GetActiveWeapon();
+		bool pin = w && w->m_iId == b->svKind && w->m_flStartThrow > 0.0f && now - w->m_flStartThrow > 0.6f;
+		float off = Q_fabs(NormalizeAngle(me->pev->v_angle.y - (t->yaw + b->errYaw))) + Q_fabs(NormalizeAngle(me->pev->v_angle.x - (t->pitch + b->errPitch)));
+		if (pin && now >= b->svAt && (off < 1.0f || now - b->svPhaseAt > 3.0f))
+		{
+			b->svPhaseAt = now;
+			if (t->how == HOW_RUN)
+				b->sv = SV_RUN;
+			else if (t->how == HOW_JUMP)
+			{
+				me->Jump(MUST_JUMP);
+				b->sv = SV_AIR;
+			}
+			else
+			{
+				b->letGo = true;
+				b->sv = SV_OUT;
+			}
+		}
+		return true;
+	}
+	case SV_RUN:
+	{
+		Vector dir = t->pv.Make2D().IsLengthGreaterThan(1.0f) ? t->pv * (1.0f / float(t->pv.Length2D())) : Vector(1, 0, 0);
+		if (DotProduct(me->pev->origin - t->at, dir) > -20.0f || now - b->svPhaseAt > 1.2f)
+		{
+			b->letGo = true;
+			b->sv = SV_OUT;
+		}
+		return true;
+	}
+	case SV_AIR:
+		if ((!(me->pev->flags & FL_ONGROUND) && me->pev->velocity.z <= t->pv.z + 60.0f) || now - b->svPhaseAt > 0.7f)
+		{
+			b->letGo = true;
+			b->sv = SV_OUT;
+		}
+		return true;
+	}
+	return true;
+}
+
+// ---- the bot's own hooks -------------------------------------------------------------------
+
+bool CCSBot::LsPlanOn() const
+{
+	if (!s_side[P::Slot(m_iTeam)].on || (m_iTeam != CT && m_iTeam != TERRORIST))
+		return false;
+	const P::Bot *b = P::Of(this);
+	return b && b->phase < PH_DONE && const_cast<CCSBot *>(this)->IsAlive();
+}
+
+bool CCSBot::LsPlanMoving() const
+{
+	const P::Bot *b = LsPlanOn() ? P::Of(this) : nullptr;
+	return b && b->phase != PH_HOLD;
+}
+
+bool CCSBot::LsPlanThrowing() const
+{
+	const P::Bot *b = LsPlanOn() ? P::Of(this) : nullptr;
+	return b && b->sv >= SV_SETTLE;
+}
+
+void CCSBot::LsPlanTick()
+{
+	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver())
+		return;
+	LS_PROF("LsPlanTick");
+	P::Bot *b = P::Of(this);
+	float now = gpGlobals->time;
+	int round = LsRoundSerial();
+	// a person's order takes it out of the plan; so does going with someone, or its own rotation
+	const char *why = nullptr;
+	// (the bomb's lying there: the one nearest goes for it, then it's back on the plan)
+	if (m_iTeam == TERRORIST && TheCSBots()->GetLooseBomb() && m_state != &m_fetchBombState && !P::Busy(this) && NoticeLooseBomb() && LsFetchesBomb())
+	{
+		FetchBomb();
+		return;
+	}
+	if (LsOrderActive() || LsStuntActive() || m_lsPlantOrderRound == round || m_lsCallRound == round || m_lsGiveTo.IsValid()
+		|| (FStrEq(m_lsPuppet.holdTag, "bc") && now < m_lsPuppet.holdUntil))
+		why = "order";
+	else if (IsFollowing())
+		why = "following";
+	else if (m_lsSaving)
+		why = "saving";
+	else if (m_lsRotateZone >= 0 && now < m_lsRotateZoneUntil)
+		why = "rotating";
+	else if (GetGameState()->IsLooseBombLocationKnown() && m_iTeam == CT)
+		why = "bomb's down";
+	if (why)
+	{
+		P::Out(this, b, why);
+		return;
+	}
+	P::Drive(this, b);
+}
+
+// Told to stay at its post: no rotating to the other site
+bool CCSBot::LsPlanStays() const
+{
+	const P::Bot *b = LsPlanOn() ? P::Of(this) : nullptr;
+	return b && s_side[P::Slot(m_iTeam)].plan.groups[b->group].stays;
+}
+
+// The gun its part of the plan wants (as it starts to buy)
+void CCSBot::LsPlanGun()
+{
+	if ((m_iTeam != CT && m_iTeam != TERRORIST) || !s_side[P::Slot(m_iTeam)].on)
+		return;
+	const P::Plan &p = s_side[P::Slot(m_iTeam)].plan;
+	int g = s_bots[entindex()].reserve - 1;
+	int gun = (g >= 0 && g < (int)p.groups.size()) ? p.groups[g].gun : (int)G_ANY;
+	if (g >= 0 && g < (int)p.groups.size() && gun == G_ANY && p.groups[g].kind == K_AWP)
+		gun = G_AWP;
+	if (gun == G_ANY)
+		gun = p.buy;
+	bool ct = m_iTeam == CT;
+	switch (gun)
+	{
+	case G_SAVE:  m_lsBuyPlan = 1; break;
+	case G_CHEAP: m_lsBuyPlan = 2; break;
+	case G_AWP:   if (!m_bHasPrimary && m_iAccount >= 4750) BuyWeaponByWeaponID(this, WEAPON_AWP); break;
+	case G_RIFLE: if (!m_bHasPrimary && m_iAccount >= (ct ? 3100 : 2500)) BuyWeaponByWeaponID(this, ct ? WEAPON_M4A1 : WEAPON_AK47); break;
+	case G_SMG:   if (!m_bHasPrimary && m_iAccount >= 1500) BuyWeaponByWeaponID(this, WEAPON_MP5N); break;
+	}
+}
+
+// Nothing on: the plan's next step rather than something of its own (true: it's on it)
+bool CCSBot::LsPlanIdle()
+{
+	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || LsOrderActive())
+		return false;
+	return P::Drive(this, P::Of(this));
+}
+
+// After the state machine: standing still for a throw, the last steps to its spot
+void CCSBot::LsPlanPostUpdate()
+{
+	if (!LsPlanThrowing())
+		return;
+	P::Bot *b = P::Of(this);
+	const P::Throw *t = b->svSaved ? P::FindThrow(b->svSaved) : nullptr;
+	ResetStuckMonitor();
+	LsHoldStill();
+	if (!t)
+		return;
+	if (t->how == HOW_DUCK && b->sv >= SV_AIM)
+		Crouch();
+	else
+		StandUp();
+	if (b->sv == SV_SETTLE || b->sv == SV_AIM)
+	{
+		float d = float((b->svTo - pev->origin).Length2D());
+		if (d > 3.0f && b->sv == SV_SETTLE)
+		{
+			if (d < 40.0f)
+				Walk();
+			MoveTowardsPosition(&b->svTo);
+		}
+	}
+	else if (b->sv == SV_RUN || (b->sv >= SV_AIR && t->how != HOW_STAND && t->how != HOW_DUCK && t->pv.Length2D() > 50.0f))
+	{
+		Run();
+		Vector to = pev->origin + Vector(t->pv.x, t->pv.y, 0.0f);
+		MoveTowardsPosition(&to);
+	}
+	if (IsUsingGrenade() && !b->letGo)
+		PrimaryAttack();
+}
+
+// Upkeep: a saved throw's view, held
+bool CCSBot::LsPlanAimTick()
+{
+	if (!LsPlanThrowing())
+		return false;
+	P::Bot *b = P::Of(this);
+	const P::Throw *t = b->svSaved ? P::FindThrow(b->svSaved) : nullptr;
+	if (!t || b->sv < SV_AIM || b->sv == SV_PLAIN)
+		return false;
+	SetLookAngles(t->yaw + b->errYaw, t->pitch + b->errPitch);
+	return true;
+}
+
+bool CCSBot::LsPlanLetGo() const
+{
+	const P::Bot *b = LsPlanThrowing() ? P::Of(this) : nullptr;
+	return b && b->letGo;
+}
+
+bool CCSBot::LsPlanHoldYaw(float *yaw) const
+{
+	const P::Bot *b = LsPlanOn() ? P::Of(this) : nullptr;
+	if (!b || b->phase != PH_HOLD)
+		return false;
+	const P::Stop &st = s_side[P::Slot(m_iTeam)].plan.groups[b->group].stops[b->stop];
+	*yaw = st.yaw;
+	return st.hasYaw;
+}
+
+// ---- the game's hooks ----------------------------------------------------------------------
+
+void LsPlansRegister()
+{
+	CVAR_REGISTER(&cv_bot_ls_plans);
+	CVAR_REGISTER(&cv_bot_ls_throw_fix);
+	CVAR_REGISTER(&cv_ls_plan_ev);
+	CVAR_REGISTER(&cv_ls_plan_t);
+	CVAR_REGISTER(&cv_ls_plan_ct);
+	CVAR_REGISTER(&cv_ls_plan_mode);
+}
+
+void LsPlansStep()
+{
+	LS_PROF("LsPlansStep");
+	P::Step();
+}
+
+bool LsPlansActive(int team)
+{
+	return (team == CT || team == TERRORIST) && s_side[P::Slot(team)].on;
+}
+
+// The site a side's plan this round goes to (-1: no plan, or not to one)
+int LsPlanSite(int team)
+{
+	return LsPlansActive(team) ? s_side[P::Slot(team)].plan.site : -1;
+}
+
+void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther)
+{
+	switch (event)
+	{
+	case EVENT_TERRORISTS_WIN:
+		P::EndRound(TERRORIST);
+		break;
+	case EVENT_CTS_WIN:
+		P::EndRound(CT);
+		break;
+	case EVENT_ROUND_DRAW:
+		P::EndRound(0);
+		break;
+	case EVENT_BOMB_PLANTED:
+		if (pEntity)
+			s_planted = ZoneAt(pEntity->pev->origin);
+		break;
+	case EVENT_PLAYER_DIED:
+	{
+		CBasePlayer *p = (pEntity && pEntity->IsPlayer()) ? static_cast<CBasePlayer *>(pEntity) : nullptr;
+		if (!p || s_ended || (p->m_iTeam != CT && p->m_iTeam != TERRORIST))
+			break;
+		P::Side &s = s_side[P::Slot(p->m_iTeam)];
+		s.deaths++;
+		s.deathSpots.push_back(p->pev->origin);
+		s_side[1 - P::Slot(p->m_iTeam)].killAt = gpGlobals->time;
+		s.contactAt = gpGlobals->time;
+		// (its throw dies with it: someone else's now)
+		if (p->IsBot())
+		{
+			P::Bot &b = s_bots[p->entindex()];
+			if (b.sv != SV_NONE && b.round == LsRoundSerial() && b.svBit && b.group < MAX_GROUPS)
+				s.thrown[b.group][b.svStop] &= ~b.svBit;
+			b.sv = SV_NONE;
+		}
+		if (!s.died)
+		{
+			s.died = true;
+			s.deathAt = p->pev->origin;
+			s.deathTime = P::RoundTime();
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+// A grenade leaving someone's hand: noted (for /savethrow), and a bot's saved throw given the speed it
+// was saved with, off by the bot's own error. (It's on the very spot, so its own hand would be close;
+// the frame it lets go on isn't a person's.)
+Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel)
+{
+	Vector out = vel;
+	int i = pPlayer->entindex();
+	if (i < 1 || i > MAX_CLIENTS)
+		return out;
+	P::Thrown &th = s_thrown[i];
+	th = P::Thrown();
+	if (pPlayer->IsBot())
+	{
+		CCSBot *me = static_cast<CCSBot *>(pPlayer);
+		P::Bot *b = me->LsPlanOn() ? P::Of(me) : nullptr;
+		if (b && b->sv >= SV_SETTLE && b->svKind == kind)
+		{
+			th.planned = true;
+			th.want = b->svTo;
+			const P::Throw *t = b->svSaved ? P::FindThrow(b->svSaved) : nullptr;
+			if (t)
+			{
+				th.want = t->land;
+				float away = float((t->at - pPlayer->pev->origin).Length2D());
+				P::Note("release saved=%d away=%.1f speed_off=%.0f err=%.1f,%.1f", t->id, away, float((vel - t->vel).Length()), b->errYaw, b->errPitch);
+				if (cv_bot_ls_throw_fix.value > 0.0f && away < 48.0f)
+				{
+					float a = b->errYaw * float(M_PI) / 180.0f;
+					out = Vector(t->vel.x * cosf(a) - t->vel.y * sinf(a), t->vel.x * sinf(a) + t->vel.y * cosf(a), t->vel.z);
+					out.z -= float(t->vel.Length2D()) * sinf(b->errPitch * float(M_PI) / 180.0f);
+					out = out * b->errSpeed;
+				}
+			}
+			P::ThrowEnd(me, b, "thrown");
+		}
+	}
+	th.uid = Uid(pPlayer);
+	th.kind = kind;
+	th.time = gpGlobals->time;
+	th.at = pPlayer->pev->origin;
+	th.pv = pPlayer->pev->velocity;
+	th.vel = out;
+	th.pitch = float(pPlayer->pev->v_angle.x + pPlayer->pev->punchangle.x);
+	th.yaw = NormalizeAngle(float(pPlayer->pev->v_angle.y + pPlayer->pev->punchangle.y));
+	th.how = !(pPlayer->pev->flags & FL_ONGROUND) ? HOW_JUMP : (pPlayer->pev->flags & FL_DUCKING) ? HOW_DUCK
+		: th.pv.Make2D().IsLengthGreaterThan(100.0f) ? HOW_RUN : HOW_STAND;
+	return out;
+}
+
+void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade)
+{
+	int i = pPlayer->entindex();
+	if (i < 1 || i > MAX_CLIENTS || !pGrenade)
+		return;
+	s_thrown[i].ent = pGrenade;
+	s_thrown[i].pos = pGrenade->pev->origin;
+	s_thrown[i].flying = true;
+	s_flying++;
+}
+
+// ---- ls_plan -------------------------------------------------------------------------------
+
+// the rest of the command's words, from one on
+static std::string Rest(int from, int to = 99)
+{
+	std::string out;
+	for (int i = from; i < CMD_ARGC() && i < to; i++)
+		out += (out.empty() ? "" : " ") + std::string(CMD_ARGV(i));
+	return out;
+}
+
+// savethrow <player> [name]: their last throw, kept in the map's file
+void P::CmdSave()
+{
+	int i = Q_atoi(CMD_ARGV(2));
+	CBasePlayer *p = (i >= 1 && i <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(i) : nullptr;
+	Thrown *th = p ? &s_thrown[i] : nullptr;
+	if (!th || th->uid != Uid(p) || th->time > gpGlobals->time || gpGlobals->time - th->time > 60.0f)
+	{
+		Answer("savethrow none");
+		return;
+	}
+	if (!th->landed)
+	{
+		Answer("savethrow flying");
+		return;
+	}
+	std::string text;
+	bool there = ReadFile(&text);
+	if (there && (int)text.size() >= MAX_FILE - 1024)
+	{
+		Answer("savethrow full");
+		return;
+	}
+	if (there)
+		Load();
+	if ((int)s_throws.size() >= MAX_THROWS)
+	{
+		Answer("savethrow full");
+		return;
+	}
+	// where they stood: off the floor, where the jump began
+	Vector at = th->at;
+	if (th->how == HOW_JUMP)
+	{
+		float t = clamp((268.0f - float(th->pv.z)) / 800.0f, 0.0f, 0.7f);
+		at = at - Vector(th->pv.x, th->pv.y, 0.0f) * t;
+		TraceResult tr;
+		UTIL_TraceHull(th->at, Vector(at.x, at.y, th->at.z), ignore_monsters, head_hull, p->edict(), &tr);
+		at = tr.vecEndPos;
+		UTIL_TraceHull(at, at - Vector(0, 0, 120.0f), ignore_monsters, head_hull, p->edict(), &tr);
+		at = tr.vecEndPos + Vector(0, 0, 18.0f);
+	}
+	// somewhere a bot can stand
+	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at);
+	Vector on;
+	if (area)
+		area->GetClosestPointOnArea(&at, &on);
+	if (!area || (on - at).Make2D().IsLengthGreaterThan(32.0f) || Q_fabs(on.z - at.z) > 80.0f)
+	{
+		Answer("savethrow nonav");
+		return;
+	}
+	std::string name = CleanName(Rest(3).c_str());
+	int id = 1;
+	for (const Throw &t : s_throws)
+		id = Q_max(id, t.id + 1);
+	if (Plain(name.c_str()).empty())
+	{
+		const char *kind = th->kind == WEAPON_FLASHBANG ? "Flash" : th->kind == WEAPON_SMOKEGRENADE ? "Smoke" : "HE";
+		name = UTIL_VarArgs("%s %d", kind, id);
+	}
+	for (const Throw &t : s_throws)
+	{
+		if (Plain(t.name.c_str()) == Plain(name.c_str()))
+		{
+			Answer("savethrow taken %s", name.c_str());
+			return;
+		}
+	}
+	char line[400];
+	Q_snprintf(line, sizeof(line), "throw id=%d kind=%s at=%.1f,%.1f,%.1f view=%.2f,%.2f vel=%.1f,%.1f,%.1f pv=%.1f,%.1f,%.1f land=%.0f,%.0f,%.0f how=%s name=%s\n",
+		id, NadeName(th->kind), at.x, at.y, at.z, th->pitch, th->yaw, th->vel.x, th->vel.y, th->vel.z, th->pv.x, th->pv.y, th->pv.z,
+		th->pos.x, th->pos.y, th->pos.z, s_howName[th->how], name.c_str());
+	if (!there)
+		text = "lsp 1\n// Loner-Strike tactics (the app's Tactics page; /savethrow in a game)\n";
+	if (!text.empty() && text[text.size() - 1] != '\n')
+		text += "\n";
+	// (a throw line anywhere but in the middle of a plan's lines reads the same: at the end is fine)
+	text += line;
+	if (!WriteFile(text))
+	{
+		Answer("savethrow write");
+		return;
+	}
+	Load();
+	Note("savethrow by=%d id=%d kind=%s how=%s name=\"%s\"", i, id, NadeName(th->kind), s_howName[th->how], name.c_str());
+	Answer("savethrow ok %s", name.c_str());
+}
+
+void P::CmdDelete()
+{
+	std::string want = Plain(Rest(2).c_str());
+	int id = 0;
+	std::string name;
+	for (const Throw &t : s_throws)
+	{
+		if (Plain(t.name.c_str()) == want)
+		{
+			id = t.id;
+			name = t.name;
+		}
+	}
+	std::string text, out;
+	if (!id || !ReadFile(&text))
+	{
+		Answer("delthrow none");
+		return;
+	}
+	char tag[32];
+	Q_snprintf(tag, sizeof(tag), " id=%d ", id);
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		size_t end = nl == std::string::npos ? text.size() : nl + 1;
+		std::string line = text.substr(pos, end - pos);
+		pos = end;
+		size_t s = line.find_first_not_of(" \t");
+		size_t nm = line.find(" name="), tg = line.find(tag);
+		if (s != std::string::npos && line.compare(s, 6, "throw ") == 0 && tg != std::string::npos && (nm == std::string::npos || tg < nm))
+			continue;
+		out += line;
+	}
+	if (!WriteFile(out))
+	{
+		Answer("delthrow write");
+		return;
+	}
+	Load();
+	Answer("delthrow ok %s", name.c_str());
+}
+
+void Bot_LsPlanCommand()
+{
+	const char *what = CMD_ARGV(1);
+	if (!TheCSBots() || !CSGameRules())
+		return;
+	if (FStrEq(what, "list"))
+	{
+		P::Load();
+		for (const P::Plan &p : s_plans)
+			CONSOLE_ECHO("%s  %s  (%d groups, %s%s)\n", P::TeamName(p.team), p.name.c_str(), (int)p.groups.size(),
+				p.when == PW_PISTOL ? "pistol rounds" : p.when == PW_BROKE ? "when broke" : "any round", p.often == 0 ? ", only when asked" : "");
+		CONSOLE_ECHO("%d plans. Now: T %s, CT %s\n", (int)s_plans.size(), s_side[0].on ? s_side[0].plan.name.c_str() : "none", s_side[1].on ? s_side[1].plan.name.c_str() : "none");
+		return;
+	}
+	if (FStrEq(what, "reload"))
+	{
+		s_hash = 1;
+		P::Load();
+		return;
+	}
+	if (FStrEq(what, "throws"))
+	{
+		P::Load();
+		std::string all;
+		for (const P::Throw &t : s_throws)
+		{
+			CONSOLE_ECHO("%s (%s, %s)\n", t.name.c_str(), NadeName(t.kind), s_howName[t.how]);
+			if (all.size() + t.name.size() < 120)
+				all += (all.empty() ? "" : ", ") + t.name;
+		}
+		P::Answer("throws %d %s", (int)s_throws.size(), all.c_str());
+		return;
+	}
+	if (FStrEq(what, "savethrow"))
+	{
+		P::CmdSave();
+		return;
+	}
+	if (FStrEq(what, "delthrow"))
+	{
+		P::CmdDelete();
+		return;
+	}
+	if (FStrEq(what, "simstop"))
+	{
+		s_simLeft = 0;
+		s_simWait = false;
+		for (int k = 0; k < 2; k++)
+			s_mem[k].force = 0;
+		P::Answer("sim stopped");
+		return;
+	}
+	if (FStrEq(what, "sim"))
+	{
+		int rounds = Q_atoi(CMD_ARGV(2));
+		P::Load();
+		if (CMD_ARGC() < 5 || rounds < 1 || rounds > 500)
+		{
+			P::Answer("sim usage ls_plan sim <rounds> <T plan|none|book> <CT plan|none|book>");
+			return;
+		}
+		for (int k = 0; k < 2; k++)
+		{
+			const char *v = CMD_ARGV(3 + k);
+			if (!FStrEq(v, "none") && !FStrEq(v, "book") && !P::Find(P::TeamOf(k), v))
+			{
+				P::Answer("sim noplan %s", v);
+				return;
+			}
+		}
+		for (int k = 0; k < 2; k++)
+		{
+			const char *v = CMD_ARGV(3 + k);
+			P::Memory m;
+			m.force = FStrEq(v, "none") ? 2 : FStrEq(v, "book") ? 3 : 1;
+			m.forceName = v;
+			m.forceLeft = -1;
+			s_mem[k] = m;
+		}
+		s_results.clear();
+		s_simLeft = rounds;
+		s_simDone = s_simWins[0] = s_simWins[1] = 0;
+		s_simWait = true;
+		// (this round doesn't count; a fresh start)
+		s_ended = true;
+		CVAR_SET_FLOAT("sv_restart", 1.0f);
+		SimPrint("LS_PLANSIM_START", UTIL_VarArgs("{\"rounds\":%d,\"map\":\"%s\",\"t\":\"%s\",\"ct\":\"%s\"}", rounds, s_map,
+			CleanName(CMD_ARGV(3)).c_str(), CleanName(CMD_ARGV(4)).c_str()));
+		P::Answer("sim started");
+		return;
+	}
+	int team = TeamWord(CMD_ARGV(2));
+	if (!team)
+	{
+		P::Answer("usage list | reload | throws | call <t|ct> <odds> <words> | forget <t|ct> | force <t|ct> <plan|none|book|off> [rounds] | sim <rounds> <t> <ct> | simstop | savethrow <player> [name] | delthrow <name>");
+		return;
+	}
+	P::Memory &m = s_mem[P::Slot(team)];
+	if (FStrEq(what, "forget"))
+	{
+		bool had = s_side[P::Slot(team)].on || !m.call.empty();
+		m.call.clear();
+		P::Drop(team, "told to");
+		P::Answer("forget %s", had ? "ok" : "none");
+	}
+	else if (FStrEq(what, "go"))
+	{
+		bool on = s_side[P::Slot(team)].on;
+		s_side[P::Slot(team)].goAt = gpGlobals->time;
+		P::Answer("go %s", on ? "ok" : "none");
+	}
+	else if (FStrEq(what, "force"))
+	{
+		P::Load();
+		std::string v = CleanName(CMD_ARGV(3));
+		int kind = FStrEq(v.c_str(), "off") ? 0 : FStrEq(v.c_str(), "none") ? 2 : FStrEq(v.c_str(), "book") ? 3 : 1;
+		if (kind == 1 && !P::Find(team, v))
+		{
+			P::Answer("force noplan %s", v.c_str());
+			return;
+		}
+		m.force = kind;
+		m.forceName = v;
+		m.forceLeft = CMD_ARGC() > 4 && Q_atoi(CMD_ARGV(4)) > 0 ? Q_atoi(CMD_ARGV(4)) : -1;
+		P::Answer("force ok %s", v.c_str());
+	}
+	else if (FStrEq(what, "call"))
+	{
+		// a person's "let's do long split": now, or next round when this one's over
+		P::Load();
+		P::Plan *p = (P::Usable(team) && cv_bot_ls_plans.value > 0.0f) ? P::Match(team, Rest(4).c_str()) : nullptr;
+		if (!p)
+		{
+			P::Answer("call none");
+			return;
+		}
+		P::Plan plan = *p;
+		int odds = clamp(Q_atoi(CMD_ARGV(3)), 0, 100);
+		if (TheCSBots()->IsRoundOver() || TheCSBots()->IsBombPlanted() || !s_picked)
+		{
+			m.call = plan.name;
+			m.callOdds = odds;
+			P::Answer("call next %s", plan.name.c_str());
+			return;
+		}
+		P::Drop(team, "another was called");
+		P::Side &s = s_side[P::Slot(team)];
+		s.odds = odds;
+		P::Start(team, plan, "called", false);
+		// (the newest word from a person wins over what they said before)
+		CCSBot::LsPlanCalled(team);
+		if (!CSGameRules()->IsFreezePeriod())
+			P::Assign(team, P::RoundTime() > 4.0f);
+		P::Answer("call ok %s", plan.name.c_str());
+	}
+	else
+		P::Answer("usage");
+}
+
+// A plan called by a person: the site call and orders from before it are over
+void CCSBot::LsPlanCalled(int team)
+{
+	CCSBot *bots[MAX_CLIENTS];
+	int n = P::Members(team, bots, MAX_CLIENTS);
+	for (int i = 0; i < n; i++)
+	{
+		CCSBot *me = bots[i];
+		me->m_lsCallRound = -1;
+		me->m_lsCallSkipRound = -1;
+		me->m_lsPushRound = -1;
+		me->m_lsPlantOrderRound = -1;
+		if (me->m_lsOrder.kind)
+		{
+			me->m_lsOrder = LsOrder();
+			me->pev->vuser1.x = 0.0f;
+			me->m_lsPuppet.followUntil = 0.0f;
+			if (me->IsFollowing())
+				me->StopFollowing();
+		}
+	}
+}
