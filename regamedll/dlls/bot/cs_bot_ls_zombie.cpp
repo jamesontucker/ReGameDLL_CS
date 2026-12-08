@@ -36,6 +36,7 @@
 */
 
 #include "precompiled.h"
+bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
@@ -1738,6 +1739,14 @@ bool CCSBot::LsZpReload()
 	{
 		Reload();
 		LsWhy(covered ? "zp: reloading while covered" : "zp: reloading in a gap");
+		return true;
+	}
+	// (Zombie Escape: topped up whenever none is close - the run is long, the zombies always in sight down it, and a clip
+	// run dry with one on top of it is a human gone: most of ze_armyescape_b10_v2's early losses had the pistol out)
+	if (LsZeOn() && ratio < 0.55f && !LsZpZombieClose(near < 1500.0f ? 600.0f : 400.0f) && near > 600.0f)
+	{
+		Reload();
+		LsWhy("ze: topping up, none close");
 		return true;
 	}
 	// (the gun stays up: no reload while a partner's dry, nor alone with them coming)
