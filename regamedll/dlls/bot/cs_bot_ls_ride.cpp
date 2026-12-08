@@ -81,6 +81,7 @@ struct Mover
 	std::vector<char> jump;		// per stop: getting to the next one is a teleport (no ride)
 	float speed = 100.0f;
 	Vector mins, maxs;			// its own box (about its origin)
+	bool ferry = false;			// to and fro over a gap, never waiting: got on and off as it passes
 	bool cabin = false;			// it has a cabin to get into (read where it crawls by a pad): its middle's place on the mover
 	Vector cabinAt;
 	float doorX = 0.0f;			// ...and where along it its sides are open (the doors, either side)
@@ -750,6 +751,7 @@ static void BuildLinks()
 			Vector leg = m.stops[1].origin - m.stops[0].origin;
 			if (Q_fabs(leg.z) < 8.0f && leg.IsLengthGreaterThan(250.0f) && leg.IsLengthLessThan(1200.0f))
 			{
+				m.ferry = true;
 				rests.clear();
 				rests.push_back(0);
 				rests.push_back(1);
@@ -3056,7 +3058,8 @@ void CCSBot::LsRideTick()
 		if (b.stay)
 			break;
 		float rode = now - b.startedAt;
-		if (b.link >= 0 && at == b.to)
+		bool ferryIn = m.ferry && b.link >= 0 && b.to >= 0 && b.to < int(m.stops.size()) && (pM->pev->origin - m.stops[b.to].origin).IsLengthLessThan(48.0f);
+		if ((b.link >= 0 && at == b.to) || ferryIn)
 		{
 			SetPhase(this, b, P_EXIT, "ride: our stop, off");
 			break;
