@@ -5332,6 +5332,12 @@ bool CCSBot::LsZeShutBehind()
 					at = l;
 			}
 		float mine = ZeLeftOf(pev->origin);
+		if (cv_bot_ls_trace.value > 1.0f && (at < 0.0f || mine < 0.0f))
+		{
+			char note[96];
+			Q_snprintf(note, sizeof(note), "ze shut %s: no walk known (at %.0f, mine %.0f)", STRING(pB->pev->targetname), at, mine);
+			LsTraceNote(note);
+		}
 		if (at < 0.0f || mine < 0.0f || mine > at - 60.0f)
 			continue;
 		// (the humans still to come: none, all past - else the near ones coming are waited for, by the past one nearest the
@@ -5370,7 +5376,19 @@ bool CCSBot::LsZeShutBehind()
 				continue;
 			}
 			still++;
-			if (in || (l >= 0.0f && l < at + 1500.0f))
+			// (near, and coming: its walk left down 150 in the last 15 s - one stuck near isn't waited for for ever; ze_armyescape_b10_v2's
+			// bridge stayed up for one human caught on the watchtower's ladders)
+			static float s_bestLeft[MAX_CLIENTS + 1], s_droppedAt[MAX_CLIENTS + 1];
+			if (k <= MAX_CLIENTS)
+			{
+				if (now < s_droppedAt[k] || l < 0.0f || l < s_bestLeft[k] - 150.0f || l > s_bestLeft[k] + 600.0f)
+				{
+					s_bestLeft[k] = l;
+					s_droppedAt[k] = now;
+				}
+			}
+			bool coming = k > MAX_CLIENTS || now - s_droppedAt[k] < 15.0f;
+			if (in || (l >= 0.0f && l < at + 1500.0f && coming))
 			{
 				close++;
 				continue;
