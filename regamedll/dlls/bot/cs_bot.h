@@ -113,6 +113,7 @@ protected:
 	float m_nextDodgeStateTimestamp;
 	CountdownTimer m_repathTimer;
 	float m_scopeTimestamp;
+	float m_lsUnscopedMoveSince;		// (Loner-Strike: a sniper still on the move with someone far off in view - since then)
 	bool m_haveSeenEnemy;
 	float m_lsVisibleFor = 0.0f;			// Loner-Strike: seconds the enemy has been in view this fight
 	float m_lsVisibleAt = 0.0f;

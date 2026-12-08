@@ -397,7 +397,9 @@ void HideState::OnUpdate(CCSBot *me)
 		float dist = toSpot.Length();
 
 		const float crouchDist = 200.0f;
-		if (dist < crouchDist)
+		// (Loner-Strike: on the opening hold it's a race to the spot - a crouch-walk for the last 200 units took
+		// 5-8 s, and the crossing was over by then)
+		if (dist < crouchDist && !(LsFight() && me->LsOpeningOn()))
 			me->Crouch();
 
 		const float atDist = 20.0f;

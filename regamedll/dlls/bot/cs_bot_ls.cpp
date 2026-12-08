@@ -2783,7 +2783,8 @@ bool CCSBot::LsShirksObjective()
 // players walk straight in looking ahead; nearly everyone else peeks, a few only now and then
 bool CCSBot::LsCornerPeek()
 {
-	if (!LsFight() || IsSafe() || IsUsingLadder() || IsOnLadder() || IsAttacking())
+	// (on the way to the opening hold: a race to the spot, corners taken at a run)
+	if (!LsFight() || IsSafe() || IsUsingLadder() || IsOnLadder() || IsAttacking() || LsOpeningOn())
 		return false;
 
 	// (decided once for each corner, not every frame near it)
@@ -5534,7 +5535,7 @@ void CCSBot::LsCrouchWalk()
 			StandUp();
 		}
 	};
-	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
+	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || LsOpeningOn() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
 		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE))
 	{
 		stop();
@@ -7765,6 +7766,10 @@ bool CCSBot::LsStepOutCheck()
 		return false;
 	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
 	if (LsZpOn() && !LsZpZombie())
+		return false;
+	// (a sniper racing to its opening hold: it has to be there before they cross - dust2's T, slowed to a walk
+	// clearing angles, got to mid at 14 s for a crossing due at 6-10 s)
+	if (LsOpeningOn())
 		return false;
 	m_lsExposeNext = now + 0.25f;
 	float skill = LsSkill();

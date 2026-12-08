@@ -145,7 +145,8 @@ static float LsCornerRoom(CCSBot *me, const Vector &corner, const Vector2D &dir,
 // swing or a line; true while a jiggle is moving the bot itself
 bool CCSBot::LsCornerMoves(Vector *goal)
 {
-	if (!LsFight() || !HasPath() || LsRushing())
+	// (nor on the way to the opening hold: a race to the spot - cs_bot_ls_snipe.cpp)
+	if (!LsFight() || !HasPath() || LsRushing() || LsOpeningOn())
 		return false;
 	float now = gpGlobals->time;
 
@@ -236,7 +237,7 @@ bool CCSBot::LsCornerMoves(Vector *goal)
 		// safe stretch: a good player jumps past the edge and back to see who's holding it,
 		// then goes in pre-aimed or waits; veterans, careful ones and lurkers fairly often, a
 		// pub player now and then, newbies hardly ever - not for a rusher at a run)
-		else if (LsFight() && !IsSafe() && !IsAttacking() && now >= m_lsNextJiggle && !LsRushing())
+		else if (LsFight() && !IsSafe() && !IsAttacking() && now >= m_lsNextJiggle && !LsRushing() && !LsOpeningOn())
 		{
 			CNavArea *pastArea = TheNavAreaGrid.GetNearestNavArea(&past);
 			if (pastArea && LsTimingWeight(pastArea) >= 0.9f)

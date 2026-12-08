@@ -25,7 +25,8 @@
 extern cvar_t cv_bot_ls_trace;
 
 cvar_t cv_bot_ls_snipe = { "bot_ls_snipe", "1", FCVAR_SERVER, 1.0f, nullptr };
-// (the opening hold: a sniper by its spawn on the long line to the other side's first crossing - dust2's mid doors; 0 off)
+// (the opening hold: a sniper on a long line to where the other side walks and holds in the round's first seconds, there
+// before them - dust2's mid doors; 0 off, 2 one a side every round - for measuring it)
 cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 namespace
@@ -71,7 +72,10 @@ struct Claim
 	float resumeAt = 0.0f;
 	int openRound = -1;
 	Vector openLane[3];
+	float openEta[3];				// ...when they'd cross each, round time
 	int openLanes = 0;
+	bool openThere = false;
+	int openClip = -1, openGun = 0;	// (a shot from it: the clip goes down - for the trace)
 	Vector lastPos;					// (a teleport: a jump between thinks)
 	int lastLife = -1;
 	float arriveUntil = 0.0f;		// just put down by a teleport: a step off the landing spot, toward somewhere free
@@ -133,8 +137,19 @@ float LsScopeHelp()
 
 // ---- the opening hold ----------------------------------------------------------------------------------
 // Worked out from the nav once a map, for each side: where the other side walks in its first seconds (its
-// spawn to each bomb site and to this side's spawn, 800-3200 units along), and spots a short way from this
-// side's spawn with a long line to some of it. Nothing about where anyone is: only the map
+// spawn to each bomb site and to this side's spawn) and when each bit of that is crossed (how far along, at a
+// run), and spots this side can get to before then with a long line to it - a crossing it can only see
+// after they've gone by is no use (dust2: the CTs cross to B 4-10 s in; top mid sees the doors, not them, and
+// a crawl to the spot got there at 10-14 s). Nothing about where anyone is: only the map
+
+const float OPEN_THEIR_SPEED = 230.0f;		// a run with a rifle or a pistol out
+const float OPEN_THEIR_START = 0.8f;		// (a moment to buy and turn)
+const float OPEN_MY_SPEED = 215.0f;			// the AWP's run
+const float OPEN_MY_START = 1.8f;			// (bought and decided)
+const float OPEN_CHEST = 40.0f, OPEN_HEAD = 58.0f;		// above the floor
+const float OPEN_EYE = 53.0f, OPEN_EYE_DUCK = 30.0f;
+const float OPEN_WINDOW = 10.0f;			// a way's walked by the side over about this long after the first of them
+const float OPEN_DWELL = 15.0f;				// ...and a spot they hold, held about this long
 
 struct Opening
 {
@@ -142,7 +157,9 @@ struct Opening
 	bool built[2] = { false, false };
 	std::vector<Vector> spot[2];		// where it's held from
 	std::vector<Vector> lane[2];		// ...and what it watches (three per spot)
+	std::vector<float> eta[2];			// ...when they'd cross there (round time)
 	std::vector<float> score[2];
+	std::vector<char> stand[2];			// ...on its feet: sat down it sees less
 	std::string note[2];
 };
 static Opening s_open;
@@ -162,122 +179,240 @@ static Vector LsSpawnMid(const char *cls, bool *ok)
 	return n ? sum / float(n) : sum;
 }
 
-static void LsOpeningBuild(int side)
+namespace
 {
-	LS_PROF("LsOpeningBuild");
-	s_open.built[side] = true;
-	s_open.spot[side].clear();
-	s_open.lane[side].clear();
-	s_open.score[side].clear();
+struct OpenCross { Vector feet; float eta; float weight; float window; };
+struct OpenFound { std::vector<Vector> spot, lane; std::vector<float> eta, score, myEta; std::vector<char> stand; std::string note; };
+struct OpenSeen { int k; float part; };		// a crossing, and how much of them: 1 the chest, 0.5 the head only
+// How much of someone on a crossing point it sees from an eye: 1 the chest, 0.5 just the head, 0 none
+float OpenSees(const Vector &eye, const OpenCross &x)
+{
+	if (Clear(eye, x.feet + Vector(0, 0, OPEN_CHEST)))
+		return 1.0f;
+	return Clear(eye, x.feet + Vector(0, 0, OPEN_HEAD)) ? 0.5f : 0.0f;
+}
+}
+
+// (holds: where the other side would hold from, and from when - a spot they sit at stays in view a while)
+static void LsOpeningFind(int side, const std::vector<OpenCross> *holds, OpenFound &out)
+{
 	bool okMine, okTheirs;
 	Vector mine = LsSpawnMid(side ? "info_player_start" : "info_player_deathmatch", &okMine);
 	Vector theirs = LsSpawnMid(side ? "info_player_deathmatch" : "info_player_start", &okTheirs);
 	CNavArea *from = okTheirs ? TheNavAreaGrid.GetNearestNavArea(&theirs) : nullptr;
-	if (!okMine || !from)
+	CNavArea *home = okMine ? TheNavAreaGrid.GetNearestNavArea(&mine) : nullptr;
+	if (!home || !from)
 		return;
-	// where they walk early
-	std::vector<Vector> goals;
-	goals.push_back(mine);
+	// where they walk early, and when: their spawn to each bomb site (most go to one) and to this side's spawn
+	struct Goal { Vector at; float weight; };
+	std::vector<Goal> goals;
+	goals.push_back({ mine, 0.5f });
 	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
-		goals.push_back(TheCSBots()->GetZone(z)->m_center);
-	std::vector<Vector> cross;
-	for (const Vector &g : goals)
+		goals.push_back({ TheCSBots()->GetZone(z)->m_center, 1.0f });
+	std::vector<OpenCross> cross;
+	for (const Goal &g : goals)
 	{
-		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&g);
+		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&g.at);
 		ShortestPathCost cost;
 		if (!to || !NavAreaBuildPath(from, to, nullptr, cost))
 			continue;
+		// (the way in order, measured on the floor: the path cost has crouch and jump penalties in it)
+		std::vector<CNavArea *> way;
+		for (CNavArea *a = to; a && way.size() < 512; a = a->GetParent())
+			way.push_back(a);
+		std::reverse(way.begin(), way.end());
+		float along = 0.0f;
 		// (every 80 units along the way, not only area middles: a doorway is a couple of small areas)
-		for (CNavArea *a = to; a && a->GetParent(); a = a->GetParent())
+		for (size_t w = 1; w < way.size() && along < 3200.0f; w++)
 		{
-			float along = a->GetCostSoFar();
-			if (along < 700.0f || along > 3200.0f)
-				continue;
-			Vector p0 = *a->GetParent()->GetCenter(), p1 = *a->GetCenter();
+			Vector p0 = *way[w - 1]->GetCenter(), p1 = *way[w]->GetCenter();
 			float len = float((p1 - p0).Length());
 			for (float u = 0.0f; u < len; u += 80.0f)
 			{
-				Vector at = p0 + (p1 - p0) * (u / Q_max(1.0f, len)) + Vector(0, 0, HalfHumanHeight + 12.0f);
+				float at = along + u;
+				if (at < 250.0f || at > 3200.0f)
+					continue;
+				OpenCross x;
+				x.feet = p0 + (p1 - p0) * (u / Q_max(1.0f, len));
+				x.eta = OPEN_THEIR_START + at / OPEN_THEIR_SPEED;
+				x.weight = g.weight;
+				x.window = OPEN_WINDOW;
 				bool dup = false;
-				for (const Vector &c : cross)
-					dup = dup || (c - at).IsLengthLessThan(70.0f);
-				if (!dup && cross.size() < 400)
-					cross.push_back(at);
+				for (OpenCross &c : cross)
+					if ((c.feet - x.feet).IsLengthLessThan(70.0f))
+					{
+						// (ways that share a stretch: the first through it, and it counts for both)
+						c.eta = Q_min(c.eta, x.eta);
+						c.weight = Q_min(c.weight + x.weight, 2.0f);
+						dup = true;
+						break;
+					}
+				if (!dup && cross.size() < 500)
+					cross.push_back(x);
 			}
+			along += len;
 		}
 	}
+	if (holds)
+		cross.insert(cross.end(), holds->begin(), holds->end());
 	if (cross.empty())
 		return;
-	// spots a short way from its own spawn, and what of that they see from a long way off
-	struct Cand { Vector at; float score; Vector lane[3]; };
+	// spots a short way from its own spawn, and the crossings they see from a long way off in time: there before
+	// them, and not long before (a hold's 10-25 s)
+	struct Cand { Vector at; float score; float stand; std::vector<OpenSeen> seen; };
 	std::vector<Cand> cands;
+	auto judge = [&](Cand &c, float myEta, bool keep) {
+		c.score = 0.0f;
+		c.seen.clear();
+		float duck = 0.0f, up = 0.0f;
+		Vector eye = c.at + Vector(0, 0, OPEN_EYE), low = c.at + Vector(0, 0, OPEN_EYE_DUCK);
+		for (int k = 0; k < int(cross.size()); k++)
+		{
+			const OpenCross &x = cross[k];
+			// (they don't all come by at once: some are slower, some start further off - less of them the later
+			// it's there)
+			float left = Q_min(1.0f, (x.eta + x.window - (myEta + 0.5f)) / x.window);
+			if (left <= 0.0f || x.eta > myEta + 18.0f)
+				continue;
+			float d = float((x.feet - c.at).Length());
+			if (d < 700.0f || d > 4000.0f)
+				continue;
+			float part = OpenSees(eye, x);
+			if (part <= 0.0f)
+				continue;
+			float worth = left * x.weight * part * (0.5f + 0.5f * Q_min(d, 2500.0f) / 2500.0f);
+			c.score += worth;
+			up += worth;
+			if (OpenSees(low, x) >= part)
+				duck += worth;
+			if (keep && c.seen.size() < 64)
+				c.seen.push_back({ k, part });
+		}
+		// (sat down it sees most of it: it sits; else it stands for it)
+		c.stand = duck < 0.8f * up ? 1.0f : 0.0f;
+	};
 	int step = Q_max(1, int(TheNavAreaList.size()) / 1500), k = 0;
 	for (CNavArea *a : TheNavAreaList)
 	{
 		if (k++ % step || (a->GetAttributes() & NAV_CROUCH))
 			continue;
 		Vector at = *a->GetCenter();
-		float home = float((at - mine).Length2D());
-		if (home > 1100.0f || a->GetSizeX() < 24.0f || a->GetSizeY() < 24.0f)
+		float straight = float((at - mine).Length2D());
+		if (straight > 1800.0f || a->GetSizeX() < 24.0f || a->GetSizeY() < 24.0f)
 			continue;
-		Vector eye = at + Vector(0, 0, HalfHumanHeight + 10.0f);
 		Cand c;
 		c.at = at;
-		c.score = 0.0f;
-		int seen = 0;
-		Vector found[64];
-		for (const Vector &x : cross)
-		{
-			float d = float((x - eye).Length());
-			if (d < 1000.0f || d > 4000.0f || !Clear(eye, x))
-				continue;
-			c.score += Q_min(d, 2500.0f) / 2500.0f;
-			if (seen < 64)
-				found[seen++] = x;
-		}
-		if (seen < 1)
+		// (a guess at the walk for now: a straight line's a bit short of it)
+		judge(c, OPEN_MY_START + 1.1f * straight / OPEN_MY_SPEED, false);
+		if (c.score <= 0.0f)
 			continue;
 		// (and not stood out in its own spawn's open: something beside it)
+		Vector eye = at + Vector(0, 0, OPEN_EYE);
 		int open = 0;
 		for (int q = 0; q < 8; q++)
 			open += Clear(eye, eye + Vector(BotCOS(q * 45.0f), BotSIN(q * 45.0f), 0.0f) * 120.0f) ? 1 : 0;
 		if (open >= 8)
 			c.score *= 0.7f;
-		c.score -= 0.3f * home / 1100.0f;
-		for (int q = 0; q < 3; q++)
-			c.lane[q] = found[(q * seen) / 3];
 		cands.push_back(c);
 	}
-	// the best few, apart, and a short walk from its spawn (straight-line near can be the long way round)
+	// the best few, apart, judged again by the real walk there
 	std::sort(cands.begin(), cands.end(), [](const Cand &x, const Cand &y) { return x.score > y.score; });
-	CNavArea *home = TheNavAreaGrid.GetNearestNavArea(&mine);
 	int tried = 0;
-	for (const Cand &c : cands)
+	float best = 0.0f;
+	for (Cand &c : cands)
 	{
-		if (s_open.spot[side].size() >= 3 || c.score < 0.5f || tried >= 40)
+		if (out.spot.size() >= 3 || c.score < 1.0f || tried >= 40)
 			break;
 		bool near = false;
-		for (const Vector &o : s_open.spot[side])
+		for (const Vector &o : out.spot)
 			near = near || (o - c.at).IsLengthLessThan(300.0f);
 		if (near)
 			continue;
 		tried++;
 		ShortestPathCost cost;
 		CNavArea *at = TheNavAreaGrid.GetNearestNavArea(&c.at);
-		float way = home && at ? NavAreaTravelDistance(home, at, cost) : -1.0f;
-		if (way < 0.0f || way > 1500.0f)
+		float walk = at ? NavAreaTravelDistance(home, at, cost) : -1.0f;
+		if (walk < 0.0f || walk > 2200.0f)
 			continue;
-		s_open.spot[side].push_back(c.at);
-		s_open.score[side].push_back(c.score);
+		float myEta = OPEN_MY_START + walk / OPEN_MY_SPEED;
+		judge(c, myEta, true);
+		if (c.score < 1.0f || c.seen.empty() || (!out.spot.empty() && c.score < 0.4f * best))
+			continue;
+		best = Q_max(best, c.score);
+		// what it watches: the three ways (14 degrees apart) with the most in view, each looked down at the
+		// time they'd come by
+		struct Way { Vector at; float eta, weight; };
+		std::vector<Way> ways;
+		for (const OpenSeen &o : c.seen)
+		{
+			const OpenCross &x = cross[o.k];
+			Vector to = x.feet - c.at;
+			float yaw = atan2f(float(to.y), float(to.x)) * 57.2958f;
+			bool merged = false;
+			for (Way &w : ways)
+			{
+				Vector wt = w.at - c.at;
+				float off = float(fmod(atan2f(float(wt.y), float(wt.x)) * 57.2958f - yaw + 540.0f, 360.0f)) - 180.0f;
+				if (Q_fabs(off) < 14.0f)
+				{
+					w.weight += x.weight * o.part;
+					// (the first they'd come by)
+					if (x.eta < w.eta)
+					{
+						w.eta = x.eta;
+						w.at = x.feet + Vector(0, 0, o.part >= 1.0f ? OPEN_CHEST : OPEN_HEAD);
+					}
+					merged = true;
+					break;
+				}
+			}
+			if (!merged)
+				ways.push_back({ x.feet + Vector(0, 0, o.part >= 1.0f ? OPEN_CHEST : OPEN_HEAD), x.eta, x.weight * o.part });
+		}
+		std::sort(ways.begin(), ways.end(), [](const Way &x, const Way &y) { return x.weight > y.weight; });
+		while (ways.size() < 3)
+			ways.push_back(ways[0]);
+		out.spot.push_back(c.at);
+		out.score.push_back(c.score);
+		out.myEta.push_back(myEta);
+		out.stand.push_back(c.stand > 0.0f ? 1 : 0);
 		for (int q = 0; q < 3; q++)
-			s_open.lane[side].push_back(c.lane[q]);
+		{
+			out.lane.push_back(ways[q].at);
+			out.eta.push_back(ways[q].eta);
+		}
 	}
+	out.note = UTIL_VarArgs("%d crossing points, %d places see some in time, best %.1f, %d spots", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score, int(out.spot.size()));
+}
+
+static void LsOpeningBuild(int side)
+{
+	LS_PROF("LsOpeningBuild");
+	s_open.built[side] = true;
+	// where the other side would hold from first (worked out the same way, from the ways this side walks), then
+	// this side's: their holds are where some of them will be, not just going by - dust2's CTs in the mid doors'
+	// corridor 5-25 s into most rounds
+	OpenFound theirs, mine;
+	LsOpeningFind(1 - side, nullptr, theirs);
+	std::vector<OpenCross> holds;
+	for (size_t q = 0; q < theirs.spot.size(); q++)
+		holds.push_back({ theirs.spot[q], theirs.myEta[q], 1.5f, OPEN_DWELL });
+	LsOpeningFind(side, &holds, mine);
+	s_open.spot[side] = mine.spot;
+	s_open.lane[side] = mine.lane;
+	s_open.eta[side] = mine.eta;
+	s_open.score[side] = mine.score;
+	s_open.stand[side] = mine.stand;
+	s_open.note[side] = mine.note + UTIL_VarArgs(", %d of theirs", int(holds.size()));
 	if (cv_bot_ls_trace.value > 0.0f)
-		CONSOLE_ECHO("ls_snipe: opening %s: %d crossing points, %d places see some, best %.1f, %d spots\n", side ? "CT" : "T", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score, int(s_open.spot[side].size()));
-	s_open.note[side] = UTIL_VarArgs("%d crossing points, %d places see some, best %.1f, %d spots", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score, int(s_open.spot[side].size()));
-	if (cv_bot_ls_trace.value > 0.0f)
+	{
+		CONSOLE_ECHO("ls_snipe: opening %s: %s\n", side ? "CT" : "T", s_open.note[side].c_str());
 		for (size_t q = 0; q < s_open.spot[side].size(); q++)
-			CONSOLE_ECHO("ls_snipe: opening %s %d at %.0f %.0f %.0f score %.1f\n", side ? "CT" : "T", int(q), s_open.spot[side][q].x, s_open.spot[side][q].y, s_open.spot[side][q].z, s_open.score[side][q]);
+			CONSOLE_ECHO("ls_snipe: opening %s %d at %.0f %.0f %.0f score %.1f %s; lanes %.0f %.0f at %.1f s, %.0f %.0f at %.1f s, %.0f %.0f at %.1f s\n", side ? "CT" : "T", int(q),
+				s_open.spot[side][q].x, s_open.spot[side][q].y, s_open.spot[side][q].z, s_open.score[side][q], s_open.stand[side][q] ? "standing" : "sat",
+				s_open.lane[side][q * 3].x, s_open.lane[side][q * 3].y, s_open.eta[side][q * 3], s_open.lane[side][q * 3 + 1].x, s_open.lane[side][q * 3 + 1].y, s_open.eta[side][q * 3 + 1],
+				s_open.lane[side][q * 3 + 2].x, s_open.lane[side][q * 3 + 2].y, s_open.eta[side][q * 3 + 2]);
+	}
 }
 
 // The round's first seconds: a sniper on its side's long line to their first crossing, now and then
@@ -297,6 +432,23 @@ void CCSBot::LsOpeningTick()
 		if (c.opening && IsAlive() && c.openRound == round)
 			LsWhy("opening hold: done");
 		c.opening = false;
+	}
+	// (each shot from it: noted, for the trace - at whom and how far)
+	if (c.opening && c.openRound == round && cv_bot_ls_trace.value > 0.0f)
+	{
+		CBasePlayerWeapon *gun = GetActiveWeapon();
+		int clip = gun ? gun->m_iClip : -1, id = gun ? gun->m_iId : 0;
+		if (clip >= 0 && c.openClip >= 0 && clip < c.openClip && id == c.openGun && IsUsingSniperRifle())
+			LsWhy(UTIL_VarArgs("opening hold: fired (%s %.0f, %s)", m_enemy.IsValid() && IsEnemyVisible() ? "seen" : "not seen",
+				m_enemy.IsValid() ? float((m_enemy->pev->origin - pev->origin).Length()) : 0.0f, (IsUsingScope() || m_bResumeZoom) ? "scoped" : "unscoped"));	// (the shot drops the scope till the bolt's back)
+		c.openClip = clip;
+		c.openGun = id;
+	}
+	// (there: noted, for the trace - when it got there against when they'd come by)
+	if (c.opening && c.openRound == round && !c.openThere && (pev->origin - c.spot).Make2D().IsLengthLessThan(40.0f))
+	{
+		c.openThere = true;
+		LsWhy(UTIL_VarArgs("opening hold: there at %.1f s (they'd cross at %.1f s)", TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f, c.openEta[0]));
 	}
 	// (on it, and something else sent it somewhere: back to the spot, once a second)
 	if (c.opening && c.openRound == round && !IsAttacking() && gpGlobals->time >= c.resumeAt && gpGlobals->time < c.openUntil - 2.0f)
@@ -347,6 +499,9 @@ void CCSBot::LsOpeningTick()
 	float odds = (side ? 0.35f : 0.6f) + 0.25f * skill - 0.3f * (aggro - 0.5f) + (LsStyle() == LS_STYLE_AWPER ? 0.2f : 0.0f);
 	if (s_openCount[side] >= 1)
 		odds = s_openCount[side] >= 2 ? 0.0f : 0.15f * skill;
+	// (bot_ls_snipe_open 2, for measuring it: one a side every round)
+	else if (cv_bot_ls_snipe_open.value >= 2.0f)
+		odds = 1.0f;
 	if (RANDOM_FLOAT(0.0f, 1.0f) > odds)
 	{
 		LsTraceNote(UTIL_VarArgs("opening: not this round (%.2f)", odds));
@@ -372,30 +527,42 @@ void CCSBot::LsOpeningTick()
 	PathCost cost(this, FASTEST_ROUTE, true);
 	CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&spot);
 	float way = m_lastKnownArea && to ? NavAreaTravelDistance(m_lastKnownArea, to, cost) : -1.0f;
-	if (way < 0.0f || way > 1900.0f)
+	// (too far to be there before the last of them cross: the spot's no use this round)
+	float there = t + way / OPEN_MY_SPEED, last = 0.0f;
+	for (int q = 0; q < 3; q++)
+		last = Q_max(last, s_open.eta[side][pick * 3 + q]);
+	if (way < 0.0f || there > last + OPEN_WINDOW - 2.0f)
 	{
-		LsTraceNote(UTIL_VarArgs("opening: too far (%.0f)", way));
+		LsTraceNote(UTIL_VarArgs("opening: too far (%.0f, there at %.1f s, they'd cross by %.1f s)", way, there, last));
 		return;
 	}
 	s_openCount[side]++;
 	c.opening = true;
+	c.openThere = false;
 	c.spot = spot;
+	c.stand = s_open.stand[side][pick] != 0;
 	c.until = gpGlobals->time + 40.0f;
 	c.openLanes = 3;
 	for (int q = 0; q < 3; q++)
+	{
 		c.openLane[q] = s_open.lane[side][pick * 3 + q];
+		c.openEta[q] = s_open.eta[side][pick * 3 + q];
+	}
 	c.lanesAt = -999.0f;
 	SetTask(MOVE_TO_SNIPER_SPOT);
 	Run();
-	// (there, then the crossing's watched 10-20 s)
+	// (there, then the crossings watched till a while after the last of them'd be by)
 	c.openFrags = pev->frags;
-	c.openUntil = gpGlobals->time + way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f);
+	c.openUntil = gpGlobals->time + Q_max(way / OPEN_MY_SPEED + 8.0f, last + OPEN_WINDOW - t) + RANDOM_FLOAT(0.0f, 5.0f);
 	// (a path worked out this same think - the CT perch's - holds the next one back half a second, and a Hide with no
 	// path drops to idle: this one goes ahead)
 	m_repathTimer.Invalidate();
 	Hide(&spot, c.openUntil - gpGlobals->time, true);
+	// (in a hurry till it's there: no going quiet near where they could first be, no pauses on the way - it got
+	// there 4-8 s late without)
+	Hurry(way / OPEN_MY_SPEED + 1.5f);
 	SetDisposition(OPPORTUNITY_FIRE);
-	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f (%s)", pick, spot.x, spot.y, s_open.note[side].c_str()));
+	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f there by %.1f s, lanes at %.1f %.1f %.1f s (%s)", pick, spot.x, spot.y, there, c.openEta[0], c.openEta[1], c.openEta[2], s_open.note[side].c_str()));
 }
 
 bool CCSBot::LsOpeningOn() const
@@ -423,6 +590,8 @@ bool CCSBot::LsOpeningResume()
 		c.opening = false;
 		return false;
 	}
+	if (!c.openThere)
+		Hurry(3.0f);
 	SetDisposition(OPPORTUNITY_FIRE);
 	LsWhy("opening hold: back to it");
 	return true;
@@ -447,7 +616,13 @@ void CCSBot::LsSnipeTick()
 		return;
 	c.seenAt = now + 2.0f;
 	Seen &s = s_seen[team];
-	s.at[s.next] = m_enemy->pev->origin;
+	// (where they stood: someone seen in the air - a jump, low gravity - is noted on the floor under them, not up in
+	// the air where nobody comes from)
+	Vector at = m_enemy->pev->origin;
+	CNavArea *under = TheNavAreaGrid.GetNearestNavArea(&at);
+	if (under && !(m_enemy->pev->flags & FL_ONGROUND))
+		at.z = under->GetZ(&at) + HalfHumanHeight;
+	s.at[s.next] = at;
 	s.next = (s.next + 1) % SEEN_MAX;
 	s.n = Q_min(s.n + 1, SEEN_MAX);
 }
@@ -612,12 +787,28 @@ bool CCSBot::LsScopeUseful()
 		return false;
 	if (m_enemy.IsValid() && (m_enemy->pev->origin - pev->origin).IsLengthLessThan(LsSkill() > 0.4f ? 500.0f : 350.0f))
 		return false;
+	// (on the move: stopped first, then the scope - nobody walks about looking down one)
+	if (pev->velocity.Make2D().IsLengthGreaterThan(60.0f))
+		return false;
 	if (IsEnemyVisible())
 		return true;
-	// (on the run or in the air, after someone gone from view: not down a scope)
-	if (pev->velocity.IsLengthGreaterThan(120.0f) || !(pev->flags & FL_ONGROUND))
+	// (just come out of it - a wall, the move: not straight back in)
+	const Claim &c = s_claim[entindex()];
+	if (gpGlobals->time < c.noScope && c.noScope < gpGlobals->time + 10.0f)
 		return false;
-	return LsViewOpen(this, &dist);
+	// (someone gone from view: down the line they went, if it's a long clear one - not the wall they went behind - and
+	// at the floor where they were, not up in the air they jumped through or across a gap nobody walks)
+	if (!LsViewOpen(this, &dist) || dist < 500.0f)
+		return false;
+	Vector where = GetLastKnownEnemyPosition();
+	CNavArea *under = TheNavAreaGrid.GetNearestNavArea(&where);
+	if (!under)
+		return false;
+	where.z = under->GetZ(&where) + HalfHumanHeight;
+	Vector eye = GetEyePosition(), to = where - eye;
+	float len = float(to.Length());
+	UTIL_MakeVectors(pev->v_angle);
+	return len >= 500.0f && DotProduct(gpGlobals->v_forward, to / len) > 0.9945f && Clear(eye, where);	// (6 degrees)
 }
 
 bool CCSBot::LsSnipeScopes() const
@@ -734,7 +925,26 @@ void CCSBot::LsScopeTick()
 			else
 				LsSnipeLanes(this, c, m_approachPoint, m_approachPointCount);
 		}
-		if (c.lanes > 0 && now >= c.lookAt && GetTimeSinceLastSawEnemy() > 2.0f)
+		// (the opening hold: down the way they'd be coming by about now, till the next one's due)
+		if (c.opening && c.openRound == LsRoundSerial() && c.openLanes > 0 && now >= c.lookAt && GetTimeSinceLastSawEnemy() > 2.0f && TheCSBots())
+		{
+			float t = TheCSBots()->GetElapsedRoundTime();
+			int pick = -1;
+			for (int q = 0; q < c.openLanes; q++)
+				if (c.openEta[q] > t - 3.0f && (pick < 0 || c.openEta[q] < c.openEta[pick]))
+					pick = q;
+			if (pick < 0)
+				pick = RANDOM_LONG(0, c.openLanes - 1);
+			float next = 99.0f;
+			for (int q = 0; q < c.openLanes; q++)
+				if (c.openEta[q] > c.openEta[pick] + 1.0f)
+					next = Q_min(next, c.openEta[q]);
+			float hold = clamp(next - t - 1.0f, 3.0f, 9.0f);
+			c.lookAt = now + hold;
+			ClearLookAt();
+			SetLookAt("Loner-Strike: lane", &c.openLane[pick], PRIORITY_MEDIUM, hold, false, 3.0f);
+		}
+		else if (c.lanes > 0 && now >= c.lookAt && GetTimeSinceLastSawEnemy() > 2.0f)
 		{
 			float sum = 0.0f;
 			for (int k = 0; k < c.lanes; k++)
@@ -749,6 +959,13 @@ void CCSBot::LsScopeTick()
 			SetLookAt("Loner-Strike: lane", &c.lane[pick], PRIORITY_MEDIUM, hold, false, 3.0f);
 		}
 	}
+	// (the bolt's coming back and it's moving, or the fight's over: the scope isn't to come back up with it - it came up
+	// on the run after nearly every shot on scoutzknivez)
+	if (m_bResumeZoom && (pev->velocity.Make2D().IsLengthGreaterThan(60.0f) || !(pev->flags & FL_ONGROUND) || !IsAttacking()))
+	{
+		m_bResumeZoom = false;
+		m_iLastZoom = DEFAULT_FOV;
+	}
 	if (!scoped && !holding)
 	{
 		c.badSince = 0.0f;
@@ -756,6 +973,20 @@ void CCSBot::LsScopeTick()
 	}
 	float dist = 0.0f;
 	bool open = LsViewOpen(this, &dist);
+	// (looking down one of its lanes, within so many degrees)
+	auto onLane = [&](float deg) {
+		Vector eye = GetEyePosition();
+		UTIL_MakeVectors(pev->v_angle);
+		float cosMax = cosf(deg * 0.0174533f);
+		for (int k = 0; k < c.lanes; k++)
+		{
+			Vector to = c.lane[k] - eye;
+			float len = float(to.Length());
+			if (len > 1.0f && DotProduct(gpGlobals->v_forward, to / len) > cosMax)
+				return true;
+		}
+		return false;
+	};
 	// (in the air, or them right there: out of the scope at once - straight out, not round the zoom levels)
 	if (scoped && !m_bResumeZoom && now >= c.pressAt && (!(pev->flags & FL_ONGROUND)
 		|| (m_enemy.IsValid() && IsEnemyVisible() && (m_enemy->pev->origin - pev->origin).IsLengthLessThan(LsSkill() > 0.4f ? 500.0f : 350.0f))))
@@ -769,13 +1000,19 @@ void CCSBot::LsScopeTick()
 	if (scoped && !IsEnemyVisible() && !m_bResumeZoom)
 	{
 		// (and the far zoom's for a long way off)
-		bool moving = pev->velocity.IsLengthGreaterThan(60.0f) && !(c.peek > 0);
-		bool bad = !open || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || moving || IsActiveWeaponReloading();
+		bool moving = pev->velocity.Make2D().IsLengthGreaterThan(60.0f);
+		// (a wall filling the scope: anyone sees that at once)
+		bool wall = dist < 300.0f;
+		// (sat holding a spot, the scope off its lanes - a noise, a glance: nobody comes from there)
+		bool offWay = holding && c.lanes > 0 && !onLane(8.0f);
+		bool bad = !open || wall || offWay || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || moving || IsActiveWeaponReloading();
 		if (!bad)
 			c.badSince = 0.0f;
+		else if ((wall || moving) && now >= c.pressAt)
+			c.badSince = now - 10.0f;
 		else if (c.badSince <= 0.0f || c.badSince > now)
 			c.badSince = now;
-		else if (now - c.badSince > (moving ? 0.1f : 0.2f + 0.35f * (1.0f - LsSkill())) && now >= c.pressAt)
+		if (bad && now - c.badSince > (moving || wall ? 0.0f : 0.2f + 0.35f * (1.0f - LsSkill())) && now >= c.pressAt)
 		{
 			// (the button goes round: near zoom, far zoom, out)
 			c.pressAt = now + 0.3f;
@@ -793,6 +1030,9 @@ void CCSBot::LsScopeTick()
 	// up, or the other zoom (the newer ones wait till they see someone)
 	if (!holding || !open || dist < 700.0f || IsSafe() || IsActiveWeaponReloading() || IsViewMoving() || LsSkill() < 0.4f || now < c.noScope || now < c.pressAt
 		|| !IsNotMoving())
+		return;
+	// (and only looking right down a way they'd come - one of its lanes - not somewhere in between)
+	if (!onLane(4.0f))
 		return;
 	int have = int(GetZoomLevel());
 	int want = dist > (have == int(HIGH_ZOOM) ? 1500.0f : 2000.0f) ? int(HIGH_ZOOM) : int(LOW_ZOOM);
@@ -1199,7 +1439,16 @@ bool CCSBot::LsSnipePeekBack()
 	if (c.hideDuck)
 		StandUp();
 	else
+	{
+		// (back out with the scope down - it came back up with the bolt: up again once it's stood still with them
+		// in view)
+		if (IsUsingScope() && !m_bResumeZoom)
+		{
+			m_iFOV = pev->fov = DEFAULT_FOV;
+			ResetMaxSpeed();
+		}
 		MoveTowardsPosition(&c.home);
+	}
 	return true;
 }
 
