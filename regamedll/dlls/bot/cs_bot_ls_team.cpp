@@ -1810,6 +1810,118 @@ void CCSBot::LsEarlyPick(CBasePlayer *pVictim, CBasePlayer *pKiller)
 		Hurry(RANDOM_FLOAT(8.0f, 14.0f));
 }
 
+cvar_t cv_bot_ls_trade = { "bot_ls_trade", "1", FCVAR_SERVER, 1.0f, nullptr };	// trades a teammate the way people do (0: as before)
+
+// A teammate went down near it to someone it can't see: the trade, by who it is. A good, bold player swings
+// or wide-peeks the spot the shots came from within a second or so (with a teammate who's going for the
+// same man, together); an average one peeks more carefully - a short step out, or a flash first if it has
+// one; the careful, campers and AWPers hold the angle he has to cross (the caller's hold, as before); a
+// newer one now and then freezes, or backs off. Its reaction is a person's (skill), and it goes for where
+// the shots came from as heard, never where he is. True: it's dealt with (the swing goes at m_lsPeekAt)
+bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vector &heard)
+{
+	if (LsPlanTrading(this))
+		return true;
+	if (IsAttacking() || IsEnemyVisible() || !LsFree() || IsSniper() || LsZpOn() || !LsTeamGame())
+		return false;
+	int style = LsStyle();
+	if (style == LS_STYLE_CAMPER || style == LS_STYLE_CAREFUL || style == LS_STYLE_AWPER)
+		return false;
+	float now = gpGlobals->time;
+	float skill = LsSkill(), aggro = LsAggro(), team = LsTeamwork();
+	Vector here = pev->origin;
+	Vector foe = heard - Vector(0, 0, HalfHumanHeight);
+	// (a newer player: sometimes it freezes where it is, sometimes it backs away from it)
+	if (skill < 0.35f)
+	{
+		float r = RANDOM_FLOAT(0.0f, 1.0f);
+		if (r < 0.3f * (1.0f - skill / 0.35f) + 0.1f)
+		{
+			Hide(&here, RANDOM_FLOAT(1.5f, 3.0f), true);
+			LsWhy("trade: froze");
+			return true;
+		}
+		if (r < 0.45f && aggro < 0.5f && TryToRetreat())
+		{
+			LsWhy("trade: backed off");
+			return true;
+		}
+	}
+	float peek = 0.2f + 0.4f * aggro + 0.25f * skill + 0.15f * team;
+	if (style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER)
+		peek += 0.2f;
+	else if (style == LS_STYLE_LURKER || style == LS_STYLE_NINJA)
+		peek -= 0.1f;
+	if (RANDOM_FLOAT(0.0f, 1.0f) > peek)
+		return false;
+	// (how far a swing it takes: the bold a wide one, an average one a step out)
+	bool bold = skill >= 0.55f && aggro >= 0.45f;
+	float most = bold ? 420.0f : 200.0f;
+	Vector spot;
+	if (!LsTradeSwingSpot(this, foe, pVictim->pev->origin, most, &spot))
+		return false;
+	// (a person's reaction: the better ones quicker; an average one with a flash throws it first)
+	float react = 0.2f + 0.7f * (1.0f - skill) + RANDOM_FLOAT(0.0f, 0.3f);
+	const char *how = bold ? "trade: swing" : "trade: peek";
+	if (!bold && (pev->weapons & (1 << WEAPON_FLASHBANG)) && !IsUsingGrenade() && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.3f * team)
+	{
+		LsNadeStart(WEAPON_FLASHBANG, heard, 0.0f);
+		react += 1.0f;
+		how = "trade: flash, then the peek";
+	}
+	// (two going for the same man go together: the first one's moment, give or take)
+	static float s_goAt[MAX_CLIENTS + 1];
+	static int s_goTeam[MAX_CLIENTS + 1];
+	int k = pKiller->entindex();
+	float go = now + react;
+	if (k >= 1 && k <= MAX_CLIENTS)
+	{
+		if (s_goTeam[k] == m_iTeam && s_goAt[k] > now - 0.5f && s_goAt[k] < now + 2.5f)
+			go = Q_max(go, s_goAt[k]) + RANDOM_FLOAT(0.0f, 0.15f);
+		s_goAt[k] = go;
+		s_goTeam[k] = m_iTeam;
+	}
+	float err = 6.0f + 40.0f * (1.0f - skill);
+	m_lsPeekTo = spot;
+	m_lsPeekLook = heard + Vector(RANDOM_FLOAT(-err, err), RANDOM_FLOAT(-err, err), RANDOM_FLOAT(-0.5f, 0.5f) * err);
+	m_lsPeekAt = go;
+	m_lsPeekUntil = go + float((spot - here).Length2D()) / 240.0f + 2.0f;
+	m_lsTradeAt = now;
+	if (!IsUsingGrenade())
+	{
+		ClearLookAt();
+		SetLookAt("Loner-Strike: where the shots came from", &m_lsPeekLook, PRIORITY_HIGH, go - now + 0.5f);
+	}
+	Hide(&here, go - now + 0.2f, true);
+	LsWhy(how);
+	return true;
+}
+
+void CCSBot::LsTradePeekTick()
+{
+	if (m_lsPeekAt <= 0.0f)
+		return;
+	float now = gpGlobals->time;
+	if (now > m_lsPeekUntil || !IsAlive())
+	{
+		m_lsPeekAt = 0.0f;
+		return;
+	}
+	if (now < m_lsPeekAt || IsUsingGrenade())
+		return;
+	m_lsPeekAt = 0.0f;
+	if (IsAttacking() || IsEnemyVisible())
+		return;
+	ClearLookAt();
+	SetLookAt("Loner-Strike: the trade", &m_lsPeekLook, PRIORITY_HIGH, Q_max(1.0f, m_lsPeekUntil - now));
+	SetTask(SEEK_AND_DESTROY);
+	SetDisposition(ENGAGE_AND_INVESTIGATE);
+	MoveTo(&m_lsPeekTo, FASTEST_ROUTE);
+	Run();
+	m_lsTradeAt = now;
+	LsWhy("trade: going");
+}
+
 // A teammate went down to someone this bot can't see: it knows roughly where the shots came
 // from, looks that way, hurries a little, and (if it's free to) goes to where the teammate
 // fell rather than straight at the killer (which would look like it sees through walls)
@@ -1828,6 +1940,10 @@ void CCSBot::LsAvenge(CBasePlayer *pVictim, CBasePlayer *pKiller)
 	// or a teammate trade; the bold and the newer ones go in, as people do)
 	// (how likely, and how long: skill and patience say hold, boldness says go - campers and
 	// careful players sit on it longest, lurkers and ninjas a while, rushers hardly ever)
+	// (the trade, the way people play it - a swing, a flash and a peek, the angle held, or a newer one
+	// frozen or backing off - by who it is: LsTradeReact; what it doesn't take on, as before)
+	if (cv_bot_ls_trade.value > 0.0f && LsTradeReact(pVictim, pKiller, heard))
+		return;
 	int style = LsStyle();
 	float lean = (style == LS_STYLE_CAMPER || style == LS_STYLE_CAREFUL) ? 1.35f : (style == LS_STYLE_LURKER || style == LS_STYLE_NINJA) ? 1.1f
 		: (style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER) ? 0.25f : 1.0f;

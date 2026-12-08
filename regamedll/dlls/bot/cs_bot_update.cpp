@@ -1039,6 +1039,8 @@ void CCSBot::Update()
 		}
 	}
 
+	LsTradePeekTick();	// Loner-Strike: a trade's swing, when it's time
+
 	// Execute state machine
 	if (m_isAttacking)
 	{

@@ -392,6 +392,20 @@ void AttackState::OnUpdate(CCSBot *me)
 
 		// slash our victim
 		me->FireWeaponAtEnemy();
+		// (bot_ls_trace: a Hide and Seek seeker right by him that didn't stab this think - why)
+		if (cv_bot_ls_trace.value > 0.0f && LsHnsOn() && me->m_iTeam == CT && gpGlobals->time >= me->m_lsHnsNoteAt
+			&& (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(80.0f))
+		{
+			me->m_lsHnsNoteAt = gpGlobals->time + 0.3f;
+			Vector to = pEnemy->pev->origin - me->GetEyePosition();
+			Vector ang = UTIL_VecToAngles(to);
+			char note[200];
+			Q_snprintf(note, sizeof(note), "hns close e=%d r=%.0f dz=%.0f duck=%d hspd=%.0f vis=%d nofire=%d yawoff=%.0f pitch=%.0f want=%.0f next=%.2f", pEnemy->entindex(),
+				float((pEnemy->pev->origin - me->pev->origin).Length2D()), pEnemy->pev->origin.z - me->pev->origin.z, (pEnemy->pev->flags & FL_DUCKING) ? 1 : 0,
+				pEnemy->pev->velocity.Length2D(), me->IsEnemyVisible() ? 1 : 0, me->m_lsZpNoFire, NormalizeAngle(ang.y - me->pev->v_angle.y), me->pev->v_angle.x, -ang.x,
+				me->GetActiveWeapon() ? me->GetActiveWeapon()->m_flNextSecondaryAttack : -1.0f);
+			me->LsTraceNote(note);
+		}
 
 		// if our victim has moved, repath
 		bool repath = false;

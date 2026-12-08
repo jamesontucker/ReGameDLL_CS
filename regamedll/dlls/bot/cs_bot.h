@@ -1111,6 +1111,10 @@ public:
 	bool LsRadioAnswer();							// a teammate's radio call, answered like a person (true: handled)
 	bool LsTeamHeard(GameEventType event, CBasePlayer *pPlayer);	// a teammate's gunfire close by: go and trade
 	void LsAvenge(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a teammate killed by someone it can't see
+	bool LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vector &heard);	// ...the trade, by who it is (cs_bot_ls_team.cpp)
+	void LsTradePeekTick();							// ...the swing it decided on, when it's time
+	float m_lsPeekAt = 0.0f, m_lsPeekUntil = 0.0f;	// (a trade's swing: when it goes, and till when it's on)
+	Vector m_lsPeekTo, m_lsPeekLook;
 	bool LsPlayForTime();							// a CT alone against several before the plant: fall back
 	bool LsHoldsPlant();							// guarding the planted bomb: hold, don't chase
 	bool LsHoldsPost() const;						// a mode's post it was told to hold exactly (a defend, prio 90+, influence 25 or under): hold, don't chase
@@ -1218,6 +1222,7 @@ public:
 	void LsTremorTick();							// a hand's tremor on the aim
 	void LsSeedAs(const char *name) { if (!FStrEq(name, m_lsSeedAs)) { Q_strlcpy(m_lsSeedAs, name); m_lsSeedName = 0; } }	// (gm_people's persona comes as the bot joins, before its habits are used)
 	void LsSniperStep();							// after a sniper shot: a step aside while the zoom comes back							// flashed: its own way of coping (true: dealt with this frame)
+	float m_lsHnsNoteAt = 0.0f;					// (bot_ls_trace: the last "hns close" note)
 	bool LsKnifeChase() const;					// the brain's knife chase: its fight on, or a Hide and Seek seeker (cs_bot_ls_melee.cpp)
 	bool LsRunningOff(CBasePlayer *pEnemy);		// running away from it, its back turned (cs_bot_ls_melee.cpp)
 	bool LsKnifeOnly() const { return !m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] && !m_rgpPlayerItems[PISTOL_SLOT]; }	// a knife and nothing else to shoot with
@@ -2198,6 +2203,8 @@ void LsHintsStep();
 bool LsHintsCosts();
 // Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
 void LsPlansRegister();
+bool LsTradeSwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out);	// a spot a short run off that sees him, not along his shot (cs_bot_ls_plans.cpp)
+bool LsPlanTrading(CCSBot *me);				// a plan's trade has it already
 void LsLightCommand();
 void LsLightRegister();
 void LsPlansStep();

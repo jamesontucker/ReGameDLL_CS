@@ -2452,6 +2452,26 @@ void P::NewRound()
 	s_round = LsRoundSerial();
 	s_beganAt = gpGlobals->time;
 	s_picked = false;
+	// (each bot once a map, for the record: who it is - a sim's numbers by skill and style)
+	static std::vector<int> s_told;
+	static int s_toldFor = -1;
+	if (s_toldFor != s_navLoads)
+	{
+		s_told.clear();
+		s_toldFor = s_navLoads;
+	}
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || !p->IsBot() || FNullEnt(p->edict()) || (p->m_iTeam != CT && p->m_iTeam != TERRORIST))
+			continue;
+		int uid = Uid(p);
+		if (std::find(s_told.begin(), s_told.end(), uid) != s_told.end())
+			continue;
+		s_told.push_back(uid);
+		CCSBot *b = static_cast<CCSBot *>(p);
+		Note("who bot=\"%s\" skill=%.2f aggro=%.2f team=%.2f style=%d", STRING(p->pev->netname), b->LsSkill(), b->LsAggro(), b->LsTeamwork(), b->LsStyle());
+	}
 	s_ended = false;
 	s_planted = -1;
 	for (int k = 0; k < 2; k++)
@@ -4552,3 +4572,13 @@ bool LsPlanHoldouts(std::vector<Vector> *out)
 	return !out->empty();
 }
 
+bool LsTradeSwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out)
+{
+	return P::SwingSpot(me, foe, mate, most, out);
+}
+
+bool LsPlanTrading(CCSBot *me)
+{
+	const P::Bot *b = P::Of(me);
+	return b && gpGlobals->time < b->tradeUntil;
+}

@@ -156,6 +156,15 @@ void CCSBot::FireWeaponAtEnemy()
 						{
 							ForceRun(5.0f);
 							SecondaryAttack();
+							// (bot_ls_trace: each stab, to see why some don't land)
+							if (cv_bot_ls_trace.value > 0.0f)
+							{
+								char note[160];
+								Q_snprintf(note, sizeof(note), "hns stab e=%d r=%.0f dz=%.0f duck=%d hspd=%.0f pitch=%.0f hp=%.0f", pEnemy->entindex(), rangeToEnemy,
+									pEnemy->pev->origin.z - pev->origin.z, (pEnemy->pev->flags & FL_DUCKING) ? 1 : 0, pEnemy->pev->velocity.Length2D(),
+									pev->v_angle.x, pEnemy->pev->health);
+								LsTraceNote(note);
+							}
 						}
 					}
 					else if (IsUsingKnife())
