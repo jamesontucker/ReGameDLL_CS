@@ -4595,7 +4595,27 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 		UTIL_TraceHull(a, b, ignore_monsters, head_hull, edict(), &tr);
 		return tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z >= 0.5f || !(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0));
 	};
-	if (!open(*point))
+	// (only an invisible wall: a line goes through it. Rocks and steps are the path's own business - on ze_jurassicpark4's
+	// slope to the heli's button this had its humans going to and fro at a step till the clock ran out; and not for long
+	// on one spot)
+	auto unseen = [&](const Vector &to) {
+		Vector a = pev->origin, b = to;
+		a.z = feet + StepHeight + 19.0f;
+		b.z = to.z + StepHeight + 19.0f;
+		TraceResult tr;
+		UTIL_TraceLine(a, b, ignore_monsters, edict(), &tr);
+		return !tr.fStartSolid && tr.flFraction >= 1.0f;
+	};
+	static Vector s_openAt[MAX_CLIENTS + 1];
+	static float s_openSince[MAX_CLIENTS + 1];
+	int oi = entindex();
+	float onow = gpGlobals->time;
+	if ((pev->origin - s_openAt[oi]).IsLengthGreaterThan(64.0f) || onow < s_openSince[oi] || onow - s_openSince[oi] > 6.0f)
+	{
+		s_openAt[oi] = pev->origin;
+		s_openSince[oi] = onow;
+	}
+	if (onow - s_openSince[oi] < 3.0f && unseen(*point) && !open(*point))
 	{
 		int first = Q_max(1, Q_min(m_pathIndex, m_pathLength - 1));
 		for (int j = Q_min(index, m_pathLength - 1); j >= first; j--)
