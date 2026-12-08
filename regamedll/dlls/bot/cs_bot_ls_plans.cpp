@@ -2947,6 +2947,26 @@ bool P::Drive(CCSBot *me, Bot *b)
 	case PH_HOLD:
 	{
 		bool last = b->stop + 1 >= (int)g.stops.size();
+		// (its crossfire partner in a fight: eyes on who he's fighting, the moment the shooting starts - not when
+		// he's already down)
+		if (now >= b->helpAt)
+		{
+			b->helpAt = now + 0.4f;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!OnTeam(p, me->m_iTeam) || p == me || !p->IsBot())
+					continue;
+				CCSBot *mate = static_cast<CCSBot *>(p);
+				const Bot *mb = Of(mate);
+				CBasePlayer *foe = mate->IsAttacking() ? mate->GetEnemy() : nullptr;
+				if (!mb || mb->group != b->group || !foe || !foe->IsAlive() || (mate->pev->origin - me->pev->origin).IsLengthGreaterThan(900.0f))
+					continue;
+				Vector at = foe->pev->origin + Vector(0, 0, HalfHumanHeight);
+				me->SetLookAt("Loner-Strike: the crossfire", &at, PRIORITY_HIGH, 1.0f);
+				break;
+			}
+		}
 		// (a throw kept for when they come)
 		if (st.onContact && b->sv == SV_NONE && now - s.contactAt < 6.0f && s.contactAt > 0.0f && (g.stops[b->stop].at - me->pev->origin).IsLengthLessThan(600.0f))
 			ClaimThrow(me, b);
