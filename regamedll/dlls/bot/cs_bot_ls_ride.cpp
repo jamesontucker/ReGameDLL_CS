@@ -1259,18 +1259,19 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 		b.duck = true;
 		b.walk = true;
 	}
-	else if (below > 60.0f && Q_fabs(ly) < half - 4.0f)
+	else if (below > 60.0f && ground && (Q_fabs(ly) < half * 0.6f || (Q_fabs(ly) < half - 8.0f && Q_fabs(lx - m.doorX) > 40.0f)))
 	{
 		// (under it)
 		to = Vector(lx, side * (half + 60.0f), 0.0f);
 		b.duck = true;
 	}
-	else if (Q_fabs(lx - m.doorX) > 18.0f)
+	else if (Q_fabs(lx - m.doorX) > (below > 60.0f ? 18.0f : 30.0f))
 		to = Vector(m.doorX, below > 60.0f ? side * (half + 50.0f) : ly, 0.0f);
 	else
 	{
 		to = Vector(m.doorX, 0.0f, 0.0f);
-		bool held = me->pev->velocity.Make2D().IsLengthLessThan(60.0f);
+		// (its own drift counts too: jump as soon as the skid's against it)
+		bool held = me->pev->velocity.Make2D().IsLengthLessThan(110.0f) || Q_fabs(ly) < half + 4.0f;
 		b.duck = Q_fabs(ly) < 120.0f && below < 40.0f;
 		if (ground && below > 16.0f && Q_fabs(ly) < half + 24.0f && held && gpGlobals->time - b.hopAt > 0.7f)
 		{

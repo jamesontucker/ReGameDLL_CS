@@ -4431,13 +4431,14 @@ void CCSBot::LsZePathBack()
 	float feet = GetFeetZ();
 	if (ZeAreaFloor(m_path[m_pathIndex - 1].area, pev->origin) < feet + 30.0f)
 		return;
-	for (int j = m_pathIndex - 2; j >= 0 && j >= m_pathIndex - 6; j--)
+	// (as far back as it takes: beside a long ramp, its foot - ze_dustwood_lb's humans stood under its top)
+	for (int j = m_pathIndex - 2; j >= 0 && j >= m_pathIndex - 40; j--)
 	{
 		if (m_path[j + 1].ladder)
 			return;
 		Vector p;
 		m_path[j].area->GetClosestPointOnArea(&pev->origin, &p);
-		if (Q_fabs(p.z - feet) < 24.0f && (p - pev->origin).Make2D().IsLengthLessThan(100.0f))
+		if (Q_fabs(p.z - feet) < 20.0f && (p - pev->origin).Make2D().IsLengthLessThan(700.0f))
 		{
 			m_pathIndex = j + 1;
 			return;
@@ -4455,7 +4456,7 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 		if (m_path[j].ladder)
 			break;
 		float rise = ZeAreaFloor(m_path[j].area, pev->origin) - feet;
-		if (rise > 30.0f && rise < 140.0f)
+		if (rise > 20.0f && rise < 400.0f)
 		{
 			*point = m_path[j].pos;
 			return j;
