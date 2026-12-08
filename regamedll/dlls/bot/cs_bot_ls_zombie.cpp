@@ -1740,10 +1740,19 @@ bool CCSBot::LsZpReload()
 		LsWhy("zp: dry, nobody covering: the pistol");
 		return true;
 	}
-	// (a reload in a gap, while a partner keeps them busy - or none close at all: topped up
-	// before the next one comes, not run dry with it on top)
-	if ((covered && !mateReloading && ratio < 0.5f && near > 450.0f && (!IsEnemyVisible() || near > 700.0f))
-		|| (ratio < 0.6f && near > 800.0f && !IsEnemyVisible()))
+	// (a reload in a gap, while a partner keeps them busy - or with the nearest further off than it
+	// covers in the time a reload takes: topped up before the next one comes, not run dry with it on
+	// top. Waiting for none to be in sight left it reloading only when dry - on a map the zombies keep
+	// coming back to, most of the infected had just run dry with one close)
+	CBasePlayerWeapon *pGun = GetActiveWeapon();
+	float reloadSecs = (pGun && pGun->m_iId == WEAPON_M249) ? 4.7f : 3.0f;
+	float safe = reloadSecs * 230.0f + 150.0f;
+	float nearest = near;
+	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+		nearest = Q_min(nearest, float((pZombie->pev->origin - pev->origin).Length()));
+	});
+	if ((covered && !mateReloading && ratio < 0.5f && nearest > 450.0f)
+		|| (ratio < 0.6f && nearest > safe && (!IsEnemyVisible() || !mateReloading)))
 	{
 		Reload();
 		LsWhy(covered ? "zp: reloading while covered" : "zp: reloading in a gap");
