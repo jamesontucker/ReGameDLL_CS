@@ -26,7 +26,7 @@ namespace
 {
 const float APART = 260.0f;			// snipers of a side keep this far from each other's spots
 const int SEEN_MAX = 64;
-const int POINTS = 26;				// places a spot is judged by
+const int VIEW_POINTS = 26;				// places a spot is judged by
 
 struct Seen
 {
@@ -192,8 +192,8 @@ bool CCSBot::LsSnipePick(CNavArea *source, float range, Vector *out)
 		return false;
 
 	// what it's judged by: where enemies have been seen, and (below) where they'd be
-	Vector pts[POINTS];
-	bool seen[POINTS];
+	Vector pts[VIEW_POINTS];
+	bool seen[VIEW_POINTS];
 	int n = 0;
 	const Seen &s = s_seen[m_iTeam == CT ? 1 : 0];
 	for (int tries = 0; tries < 40 && n < 10 && s.n > 0; tries++)
@@ -228,7 +228,7 @@ bool CCSBot::LsSnipePick(CNavArea *source, float range, Vector *out)
 		seen[n] = !offMarked.empty();
 		pts[n++] = from[RANDOM_LONG(0, int(from.size()) - 1)];
 	}
-	for (int q = 0; q < 8 && !about.empty() && n < POINTS; q++)
+	for (int q = 0; q < 8 && !about.empty() && n < VIEW_POINTS; q++)
 	{
 		seen[n] = false;
 		pts[n++] = about[RANDOM_LONG(0, int(about.size()) - 1)];
