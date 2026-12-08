@@ -191,6 +191,10 @@ struct LsPlans
 		Vector svTo;
 		bool holdSpot = false;
 		Vector holdAt;				// a hold: its own spot
+		// a trade or a crossfire swing: where it peeks from (and when it goes), the fight it's in on
+		float swingAt = 0.0f, xfSince = 0.0f;
+		Vector swingTo, swingLook;
+		int xfFoe = 0;
 		Throw thr;					// the throw itself: the saved one, or one worked out on the spot
 	};
 	// the last throw of each player
@@ -201,6 +205,7 @@ struct LsPlans
 		Vector at, vel, pv, pos, want;
 		float pitch = 0.0f, yaw = 0.0f;
 		bool flying = false, landed = false, planned = false;
+		float landedAt = -100.0f;
 		int saved = 0;
 		float away = 0.0f, err = 0.0f;
 		EntityHandle<CBaseEntity> ent;
@@ -270,6 +275,9 @@ struct LsPlans
 	static bool StretchTarget(CCSBot *me, const Stop &from, const Stop *to, float frac, Vector *out);
 	static bool Busy(CCSBot *me);
 	static void Trade(CBasePlayer *victim, CBasePlayer *killer);
+	static Vector AppearAt(CCSBot *me, const Vector &foe);
+	static bool SwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out);
+	static Vector PreAim(CCSBot *me, const Vector &at);
 
 	static void CmdSave();
 	static void CmdDelete();
@@ -1745,56 +1753,187 @@ bool P::WaitOver(CCSBot *me, Bot *b)
 	return st.secs <= 0.0f && st.until <= 0.0f;
 }
 
-// CTs: two or more of them seen at a site (or the bomb): everyone not told to stay goes there, but for one left
-// on each other place
+// CTs reading a push: what they've seen and heard of the Ts at each site over the last few seconds - one seen
+// (the carrier counts two), one heard running within earshot of a CT (half), a flash, smoke or HE going off
+// there (most of one). Two seen, or enough of it all together, and it's a hit: everyone not told to stay goes
+// there but for one left on each other site; and the ones on the hit site, two or more down on numbers, fall
+// back out of its sight toward the help coming and take it back with them, rather than dying one at a time
+static float s_noticedAt[MAX_CLIENTS + 1][CCSBotManager::MAX_ZONES];
+static bool s_noticedSeen[MAX_CLIENTS + 1][CCSBotManager::MAX_ZONES];
+static int s_noticedRound = -1;
+
+static bool CtHears(const Vector &at, float within)
+{
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p && !FNullEnt(p->pev) && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - at).IsLengthLessThan(within))
+			return true;
+	}
+	return false;
+}
+
 void P::Rotate(CCSBot **bots, int n)
 {
 	Side &s = s_side[1];
-	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || TheCSBots()->GetZoneCount() < 2 || s.rotated)
+	int zones = TheCSBots()->GetZoneCount();
+	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || zones < 2 || s.rotated)
 		return;
-	int seen[CCSBotManager::MAX_ZONES] = {};
+	zones = Q_min(zones, (int)CCSBotManager::MAX_ZONES);
+	float now = gpGlobals->time;
+	if (s_noticedRound != LsRoundSerial())
+	{
+		s_noticedRound = LsRoundSerial();
+		for (int i = 0; i <= MAX_CLIENTS; i++)
+			for (int z = 0; z < CCSBotManager::MAX_ZONES; z++)
+			{
+				s_noticedAt[i][z] = -100.0f;
+				s_noticedSeen[i][z] = false;
+			}
+	}
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *e = UTIL_PlayerByIndex(i);
 		if (!OnTeam(e, TERRORIST))
 			continue;
+		int z = NearSite(e->pev->origin, 1400.0f);
+		if (z < 0 || z >= zones)
+			continue;
 		bool known = false;
 		for (int k = 0; k < n && !known; k++)
 			known = bots[k]->IsEnemyVisible() && bots[k]->GetEnemy() == e;
-		int z = known ? NearSite(e->pev->origin, 1400.0f) : -1;
-		if (z >= 0 && z < CCSBotManager::MAX_ZONES)
-			seen[z] += e->m_bHasC4 ? 2 : 1;
+		// (running on the ground: footsteps a CT close enough hears)
+		bool running = (e->pev->flags & FL_ONGROUND) && !(e->pev->flags & FL_DUCKING) && e->pev->velocity.Make2D().IsLengthGreaterThan(150.0f);
+		if (known || (running && CtHears(e->pev->origin, 1100.0f)))
+		{
+			s_noticedSeen[i][z] = known || (s_noticedSeen[i][z] && now - s_noticedAt[i][z] < 4.0f);
+			s_noticedAt[i][z] = now;
+		}
+	}
+	float score[CCSBotManager::MAX_ZONES] = {};
+	int seen[CCSBotManager::MAX_ZONES] = {}, count[CCSBotManager::MAX_ZONES] = {};
+	for (int z = 0; z < zones; z++)
+	{
+		float heard = 0.0f;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			if (now - s_noticedAt[i][z] > 4.0f)
+				continue;
+			count[z]++;
+			if (s_noticedSeen[i][z])
+			{
+				CBasePlayer *e = UTIL_PlayerByIndex(i);
+				seen[z] += (e && e->m_bHasC4 && e->IsAlive()) ? 2 : 1;
+			}
+			else
+				heard += 0.5f;
+		}
+		score[z] = float(seen[z]) + Q_min(2.0f, heard);
+	}
+	// (their flashes, smokes and HEs going off at a site, within sight or sound of a CT)
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		const Thrown &t = s_thrown[i];
+		CBasePlayer *by = UTIL_PlayerByIndex(i);
+		if (!t.landed || now - t.landedAt > 5.0f || now < t.landedAt || !by || by->m_iTeam != TERRORIST)
+			continue;
+		int z = NearSite(t.pos, 1400.0f);
+		if (z >= 0 && z < zones && CtHears(t.pos, 1500.0f))
+			score[z] += 0.75f;
 	}
 	int hot = -1;
-	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
-		if (seen[z] >= 2 && (hot < 0 || seen[z] > seen[hot]))
+	for (int z = 0; z < zones; z++)
+		if ((seen[z] >= 2 || score[z] >= 2.5f) && (hot < 0 || score[z] > score[hot]))
 			hot = z;
 	if (hot < 0)
 		return;
 	s.rotated = true;
-	for (int g = 0; g < (int)s.plan.groups.size(); g++)
+	Note("hit team=CT site=%d seen=%d score=%.1f ts=%d time=%.1f", hot, seen[hot], score[hot], count[hot], RoundTime());
+	// (one stays on each other site: a bot told to stay, or the first of the ones there)
+	bool kept[CCSBotManager::MAX_ZONES] = {};
+	for (int i = 0; i < n; i++)
 	{
-		const Group &gr = s.plan.groups[g];
-		if (gr.site == hot || gr.stays)
-			continue;
-		// (one stays on a site of its own; a group that isn't on one all go)
-		bool kept = gr.site < 0;
-		for (int i = 0; i < n; i++)
+		const Bot *b = Of(bots[i]);
+		if (b && b->phase < PH_DONE && b->group < (int)s.plan.groups.size())
 		{
-			Bot *b = Of(bots[i]);
-			if (!b || b->group != g || b->phase >= PH_DONE || Busy(bots[i]))
-				continue;
-			if (!kept)
-			{
-				kept = true;
-				continue;
-			}
-			// (a newer player doesn't always read it)
-			if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()))
-				continue;
-			bots[i]->LsPlanRotate(hot);
-			Out(bots[i], b, "rotating on info");
+			const Group &gr = s.plan.groups[b->group];
+			if (gr.stays && gr.site >= 0 && gr.site < zones)
+				kept[gr.site] = true;
 		}
+	}
+	int here = 0;
+	for (int i = 0; i < n; i++)
+	{
+		Bot *b = Of(bots[i]);
+		if (!b || b->phase >= PH_DONE || b->group >= (int)s.plan.groups.size())
+			continue;
+		const Group &gr = s.plan.groups[b->group];
+		if (gr.site == hot)
+		{
+			here++;
+			continue;
+		}
+		if (gr.stays || Busy(bots[i]))
+			continue;
+		if (gr.site >= 0 && gr.site < zones && !kept[gr.site])
+		{
+			kept[gr.site] = true;
+			continue;
+		}
+		// (a newer player doesn't always read it)
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()))
+			continue;
+		bots[i]->LsPlanRotate(hot);
+		Out(bots[i], b, "rotating on info");
+	}
+	// (the ones on the hit site, well down on numbers: back toward the help, out of its sight)
+	if (count[hot] < here + 2)
+		return;
+	const CCSBotManager::Zone *zone = TheCSBots()->GetZone(hot);
+	const Vector *spawn = LsEnemySpawn(TERRORIST);
+	if (!zone || !spawn)
+		return;
+	Vector site = zone->m_center;
+	CNavArea *siteArea = TheNavAreaGrid.GetNearestNavArea(&site);
+	for (int i = 0; i < n; i++)
+	{
+		CCSBot *me = bots[i];
+		Bot *b = Of(me);
+		if (!b || b->phase >= PH_DONE || b->group >= (int)s.plan.groups.size() || s.plan.groups[b->group].site != hot
+			|| s.plan.groups[b->group].stays || me->IsAttacking() || me->IsEnemyVisible())
+			continue;
+		int style = me->LsStyle();
+		float odds = (style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER) ? 0.85f : (style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER) ? 0.25f : 0.55f + 0.3f * me->LsSkill();
+		if (RANDOM_FLOAT(0.0f, 1.0f) > odds)
+			continue;
+		// (along its way back to its spawn: the first spot 500+ from where it is that the site can't see)
+		Vector here = me->pev->origin;
+		CNavArea *from = TheNavAreaGrid.GetNearestNavArea(spawn);
+		CNavArea *mine = me->GetLastKnownArea();
+		ShortestPathCost cost;
+		if (!from || !mine || from == mine || !NavAreaBuildPath(from, mine, &here, cost))
+			continue;
+		Vector back = here;
+		bool found = false;
+		int guard = 0;
+		for (CNavArea *a = mine->GetParent(); a && guard < 300; a = a->GetParent(), guard++)
+		{
+			Vector c = *a->GetCenter();
+			if ((c - here).IsLengthLessThan(500.0f))
+				continue;
+			back = c;
+			if (!siteArea || !LsSees(a, siteArea) || (c - here).IsLengthGreaterThan(1100.0f))
+			{
+				found = true;
+				break;
+			}
+		}
+		if (!found && (back - here).IsLengthLessThan(500.0f))
+			continue;
+		Out(me, b, "falling back");
+		me->SetTask(CCSBot::HOLD_POSITION);
+		me->Hide(&back, RANDOM_FLOAT(8.0f, 12.0f), true);
+		me->LsWhy("plan: falling back to retake");
 	}
 }
 
@@ -2416,6 +2555,7 @@ void P::Flights()
 		}
 		t.flying = false;
 		t.landed = true;
+		t.landedAt = gpGlobals->time;
 		CBasePlayer *by = UTIL_PlayerByIndex(i);
 		if (t.kind == WEAPON_SMOKEGRENADE && by && (by->m_iTeam == CT || by->m_iTeam == TERRORIST))
 			s_side[Slot(by->m_iTeam)].smokeAt = gpGlobals->time;
@@ -2737,13 +2877,104 @@ void P::Arrive(CCSBot *me, Bot *b)
 		Next(me, b);
 }
 
+// Where someone at foe would first come into its sight on his way to it: along his shortest way here, the
+// furthest bit it sees without a break from where it stands (him, when it sees him there already)
+Vector P::AppearAt(CCSBot *me, const Vector &foe)
+{
+	Vector eye = me->pev->origin + me->pev->view_ofs;
+	Vector foeEye = foe + Vector(0, 0, HalfHumanHeight);
+	TraceResult tr;
+	UTIL_TraceLine(eye, foeEye, ignore_monsters, ignore_glass, nullptr, &tr);
+	if (tr.flFraction >= 1.0f)
+		return foeEye;
+	Vector here = me->pev->origin;
+	Vector there = foe;
+	CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&here);
+	CNavArea *start = TheNavAreaGrid.GetNearestNavArea(&there);
+	Vector look = foeEye;
+	ShortestPathCost cost;
+	if (start && to && start != to && NavAreaBuildPath(start, to, &here, cost))
+	{
+		int guard = 0;
+		bool any = false;
+		for (CNavArea *a = to->GetParent(); a && guard < 200; a = a->GetParent(), guard++)
+		{
+			Vector c = *a->GetCenter() + Vector(0, 0, HalfHumanHeight);
+			UTIL_TraceLine(eye, c, ignore_monsters, ignore_glass, nullptr, &tr);
+			if (tr.flFraction < 1.0f)
+			{
+				if (any)
+					break;
+				continue;
+			}
+			look = c;
+			any = true;
+		}
+	}
+	return look;
+}
+
+// A spot to peek him from, a short run away: it sees where he is from there, isn't out in front of the one he
+// just shot (nor on the line he was shooting along: his crosshair's on it), the nearer the better
+bool P::SwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out)
+{
+	Vector foeEye = foe + Vector(0, 0, HalfHumanHeight);
+	Vector2D shotLine = (mate - foe).Make2D();
+	bool hasLine = shotLine.IsLengthGreaterThan(1.0f);
+	if (hasLine)
+		shotLine.NormalizeInPlace();
+	float myDist = float((me->pev->origin - foe).Length2D());
+	float bestCost = 1e9f;
+	for (auto area : TheNavAreaList)
+	{
+		const Vector &c = *area->GetCenter();
+		float run = float((c - me->pev->origin).Length2D());
+		if (run > most || Q_fabs(c.z - me->pev->origin.z) > 100.0f || (area->GetAttributes() & (NAV_JUMP | NAV_CROUCH)))
+			continue;
+		float fromFoe = float((c - foe).Length2D());
+		if (fromFoe < 250.0f)
+			continue;
+		float cost = run + 0.5f * Q_max(0.0f, myDist - fromFoe);
+		if (hasLine)
+		{
+			Vector2D mine = (c - foe).Make2D();
+			mine.NormalizeInPlace();
+			if (DotProduct(mine, shotLine) > 0.9f)
+				cost += 250.0f;
+		}
+		if (cost >= bestCost)
+			continue;
+		TraceResult tr;
+		UTIL_TraceLine(c + Vector(0, 0, HalfHumanHeight), foeEye, ignore_monsters, ignore_glass, nullptr, &tr);
+		if (tr.flFraction < 1.0f)
+			continue;
+		bestCost = cost;
+		*out = c;
+	}
+	return bestCost < 1e8f;
+}
+
+// Its crosshair put there before it sees him: the better ones nearer the head (no wall-hack: the spot he was
+// called at, or the corner he has to come round)
+Vector P::PreAim(CCSBot *me, const Vector &at)
+{
+	float err = 6.0f + 40.0f * (1.0f - me->LsSkill());
+	return at + Vector(RANDOM_FLOAT(-err, err), RANDOM_FLOAT(-err, err), RANDOM_FLOAT(-0.5f, 0.5f) * err);
+}
+
 // Something that comes before any plan
-// A teammate on the plan just died: the ones close by and free go for the killer, a step behind - from their
-// own angle, while he's still where he shot from (a person's trade). The better and the bolder are quicker to
-// it; a careful one holds the angle on him instead. A few seconds, then back to the plan
+// A teammate on the plan just died: the ones close by and free trade him - the killer has just shown where he
+// is. Each one's crosshair goes where he'll come into its sight; the bold peek him from a spot a short run
+// away that sees where he is (from their own angle, not along the line he shot along), and the ones peeking
+// the same man go together - the nearer leaving a moment later - so he can't take them one at a time. The
+// careful and the far hold the corner he has to come round. A few seconds, then back to the plan
 void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 {
 	float now = gpGlobals->time;
+	CCSBot *swing[MAX_CLIENTS];
+	float eta[MAX_CLIENTS];
+	int swings = 0;
+	Vector foe = killer->pev->origin;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
@@ -2758,26 +2989,70 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 		// (a newer one doesn't always take it in)
 		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill)
 			continue;
-		Vector at = killer->pev->origin + Vector(0, 0, HalfHumanHeight);
-		b->tradeUntil = now + RANDOM_FLOAT(3.0f, 5.0f);
+		b->tradeUntil = now + RANDOM_FLOAT(3.0f, 4.5f);
+		b->swingAt = 0.0f;
 		int style = me->LsStyle();
-		bool careful = style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER;
-		if (careful || me->LsAggro() < 0.35f)
+		bool careful = style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER || me->LsAggro() < 0.35f;
+		Vector corner = AppearAt(me, foe);
+		Vector aim = PreAim(me, corner);
+		me->ClearLookAt();
+		me->SetLookAt("Loner-Strike: trading the angle", &aim, PRIORITY_HIGH, b->tradeUntil - now);
+		me->SetDisposition(CCSBot::ENGAGE_AND_INVESTIGATE);
+		Vector spot;
+		bool peek = false;
+		bool sees = (corner - (foe + Vector(0, 0, HalfHumanHeight))).IsLengthLessThan(1.0f);
+		// (a run of up to about two seconds; a careful one only a step out)
+		float most = careful ? 180.0f : 450.0f;
+		if (!sees && SwingSpot(me, foe, victim->pev->origin, most, &spot))
 		{
-			me->ClearLookAt();
-			me->SetLookAt("Loner-Strike: trading the angle", &at, PRIORITY_HIGH, b->tradeUntil - now);
+			b->swingTo = spot;
+			b->swingLook = PreAim(me, foe + Vector(0, 0, HalfHumanHeight));
+			peek = true;
+			swing[swings] = me;
+			eta[swings++] = float((spot - me->pev->origin).Length2D()) / 240.0f;
+			me->LsWhy("plan: trading (a peek)");
 		}
 		else
 		{
-			Vector to = killer->pev->origin;
-			me->SetTask(CCSBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION, killer);
-			me->MoveTo(&to, FASTEST_ROUTE);
-			me->Run();
-			b->stamp = -1.0f;
+			// (it holds the corner: wherever it was going, it stops there)
+			Vector here = me->pev->origin;
+			me->Hide(&here, b->tradeUntil - now, true);
+			me->LsWhy("plan: trading (the angle)");
 		}
-		me->LsWhy("plan: trading");
-		Note("trade team=%s bot=\"%s\" for=\"%s\" dist=%.0f %s", TeamName(me->m_iTeam), STRING(me->pev->netname), STRING(victim->pev->netname), d, careful ? "hold" : "go");
+		b->stamp = -1.0f;
+		Note("trade team=%s bot=\"%s\" for=\"%s\" dist=%.0f %s", TeamName(me->m_iTeam), STRING(me->pev->netname), STRING(victim->pev->netname), d,
+			peek ? "peek" : sees ? "sees" : "hold");
 	}
+	// (the ones peeking him go together: the nearer waits for the further, up to a second)
+	float far = 0.0f;
+	for (int k = 0; k < swings; k++)
+		far = Q_max(far, eta[k]);
+	for (int k = 0; k < swings; k++)
+	{
+		Bot *b = Of(swing[k]);
+		b->swingAt = now + Q_min(1.0f, far - eta[k]) + RANDOM_FLOAT(0.0f, 0.15f) + 0.3f * (1.0f - swing[k]->LsSkill());
+		b->tradeUntil = Q_max(b->tradeUntil, b->swingAt + eta[k] + 2.0f);
+		Vector here = swing[k]->pev->origin;
+		swing[k]->Hide(&here, b->swingAt - now + 0.1f, true);
+	}
+}
+
+// The peek, when it's time
+static void LsSwingTick(CCSBot *me, P::Bot *b)
+{
+	float now = gpGlobals->time;
+	if (b->swingAt <= 0.0f || now < b->swingAt)
+		return;
+	b->swingAt = 0.0f;
+	if (me->IsAttacking() || me->IsEnemyVisible())
+		return;
+	me->ClearLookAt();
+	me->SetLookAt("Loner-Strike: the peek", &b->swingLook, PRIORITY_HIGH, Q_max(1.0f, b->tradeUntil - now));
+	me->SetTask(CCSBot::SEEK_AND_DESTROY);
+	me->SetDisposition(CCSBot::ENGAGE_AND_INVESTIGATE);
+	me->MoveTo(&b->swingTo, FASTEST_ROUTE);
+	me->Run();
+	b->stamp = -1.0f;
 }
 
 bool P::Busy(CCSBot *me)
@@ -2811,6 +3086,8 @@ bool P::Drive(CCSBot *me, Bot *b)
 	float now = gpGlobals->time;
 	if (b->phase >= PH_DONE || b->phase == PH_NONE)
 		return false;
+	if (b->swingAt > 0.0f)
+		LsSwingTick(me, b);
 	if (Busy(me))
 	{
 		b->progAt = now;
@@ -2947,24 +3224,50 @@ bool P::Drive(CCSBot *me, Bot *b)
 	case PH_HOLD:
 	{
 		bool last = b->stop + 1 >= (int)g.stops.size();
-		// (its crossfire partner in a fight: eyes on who he's fighting, the moment the shooting starts - not when
-		// he's already down)
+		// (its crossfire partner in a fight: eyes on the corner the one he's fighting comes round, the moment the
+		// shooting starts - not when he's already down; still at it a moment later and out of its sight, it
+		// peeks him too, so he has two to deal with)
 		if (now >= b->helpAt)
 		{
-			b->helpAt = now + 0.4f;
-			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			b->helpAt = now + 0.3f;
+			CCSBot *mate = nullptr;
+			CBasePlayer *foe = nullptr;
+			for (int i = 1; i <= gpGlobals->maxClients && !foe; i++)
 			{
 				CBasePlayer *p = UTIL_PlayerByIndex(i);
 				if (!OnTeam(p, me->m_iTeam) || p == me || !p->IsBot())
 					continue;
-				CCSBot *mate = static_cast<CCSBot *>(p);
+				mate = static_cast<CCSBot *>(p);
 				const Bot *mb = Of(mate);
-				CBasePlayer *foe = mate->IsAttacking() ? mate->GetEnemy() : nullptr;
-				if (!mb || mb->group != b->group || !foe || !foe->IsAlive() || (mate->pev->origin - me->pev->origin).IsLengthGreaterThan(900.0f))
-					continue;
-				Vector at = foe->pev->origin + Vector(0, 0, HalfHumanHeight);
-				me->SetLookAt("Loner-Strike: the crossfire", &at, PRIORITY_HIGH, 1.0f);
-				break;
+				CBasePlayer *f = mate->IsAttacking() ? mate->GetEnemy() : nullptr;
+				if (mb && mb->group == b->group && f && f->IsAlive() && (mate->pev->origin - me->pev->origin).IsLengthLessThan(900.0f))
+					foe = f;
+			}
+			if (!foe)
+				b->xfFoe = 0;
+			else if (b->xfFoe != foe->entindex())
+			{
+				b->xfFoe = foe->entindex();
+				b->xfSince = now + 0.35f + 0.6f * (1.0f - me->LsSkill()) + RANDOM_FLOAT(0.0f, 0.3f);
+				Vector aim = PreAim(me, AppearAt(me, foe->pev->origin));
+				me->SetLookAt("Loner-Strike: the crossfire", &aim, PRIORITY_HIGH, 2.0f);
+			}
+			else if (now >= b->xfSince && b->swingAt <= 0.0f && now >= b->tradeUntil)
+			{
+				b->xfSince = now + 60.0f;
+				int style = me->LsStyle();
+				bool careful = style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER;
+				Vector spot;
+				if (SwingSpot(me, foe->pev->origin, mate->pev->origin, careful ? 150.0f : 350.0f, &spot))
+				{
+					b->swingTo = spot;
+					b->swingLook = PreAim(me, foe->pev->origin + Vector(0, 0, HalfHumanHeight));
+					b->swingAt = now;
+					b->tradeUntil = now + float((spot - me->pev->origin).Length2D()) / 240.0f + 2.5f;
+					Note("swing team=%s bot=\"%s\" with=\"%s\"", TeamName(me->m_iTeam), STRING(me->pev->netname), STRING(mate->pev->netname));
+					LsSwingTick(me, b);
+					return true;
+				}
 			}
 		}
 		// (a throw kept for when they come)
