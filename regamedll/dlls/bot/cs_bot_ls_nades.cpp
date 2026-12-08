@@ -69,6 +69,7 @@ void CCSBot::LsNadeReset()
 	m_lsNadeNextAt = 0.0f;
 	m_lsNadeNextThink = 0.0f;
 	m_lsNadeSmokeRolled = false;
+	m_lsCtSmokeAt = 0.0f;
 	m_lsPistolBought = false;
 	m_lsNadeCornerRolled = false;
 	m_lsSaving = false;
@@ -686,6 +687,13 @@ void CCSBot::LsNadeUpdate()
 		}
 	}
 
+	// a CT's, on the way the Ts are coming in or on the bomb (cs_bot_ls_tactics.cpp)
+	if (LsCtSmoke())
+	{
+		s_lsTeamNadeAt[team][LS_SMOKE] = now;
+		return;
+	}
+
 	if (IsSafe())
 		return;
 
@@ -1145,7 +1153,7 @@ void CCSBot::LsBuyExtras()
 		}
 		else
 		{
-			// (no smoke: CTs have no smoke plan, and one never thrown is money wasted)
+			// (a smoke: LsBuyCtSmoke, once the rest is bought)
 			list[n++] = "flash";
 			list[n++] = "hegren";
 			if (user > 0.75f) list[n++] = "flash";
@@ -1166,6 +1174,7 @@ void CCSBot::LsBuyExtras()
 
 	for (int k = 0; k < n; k++)
 		ClientCommand(list[k]);
+	LsBuyCtSmoke();
 }
 
 // ---- keeping the gun in a lost round --------------------------------------------------------

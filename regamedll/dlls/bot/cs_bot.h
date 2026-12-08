@@ -1247,6 +1247,13 @@ public:
 	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
 	bool LsBuyPistolRound();
+	void LsBuyCtSmoke();							// (bot_ls_ct_smoke) a CT with money for one, and who uses them
+	bool LsCtSmoke();								// ...thrown: a way into its site the Ts are coming by, or the bomb before a defuse
+	bool LsSmokeBlinds(const Vector &at, bool snipersOnly);	// a smoke there would be in a teammate's way
+	float m_lsCtSmokeAt = 0.0f;						// next look at throwing one
+	int m_lsCtSmokeRound = -1;						// its mind made up about the bomb this round...
+	bool m_lsCtSmokeBomb = false;					// ...to smoke it
+	int m_lsCtSmokeTries = 0;
 	void LsPistolCombo();							// (bot_ls_pistol_buy) what its money goes on, all of it affordable
 	// custom weapons (cs_bot_ls_weapons.cpp)
 	const LsCustomWeapon *LsHeldCustom() const;		// the custom weapon in its hands (null: none)
