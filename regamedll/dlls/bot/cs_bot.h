@@ -1254,6 +1254,11 @@ public:
 	int m_lsCtSmokeRound = -1;						// its mind made up about the bomb this round...
 	bool m_lsCtSmokeBomb = false;					// ...to smoke it
 	int m_lsCtSmokeTries = 0;
+	void LsFakeDefuseBegins();						// (bot_ls_fake_defuse) a defuse starts: a fake first?
+	bool LsFakeDefuse();							// ...let go and turned round (true: not defusing just now)
+	int m_lsFakePhase = 0;							// 1 tapping it, 2 let go, waiting for them to peek
+	float m_lsFakeUntil = 0.0f;						// ...that part's over then
+	int m_lsFakeRound = -1;							// thought about it this round
 	void LsPistolCombo();							// (bot_ls_pistol_buy) what its money goes on, all of it affordable
 	// custom weapons (cs_bot_ls_weapons.cpp)
 	const LsCustomWeapon *LsHeldCustom() const;		// the custom weapon in its hands (null: none)
@@ -2411,7 +2416,7 @@ void LsStuntMapStart();	// cs_bot_ls_orders.cpp
 void LsStuntRegisterCVars();
 // cs_bot_ls_tactics.cpp
 void LsTacticsRegisterCVars();
-extern cvar_t cv_bot_ls_pistol_buy;
+extern cvar_t cv_bot_ls_pistol_buy, cv_bot_ls_fake_defuse;
 int LsPickTSite(int last, bool counts);		// the Ts' site for a new round (last: the round before's, if it counts)
 void LsTSitePlanted(CBaseEntity *pPlanter);
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)

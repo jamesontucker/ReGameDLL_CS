@@ -555,6 +555,9 @@ void CCSBot::LsTeamTick()
 	// hiding would (LsDefuseHeard), once per defuse
 	// (not one running from the blast, nor for a defuse that can't finish in time)
 	CBasePlayer *pDefuser = TheCSBots()->GetBombDefuser();
+	// (that defuse stopped - a fake, maybe: the next one is a new one, heard like the first)
+	if (!pDefuser && cv_bot_ls_fake_defuse.value > 0.0f)
+		m_lsDefuseActedAt = -100.0f;
 	if (m_iTeam == TERRORIST && pDefuser && !IsHiding() && !IsAttacking() && !LsOrderActive() && !IsEscapingFromBomb()
 		&& TheCSBots()->GetBombTimeLeft() > (pDefuser->m_bHasDefuser ? 5.0f : 10.0f) && now - m_lsDefuseActedAt > 12.0f
 		&& now >= m_lsDefuseCheckAt)

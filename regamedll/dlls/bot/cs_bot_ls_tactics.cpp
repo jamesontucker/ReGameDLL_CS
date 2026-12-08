@@ -6,7 +6,7 @@
 *
 *   Traits used here (LsTrait): 900 its pistol-round buy, 901 keeps its smoke for the
 *   bomb, 902 likes smokes, 903 throws one without a thought for teammates,
-*   910+ the site it likes on this map (a T)
+*   904 fakes defuses, 910+ the site it likes on this map (a T)
 *
 */
 
@@ -15,12 +15,15 @@
 cvar_t cv_bot_ls_pistol_buy = { "bot_ls_pistol_buy", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_ct_smoke = { "bot_ls_ct_smoke", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_site_memory = { "bot_ls_site_memory", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (2: every time one could, whoever it is - tests)
+cvar_t cv_bot_ls_fake_defuse = { "bot_ls_fake_defuse", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 void LsTacticsRegisterCVars()
 {
 	CVAR_REGISTER(&cv_bot_ls_pistol_buy);
 	CVAR_REGISTER(&cv_bot_ls_ct_smoke);
 	CVAR_REGISTER(&cv_bot_ls_site_memory);
+	CVAR_REGISTER(&cv_bot_ls_fake_defuse);
 }
 
 // ---- the pistol round (bot_ls_pistol_buy) ----------------------------------------------------
@@ -518,4 +521,135 @@ int LsPickTSite(int last, bool counts)
 		pLeader->LsTraceNote(note);
 	}
 	return pick;
+}
+
+// ---- a fake defuse (bot_ls_fake_defuse) -------------------------------------------------------
+//
+// A good CT alone on the bomb, with a T likely close by, now and then taps it, lets go and turns
+// round with the gun up, to catch whoever comes to stop it; then defuses for real. Once a round, only
+// with plenty of time: eight seconds over after the fake and the whole defuse, on the bomb's own
+// clock, or it doesn't
+
+// What the bomb's own clock and the bots' both leave (the shorter)
+static float LsBombLeft()
+{
+	float left = TheCSBots()->GetBombTimeLeft();
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "grenade")) != nullptr)
+	{
+		CGrenade *pGrenade = static_cast<CGrenade *>(pEnt);
+		if (pGrenade->m_bIsC4)
+			left = Q_min(left, float(pGrenade->m_flC4Blow - gpGlobals->time));
+	}
+	return left;
+}
+
+const float LS_FAKE_SPARE = 8.0f;		// over after the real defuse
+const float LS_FAKE_TAP = 0.8f;			// the tap, at most
+const float LS_FAKE_HOLD = 2.6f;		// the wait, at most
+
+void CCSBot::LsFakeDefuseBegins()
+{
+	m_lsFakePhase = 0;
+	int round = LsRoundSerial();
+	if (cv_bot_ls_fake_defuse.value <= 0.0f || !LsFight() || LsSolo() || !LsTeamGame() || m_iTeam != CT || m_lsFakeRound == round
+		|| TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || !TheCSBots()->IsBombPlanted() || LsOrderActive() || LsPuppetActive())
+		return;
+	int style = LsStyle();
+	float skill = LsSkill();
+	bool always = cv_bot_ls_fake_defuse.value >= 2.0f;
+	if ((!always && (skill < 0.5f || style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER)) || GetEnemiesRemaining() < 1
+		|| IsEnemyVisible() || GetTimeSinceAttacked() < 2.0f || IsUsingKnife())
+		return;
+	float now = gpGlobals->time;
+	// (a look round first takes its time too)
+	float wait = Q_max(0.0f, m_lsCheckUntil - now);
+	if (LsBombLeft() < (m_bHasDefuser ? 5.0f : 10.0f) + LS_FAKE_SPARE + LS_FAKE_TAP + LS_FAKE_HOLD + wait + 1.5f)
+		return;
+	// (a teammate here covers it, or would start on the bomb themselves)
+	bool alone = true;
+	LsForTeammates(this, [&](CBasePlayer *pPlayer) {
+		if ((pPlayer->pev->origin - pev->origin).IsLengthLessThan(500.0f))
+			alone = false;
+	});
+	if (!alone && !always)
+		return;
+	// a T likely near: heard or seen close by lately (and not the one it then killed), or the
+	// bomb's only just down
+	bool heard = IsNoiseHeard() && now - m_noiseTimestamp < 10.0f && (m_noisePosition - pev->origin).IsLengthLessThan(1400.0f);
+	bool saw = GetTimeSinceLastSawEnemy() < 15.0f && GetEnemy() && GetEnemy()->IsAlive() && (GetLastKnownEnemyPosition() - pev->origin).IsLengthLessThan(1500.0f);
+	bool justDown = CSGameRules() && CSGameRules()->m_iC4Timer - TheCSBots()->GetBombTimeLeft() < 18.0f;
+	if (!heard && !saw && !justDown && !always)
+		return;
+	m_lsFakeRound = round;
+	float lean = (style == LS_STYLE_NINJA || style == LS_STYLE_LURKER) ? 1.5f : style == LS_STYLE_CAREFUL ? 1.2f : style == LS_STYLE_OBJECTIVE ? 0.6f : 1.0f;
+	float chance = Q_min(0.65f, (0.3f + 0.9f * (skill - 0.5f)) * lean * (0.4f + 1.2f * LsTrait(904)) * (heard || saw ? 1.0f : 0.6f));
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= chance && !always)
+		return;
+	m_lsFakePhase = 1;
+	m_lsFakeUntil = 0.0f;
+}
+
+bool CCSBot::LsFakeDefuse()
+{
+	if (!m_lsFakePhase)
+		return false;
+	float now = gpGlobals->time;
+	float takes = m_bHasDefuser ? 5.0f : 10.0f;
+	if (m_lsFakePhase == 1)
+	{
+		// the tap: on it a moment (long enough for them to hear), then off
+		if (!TheCSBots()->IsBombPlanted() || IsEnemyVisible() || GetTimeSinceAttacked() < 1.0f)
+		{
+			m_lsFakePhase = 0;
+			return false;
+		}
+		if (TheCSBots()->GetBombDefuser() != this)
+			return false;
+		if (m_lsFakeUntil <= 0.0f)
+			m_lsFakeUntil = now + RANDOM_FLOAT(0.4f, LS_FAKE_TAP);
+		if (now < m_lsFakeUntil)
+			return false;
+		// (still the time for it: the hold, the bomb letting go of it, the whole defuse)
+		if (LsBombLeft() < takes + LS_FAKE_SPARE + LS_FAKE_HOLD + 1.0f || GetEnemiesRemaining() < 1)
+		{
+			m_lsFakePhase = 0;
+			return false;
+		}
+		m_lsFakePhase = 2;
+		float secs = RANDOM_FLOAT(1.4f, LS_FAKE_HOLD);
+		m_lsFakeUntil = now + secs;
+		// where they'd come from: heard or seen there, else the busiest way in, else behind it
+		Vector look;
+		const LsAreaKnow *k = m_lastKnownArea ? LsKnow(m_lastKnownArea) : nullptr;
+		CNavArea *way = (k && k->angleCount) ? LsKnowArea(k->angles[0].area) : nullptr;
+		if (IsNoiseHeard() && now - m_noiseTimestamp < 10.0f)
+			look = m_noisePosition + Vector(0, 0, HalfHumanHeight);
+		else if (GetTimeSinceLastSawEnemy() < 15.0f)
+			look = GetLastKnownEnemyPosition() + Vector(0, 0, HalfHumanHeight);
+		else if (way)
+			look = *way->GetCenter() + Vector(0, 0, HalfHumanHeight);
+		else
+		{
+			float yaw = pev->v_angle.y + RANDOM_FLOAT(140.0f, 220.0f);
+			look = pev->origin + Vector(BotCOS(yaw) * 400.0f, BotSIN(yaw) * 400.0f, HalfHumanHeight);
+		}
+		ClearLookAt();
+		SetLookAt("Loner-Strike: checking", &look, PRIORITY_HIGH, secs);
+		SetDisposition(OPPORTUNITY_FIRE);
+		m_lsCheckUntil = m_lsObjUseAt = m_lsFakeUntil;
+		LsWhy("fake defuse: let go");
+		return true;
+	}
+	// waiting for them: till it's up, they hit it, or it's down to what the defuse needs
+	if (now < m_lsFakeUntil && GetTimeSinceAttacked() > 0.4f && GetEnemiesRemaining() > 0 && LsBombLeft() > takes + LS_FAKE_SPARE - 1.0f)
+		return true;
+	m_lsFakePhase = 0;
+	m_lsCheckUntil = m_lsObjUseAt = now;
+	ClearLookAt();
+	SetDisposition(SELF_DEFENSE);
+	char note[64];
+	Q_snprintf(note, sizeof(note), "fake defuse: now for real (%.1f s left, takes %.0f)", LsBombLeft(), takes);
+	LsTraceNote(note);
+	return false;
 }
