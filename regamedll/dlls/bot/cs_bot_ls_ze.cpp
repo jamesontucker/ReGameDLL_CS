@@ -3222,11 +3222,16 @@ static bool ZeSomeoneCloser(CCSBot *me, const Vector &at, float mine)
 }
 
 // Goes to press it (a button: use it; a trigger: walk in; a breakable: shoot it): true, on it
+static bool s_zeShutting = false;
 bool CCSBot::LsZePress(int si)
 {
 	ZeSwitch &sw = s_zeSw[si];
 	CBaseEntity *pSw = sw.ent;
 	if (!pSw)
+		return false;
+	// (one that shuts the way behind is pressed only once all are past it - LsZeShutBehind: as a way ahead's opener,
+	// ze_armyescape_b10_v2's bridge was blown with the humans on it)
+	if (sw.behind && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f)
 		return false;
 	float now = gpGlobals->time;
 	int me = entindex();
@@ -5225,7 +5230,10 @@ bool CCSBot::LsZeShutBehind()
 			LsTraceNote(note);
 		}
 		(void)now;
-		if (LsZePress(int(i)))
+		s_zeShutting = true;
+		bool pressed = LsZePress(int(i));
+		s_zeShutting = false;
+		if (pressed)
 		{
 			LsWhy(sw.drops ? "ze: blowing the way behind us" : "ze: shutting the door behind us");
 			return true;
