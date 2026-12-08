@@ -2039,6 +2039,7 @@ public:
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 	int LsZeHoldFor() const { return m_lsZeHoldFor; }
+	void LsAirHopTick();							// each think: hopping along (cs_bot_ls_airmove.cpp)
 	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
 	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
 	bool LsStuntActive() const;						// an ls_bot stunt or game going (cs_bot_ls_orders.cpp)

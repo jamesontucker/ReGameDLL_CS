@@ -275,6 +275,7 @@ void CCSBot::Update()
 	LsRideTick();	// Loner-Strike: trains and lifts to ride (bot_ls_ride)
 	LsRaceTick();	// Loner-Strike: a race, to the next checkpoint (ls_mode race)
 	LsSjTick();	// Loner-Strike: SoccerJam (bot_ls_soccer)
+	LsAirHopTick();	// Loner-Strike: hopping along where that's faster (bot_ls_airmove_hop)
 	LsStuckTick();	// Loner-Strike: soft floors, links it's stuck at (Zombie Escape's moves in every mode: cs_bot_ls_stuck.cpp)
 	LsFlankCheck();	// Loner-Strike: shot from the side
 	// (Loner-Strike: a retake against the clock, or the Ts' push into a site, is run, not walked)
