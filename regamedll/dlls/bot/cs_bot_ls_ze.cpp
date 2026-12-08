@@ -3944,8 +3944,29 @@ bool CCSBot::LsZeHumanTick()
 		// the end's own switch in reach and the others near: it goes off
 		if (!s_zeEnd)
 			for (size_t i = 0; i < s_zeSw.size(); i++)
-				if (s_zeSw[i].end && ZeReady(s_zeSw[i]) && LsZeEndTime(int(i)) && LsZePress(int(i)))
+			{
+				if (!s_zeSw[i].end || !ZeReady(s_zeSw[i]) || !LsZeEndTime(int(i)))
+					continue;
+				// (shut in behind a door another switch opens - ze_armyescape_b10_v2's nuke room, opened a minute after the last
+				// stand's button: that one first, then the end's when it's open)
+				int opener = -1;
+				bool shut = false;
+				Vector at = ZeSwitchAt(s_zeSw[i]);
+				const char *doors[] = { "func_door", "func_door_rotating" };
+				for (const char *cls : doors)
+					for (CBaseEntity *pD = nullptr; (pD = UTIL_FindEntityByClassname(pD, cls)) != nullptr && opener < 0;)
+					{
+						if (FStringNull(pD->pev->targetname) || (Vector(clamp(at.x, pD->pev->absmin.x, pD->pev->absmax.x), clamp(at.y, pD->pev->absmin.y, pD->pev->absmax.y), at.z) - at).Make2D().IsLengthGreaterThan(260.0f)
+							|| static_cast<CBaseToggle *>(pD)->m_toggle_state != TS_AT_BOTTOM)
+							continue;
+						shut = true;
+						opener = ZeOpener(pD, pev->origin);
+					}
+				if (shut && opener < 0)
+					continue;	// (called already: it opens in its time)
+				if (LsZePress(opener >= 0 ? opener : int(i)))
 					return true;
+			}
 		if (m_lsZeHoldFor != 2)
 		{
 			m_lsZeHoldFor = 2;
@@ -4120,7 +4141,8 @@ bool CCSBot::LsZeHumanTick()
 	CBaseEntity *pGate = LsZeGateAhead(900.0f, RANDOM_FLOAT(140.0f, 320.0f), &hold);
 	// (a ride across the way isn't a gate: its button isn't one to press to get by it - ze_dustwood_lb's heli, called by the
 	// first one over the pit, left empty)
-	if (pGate && (FClassnameIs(pGate->pev, "func_train") || FClassnameIs(pGate->pev, "func_tracktrain")))
+	// (a train that's a door - ze_armyescape's are all func_trains - is one)
+	if (pGate && s_zeRide >= 0 && pGate == LsRideEntity(s_zeRide))
 		pGate = nullptr;
 	if (pGate)
 	{
