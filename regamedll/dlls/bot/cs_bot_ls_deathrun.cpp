@@ -2905,6 +2905,29 @@ void CCSBot::LsDrPathTick()
 				}
 			}
 		}
+		// (the edge where the floor really ends, not the area's: temple's spawn floor runs 34 units past its area toward
+		// the strip, runners stood "past the edge" there, backing up and creeping, and walked off it)
+		{
+			float az = A->GetZ(&takeoff);
+			for (float k = -32.0f; k <= 64.0f; k += 4.0f)
+			{
+				float z;
+				Vector n;
+				Vector q(takeoff.x + d.x * k, takeoff.y + d.y * k, az + 24.0f);
+				if (UTIL_PointContents(q) == CONTENTS_SOLID)
+					break;
+				if (!GroundBelow(q, 60.0f, &z, &n) || z < az - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+				{
+					if (k > 0.0f)
+					{
+						takeoff.x += d.x * (k - 4.0f);
+						takeoff.y += d.y * (k - 4.0f);
+						edgeAlong = DotProduct(takeoff.Make2D(), d);
+					}
+					break;
+				}
+			}
+		}
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
