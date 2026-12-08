@@ -877,7 +877,9 @@ static float s_roundStart = -1.0f;
 
 static int Index(const CNavArea *area)
 {
-	if (!area)
+	// (only for the nav it was read from: on a new map's first frames, before the read, the old one's areas are gone -
+	// a ZE map's upkeep asked about its links 2 s after ze_jurassicpark4 loaded and read freed memory)
+	if (!area || s_navLoads != g_lsNavLoads)
 		return -1;
 	unsigned int id = area->GetID();
 	return id < s_idx.size() ? s_idx[id] : -1;
@@ -1650,6 +1652,7 @@ void LsZeNavRepair()
 		return;
 	s_ready = false;
 	s_map[0] = 0;	// (deathrun builds its own when it comes on)
+	s_navLoads = g_lsNavLoads;	// (Index answers for this nav)
 	s_areas.clear();
 	s_idx.clear();
 	s_out.clear();
