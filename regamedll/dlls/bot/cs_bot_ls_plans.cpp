@@ -88,6 +88,8 @@ struct LsPlans
 		bool hasYaw = false, foundYaw = false;	// (found: worked out, not the plan's word)
 		bool hasLook = false;
 		Vector look;				// a hold: where they'd come from, the first place round the corner
+		bool hasPair = false;		// a hold: the spot the first one there kept for its crossfire partner
+		Vector pairAt;
 		float yaw = 0.0f;
 	};
 	struct Group
@@ -267,7 +269,7 @@ struct LsPlans
 	static void Arrive(CCSBot *me, Bot *b);
 	static void Wait(CCSBot *me, Bot *b);
 	static void Hold(CCSBot *me, Bot *b);
-	static Vector CrossfireSpot(CCSBot *me, Bot *b, const Stop &st);
+	static Vector CrossfireSpot(CCSBot *me, Bot *b, Stop &st);
 	static bool Drive(CCSBot *me, Bot *b);
 	static bool ClaimThrow(CCSBot *me, Bot *b);
 	static bool ThrowTick(CCSBot *me, Bot *b);
@@ -2770,72 +2772,158 @@ void P::Wait(CCSBot *me, Bot *b)
 }
 
 // Holding a stop, its eyes on the way the other side comes
-// A spot near a hold's stop: sees where they'd come from, 200+ from where its group's others hold, and onto it
-// from a different side (30 degrees at least); the nearer the stop the better. None: the stop
-Vector P::CrossfireSpot(CCSBot *me, Bot *b, const Stop &st)
+// A crossfire: two holding the same way in from spots 200-400 apart, each seeing the entry (the first place
+// round the corner) from another angle (30 degrees at least) and seeing the other, so whoever comes round
+// and shoots one is in the other's sight - the trade. The first there picks its spot with a partner's spot
+// that goes with it, and keeps that one for the next of its group; one holding near it for another group
+// is a partner too when this spot sees where that one looks. Near the stop is better. None: the stop
+Vector P::CrossfireSpot(CCSBot *me, Bot *b, Stop &st)
 {
 	Vector stop = OnNav(st.at);
 	if (!st.hasLook)
 		return stop;
-	std::vector<Vector> mates;
-	// (and the ones holding near it for other groups: where their eyes are, so whoever takes one of them on is in
-	// this one's sight too - the trade)
-	std::vector<Vector> near;
+	const Vector eyeUp(0, 0, 54.0f);
+	struct Mate { Vector at, look; bool same, seesMine; };
+	std::vector<Mate> mates;
+	int coming = 0;
 	Side &side = s_side[Slot(me->m_iTeam)];
+	TraceResult tr;
+	auto clear = [&](const Vector &a, const Vector &z) {
+		UTIL_TraceLine(a, z, ignore_monsters, ignore_glass, nullptr, &tr);
+		return tr.flFraction >= 1.0f;
+	};
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
-		const Bot *o = (p && p != me && p->IsBot() && p->m_iTeam == me->m_iTeam) ? Of(static_cast<CCSBot *>(p)) : nullptr;
-		if (o && o->group == b->group && o->stop == b->stop && o->holdSpot)
-			mates.push_back(o->holdAt);
-		else if (o && o->holdSpot && o->group < (int)side.plan.groups.size() && o->stop < (int)side.plan.groups[o->group].stops.size()
+		if (!p || p == me || !p->IsBot() || !p->IsAlive() || p->m_iTeam != me->m_iTeam)
+			continue;
+		const Bot *o = Of(static_cast<CCSBot *>(p));
+		if (!o || o->phase == PH_DONE)
+			continue;
+		if (o->group == b->group && o->stop <= b->stop && !(o->stop == b->stop && o->holdSpot))
+			coming++;
+		else if (o->group == b->group && o->stop == b->stop && o->holdSpot)
+			mates.push_back({ o->holdAt, st.look, true, true });
+		else if (o->holdSpot && o->group < (int)side.plan.groups.size() && o->stop < (int)side.plan.groups[o->group].stops.size()
 			&& (o->holdAt - stop).IsLengthLessThan(1000.0f))
 		{
 			const Stop &their = side.plan.groups[o->group].stops[o->stop];
-			if (their.hasLook)
-				near.push_back(their.look);
-			near.push_back(o->holdAt + Vector(0, 0, 36.0f));
+			Mate m = { o->holdAt, their.hasLook ? their.look : o->holdAt + eyeUp, false, false };
+			m.seesMine = clear(o->holdAt + eyeUp, st.look);
+			mates.push_back(m);
 		}
 	}
-	Vector best = stop;
-	float bestScore = -1e9f;
-	auto consider = [&](const Vector &at) {
-		float fromStop = float((at - stop).Length2D());
-		if (fromStop > 450.0f || Q_fabs(at.z - stop.z) > 120.0f)
+	// the spots that see the way in
+	std::vector<Vector> cand;
+	auto add = [&](const Vector &at) {
+		if ((at - stop).Length2D() > 450.0f || Q_fabs(at.z - stop.z) > 120.0f)
 			return;
-		TraceResult tr;
-		UTIL_TraceLine(at + Vector(0, 0, 54.0f), st.look, ignore_monsters, ignore_glass, nullptr, &tr);
-		if (tr.flFraction < 1.0f)
-			return;
-		float score = -fromStop - 0.3f * float((at - st.look).Length2D()) + RANDOM_FLOAT(0.0f, 60.0f);
-		for (const Vector &n : near)
-		{
-			UTIL_TraceLine(at + Vector(0, 0, 54.0f), n, ignore_monsters, ignore_glass, nullptr, &tr);
-			if (tr.flFraction >= 1.0f)
-				score += 150.0f;
-		}
-		Vector2D mine = (st.look - at).Make2D();
-		mine.NormalizeInPlace();
-		for (const Vector &m : mates)
-		{
-			if ((m - at).Make2D().IsLengthLessThan(200.0f))
+		for (const Vector &c : cand)
+			if ((c - at).IsLengthLessThan(24.0f))
 				return;
-			Vector2D theirs = (st.look - m).Make2D();
-			theirs.NormalizeInPlace();
-			if (DotProduct(mine, theirs) > 0.866f)
-				score -= 400.0f;
+		if (clear(at + eyeUp, st.look))
+			cand.push_back(at);
+	};
+	add(stop);
+	for (HidingSpotList::iterator it = TheHidingSpotList.begin(); it != TheHidingSpotList.end(); it++)
+		add(*(*it)->GetPosition());
+	for (auto area : TheNavAreaList)
+		if ((*area->GetCenter() - stop).Make2D().IsLengthLessThan(450.0f))
+			add(*area->GetCenter());
+	if (cand.empty())
+		return stop;
+	auto dir = [&](const Vector &from) {
+		Vector2D d = (st.look - from).Make2D();
+		d.NormalizeInPlace();
+		return d;
+	};
+	// (a partner's spot for a first one: 200-400 off, another angle, in each other's sight)
+	int traces = 0;
+	auto pairFor = [&](const Vector &a, Vector *out) {
+		Vector2D da = dir(a);
+		float best = -1e9f;
+		for (const Vector &c : cand)
+		{
+			float d = (c - a).Length2D();
+			if (d < 200.0f || d > 400.0f || DotProduct(da, dir(c)) > 0.866f || traces > 1500)
+				continue;
+			float sc = -float((c - stop).Length2D());
+			if (sc <= best)
+				continue;
+			traces++;
+			if (!clear(a + eyeUp, c + eyeUp))
+				continue;
+			best = sc;
+			*out = c;
+		}
+		return best > -1e8f;
+	};
+	Vector best = stop, bestPair;
+	bool bestHasPair = false;
+	float bestScore = -1e9f;
+	for (const Vector &at : cand)
+	{
+		float fromStop = float((at - stop).Length2D());
+		float score = -fromStop - 0.3f * float((at - st.look).Length2D()) + RANDOM_FLOAT(0.0f, 60.0f);
+		Vector2D mine = dir(at);
+		bool skip = false;
+		for (const Mate &m : mates)
+		{
+			float d = (m.at - at).Length2D();
+			if (d < 200.0f)
+			{
+				skip = true;
+				break;
+			}
+			if (m.same)
+			{
+				if (DotProduct(mine, dir(m.at)) > 0.866f)
+					score -= 400.0f;
+				else if (d <= 400.0f)
+					score += 350.0f;
+				else if (d <= 600.0f)
+					score += 120.0f;
+				if (d <= 600.0f && clear(at + eyeUp, m.at + eyeUp))
+					score += 100.0f;
+			}
+			else if (clear(at + eyeUp, m.look))
+			{
+				// (it sees where that one looks: whoever takes him on is in its sight)
+				score += 150.0f;
+				if (m.seesMine)
+					score += 100.0f;
+				if (d <= 400.0f)
+					score += 100.0f;
+			}
+		}
+		if (skip)
+			continue;
+		// (the spot kept for it by the first of its group)
+		if (st.hasPair && (st.pairAt - at).IsLengthLessThan(24.0f))
+			score += 300.0f;
+		Vector pair;
+		bool hasPair = false;
+		if (mates.empty() && coming > 0 && score + 350.0f > bestScore)
+		{
+			hasPair = pairFor(at, &pair);
+			if (hasPair)
+				score += 350.0f;
 		}
 		if (score > bestScore)
 		{
 			bestScore = score;
 			best = at;
+			bestHasPair = hasPair;
+			bestPair = pair;
 		}
-	};
-	for (HidingSpotList::iterator it = TheHidingSpotList.begin(); it != TheHidingSpotList.end(); it++)
-		consider(*(*it)->GetPosition());
-	for (auto area : TheNavAreaList)
-		if ((*area->GetCenter() - stop).Make2D().IsLengthLessThan(450.0f))
-			consider(*area->GetCenter());
+	}
+	if (bestHasPair)
+	{
+		st.hasPair = true;
+		st.pairAt = bestPair;
+	}
+	Note("crossfire team=%s bot=\"%s\" group=%d spot=%.0f,%.0f,%.0f from_stop=%.0f mates=%d coming=%d pair=%d", TeamName(me->m_iTeam),
+		STRING(me->pev->netname), b->group, best.x, best.y, best.z, float((best - stop).Length2D()), int(mates.size()), coming, bestHasPair ? 1 : 0);
 	return best;
 }
 
