@@ -408,9 +408,9 @@ enum { MK_NORMAL, MK_POSTS, MK_NONE };
 static int ModeKind()
 {
 	const char *id = cv_ls_plan_mode.string ? cv_ls_plan_mode.string : "";
-	static const char *const posts[] = { "laststand", "hns", "jailbreak" };
+	static const char *const posts[] = { "laststand", "jailbreak" };
 	static const char *const none[] = { "ze", "zombie", "zp5", "deathrun", "soccerjam", "surf", "kreedz", "race", "csdm", "csdm_ffa", "gungame",
-		"gungame_solo", "gungame_team", "knife", "grenadewar", "fun", "paintball", "basebuilder", "br", "br_duo", "br_squads" };
+		"gungame_solo", "gungame_team", "knife", "grenadewar", "fun", "paintball", "hns", "basebuilder", "br", "br_duo", "br_squads" };
 	for (const char *m : posts)
 		if (!Q_stricmp(id, m))
 			return MK_POSTS;
