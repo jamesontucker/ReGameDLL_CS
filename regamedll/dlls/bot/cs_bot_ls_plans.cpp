@@ -3240,7 +3240,8 @@ bool P::Drive(CCSBot *me, Bot *b)
 				mate = static_cast<CCSBot *>(p);
 				const Bot *mb = Of(mate);
 				CBasePlayer *f = mate->IsAttacking() ? mate->GetEnemy() : nullptr;
-				if (mb && mb->group == b->group && f && f->IsAlive() && (mate->pev->origin - me->pev->origin).IsLengthLessThan(900.0f))
+				// (whoever's holding near it on the plan, its own group or not: Long and Short both hold A)
+				if (mb && mb->phase > PH_NONE && mb->phase < PH_DONE && f && f->IsAlive() && (mate->pev->origin - me->pev->origin).IsLengthLessThan(900.0f))
 					foe = f;
 			}
 			if (!foe)
