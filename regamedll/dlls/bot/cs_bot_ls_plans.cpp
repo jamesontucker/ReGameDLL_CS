@@ -1504,6 +1504,36 @@ void P::Assign(int team, bool midRound)
 	}
 
 	float now = gpGlobals->time;
+	// (setting off so they get to their first meeting together: the walk there for each group, and the ones
+	// with the shorter way go that much later. Not for one sent on mid-round)
+	float late[MAX_GROUPS] = {};
+	if (!midRound)
+	{
+		float walk[MAX_GROUPS] = {}, most = 0.0f;
+		for (int g = 0; g < ng; g++)
+		{
+			walk[g] = -1.0f;
+			for (size_t k = 1; k < gs[g].stops.size(); k++)
+			{
+				if (gs[g].stops[k].meet != 0)
+					continue;
+				float d = 0.0f;
+				for (size_t j = 1; j <= k; j++)
+				{
+					Vector a = OnNav(gs[g].stops[j - 1].at), z = OnNav(gs[g].stops[j].at);
+					ShortestPathCost cost;
+					float leg = NavAreaTravelDistance(&a, TheNavAreaGrid.GetNearestNavArea(&a), &z, cost);
+					d += leg > 0.0f ? leg : float((z - a).Length2D()) * 1.3f;
+				}
+				walk[g] = d;
+				most = Q_max(most, d);
+				break;
+			}
+		}
+		for (int g = 0; g < ng; g++)
+			if (walk[g] >= 0.0f)
+				late[g] = Q_min(20.0f, (most - walk[g]) / 230.0f);
+	}
 	for (int g = 0; g < ng; g++)
 	{
 		// the rushers first, the bomb behind
@@ -1529,7 +1559,7 @@ void P::Assign(int team, bool midRound)
 			b.slot = (int)k;
 			b.stop = gs[g].stops.size() > 1 ? 1 : 0;
 			b.dest = Spread(gs[g].stops[b.stop].at, b.slot);
-			b.startAt = now + behind + (k == 0 ? 0.0f : RANDOM_FLOAT(0.15f, 0.45f) * float(Q_min((int)k, 4)));
+			b.startAt = now + late[g] + behind + (k == 0 ? 0.0f : RANDOM_FLOAT(0.15f, 0.45f) * float(Q_min((int)k, 4)));
 			who += (k ? "," : "") + std::string(STRING(me->pev->netname));
 		}
 		Note("group team=%s group=%d \"%s\" bots=%d who=%s", TeamName(team), g, gs[g].name.c_str(), (int)in.size(), who.c_str());
