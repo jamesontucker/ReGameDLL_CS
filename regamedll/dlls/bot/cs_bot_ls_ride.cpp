@@ -2738,7 +2738,16 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_BOARD, "ride: after it, on");
 			break;
 		}
-		if (there && !pad && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
+		// (a ferry: on as it comes in, all of them at once - a fall costs little, waiting for it to be right there let on
+		// one or two a trip)
+		bool ferry = false;
+		if (m.ferry && there)
+		{
+			Vector to = m.stops[b.from].origin - pM->pev->origin;
+			float d = float(to.Length());
+			ferry = d < 60.0f || (d < 170.0f && DotProduct(to, pM->pev->velocity) > 0.0f);
+		}
+		if (there && !pad && (AtStop(m, b.from, 24.0f) || ferry || PassingBy(this, m, b.from)))
 		{
 			SetPhase(this, b, P_BOARD, "ride: it's here, on");
 			s_count.waits++;
@@ -2815,7 +2824,17 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
 		}
-		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
+		if (m.ferry)
+		{
+			// (gone past a jump: the next one)
+			Vector to = m.stops[b.from].origin - pM->pev->origin;
+			if (DotProduct(to, pM->pev->velocity) < 0.0f && to.IsLengthGreaterThan(130.0f))
+			{
+				SetPhase(this, b, P_WAIT, "ride: missed it");
+				break;
+			}
+		}
+		else if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
 		{
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;

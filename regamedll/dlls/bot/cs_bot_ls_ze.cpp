@@ -4806,6 +4806,7 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		return false;
 	Vector target;
 	bool toPack = false;
+	float mineLeft = -1.0f;
 	// (the run goal is only refreshed while it isn't fighting - LsZeHumanTick waits for it: the run it was on, kept)
 	bool onRun = now < m_lsZeRunUntil + 30.0f && m_lsZeHoldFor == 0;
 	if (onRun)
@@ -4815,6 +4816,13 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		if (toGoal.IsLengthLessThan(150.0f))
 			return false;
 		float ahead = DotProduct(toGoal.Normalize(), toEnemy.Normalize());
+		// (by the walk left, where that's known: a route doubles back - ze_dustwood_lb's goes south, up and round - and the
+		// zombie on its heels was "ahead" as the crow flies: the whole pack stood and fought at the top of the first ramp)
+		ZeLeftEnsure(m_lsZeRunGoal);
+		mineLeft = ZeLeftOf(pev->origin);
+		float foeLeft = ZeLeftOf(pEnemy->pev->origin);
+		if (mineLeft >= 0.0f && foeLeft >= 0.0f)
+			ahead = foeLeft < mineLeft - 60.0f ? 1.0f : -1.0f;
 		if (ahead > 0.5f && toEnemy.IsLengthLessThan(500.0f))
 		{
 			if (crowd)
@@ -4828,6 +4836,16 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		toPack = true;
 	if (infectedNear && !crowd)
 		toPack = true;
+	// (the others further back than it: on, not back into what's chasing them)
+	if (toPack && onRun && mineLeft >= 0.0f)
+	{
+		float packLeft = ZeLeftOf(pack);
+		if (packLeft < 0.0f || packLeft > mineLeft + 150.0f)
+		{
+			toPack = false;
+			target = m_lsZeRunGoal;
+		}
+	}
 	if (toPack)
 	{
 		// (back to the others - not when it's with them already, or alone)
