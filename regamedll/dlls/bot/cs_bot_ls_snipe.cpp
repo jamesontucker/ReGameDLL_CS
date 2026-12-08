@@ -72,6 +72,10 @@ struct Claim
 	int openRound = -1;
 	Vector openLane[3];
 	int openLanes = 0;
+	Vector lastPos;					// (a teleport: a jump between thinks)
+	int lastLife = -1;
+	float arriveUntil = 0.0f;		// just put down by a teleport: a step off the landing spot, toward somewhere free
+	Vector stepTo;
 	float inSince = 0.0f;			// inside another player since then
 	int round = -1;
 };
@@ -314,9 +318,10 @@ void CCSBot::LsOpeningTick()
 	c.openRound = round;
 	if (!IsSniper() || m_iTeam < TERRORIST || m_iTeam > CT)
 		return;
-	if (IsCarryingBomb() || LsOrderActive() || LsPuppetActive() || IsAttacking() || IsFollowing())
+	// (a person's order, or the side's plan - Tactics - comes first)
+	if (IsCarryingBomb() || LsOrderActive() || LsPuppetActive() || IsAttacking() || IsFollowing() || LsPlanOn())
 	{
-		LsTraceNote(UTIL_VarArgs("opening: busy (bomb %d order %d puppet %d fight %d follow %d)", IsCarryingBomb(), LsOrderActive(), LsPuppetActive(), IsAttacking(), IsFollowing()));
+		LsTraceNote(UTIL_VarArgs("opening: busy (bomb %d order %d puppet %d fight %d follow %d plan %d)", IsCarryingBomb(), LsOrderActive(), LsPuppetActive(), IsAttacking(), IsFollowing(), LsPlanOn()));
 		return;
 	}
 	if (Q_strcmp(s_open.map, STRING(gpGlobals->mapname)))
@@ -405,8 +410,11 @@ bool CCSBot::LsOpeningResume()
 {
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time;
-	if (!c.opening || c.openRound != LsRoundSerial() || now > c.openUntil - 2.0f || IsCarryingBomb() || LsOrderActive())
+	if (!c.opening || c.openRound != LsRoundSerial() || now > c.openUntil - 2.0f || IsCarryingBomb() || LsOrderActive() || LsPlanOn())
+	{
+		c.opening = false;
 		return false;
+	}
 	SetTask(MOVE_TO_SNIPER_SPOT);
 	m_repathTimer.Invalidate();
 	Hide(&c.spot, c.openUntil - now, true);
@@ -442,6 +450,75 @@ void CCSBot::LsSnipeTick()
 	s.at[s.next] = m_enemy->pev->origin;
 	s.next = (s.next + 1) % SEEN_MAX;
 	s.n = Q_min(s.n + 1, SEEN_MAX);
+}
+
+// Put down by a teleport where teammates come in too (fun_allinone's arenas: everyone on one spot): a step off it,
+// toward the side with nobody there, before the way on - not a queue on the landing pad
+void CCSBot::LsArrivalPostUpdate()
+{
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time;
+	if (!IsAlive() || !LsFight() || cv_bot_ls_snipe.value <= 0.0f)
+	{
+		c.lastLife = -1;
+		return;
+	}
+	bool jumped = c.lastLife == m_iNumSpawns && (pev->origin - c.lastPos).IsLengthGreaterThan(400.0f);
+	c.lastPos = pev->origin;
+	c.lastLife = m_iNumSpawns;
+	if (jumped)
+	{
+		c.arriveUntil = 0.0f;
+		// (teammates here or coming: the same landing)
+		int mates = 0;
+		Vector away(0, 0, 0);
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p == this || !p->IsAlive() || BotRelationship(p) != BOT_TEAMMATE)
+				continue;
+			Vector d = pev->origin - p->pev->origin;
+			if (d.IsLengthLessThan(300.0f))
+			{
+				mates++;
+				away = away + d.Normalize() * (300.0f - float(d.Length()));
+			}
+		}
+		if (mates == 0)
+			return;
+		float best = -1.0e9f;
+		for (int k = 0; k < 12; k++)
+		{
+			float yaw = k * 30.0f + RANDOM_FLOAT(-10.0f, 10.0f);
+			Vector dir(BotCOS(yaw), BotSIN(yaw), 0.0f);
+			TraceResult tr;
+			UTIL_TraceHull(pev->origin, pev->origin + dir * 180.0f, ignore_monsters, human_hull, edict(), &tr);
+			float room = 180.0f * tr.flFraction;
+			if (room < 70.0f)
+				continue;
+			Vector to = pev->origin + dir * (room - 16.0f);
+			UTIL_TraceLine(to, to - Vector(0, 0, 80.0f), ignore_monsters, edict(), &tr);
+			if (tr.flFraction >= 1.0f)
+				continue;
+			float score = room + (away.Make2D().IsLengthGreaterThan(1.0f) ? 120.0f * DotProduct(dir.Make2D(), away.Make2D().Normalize()) : 0.0f) + RANDOM_FLOAT(0.0f, 40.0f);
+			if (score > best)
+			{
+				best = score;
+				c.stepTo = to;
+			}
+		}
+		if (best > -1.0e8f)
+		{
+			c.arriveUntil = now + 1.2f;
+			LsWhy("landed: a step off the pad");
+		}
+		return;
+	}
+	if (now < c.arriveUntil && !IsAttacking() && (c.stepTo - pev->origin).Make2D().IsLengthGreaterThan(20.0f))
+	{
+		Run();
+		MoveTowardsPosition(&c.stepTo);
+	}
 }
 
 // Teleported onto the spot someone else was just put down on (fun_allinone's sniper towers: everyone lands on
@@ -528,7 +605,14 @@ static bool LsViewOpen(CCSBot *me, float *dist)
 bool CCSBot::LsScopeUseful()
 {
 	float dist;
-	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || IsEnemyVisible())
+	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f)
+		return true;
+	// (off the ground, or someone close - a scout in low gravity, a knife fight's range: the rifle unscoped)
+	if (!(pev->flags & FL_ONGROUND))
+		return false;
+	if (m_enemy.IsValid() && (m_enemy->pev->origin - pev->origin).IsLengthLessThan(LsSkill() > 0.4f ? 500.0f : 350.0f))
+		return false;
+	if (IsEnemyVisible())
 		return true;
 	// (on the run or in the air, after someone gone from view: not down a scope)
 	if (pev->velocity.IsLengthGreaterThan(120.0f) || !(pev->flags & FL_ONGROUND))
@@ -672,6 +756,16 @@ void CCSBot::LsScopeTick()
 	}
 	float dist = 0.0f;
 	bool open = LsViewOpen(this, &dist);
+	// (in the air, or them right there: out of the scope at once - straight out, not round the zoom levels)
+	if (scoped && !m_bResumeZoom && now >= c.pressAt && (!(pev->flags & FL_ONGROUND)
+		|| (m_enemy.IsValid() && IsEnemyVisible() && (m_enemy->pev->origin - pev->origin).IsLengthLessThan(LsSkill() > 0.4f ? 500.0f : 350.0f))))
+	{
+		m_iFOV = pev->fov = DEFAULT_FOV;
+		ResetMaxSpeed();
+		c.pressAt = now + 0.3f;
+		c.noScope = now + 0.8f;
+		return;
+	}
 	if (scoped && !IsEnemyVisible() && !m_bResumeZoom)
 	{
 		// (and the far zoom's for a long way off)
@@ -684,10 +778,12 @@ void CCSBot::LsScopeTick()
 		else if (now - c.badSince > (moving ? 0.1f : 0.2f + 0.35f * (1.0f - LsSkill())) && now >= c.pressAt)
 		{
 			// (the button goes round: near zoom, far zoom, out)
-			c.pressAt = now + 0.35f;
+			c.pressAt = now + 0.3f;
 			c.noScope = now + 1.5f;
 			c.lookAt = Q_min(c.lookAt, now + 0.2f);
-			SecondaryAttack();
+			// (straight out: the button would go through the far zoom first)
+			m_iFOV = pev->fov = DEFAULT_FOV;
+			ResetMaxSpeed();
 		}
 		if (bad)
 			return;

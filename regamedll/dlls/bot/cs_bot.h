@@ -1271,6 +1271,7 @@ public:
 	bool LsSnipeHoldFire();							// scoped, the shot not there yet: waits for it
 	bool LsSnipeStepOut();							// the bolt coming back: behind something
 	bool LsSnipePeekBack();							// ...and out again
+	void LsArrivalPostUpdate();						// put down by a teleport with teammates: a step off the pad
 	void LsUnstackTick();							// stuck inside someone a teleport put it down on: beside them
 	void LsSnipeTick();								// where this side has seen enemies (cs_bot_ls_snipe.cpp)
 	bool LsSnipePick(CNavArea *source, float range, Vector *out);	// a spot to snipe from: a view, cover, nobody else there
