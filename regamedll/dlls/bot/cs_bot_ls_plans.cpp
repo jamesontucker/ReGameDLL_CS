@@ -176,13 +176,13 @@ struct LsPlans
 		int uid = 0, round = -1, team = 0, phase = PH_NONE;
 		int group = 0, slot = 0, stop = 0, tries = 0;
 		Vector dest;
-		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f;
+		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, sentAt = -10.0f;
 		int reserve = 0;			// (a group's gun wish: the group + 1)
 		float stamp = -1.0f;		// the state it was put in (its time): still in it?
 		// a throw
 		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0, svTry = 0;
 		bool svOnGo = false, letGo = false, svUnsafe = false;
-		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f;
+		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f, svPickAt = 0.0f;
 		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
 		Vector svTo;
 		Throw thr;					// the throw itself: the saved one, or one worked out on the spot
@@ -1275,6 +1275,7 @@ void P::Assign(int team, bool midRound)
 	for (int i = 0; i < total; i++)
 	{
 		CCSBot *me = all[i];
+		me->LsPlanNoTail();
 		// (under a person's order, or going its own way on this call: not in it)
 		if (me->LsOrderActive() || me->LsStuntActive() || me->m_bIsVIP)
 			continue;
@@ -2494,8 +2495,11 @@ bool P::Drive(CCSBot *me, Bot *b)
 				b->best = d;
 				b->tries = 0;
 			}
-			// (no way there: the next one)
-			if (++b->tries > 5)
+			// (no way there - it came straight back, time after time: the next one. A fight on the way isn't that)
+			if (now - b->sentAt < 2.5f)
+				b->tries++;
+			b->sentAt = now;
+			if (b->tries > 6)
 			{
 				Note("skip team=%s bot=\"%s\" group=%d stop=%d (no way there) dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop, d);
 				Next(me, b);
@@ -2771,6 +2775,15 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 		return true;
 	}
 
+	// (something else put it away - settling into cover gets the gun out: out again)
+	if (b->sv > SV_WALK && b->sv < SV_OUT && now >= b->svPickAt)
+	{
+		b->svPickAt = now + 0.8f;
+		CBasePlayerWeapon *w = me->GetActiveWeapon();
+		if (!w || w->m_iId != b->svKind)
+			me->SelectItem(b->svKind == WEAPON_FLASHBANG ? "weapon_flashbang" : b->svKind == WEAPON_SMOKEGRENADE ? "weapon_smokegrenade" : "weapon_hegrenade");
+	}
+
 	// ---- a saved one: to the very spot, the same view, and let go the same way
 	Vector flat = t->at - me->pev->origin;
 	float d = float(flat.Length2D());
@@ -2896,6 +2909,24 @@ bool CCSBot::LsPlanThrowing() const
 	return b && b->sv >= SV_SETTLE;
 }
 
+// Following another bot, by a plugin's word or its own: not while the team's on a plan
+void CCSBot::LsPlanNoTail()
+{
+	CBasePlayer *pLeader = m_lsOrder.leader;
+	if (m_lsOrder.kind == 2 && pLeader && pLeader->IsBot())
+	{
+		m_lsOrder = LsOrder();
+		pev->vuser1.x = 0.0f;
+		m_lsPuppet.followUntil = 0.0f;
+	}
+	if (IsFollowing() && GetFollowLeader() && GetFollowLeader()->IsBot())
+	{
+		StopFollowing();
+		if (m_state == &m_followState && !IsAttacking())
+			Idle();
+	}
+}
+
 void CCSBot::LsPlanTick()
 {
 	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver())
@@ -2904,6 +2935,8 @@ void CCSBot::LsPlanTick()
 	P::Bot *b = P::Of(this);
 	float now = gpGlobals->time;
 	int round = LsRoundSerial();
+	// (tagging along with another bot - a clan mate, a radio "follow me": the plan's what they're both on)
+	LsPlanNoTail();
 	// a person's order takes it out of the plan; so does going with someone, or its own rotation
 	const char *why = nullptr;
 	// (the bomb's lying there: the one nearest goes for it, then it's back on the plan)
