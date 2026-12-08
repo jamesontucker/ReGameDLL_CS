@@ -1171,6 +1171,7 @@ public:
 	void LsPlanFlashed(int kind, const Vector &burst);
 	bool LsPlanHoldYaw(float *yaw) const;			// where to look from the spot it's holding
 	void LsPlanPush(const CCSBotManager::Zone *site, const Vector &dest);	// its last leg into a site: the team's push
+	void LsPlanRotate(int zone);
 	void LsPlanNoTail();							// no tagging along with another bot
 	bool LsPlanStays() const;						// told not to rotate
 	void LsPlanGun();								// the gun its part wants

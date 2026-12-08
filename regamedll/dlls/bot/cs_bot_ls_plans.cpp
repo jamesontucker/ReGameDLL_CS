@@ -84,7 +84,7 @@ struct LsPlans
 		int group = -1;				// a wait for that group only
 		int orBits = 0;				// what else ends a wait
 		int meet = -1;				// which of the plan's meetings a wait is (the last stop's is none)
-		bool hasYaw = false;
+		bool hasYaw = false, foundYaw = false;	// (found: worked out, not the plan's word)
 		float yaw = 0.0f;
 	};
 	struct Group
@@ -147,7 +147,7 @@ struct LsPlans
 		unsigned char thrown[MAX_GROUPS][MAX_STOPS] = {};	// (a bit for each of a stop's throws)
 		int reached[MAX_GROUPS] = {}, had[MAX_GROUPS] = {};
 		float contactAt = -1.0f, killAt = -1.0f, smokeAt = -1.0f, goAt = -1.0f, looseAt = -1.0f;
-		bool post = false;
+		bool post = false, rotated = false;
 		float balanceAt = 0.0f;
 		// for the record
 		std::vector<float> syncs;
@@ -176,11 +176,12 @@ struct LsPlans
 		int uid = 0, round = -1, team = 0, phase = PH_NONE;
 		int group = 0, slot = 0, stop = 0, tries = 0;
 		Vector dest;
-		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, sentAt = -10.0f;
+		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, sentAt = -10.0f, helpAt = 0.0f;
+		int forgot = -1;			// (a stop whose throw it didn't think of)
 		int reserve = 0;			// (a group's gun wish: the group + 1)
 		float stamp = -1.0f;		// the state it was put in (its time): still in it?
 		// a throw
-		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0, svTry = 0;
+		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0, svTry = 0, failed = 0;
 		bool svOnGo = false, letGo = false, svUnsafe = false;
 		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f, svPickAt = 0.0f;
 		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
@@ -229,6 +230,7 @@ struct LsPlans
 	static void Reserve(int team);
 	static void PassOn(int team);
 	static void Join(int team);
+	static void Rotate(CCSBot **bots, int n);
 	static bool Post(int team);
 	static bool Ifs(int team, CCSBot **bots, int n);
 	static bool SwitchTo(int team, const std::string &name, const char *why);
@@ -1667,6 +1669,59 @@ bool P::WaitOver(CCSBot *me, Bot *b)
 	return st.secs <= 0.0f && st.until <= 0.0f;
 }
 
+// CTs: two or more of them seen at a site (or the bomb): everyone not told to stay goes there, but for one left
+// on each other place
+void P::Rotate(CCSBot **bots, int n)
+{
+	Side &s = s_side[1];
+	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || TheCSBots()->GetZoneCount() < 2 || s.rotated)
+		return;
+	int seen[CCSBotManager::MAX_ZONES] = {};
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *e = UTIL_PlayerByIndex(i);
+		if (!OnTeam(e, TERRORIST))
+			continue;
+		bool known = false;
+		for (int k = 0; k < n && !known; k++)
+			known = bots[k]->IsEnemyVisible() && bots[k]->GetEnemy() == e;
+		int z = known ? NearSite(e->pev->origin, 1400.0f) : -1;
+		if (z >= 0 && z < CCSBotManager::MAX_ZONES)
+			seen[z] += e->m_bHasC4 ? 2 : 1;
+	}
+	int hot = -1;
+	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+		if (seen[z] >= 2 && (hot < 0 || seen[z] > seen[hot]))
+			hot = z;
+	if (hot < 0)
+		return;
+	s.rotated = true;
+	for (int g = 0; g < (int)s.plan.groups.size(); g++)
+	{
+		const Group &gr = s.plan.groups[g];
+		if (gr.site == hot || gr.stays)
+			continue;
+		// (one stays on a site of its own; a group that isn't on one all go)
+		bool kept = gr.site < 0;
+		for (int i = 0; i < n; i++)
+		{
+			Bot *b = Of(bots[i]);
+			if (!b || b->group != g || b->phase >= PH_DONE || Busy(bots[i]))
+				continue;
+			if (!kept)
+			{
+				kept = true;
+				continue;
+			}
+			// (a newer player doesn't always read it)
+			if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()))
+				continue;
+			bots[i]->LsPlanRotate(hot);
+			Out(bots[i], b, "rotating on info");
+		}
+	}
+}
+
 // A job it can't do without (or a lone one that matters) whose bot is down: the nearest of a group that
 // can spare one takes it over
 void P::PassOn(int team)
@@ -1840,7 +1895,7 @@ void P::Meetings(int team)
 	Side &s = s_side[Slot(team)];
 	float now = gpGlobals->time;
 	int k = s.meets;
-	int need = 0, there = 0, later = 0, bits = 0;
+	int need = 0, there = 0, later = 0, bits = 0, fighting = 0;
 	float far_ = 0.0f, since = 1e9f;
 	CCSBot *bots[MAX_CLIENTS];
 	int n = Members(team, bots, MAX_CLIENTS);
@@ -1869,6 +1924,8 @@ void P::Meetings(int team)
 			bits |= g.stops[at].orBits;
 			since = Q_min(since, b->hereAt);
 		}
+		else if (bots[i]->IsAttacking() || bots[i]->IsEnemyVisible() || bots[i]->GetTimeSinceLastSawEnemy() < 4.0f || bots[i]->GetTimeSinceAttacked() < 4.0f)
+			fighting++;
 		else
 			far_ = Q_max(far_, float((g.stops[at].at - bots[i]->pev->origin).Length2D()));
 	}
@@ -1884,14 +1941,20 @@ void P::Meetings(int team)
 	}
 	if (!there)
 		return;
+	// (how long it's worth waiting: for those on their way, as far as the last of them has to come; the ones
+	// in a fight aren't on their way, and a person doesn't stand about for them for long)
+	float most = s.post ? 8.0f : clamp(far_ * 1.4f / 230.0f + 3.0f, 4.0f, 20.0f);
 	if (s.meetUntil <= 0.0f)
-		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 30.0f));
+		s.meetUntil = now + (s.post ? 8.0f : 25.0f);
+	float waited = now - since;
+	bool rest = need > there && there + fighting == need && there * 2 >= need && waited > 4.0f;
+	bool late = !s.post && far_ > 0.0f && waited > 5.0f && waited > most && there * 2 >= need;
 	bool early = Ended(s, bits, since);
-	if (there == need || early || now >= s.meetUntil)
+	if (there == need || early || rest || late || now >= s.meetUntil)
 	{
 		s.syncs.push_back(RoundTime());
 		Note("sync team=%s plan=\"%s\" meet=%d there=%d of=%d%s time=%.1f", TeamName(team), s.plan.name.c_str(), k, there, need,
-			there == need ? "" : early ? " (early)" : " (timeout)", RoundTime());
+			there == need ? "" : early ? " (early)" : rest ? " (the rest are fighting)" : late ? " (the rest are a way off)" : " (timeout)", RoundTime());
 		s.meets++;
 		s.meetUntil = 0.0f;
 	}
@@ -2121,6 +2184,8 @@ void P::SideStep(int team)
 		return;
 	Balance(team);
 	PassOn(team);
+	if (team == CT)
+		Rotate(bots, n);
 	Meetings(team);
 	Finish(team);
 }
@@ -2446,9 +2511,10 @@ void P::Hold(CCSBot *me, Bot *b)
 		return;
 	Side &s = s_side[Slot(me->m_iTeam)];
 	Stop &st = s.plan.groups[b->group].stops[b->stop];
+	bool told = st.hasYaw && !st.foundYaw;
 	if (!st.hasYaw)
 	{
-		st.hasYaw = true;
+		st.hasYaw = st.foundYaw = true;
 		Vector here = OnNav(st.at);
 		const Vector *from = LsEnemySpawn(me->m_iTeam);
 		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&here);
@@ -2475,9 +2541,9 @@ void P::Hold(CCSBot *me, Bot *b)
 	float secs = last ? clamp(LsTimeLeft() + 10.0f, 10.0f, 180.0f) : Q_max(2.0f, b->until - gpGlobals->time);
 	bool bombCt = me->m_iTeam == CT && TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB;
 	me->SetTask(bombCt ? CCSBot::GUARD_BOMB_ZONE : CCSBot::HOLD_POSITION);
-	// (the first on the stop itself, the others in cover close by)
+	// (in cover by the stop, each a spot of its own; right on it when the plan says which way to look)
 	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&st.at);
-	if (b->slot == 0 || !area)
+	if (!area || (b->slot == 0 && told))
 		me->Hide(&b->dest, secs, true);
 	else
 		me->Hide(area, secs, 350.0f, true);
@@ -2639,9 +2705,50 @@ bool P::Drive(CCSBot *me, Bot *b)
 			return true;
 		}
 		if (!(mine && me->IsHiding()) && now >= b->nextTry)
-			Wait(me, b);
+		{
+			// (drawn off it by a fight: back to the spot first)
+			if ((b->dest - me->pev->origin).Make2D().IsLengthGreaterThan(350.0f))
+			{
+				me->MoveTo(&b->dest, FASTEST_ROUTE);
+				b->stamp = -1.0f;
+				b->nextTry = now + 2.0f;
+			}
+			else
+				Wait(me, b);
+		}
+		// (one of theirs in a fight close by: over to help, rather than standing there hearing it)
+		if (now >= b->helpAt && !me->IsCarryingBomb())
+		{
+			b->helpAt = now + 1.0f;
+			CBasePlayer *pMate = nullptr;
+			float bestD = 1100.0f;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!OnTeam(p, me->m_iTeam) || p == me || !p->IsBot() || !static_cast<CCSBot *>(p)->IsAttacking())
+					continue;
+				float d = float((p->pev->origin - me->pev->origin).Length());
+				if (d > 250.0f && d < bestD)
+				{
+					bestD = d;
+					pMate = p;
+				}
+			}
+			if (pMate && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.5f * me->LsTeamwork())
+			{
+				Vector to = pMate->pev->origin;
+				me->SetTask(CCSBot::SEEK_AND_DESTROY);
+				me->SetDisposition(CCSBot::ENGAGE_AND_INVESTIGATE);
+				me->MoveTo(&to, FASTEST_ROUTE);
+				me->LsWhy("plan: helping one of theirs");
+				b->stamp = -1.0f;
+				b->nextTry = now + 4.0f;
+				b->helpAt = now + 6.0f;
+				return true;
+			}
+		}
 		// (its throw went to someone who didn't live to make it)
-		if (b->sv == SV_NONE && !st.onContact && now - b->hereAt > 4.0f)
+		if (b->sv == SV_NONE && !st.onContact && now - b->hereAt > 2.0f)
 			ClaimThrow(me, b);
 		return true;
 	case PH_HOLD:
@@ -2681,6 +2788,8 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	float skill = me->LsSkill(), now = gpGlobals->time;
 	const Throw *t = nullptr;
 	int kind = 0, bit = 0;
+	if (b->forgot == b->stop || (b->failed >= 2 && b->svStop == b->stop))
+		return false;
 	for (int k = 0; k < 3 && !kind; k++)
 	{
 		unsigned char &done = s.thrown[b->group][b->stop];
@@ -2696,10 +2805,12 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	}
 	if (!kind)
 		return false;
-	float miss = (skill < 0.35f ? 0.35f : skill < 0.7f ? 0.2f : 0.03f) * (LsMatch() ? 0.6f : 1.0f);
+	float miss = (skill < 0.35f ? 0.3f : skill < 0.7f ? 0.12f : 0.02f) * (LsMatch() ? 0.6f : 1.0f);
 	if (RANDOM_FLOAT(0.0f, 1.0f) < miss)
 	{
-		s.missed++;
+		// (someone else may think of it)
+		b->forgot = b->stop;
+		s.thrown[b->group][b->stop] = (unsigned char)(s.thrown[b->group][b->stop] & ~bit);
 		Note("forgot team=%s bot=\"%s\" kind=%s stop=%d", TeamName(me->m_iTeam), STRING(me->pev->netname), NadeName(kind), b->stop);
 		return false;
 	}
@@ -2737,6 +2848,7 @@ void P::ThrowEnd(CCSBot *me, Bot *b, const char *how)
 	else
 	{
 		s.missed++;
+		b->failed++;
 		// (called off by a fight: someone else may still throw it)
 		if (b->svBit && b->group < MAX_GROUPS && b->svStop < MAX_STOPS)
 			s.thrown[b->group][b->svStop] = (unsigned char)(s.thrown[b->group][b->svStop] & ~b->svBit);
@@ -2857,7 +2969,7 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 		if (!ok)
 		{
 			// (a teammate in the way of it: once more round, then never mind)
-			if (k < (b->svUnsafe ? 15 : 7))
+			if (k < (b->svUnsafe ? 31 : 7))
 				return true;
 			ThrowEnd(me, b, b->svUnsafe ? "a teammate's there" : "no throw lands there");
 			return false;
@@ -3005,6 +3117,20 @@ bool CCSBot::LsPlanThrowing() const
 {
 	const P::Bot *b = LsPlanOn() ? P::Of(this) : nullptr;
 	return b && b->sv >= SV_SETTLE;
+}
+
+// Over to the site that's being hit, and staying there
+void CCSBot::LsPlanRotate(int zone)
+{
+	const CCSBotManager::Zone *z = TheCSBots()->GetZone(zone);
+	const Vector *pos = z ? TheCSBots()->GetRandomPositionInZone(z) : nullptr;
+	if (!pos)
+		return;
+	m_lsRotateZone = zone;
+	m_lsRotateZoneUntil = gpGlobals->time + 45.0f;
+	SetTask(SEEK_AND_DESTROY);
+	MoveTo(pos, FASTEST_ROUTE);
+	LsWhy("plan: rotating");
 }
 
 // Following another bot of its own accord (a clan mate, as the round starts; a radio "follow me"): not while
