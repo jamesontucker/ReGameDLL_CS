@@ -5364,12 +5364,21 @@ bool CCSBot::LsZeShutBehind()
 			sw.near.clear();
 			sw.far.clear();
 			Vector slo = pB->pev->absmin + sw.shift - Vector(16, 16, 0), shi = pB->pev->absmax + sw.shift + Vector(16, 16, 0);
+			// (nor through anything standing shut: a breakable a trigger breaks, a wall a door - ze_armyescape_b10_v2's start gate
+			// has a second gate beside it that only the zombies' button breaks)
+			std::vector<std::pair<Vector, Vector>> shut(1, std::make_pair(slo, shi));
+			for (CBaseEntity *pE = nullptr; (pE = UTIL_FindEntityByClassname(pE, "func_breakable")) != nullptr;)
+				if (pE->pev->solid != SOLID_NOT && pE->pev->health > 0.0f && (pE->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+					shut.push_back(std::make_pair(pE->pev->absmin - Vector(16, 16, 0), pE->pev->absmax + Vector(16, 16, 0)));
 			auto inDoor = [&](CNavArea *a) {
 				const Extent *e = a->GetExtent();
 				float z = a->GetCenter()->z;
-				return e->lo.x < shi.x && e->hi.x > slo.x && e->lo.y < shi.y && e->hi.y > slo.y && z > slo.z - 80.0f && z < shi.z;
+				for (auto &b : shut)
+					if (e->lo.x < b.second.x && e->hi.x > b.first.x && e->lo.y < b.second.y && e->hi.y > b.first.y && z > b.first.z - 80.0f && z < b.second.z)
+						return true;
+				return false;
 			};
-			auto flood = [&](std::vector<CNavArea *> seeds, std::set<CNavArea *> &out) {
+			auto flood = [&](std::vector<CNavArea *> seeds, std::set<CNavArea *> &out, float range) {
 				std::map<CNavArea *, float> dist;
 				std::vector<CNavArea *> q;
 				for (CNavArea *a : seeds)
@@ -5389,7 +5398,7 @@ bool CCSBot::LsZeShutBehind()
 							if (!b || inDoor(b))
 								continue;
 							float nd = dist[a] + (*b->GetCenter() - *a->GetCenter()).Length();
-							if (nd > 1200.0f || (dist.count(b) && dist[b] <= nd))
+							if (nd > range || (dist.count(b) && dist[b] <= nd))
 								continue;
 							dist[b] = nd;
 							q.push_back(b);
@@ -5398,7 +5407,7 @@ bool CCSBot::LsZeShutBehind()
 			};
 			Vector sp = swAt;
 			CNavArea *swArea = TheNavAreaGrid.GetNearestNavArea(&sp);
-			flood(std::vector<CNavArea *>(1, swArea), sw.near);
+			flood(std::vector<CNavArea *>(1, swArea), sw.near, 1200.0f);
 			// (the far side: areas by the door, not on the switch's side)
 			std::vector<CNavArea *> seeds;
 			for (CNavArea *a : TheNavAreaList)
@@ -5408,7 +5417,7 @@ bool CCSBot::LsZeShutBehind()
 					&& a->GetCenter()->z > slo.z - 80.0f && a->GetCenter()->z < shi.z && !inDoor(a) && !sw.near.count(a))
 					seeds.push_back(a);
 			}
-			flood(seeds, sw.far);
+			flood(seeds, sw.far, 4000.0f);
 		}
 		// (1 past, -1 not, 0 no telling this way)
 		auto side = [&](const Vector &o) -> int {
@@ -5417,7 +5426,8 @@ bool CCSBot::LsZeShutBehind()
 			Vector op = o;
 			CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&op);
 			bool n = a && sw.near.count(a), f = a && sw.far.count(a);
-			return n && !f ? 1 : f && !n ? -1 : 0;
+			// (on neither side's walk: far ahead - the far side's walk takes in the whole way back to it)
+			return n && !f ? 1 : f && !n ? -1 : (!n && !f && a) ? 1 : 0;
 		};
 		int mySide = side(pev->origin);
 		bool mePast = mySide > 0 || (mySide == 0 && at >= 0.0f && mine >= 0.0f && mine < at - 60.0f);
