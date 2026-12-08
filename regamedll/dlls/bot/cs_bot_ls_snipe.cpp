@@ -187,7 +187,7 @@ static bool LsViewOpen(CCSBot *me, float *dist)
 {
 	static const float at[5][2] = { { 0.0f, 0.0f }, { 1.5f, 0.0f }, { -1.5f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, -1.0f } };
 	Vector eye = me->GetEyePosition();
-	float best = 0.0f;
+	float middle = 0.0f;
 	int open = 0;
 	for (int k = 0; k < 5; k++)
 	{
@@ -196,12 +196,15 @@ static bool LsViewOpen(CCSBot *me, float *dist)
 		TraceResult tr;
 		UTIL_TraceLine(eye, eye + gpGlobals->v_forward * 4096.0f, ignore_monsters, ignore_glass, me->edict(), &tr);
 		float d = 4096.0f * tr.flFraction;
+		// (over everything, into the sky)
+		bool sky = tr.flFraction < 1.0f && me->pev->v_angle.x < -6.0f && UTIL_PointContents(tr.vecEndPos + gpGlobals->v_forward * 2.0f) == CONTENTS_SKY;
 		// (the floor not far off's a floor)
-		if (d > 500.0f && !(tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.7f && me->pev->v_angle.x > 12.0f && d < 900.0f))
+		if (d > 500.0f && !sky && !(tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.7f && me->pev->v_angle.x > 12.0f && d < 900.0f))
 			open++;
-		best = Q_max(best, d);
+		if (k == 0)
+			middle = d;
 	}
-	*dist = best;
+	*dist = middle;
 	return open >= 3 && me->pev->v_angle.x < 30.0f && me->pev->v_angle.x > -30.0f;
 }
 
@@ -340,12 +343,13 @@ void CCSBot::LsScopeTick()
 	bool open = LsViewOpen(this, &dist);
 	if (scoped && !IsEnemyVisible() && !m_bResumeZoom)
 	{
-		bool bad = !open || pev->velocity.IsLengthGreaterThan(60.0f) || IsActiveWeaponReloading();
+		// (and the far zoom's for a long way off)
+		bool bad = !open || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || pev->velocity.IsLengthGreaterThan(60.0f) || IsActiveWeaponReloading();
 		if (!bad)
 			c.badSince = 0.0f;
 		else if (c.badSince <= 0.0f || c.badSince > now)
 			c.badSince = now;
-		else if (now - c.badSince > 0.6f + 0.7f * (1.0f - LsSkill()) && now >= c.pressAt)
+		else if (now - c.badSince > 0.4f + 0.5f * (1.0f - LsSkill()) && now >= c.pressAt)
 		{
 			// (the button goes round: near zoom, far zoom, out)
 			c.pressAt = now + 0.35f;
