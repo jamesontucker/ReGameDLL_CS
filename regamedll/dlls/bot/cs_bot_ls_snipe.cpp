@@ -20,7 +20,11 @@
 #include "precompiled.h"
 #include <vector>
 
+extern cvar_t cv_bot_ls_trace;
+
 cvar_t cv_bot_ls_snipe = { "bot_ls_snipe", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (the opening hold: a sniper by its spawn on the long line to the other side's first crossing - dust2's mid doors; 0 off)
+cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 namespace
 {
@@ -59,6 +63,10 @@ struct Claim
 	float lanesAt = -999.0f, lookAt = 0.0f;
 	float badSince = 0.0f;			// scoped on nothing since then
 	float pressAt = 0.0f, noScope = 0.0f;
+	bool opening = false;			// on the opening hold (LsOpeningTick)
+	int openRound = -1;
+	Vector openLane[3];
+	int openLanes = 0;
 	float inSince = 0.0f;			// inside another player since then
 	int round = -1;
 };
@@ -112,6 +120,216 @@ float LsScopeHelp()
 		return 0.0f;
 	int d = int(cv_bot_difficulty.value);
 	return d <= 0 ? 0.0f : d == 1 ? 0.5f : 1.0f;
+}
+
+// ---- the opening hold ----------------------------------------------------------------------------------
+// Worked out from the nav once a map, for each side: where the other side walks in its first seconds (its
+// spawn to each bomb site and to this side's spawn, 800-3200 units along), and spots a short way from this
+// side's spawn with a long line to some of it. Nothing about where anyone is: only the map
+
+struct Opening
+{
+	char map[64] = "";
+	bool built[2] = { false, false };
+	std::vector<Vector> spot[2];		// where it's held from
+	std::vector<Vector> lane[2];		// ...and what it watches (three per spot)
+	std::vector<float> score[2];
+};
+static Opening s_open;
+static int s_openRound[2] = { -1, -1 }, s_openCount[2] = { 0, 0 };
+
+static Vector LsSpawnMid(const char *cls, bool *ok)
+{
+	Vector sum(0, 0, 0);
+	int n = 0;
+	CBaseEntity *p = nullptr;
+	while ((p = UTIL_FindEntityByClassname(p, cls)) != nullptr)
+	{
+		sum = sum + p->pev->origin;
+		n++;
+	}
+	*ok = n > 0;
+	return n ? sum / float(n) : sum;
+}
+
+static void LsOpeningBuild(int side)
+{
+	LS_PROF("LsOpeningBuild");
+	s_open.built[side] = true;
+	s_open.spot[side].clear();
+	s_open.lane[side].clear();
+	s_open.score[side].clear();
+	bool okMine, okTheirs;
+	Vector mine = LsSpawnMid(side ? "info_player_start" : "info_player_deathmatch", &okMine);
+	Vector theirs = LsSpawnMid(side ? "info_player_deathmatch" : "info_player_start", &okTheirs);
+	CNavArea *from = okTheirs ? TheNavAreaGrid.GetNearestNavArea(&theirs) : nullptr;
+	if (!okMine || !from)
+		return;
+	// where they walk early
+	std::vector<Vector> goals;
+	goals.push_back(mine);
+	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+		goals.push_back(TheCSBots()->GetZone(z)->m_center);
+	std::vector<Vector> cross;
+	for (const Vector &g : goals)
+	{
+		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&g);
+		ShortestPathCost cost;
+		if (!to || !NavAreaBuildPath(from, to, nullptr, cost))
+			continue;
+		for (CNavArea *a = to; a; a = a->GetParent())
+		{
+			float along = a->GetCostSoFar();
+			if (along < 800.0f || along > 3200.0f)
+				continue;
+			Vector at = *a->GetCenter() + Vector(0, 0, HalfHumanHeight + 12.0f);
+			bool dup = false;
+			for (const Vector &c : cross)
+				dup = dup || (c - at).IsLengthLessThan(120.0f);
+			if (!dup)
+				cross.push_back(at);
+		}
+	}
+	if (cross.empty())
+		return;
+	// spots a short way from its own spawn, and what of that they see from a long way off
+	struct Cand { Vector at; float score; Vector lane[3]; };
+	std::vector<Cand> cands;
+	int step = Q_max(1, int(TheNavAreaList.size()) / 1500), k = 0;
+	for (CNavArea *a : TheNavAreaList)
+	{
+		if (k++ % step || (a->GetAttributes() & NAV_CROUCH))
+			continue;
+		Vector at = *a->GetCenter();
+		float home = float((at - mine).Length2D());
+		if (home > 1100.0f || a->GetSizeX() < 24.0f || a->GetSizeY() < 24.0f)
+			continue;
+		Vector eye = at + Vector(0, 0, HalfHumanHeight + 10.0f);
+		Cand c;
+		c.at = at;
+		c.score = 0.0f;
+		int seen = 0;
+		Vector found[64];
+		for (const Vector &x : cross)
+		{
+			float d = float((x - eye).Length());
+			if (d < 1000.0f || d > 4000.0f || !Clear(eye, x))
+				continue;
+			c.score += Q_min(d, 2500.0f) / 2500.0f;
+			if (seen < 64)
+				found[seen++] = x;
+		}
+		if (seen < 2)
+			continue;
+		// (and not stood out in its own spawn's open: something beside it)
+		int open = 0;
+		for (int q = 0; q < 8; q++)
+			open += Clear(eye, eye + Vector(BotCOS(q * 45.0f), BotSIN(q * 45.0f), 0.0f) * 120.0f) ? 1 : 0;
+		if (open >= 8)
+			c.score *= 0.7f;
+		c.score -= 0.3f * home / 1100.0f;
+		for (int q = 0; q < 3; q++)
+			c.lane[q] = found[(q * seen) / 3];
+		cands.push_back(c);
+	}
+	// the best few, apart
+	for (int pick = 0; pick < 3 && !cands.empty(); pick++)
+	{
+		size_t top = 0;
+		for (size_t q = 1; q < cands.size(); q++)
+			if (cands[q].score > cands[top].score)
+				top = q;
+		if (cands[top].score < 1.5f)
+			break;
+		Cand c = cands[top];
+		s_open.spot[side].push_back(c.at);
+		s_open.score[side].push_back(c.score);
+		for (int q = 0; q < 3; q++)
+			s_open.lane[side].push_back(c.lane[q]);
+		for (size_t q = cands.size(); q-- > 0; )
+			if ((cands[q].at - c.at).IsLengthLessThan(300.0f))
+				cands.erase(cands.begin() + q);
+	}
+	if (cv_bot_ls_trace.value > 0.0f)
+		for (size_t q = 0; q < s_open.spot[side].size(); q++)
+			CONSOLE_ECHO("ls_snipe: opening %s %d at %.0f %.0f %.0f score %.1f\n", side ? "CT" : "T", int(q), s_open.spot[side][q].x, s_open.spot[side][q].y, s_open.spot[side][q].z, s_open.score[side][q]);
+}
+
+// The round's first seconds: a sniper on its side's long line to their first crossing, now and then
+void CCSBot::LsOpeningTick()
+{
+	Claim &c = s_claim[entindex()];
+	int round = LsRoundSerial();
+	if (c.opening && (c.openRound != round || (!IsHiding() && !IsAttacking())))
+		c.opening = false;
+	if (cv_bot_ls_snipe.value <= 0.0f || cv_bot_ls_snipe_open.value <= 0.0f || !LsFight() || LsSolo() || !LsTeamGame() || !IsAlive() || c.openRound == round)
+		return;
+	if (!TheCSBots() || TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEATHMATCH || (CSGameRules() && CSGameRules()->IsFreezePeriod()))
+		return;
+	float t = TheCSBots()->GetElapsedRoundTime();
+	if (t > 8.0f || IsBuying())
+		return;
+	c.openRound = round;
+	if (!IsSniper() || IsCarryingBomb() || LsOrderActive() || LsPuppetActive() || IsAttacking() || IsFollowing() || m_iTeam < TERRORIST || m_iTeam > CT)
+		return;
+	if (Q_strcmp(s_open.map, STRING(gpGlobals->mapname)))
+	{
+		Q_strlcpy(s_open.map, STRING(gpGlobals->mapname));
+		s_open.built[0] = s_open.built[1] = false;
+	}
+	int side = m_iTeam == CT ? 1 : 0;
+	if (!s_open.built[side])
+		LsOpeningBuild(side);
+	if (s_open.spot[side].empty())
+		return;
+	if (s_openRound[side] != round)
+	{
+		s_openRound[side] = round;
+		s_openCount[side] = 0;
+	}
+	// one most rounds on the T side, fewer on the CTs' (they have sites to get to); a second now and then
+	float skill = LsSkill(), aggro = LsAggro();
+	float odds = (side ? 0.35f : 0.6f) + 0.25f * skill - 0.3f * (aggro - 0.5f) + (LsStyle() == LS_STYLE_AWPER ? 0.2f : 0.0f);
+	if (s_openCount[side] >= 1)
+		odds = s_openCount[side] >= 2 ? 0.0f : 0.15f * skill;
+	if (RANDOM_FLOAT(0.0f, 1.0f) > odds)
+		return;
+	// a spot nobody else on the side has
+	int pick = -1;
+	for (size_t q = 0; q < s_open.spot[side].size() && pick < 0; q++)
+	{
+		bool taken = false;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && p != this && p->IsAlive() && p->m_iTeam == m_iTeam && s_claim[i].opening && (s_claim[i].spot - s_open.spot[side][q]).IsLengthLessThan(200.0f))
+				taken = true;
+		}
+		if (!taken)
+			pick = int(q);
+	}
+	if (pick < 0)
+		return;
+	Vector spot = s_open.spot[side][pick];
+	PathCost cost(this, FASTEST_ROUTE, true);
+	CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&spot);
+	float way = m_lastKnownArea && to ? NavAreaTravelDistance(m_lastKnownArea, to, cost) : -1.0f;
+	if (way < 0.0f || way > 1400.0f)
+		return;
+	s_openCount[side]++;
+	c.opening = true;
+	c.spot = spot;
+	c.until = gpGlobals->time + 40.0f;
+	c.openLanes = 3;
+	for (int q = 0; q < 3; q++)
+		c.openLane[q] = s_open.lane[side][pick * 3 + q];
+	c.lanesAt = -999.0f;
+	SetTask(MOVE_TO_SNIPER_SPOT);
+	Run();
+	// (there, then the crossing's watched 10-20 s)
+	Hide(&spot, way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f), true);
+	SetDisposition(OPPORTUNITY_FIRE);
+	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f", pick, spot.x, spot.y));
 }
 
 // Where this side has seen enemies (each think)
@@ -327,7 +545,17 @@ void CCSBot::LsScopeTick()
 			c.laneFrom = pev->origin;
 			c.lanesAt = now;
 			c.lookAt = 0.0f;
-			LsSnipeLanes(this, c, m_approachPoint, m_approachPointCount);
+			if (c.opening)
+			{
+				c.lanes = c.openLanes;
+				for (int q = 0; q < c.openLanes; q++)
+				{
+					c.lane[q] = c.openLane[q];
+					c.laneWeight[q] = 1.0f;
+				}
+			}
+			else
+				LsSnipeLanes(this, c, m_approachPoint, m_approachPointCount);
 		}
 		if (c.lanes > 0 && now >= c.lookAt && GetTimeSinceLastSawEnemy() > 2.0f)
 		{
@@ -354,12 +582,13 @@ void CCSBot::LsScopeTick()
 	if (scoped && !IsEnemyVisible() && !m_bResumeZoom)
 	{
 		// (and the far zoom's for a long way off)
-		bool bad = !open || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || pev->velocity.IsLengthGreaterThan(60.0f) || IsActiveWeaponReloading();
+		bool moving = pev->velocity.IsLengthGreaterThan(60.0f) && !(c.peek > 0);
+		bool bad = !open || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || moving || IsActiveWeaponReloading();
 		if (!bad)
 			c.badSince = 0.0f;
 		else if (c.badSince <= 0.0f || c.badSince > now)
 			c.badSince = now;
-		else if (now - c.badSince > 0.4f + 0.5f * (1.0f - LsSkill()) && now >= c.pressAt)
+		else if (now - c.badSince > (moving ? 0.1f : 0.2f + 0.35f * (1.0f - LsSkill())) && now >= c.pressAt)
 		{
 			// (the button goes round: near zoom, far zoom, out)
 			c.pressAt = now + 0.35f;
@@ -781,9 +1010,77 @@ bool CCSBot::LsSnipePeekBack()
 	return true;
 }
 
+// The side's AWP: once there's the money, about one a side buys one - the ones who like it (an AWPer's
+// style, a sniper's favourites), else now and then the one on the team who'd most like to. Not every
+// round, not on a close map, not on a save. True: it asked for one
+static int s_awpRound[2] = { -1, -1 }, s_awpBy[2][2];
+bool CCSBot::LsBuyAwp()
+{
+	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || LsSolo() || !TheCSBots()->AllowSnipers() || LsSavingMoney() || m_bHasPrimary
+		|| m_iAccount < 4750 + 650 || LsMapLean() < 0 || !LsTeamGame())
+		return false;
+	int side = m_iTeam == CT ? 1 : 0, round = LsRoundSerial();
+	if (s_awpRound[side] != round)
+	{
+		s_awpRound[side] = round;
+		s_awpBy[side][0] = s_awpBy[side][1] = 0;
+	}
+	// how much this one wants it: its style, its favourites, its own taste, and how good it is
+	auto taste = [](CCSBot *b) {
+		float t = 0.55f * b->LsTrait(0x5A01) + 0.25f * b->LsSkill();
+		if (b->LsStyle() == LS_STYLE_AWPER)
+			t += 0.8f;
+		const BotProfile *pr = b->GetProfile();
+		if (pr && pr->GetWeaponPreferenceCount() && (pr->GetWeaponPreference(0) == WEAPON_AWP || pr->GetWeaponPreference(0) == WEAPON_SCOUT))
+			t += 0.6f;
+		return t;
+	};
+	float mine = taste(this);
+	// (already one on the side, or on its way: a second only for a keen one, now and then)
+	int have = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || p == this || !p->IsAlive() || p->m_iTeam != m_iTeam)
+			continue;
+		for (CBasePlayerItem *it = p->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]; it; it = it->m_pNext)
+			have += (it->m_iId == WEAPON_AWP) ? 1 : 0;
+	}
+	have += (s_awpBy[side][0] != 0) + (s_awpBy[side][1] != 0);
+	if (have >= 2 || (have == 1 && !(mine > 1.1f && LsTrait(0x5A02 + round % 7) < 0.3f)))
+		return false;
+	// (none yet: the keenest bot that could, unless nobody's keen this round)
+	if (have == 0 && mine < 0.9f)
+	{
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p == this || !p->IsBot() || !p->IsAlive() || p->m_iTeam != m_iTeam || p->m_bHasPrimary || p->m_iAccount < 4750 + 650)
+				continue;
+			if (taste(static_cast<CCSBot *>(p)) > mine)
+				return false;
+		}
+		if (mine < 0.45f || LsTrait(0x5A03 + round % 11) > 0.75f)
+			return false;
+	}
+	s_awpBy[side][s_awpBy[side][0] ? 1 : 0] = entindex();
+	ClientCommand("awp");
+	LsWhy("buys the side's AWP");
+	return true;
+}
+
 // A fight from a spot is over: another one near by (false: none)
 bool CCSBot::LsSnipeMoveOn()
 {
+	// (the opening hold: they know it's there now - on with the round)
+	Claim &o = s_claim[entindex()];
+	if (o.opening)
+	{
+		o.opening = false;
+		Idle();
+		LsWhy("opening hold: done");
+		return true;
+	}
 	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEATHMATCH || (LsSolo() && !LsIoOn()) || !m_lastKnownArea)
 		return false;
 	Vector spot;

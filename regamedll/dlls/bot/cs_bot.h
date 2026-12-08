@@ -157,6 +157,7 @@ private:
 	int m_retries;
 	bool m_doneBuying;
 	bool m_lsEquippedDone = false;				// Loner-Strike: the gun out once in freeze time
+	bool m_lsAwpTried = false;					// Loner-Strike: thought about the side's AWP this round
 	bool m_lsCustomTried = false;				// Loner-Strike: asked about a custom weapon this round
 	float m_lsPastFreezeAt = -1.0f;				// Loner-Strike: first think in the buy state past the freeze time
 	bool m_buyDefuseKit;
@@ -1231,6 +1232,8 @@ public:
 	bool LsScopeUseful();							// someone in view, or a way they'd come: worth looking down the scope
 	bool LsSnipeScopes() const;						// the scope's LsScopeTick's
 	void LsScopeTick();								// ...up down a lane, down off a wall
+	void LsOpeningTick();							// the round's first seconds: the long line to their first crossing
+	bool LsBuyAwp();								// about one a side, with the money (BuyState)
 	bool LsSnipeHoldFire();							// scoped, the shot not there yet: waits for it
 	bool LsSnipeStepOut();							// the bolt coming back: behind something
 	bool LsSnipePeekBack();							// ...and out again
