@@ -470,16 +470,6 @@ void LsCourseLearnStart()
 				pEnt->Use(nullptr, nullptr, USE_OFF, 0.0f);
 				opened++;
 			}
-		// (and a train the map sets going - a trap's roller parked across the way at the start: dojo's rolls along the
-		// first lava strips into a pit when the terrorist sends it, and until then stands across their far end - out of
-		// the way, so the floor under it and on past it is learned; runners wait for it at run time like any trap)
-		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
-			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->solid != SOLID_NOT)
-			{
-				pEnt->pev->solid = SOLID_NOT;
-				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
-				opened++;
-			}
 		if (opened)
 			CONSOLE_ECHO("Loner-Strike nav learning: %d gates the map opens opened first\n", opened);
 	}
