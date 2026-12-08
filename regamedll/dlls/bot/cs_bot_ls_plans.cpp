@@ -2395,7 +2395,9 @@ void P::SideStep(int team)
 		if (!Post(team))
 			Drop(team, "planted");
 	}
-	else if (alive * 2 < s.startAlive)
+	// (CTs keep their setup with two or more left: holding their spots, trading, and once the bomb's down
+	// meeting at the plan's posts to take it back together - not each on its own from wherever it was)
+	else if (alive * 2 < s.startAlive && !(team == CT && alive >= 2 && ModeKind(team) == MK_NORMAL))
 		Drop(team, "half down");
 	else if (loose && now - s.looseAt > 10.0f)
 		Drop(team, "bomb dropped");
