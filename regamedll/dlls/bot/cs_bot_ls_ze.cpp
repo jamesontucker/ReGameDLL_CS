@@ -4351,6 +4351,11 @@ static float ZeLeftOf(const Vector &pos)
 	return ZeLeft(pos);
 }
 
+float LsZeLeftAt(const Vector &pos)
+{
+	return s_zeOn && s_zeLeftNav == g_lsNavLoads ? ZeLeftOf(pos) : -1.0f;
+}
+
 // The back of the pack covers the rest: on a long run with zombies coming up behind, the humans at the back
 // (with another human by them) turn and hold where they are for a few seconds, guns on the zombies - the
 // knockback of two or three guns together stops a zombie that runs down one alone - while the front goes on.

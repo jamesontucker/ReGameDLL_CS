@@ -2853,10 +2853,10 @@ void CCSBot::LsRideTick()
 		Vector flo, fhi;
 		BoxAt(m, m.stops[b.from].origin, &flo, &fhi);
 		bool onWay = m.ferry && DotProduct(m.stops[b.from].origin - pM->pev->origin, pM->pev->velocity) > 0.0f;
-		if (m.ferry && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) > (onWay ? 70.0f : 110.0f))
+		if (m.ferry && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) > (!onWay && pev->velocity.Make2D().IsLengthGreaterThan(180.0f) ? 80.0f : 36.0f))
 		{
 			b.spot = Vector(clamp(float(pev->origin.x), float(flo.x), float(fhi.x)), clamp(float(pev->origin.y), float(flo.y), float(fhi.y)), pev->origin.z);
-			b.move = Dist2D(pev->origin, flo, fhi) > 52.0f;
+			b.move = Dist2D(pev->origin, flo, fhi) > 22.0f;
 			b.jump = false;
 			break;
 		}
@@ -2941,9 +2941,11 @@ void CCSBot::LsRideTick()
 			if (b.duck && d2 < 110.0f)
 				b.jump = false;
 		}
+		// (a ferry right there: walked on - a jump from a stand falls short)
+		bool walkOn = m.ferry && !pev->velocity.Make2D().IsLengthGreaterThan(180.0f);
 		// (a gap between the floor and it - its rails' trench: jumped across at the edge, not walked into. On
 		// ze_moon_palace_b3 the riders ran off the platform's edge into the trench and stood under the train till it went)
-		if (!b.jump && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
+		if (!b.jump && !walkOn && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
 		{
 			Vector dir = (b.spot - pev->origin);
 			dir.z = 0.0f;
@@ -2963,14 +2965,14 @@ void CCSBot::LsRideTick()
 			}
 		}
 		// (held at its side - a sill, a heli's door lip half a man high: a crouch-jump over it)
-		if (!b.jump && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
+		if (!b.jump && !m.ferry && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
 			&& now - b.hopAt > 1.2f)
 		{
 			b.jump = true;
 			b.hopAt = now;
 		}
 		b.airDuck = !(pev->flags & FL_ONGROUND) && now - b.hopAt < 1.0f;
-		if (now - b.since > (m.cabin && m.stops[b.from].crawl ? 30.0f : 8.0f) && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
+		if (!m.ferry && now - b.since > (m.cabin && m.stops[b.from].crawl ? 30.0f : 8.0f) && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);
@@ -3101,6 +3103,20 @@ void CCSBot::LsRideTick()
 		if (b.stay)
 			break;
 		float rode = now - b.startedAt;
+		// (on one by chance: off at the end that's further on)
+		if (m.ferry && b.link < 0 && m.stops.size() == 2 && !m.stops[0].board.empty() && !m.stops[1].board.empty())
+		{
+			float LsZeLeftAt(const Vector &pos);
+			float l0 = LsZeLeftAt(m.stops[0].boardAt[0]), l1 = LsZeLeftAt(m.stops[1].boardAt[0]);
+			int want = l1 >= 0.0f && (l0 < 0.0f || l1 < l0) ? 1 : 0;
+			if ((pM->pev->origin - m.stops[want].origin).IsLengthLessThan(48.0f))
+			{
+				b.to = want;
+				b.exitArea = m.stops[want].board[0];
+				SetPhase(this, b, P_EXIT, "ride: a stop, off");
+				break;
+			}
+		}
 		bool ferryIn = m.ferry && b.link >= 0 && b.to >= 0 && b.to < int(m.stops.size()) && (pM->pev->origin - m.stops[b.to].origin).IsLengthLessThan(48.0f);
 		if ((b.link >= 0 && at == b.to) || ferryIn)
 		{
