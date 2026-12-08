@@ -216,6 +216,7 @@ static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 void LsModeBlockEnt(int ent, float secs);	// (cs_bot_ls_modes.cpp)
 void LsZeNavRepair();	// (cs_bot_ls_deathrun.cpp)
 static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in, bool teleports);
+bool LsRideTrainLink(const CNavArea *area, const CNavArea *fromArea);	// (cs_bot_ls_ride.cpp)
 
 static void ZeReachReport(const Vector &goal, bool frontier)
 {
@@ -733,6 +734,10 @@ static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in, 
 		for (CNavArea *b : next)
 		{
 			int j = b ? idx(b) : -1;
+			// (a train's link isn't a walk: from its second round on ze_dustwood_lb's escape was one, over its heli's link,
+			// and nobody called the heli)
+			if (j >= 0 && !in[j] && !teleports && LsRideTrainLink(b, a))
+				continue;
 			if (j >= 0 && !in[j])
 			{
 				in[j] = 1;
@@ -3313,7 +3318,7 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 			coming++;
 		// (and close by as the crow flies, no walk known - over a pit a ferry crosses: waited for a while. The first over
 		// ze_dustwood_lb's pit sent its heli off, the other nine at the edge)
-		else if (l < 0.0f && (p->pev->origin - at).IsLengthLessThan(2600.0f) && (p->pev->origin - at).IsLengthGreaterThan(reach)
+		else if ((l < 0.0f || l >= 6000.0f) && (p->pev->origin - at).IsLengthLessThan(2600.0f) && (p->pev->origin - at).IsLengthGreaterThan(reach)
 			&& (s_zeRideNearSince < 0.0f || now - s_zeRideNearSince < 75.0f))
 			coming++;
 		// (and the ones a short run off: worth waiting for)
@@ -4396,6 +4401,26 @@ static float ZeLeftOf(const Vector &pos)
 	return ZeLeft(pos);
 }
 
+// The ride that's the escape, called: it goes in a while
+bool LsZeRideCalled(int mover)
+{
+	return s_zeOn && s_zeRide >= 0 && mover == s_zeRide && gpGlobals->time - s_zeRideCalledAt < 60.0f && gpGlobals->time >= s_zeRideCalledAt;
+}
+
+// (a ride's starter pressed for its riders: the escape's only when it's time, and not called yet)
+bool LsZeRideGo(int mover)
+{
+	CBaseEntity *pRide = s_zeOn && s_zeRide >= 0 && mover == s_zeRide ? LsRideEntity(s_zeRide) : nullptr;
+	if (!pRide || FStringNull(pRide->pev->targetname))
+		return true;
+	if (LsZeRideCalled(mover))
+		return false;
+	for (size_t i = 0; i < s_zeSw.size(); i++)
+		if (s_zeSw[i].ent && ZeReaches(s_zeSw[i], pRide->pev->targetname))
+			return ZeRideGoTime(int(i), pRide);
+	return true;
+}
+
 // Where the ride that's the escape is got on
 bool LsZeEscapeAt(Vector *at)
 {
@@ -4570,7 +4595,27 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 		UTIL_TraceHull(a, b, ignore_monsters, head_hull, edict(), &tr);
 		return tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z >= 0.5f || !(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0));
 	};
-	if (!open(*point))
+	// (only an invisible wall: a line goes through it. Rocks and steps are the path's own business - on ze_jurassicpark4's
+	// slope to the heli's button this had its humans going to and fro at a step till the clock ran out; and not for long
+	// on one spot)
+	auto unseen = [&](const Vector &to) {
+		Vector a = pev->origin, b = to;
+		a.z = feet + StepHeight + 19.0f;
+		b.z = to.z + StepHeight + 19.0f;
+		TraceResult tr;
+		UTIL_TraceLine(a, b, ignore_monsters, edict(), &tr);
+		return !tr.fStartSolid && tr.flFraction >= 1.0f;
+	};
+	static Vector s_openAt[MAX_CLIENTS + 1];
+	static float s_openSince[MAX_CLIENTS + 1];
+	int oi = entindex();
+	float onow = gpGlobals->time;
+	if ((pev->origin - s_openAt[oi]).IsLengthGreaterThan(64.0f) || onow < s_openSince[oi] || onow - s_openSince[oi] > 6.0f)
+	{
+		s_openAt[oi] = pev->origin;
+		s_openSince[oi] = onow;
+	}
+	if (onow - s_openSince[oi] < 3.0f && unseen(*point) && !open(*point))
 	{
 		int first = Q_max(1, Q_min(m_pathIndex, m_pathLength - 1));
 		for (int j = Q_min(index, m_pathLength - 1); j >= first; j--)
