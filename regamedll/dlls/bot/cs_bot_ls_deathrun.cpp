@@ -141,7 +141,6 @@ bool LsMoverFloor(const TraceResult &result)
 }
 
 static bool LsDrSeparated(const CNavArea *a, const CNavArea *b);
-static bool LsDrHurry();
 
 namespace LsDr
 {
@@ -775,7 +774,6 @@ struct Trap
 	float progress = -1.0f;				// how far along the course it is (walking from the CT start)
 	bool usedThisRound = false;
 	int kills = 0;						// runners it got this map
-	bool floorBreaks = false;			// what it does is break floor away (a func_breakable lying flat): once, for the round
 };
 
 struct Tele { int from, to; Vector at; };
@@ -1000,8 +998,6 @@ static void Resolve(Trap &t, const char *name, int depth)
 		{
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
 			AddBox(t, lo, hi);
-			if (FClassnameIs(pEnt->pev, "func_breakable") && hi.z - lo.z < 64.0f && (hi.x - lo.x > 48.0f || hi.y - lo.y > 48.0f))
-				t.floorBreaks = true;
 			// (a door: where it goes too)
 			if (FClassnameIs(pEnt->pev, "func_door") || FClassnameIs(pEnt->pev, "func_water"))
 			{
@@ -1943,11 +1939,7 @@ bool CCSBot::LsDrTick()
 		else
 		{
 			r.startAt = now + RANDOM_FLOAT(0.0f, 1.5f) + 2.0f * (1.0f - aggro) * LsTrait(210);
-			// (a floor he can break away early in the course: everyone who's run it before is off at once - it's gone in
-			// seconds, and with it the way on)
-			if (LsDrHurry())
-				r.startAt = now + RANDOM_FLOAT(0.0f, 0.4f) + 0.6f * (1.0f - aggro) * LsTrait(210);
-			else if (RANDOM_FLOAT(0.0f, 1.0f) < 0.12f)
+			if (RANDOM_FLOAT(0.0f, 1.0f) < 0.12f)
 				r.startAt += RANDOM_FLOAT(2.0f, 5.0f);	// (looking round, typing, slow off the mark)
 		}
 		r.holdUntil = r.startAt;
@@ -2154,12 +2146,8 @@ bool CCSBot::LsDrTick()
 				bool trapDeath;
 				int deaths = DeathsNear(t.mid, 400.0f, &trapDeath);
 				float chance = 0.2f + 0.55f * (1.0f - LsAggro()) + (trapDeath ? Q_min(0.3f, 0.1f * float(deaths)) : 0.0f);
-				// (a floor he breaks away: waiting only lets him break it - once it's gone there's no way on - so it's run,
-				// as fast as it goes: deathrun_temple's strip)
-				if (t.floorBreaks || along < 60.0f || RANDOM_FLOAT(0.0f, 1.0f) >= chance)
+				if (along < 60.0f || RANDOM_FLOAT(0.0f, 1.0f) >= chance)
 				{
-					if (t.floorBreaks)
-						ForceRun(3.0f);
 					LsWhy("deathrun: runs the trap");
 					break;
 				}
@@ -3036,16 +3024,6 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 bool LsDrDeadlySpot(const Vector &floor)
 {
 	return DeadlyAt(s_hurts, floor);
-}
-
-// A floor-breaking trap the terrorist reaches, in the first 1500 units of the course: a race to it
-static bool LsDrHurry()
-{
-	using namespace LsDr;
-	for (const Trap &t : s_traps)
-		if (t.floorBreaks && t.reachT && t.progress >= 0.0f && t.progress < 1500.0f)
-			return true;
-	return false;
 }
 
 // A link that's a short cut along the course: both ends on it without the link, the far one a good way on
