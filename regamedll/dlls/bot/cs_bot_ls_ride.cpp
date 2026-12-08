@@ -1254,8 +1254,17 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 	if (below < 14.0f && Q_fabs(ly) < 72.0f)
 	{
 		// (in: its own place along the cabin)
-		float at = m.cabinAt.x + clamp(b.offset.x, -m.cabinHalf, m.cabinHalf);
-		to = Vector(at, clamp(b.offset.y, -16.0f, 16.0f), 0.0f);
+		// (two rows, the ends first, the doors last: packed on top of each other they'd wedge under its roof and it couldn't
+		// take off - ze_jurassicpark4's heli hung there with eleven aboard)
+		int rank = 0;
+		for (int i = 1; i < me->entindex() && i <= MAX_CLIENTS; i++)
+			if (s_bot[i].mover == b.mover && (s_bot[i].phase == P_RIDE || s_bot[i].phase == P_BOARD))
+				rank++;
+		int cols = Q_max(2, int((2.0f * m.cabinHalf) / 36.0f) + 1);
+		int k = (rank / 2) % cols;
+		float end = (k % 2) ? 1.0f : -1.0f;
+		float at = m.cabinAt.x + end * Q_max(0.0f, m.cabinHalf - 36.0f * float(k / 2));
+		to = Vector(at, (rank % 2) ? 18.0f : -18.0f, 0.0f);
 		b.duck = true;
 		b.walk = true;
 	}
