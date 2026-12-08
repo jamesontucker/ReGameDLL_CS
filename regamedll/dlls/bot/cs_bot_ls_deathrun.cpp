@@ -2454,6 +2454,19 @@ static CBasePlayer *TheActivator()
 // spawn is often up crates, a spiral stair or across a gap the generation left unlinked
 static bool s_zeIndexed = false;
 static int s_zeIndexedFor = -1;		// (the nav load it was indexed for: a new map's nav isn't these tables)
+// A new map: nothing read is kept (ServerActivate, before its nav loads)
+void LsDrMapStart()
+{
+	using namespace LsDr;
+	s_navLoads = -1;
+	s_ready = false;
+	s_map[0] = 0;
+	s_areas.clear();
+	s_idx.clear();
+	s_zeIndexed = false;
+	s_zeIndexedFor = -1;
+}
+
 void LsZeNavRepair()
 {
 	s_zeIndexed = false;
