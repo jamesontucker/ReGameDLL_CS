@@ -861,8 +861,35 @@ static void ZeCutClimbs()
 				// (out of water a player swims up: not a climb - ze_keep_surviving_dp_v2's pool - when the water comes up
 				// near the top; out of a puddle nobody swims 280 up: ze_jurassicpark4's 8-deep pool under its bridges)
 				float wz = (LsZeOff() & 32) ? za + 4.0f : zb - 40.0f;
-				bool water = POINT_CONTENTS(Vector(a.x, a.y, wz)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
+				// (a func_water brush too - the engine's point contents is the world's only: ze_jurassicpark4's lake)
+				auto wet = [](const Vector &v) {
+					if (POINT_CONTENTS(v) == CONTENTS_WATER)
+						return true;
+					for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr;)
+						if (pW->pev->skin == CONTENTS_WATER && v.x > pW->pev->absmin.x && v.x < pW->pev->absmax.x && v.y > pW->pev->absmin.y && v.y < pW->pev->absmax.y
+							&& v.z > pW->pev->absmin.z && v.z < pW->pev->absmax.z)
+							return true;
+					return false;
+				};
+				bool water = wet(Vector(a.x, a.y, wz)) || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
 					|| POINT_CONTENTS(Vector((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, wz)) == CONTENTS_WATER;
+				// (and out of it only where a player climbs out: the floor at most a water jump above the surface, and a face under
+				// it to push off - ze_jurassicpark4's pier is a deck over the lake, nothing under its edge; nobody gets back on it)
+				if (water && zb - za > 132.0f)
+				{
+					float surf = wz;
+					while (surf < wz + 400.0f && wet(Vector(a.x, a.y, surf + 4.0f)))
+						surf += 4.0f;
+					Vector toB = b - a;
+					toB.z = 0.0f;
+					toB = toB.IsLengthGreaterThan(1.0f) ? toB.Normalize() : Vector(1, 0, 0);
+					TraceResult tf;
+					Vector from(a.x, a.y, surf - 6.0f);
+					UTIL_TraceLine(from, from + toB * 80.0f, ignore_monsters, nullptr, &tf);
+					bool face = tf.flFraction < 1.0f && Q_fabs(tf.vecPlaneNormal.z) < 0.3f;
+					if (zb > surf + 30.0f || !face)
+						water = false;
+				}
 				if (zb - za > 132.0f && !water)
 					out.push_back(std::make_pair(A, B));
 			}
@@ -4810,6 +4837,42 @@ static bool ZeStepDrive(CCSBot *me, float *forward, float *strafe, unsigned shor
 	else
 		*buttons |= IN_DUCK;
 	return true;
+}
+
+// In water up to the chest or over: swum up when where it's going is above it - the next point of its path, or the one
+// it's fighting - and up against the face it climbs out by (Half-Life's water jump: a wall at the waist, clear above).
+// Stock bots never press jump in water: a zombie under a human treading water at the surface swam round under it for
+// good, and a human that fell off a pier sank to the bottom (zm_zod_labtest's pool, ze_jurassicpark4's lake)
+cvar_t cv_bot_ls_swim = { "bot_ls_swim", "1", FCVAR_SERVER, 1.0f, nullptr };
+void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (!bot || !bot->IsBot() || !bot->IsAlive() || bot->pev->waterlevel < 2 || cv_bot_ls_swim.value <= 0.0f)
+		return;
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	Vector want;
+	bool have = false;
+	CBasePlayer *pFoe = me->GetEnemy();
+	if (me->IsAttacking() && pFoe && pFoe->IsAlive() && (pFoe->pev->origin - bot->pev->origin).IsLengthLessThan(700.0f))
+	{
+		want = pFoe->pev->origin;
+		have = true;
+	}
+	else if (me->HasPath())
+	{
+		int k = Q_max(0, Q_min(me->LsPathIndex(), me->LsPathLength() - 1));
+		want = me->LsPathPos(k);
+		want.z += HalfHumanHeight;
+		have = true;
+	}
+	if (!have)
+		return;
+	// (up to it: jump held - swims up, and climbs out at a wall with the way over it clear)
+	if (want.z > bot->pev->origin.z + 12.0f)
+	{
+		*buttons |= IN_JUMP;
+		if (*forward < 50.0f && (want - bot->pev->origin).Make2D().IsLengthGreaterThan(24.0f))
+			*forward = 250.0f;
+	}
 }
 
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
