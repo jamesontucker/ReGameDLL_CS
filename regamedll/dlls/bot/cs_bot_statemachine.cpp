@@ -81,6 +81,9 @@ void CCSBot::Follow(CBasePlayer *pPlayer)
 	m_leader = pPlayer;
 
 	SetTask(FOLLOW);
+	// (Loner-Strike: told again, already at it: it carries on, not from the start)
+	if (LsFight() && m_state == &m_followState && m_followState.LsLeader() == pPlayer)
+		return;
 	m_followState.SetLeader(pPlayer);
 	SetState(&m_followState);
 }

@@ -284,6 +284,7 @@ void BuyState::OnUpdate(CCSBot *me)
 		// (Loner-Strike: planned again now: a scrim calls the side's buy a moment after
 		// the round starts, after OnEnter)
 		me->LsPlanBuy();
+		me->LsPlanGun();	// (a plan's wish)
 	}
 
 	// if we're done buying and still in the freeze period, wait

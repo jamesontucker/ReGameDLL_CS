@@ -435,7 +435,7 @@ void HideState::OnUpdate(CCSBot *me)
 
 			// (Loner-Strike: a map hint's spot with a way to look: that way)
 			float hintYaw;
-			if (LsHintSpotYaw(m_hidingSpot, &hintYaw))
+			if (LsHintSpotYaw(m_hidingSpot, &hintYaw) || me->LsPlanHoldYaw(&hintYaw))
 				outAngle = hintYaw;
 
 			me->SetLookAheadAngle(outAngle);

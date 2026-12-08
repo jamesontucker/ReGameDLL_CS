@@ -128,6 +128,7 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_deathrun.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_soccer.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_hints.cpp" />
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_plans.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nadewar.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_snipe.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_mapio.cpp" />
@@ -144,6 +145,7 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_ze.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_stuck.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_ride.cpp" />
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_airmove.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_race.cpp" />
     <ClCompile Include="..\dlls\creature\creature.cpp" />
     <ClCompile Include="..\dlls\creature\creature_improv.cpp" />

@@ -156,6 +156,10 @@ void CCSBotManager::StartFrame()
 	if (UTIL_BotsInGame() > 0)
 		LsHintsStep();
 
+	// (Loner-Strike: the map's plans)
+	if (UTIL_BotsInGame() > 0)
+		LsPlansStep();
+
 	// (Loner-Strike: on a surf map with bot_ls_surf, where surfing gets you, worked out a little at a time)
 	if (UTIL_BotsInGame() > 0)
 		LsSurfStep();
@@ -163,6 +167,7 @@ void CCSBotManager::StartFrame()
 	// (Loner-Strike: deathrun - who died where, which trap buttons went down)
 	if (UTIL_BotsInGame() > 0)
 		LsDrStep();
+		LsAirStep();	// Loner-Strike: the strafe jumps' links (cs_bot_ls_airmove.cpp)
 		LsIoStep();	// Loner-Strike: a fun map's presses (bot_ls_mapio)
 	if (UTIL_BotsInGame() > 0)
 		LsRideStep();	// Loner-Strike: where trains and lifts stop (bot_ls_ride)
@@ -300,7 +305,9 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_kill");
 	AddServerCommand("bot_kick");
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
+	AddServerCommand("ls_plan");	// Loner-Strike (cs_bot_ls_plans.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
+	AddServerCommand("ls_air");	// Loner-Strike: air movement's test bench (cs_bot_ls_airmove.cpp)
 	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
 	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
 	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
@@ -743,6 +750,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	{
 		Bot_LsServerCommand();
 	}
+	else if (FStrEq(pcmd, "ls_plan"))
+	{
+		Bot_LsPlanCommand();
+	}
 	else if (FStrEq(pcmd, "ls_mode"))
 	{
 		Bot_LsModeCommand();
@@ -754,6 +765,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_dr"))
 	{
 		LsDrCommand();
+	}
+	else if (FStrEq(pcmd, "ls_air"))
+	{
+		LsAirCommand();
 	}
 	else if (FStrEq(pcmd, "ls_io"))
 	{
@@ -1796,6 +1811,7 @@ CNavArea *CCSBotManager::GetRandomAreaInZone(const Zone *zone) const
 void CCSBotManager::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther)
 {
 	LS_PROF("OnEvent");
+	LsPlansEvent(event, pEntity, pOther);	// Loner-Strike: Tactics
 	switch (event)
 	{
 	case EVENT_BOMB_PLANTED:

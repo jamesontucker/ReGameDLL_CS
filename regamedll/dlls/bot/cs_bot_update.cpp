@@ -42,6 +42,8 @@ void CCSBot::Upkeep()
 	// (Loner-Strike: or a quick turn to someone heard running at it mid-fight)
 	if (LsStuntAimTick())
 		;	// (Loner-Strike: an exact aim a person's order holds - aimat, shootmate, face, a boost's stillness)
+	else if (LsPlanAimTick())
+		;	// (Loner-Strike: a plan's saved throw)
 	else if (LsRunnerGlance())
 		;
 	else if (IsAimingAtEnemy())
@@ -290,11 +292,13 @@ void CCSBot::Update()
 	LsRideTick();	// Loner-Strike: trains and lifts to ride (bot_ls_ride)
 	LsRaceTick();	// Loner-Strike: a race, to the next checkpoint (ls_mode race)
 	LsSjTick();	// Loner-Strike: SoccerJam (bot_ls_soccer)
+	LsAirHopTick();	// Loner-Strike: hopping along where that's faster (bot_ls_airmove_hop)
 	LsStuckTick();	// Loner-Strike: soft floors, links it's stuck at (Zombie Escape's moves in every mode: cs_bot_ls_stuck.cpp)
 	LsFlankCheck();	// Loner-Strike: shot from the side
 	// (Loner-Strike: a retake against the clock, or the Ts' push into a site, is run, not walked)
 	if (LsRushing() && !IsAttacking())
 		ForceRun(0.5f);
+	LsPlanTick();	// Loner-Strike: a person's plan for the map
 	LsExecuteTick();
 	if (m_isEnemyVisible && m_enemy.IsValid())
 		m_lsEnemyDeaths = m_enemy->m_iDeaths;	// Loner-Strike
@@ -730,7 +734,7 @@ void CCSBot::Update()
 	// (every style: the bomb is the game, solo pub players included)
 	if (LsFight())
 		LsPostPlantAware();
-	else if (IsEndOfSafeTime() && IsUsingGrenade() && (IsWellPastSafe() || !IsUsingHEGrenade()) && !m_isWaitingToTossGrenade)
+	else if (IsEndOfSafeTime() && IsUsingGrenade() && (IsWellPastSafe() || !IsUsingHEGrenade()) && !m_isWaitingToTossGrenade && !LsApiNoNades(this))
 	{
 		Vector target;
 		if (FindGrenadeTossPathTarget(&target))
@@ -765,6 +769,9 @@ void CCSBot::Update()
 			&& gpGlobals->time - m_lsNadePhaseAt > 0.3f && m_lookAtSpotState != NOT_LOOKING_AT_SPOT && IsLookingAtPosition(&m_lookAtSpot, 5.0f))
 			doToss = true;
 
+		// (Loner-Strike: a plan's saved throw: let go when it says)
+		if (LsPlanLetGo())
+			doToss = true;
 		if (doToss)
 		{
 			ClearPrimaryAttack();
@@ -1015,7 +1022,8 @@ void CCSBot::Update()
 
 		// decide whether to continue following them
 		const float highTeamwork = 0.85f;
-		if (LsTeamwork() < highTeamwork)
+		// (Loner-Strike: not of one a person told it to follow: that's till the order's over)
+		if (LsTeamwork() < highTeamwork && !(LsFight() && LsOrderActive() && m_lsOrder.kind == 2))
 		{
 			float minFollowDuration = 15.0f;
 			if (GetFollowDuration() > minFollowDuration + 40.0f * LsTeamwork())
@@ -1086,6 +1094,8 @@ void CCSBot::Update()
 	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
 	LsStuntPostUpdate();	// Loner-Strike: a person's fun order or party game (ls_bot boost / duel / seek ...)
 	LsApiPostUpdate();	// Loner-Strike: a plugin's freeze, look, knife, trigger (ls_bot freeze ...; nothing unless one asked)
+
+	LsPlanPostUpdate();	// Loner-Strike: a plan's throw
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();

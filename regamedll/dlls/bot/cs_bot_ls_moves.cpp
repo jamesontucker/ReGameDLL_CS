@@ -926,6 +926,19 @@ void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 	climb = climb || zeClimb;
 	if (!LsFight() || !area || (IsAttacking() && !zeClimb))
 		return;
+	// (Zombie Escape: off its path - beside a ramp, pushing at its side - the area up there isn't a bad one: its humans
+	// marked all of ze_dustwood_lb's last ramp bad from beside it and stood there)
+	if (zeHuman && !IsOnLadder())
+	{
+		Vector pn;
+		area->GetClosestPointOnArea(&pev->origin, &pn);
+		float up = pn.z - GetFeetZ();
+		if ((pn - pev->origin).Make2D().IsLengthGreaterThan(120.0f) || (up > JumpCrouchHeight + 10.0f && !zeClimb))
+		{
+			DestroyPath();
+			return;
+		}
+	}
 	// (Zombie Escape: pushed off a beam - an area marked precise - isn't a way that can't be walked)
 	if (LsZeOn() && (area->GetAttributes() & NAV_PRECISE))
 		return;

@@ -265,6 +265,7 @@ public:
 	virtual const char *GetName() const { return "Follow"; }
 
 	void SetLeader(CBasePlayer *pLeader) { m_leader = pLeader; }
+	CBasePlayer *LsLeader() { return m_leader; }
 
 private:
 	void ComputeLeaderMotionState(float leaderSpeed);
@@ -294,6 +295,12 @@ private:
 
 	float m_waitTime;
 	CountdownTimer m_idleTimer;
+
+	// Loner-Strike: left behind by a leader who's gone, and not getting anywhere
+	bool LsStalled(CCSBot *me, float away);
+	Vector m_lsFrom;				// where it was when it last got anywhere
+	float m_lsFromAt = 0.0f;
+	int m_lsStalls = 0;				// goes at getting free since
 };
 
 class UseEntityState: public BotState
@@ -1132,6 +1139,13 @@ public:
 	bool LsStuntSilent() const;						// hiding: no chatter
 	void LsStuntClear(const char *why);				// all of it off (why: logged, nullptr not)
 	CBasePlayerItem *LsStuntLockItem();				// the gun it's locked to (weaponlock; the knife for a race or duel)
+	void LsFollowUnstick(float away, int n);
+	bool LsInFollow() const { return m_state == &m_followState; }
+	bool LsAtDrop() const;							// at the top of a jump down on its path
+	void LsLipJump();								// a low wall along the edge of one: jumped
+	float m_lsLipAt = 0.0f;
+	bool LsHeldStill() const;						// told to stand (a hold), or reloading, at a ladder...
+	float m_lsFollowFreeUntil = 0.0f;				// left behind and stuck: getting free till then (FollowState)
 	bool LsCongaTick(CBasePlayer *pLeader);			// FollowState: single file on the trail (true: it moved itself)
 	void LsCongaSet(float gap);
 	float LsCongaGap() const;						// the conga gap set (0 none)						// follow ... gap <units> (0: the usual follow)
@@ -1159,6 +1173,24 @@ public:
 	bool LsExecuting();								// a T in the round's site push: no dawdling
 	bool LsRushing() { return LsRetakeRush() || LsExecuting(); }
 	bool LsLurksOtherSite();						// a T who goes for the other site this round (a lurker, mostly)
+	// Tactics (cs_bot_ls_plans.cpp): a person's plan for the map
+	friend struct LsPlans;
+	void LsPlanTick();								// to its next stop, unless something matters more
+	bool LsPlanIdle();								// nothing on: the plan's next step (true: on it)
+	void LsPlanPostUpdate();
+	bool LsPlanAimTick();
+	bool LsPlanOn() const;							// carrying one out
+	bool LsPlanMoving() const;						// and not (yet) holding a spot for it
+	bool LsPlanThrowing() const;					// its throw, right now
+	bool LsPlanLetGo() const;
+	void LsPlanFlashed(int kind, const Vector &burst);
+	bool LsPlanHoldYaw(float *yaw) const;			// where to look from the spot it's holding
+	void LsPlanPush(const CCSBotManager::Zone *site, const Vector &dest);	// its last leg into a site: the team's push
+	void LsPlanNoTail();							// no tagging along with another bot
+	bool LsPlanStays() const;						// told not to rotate
+	void LsPlanGun();								// the gun its part wants
+	static void LsPlanCalled(int team);				// a person called one: what they asked before is over
+	enum { LS_NADE_PLAN = 9 };						// m_lsNadePhase: a saved throw, a plan's
 	void LsExecuteTick();							// Ts staging near the site, then going in together
 	void LsHideNearBomb(const Vector &bomb);		// guarding the planted bomb: a spot near it no teammate has (stock: the same best spot for all)								// at the site with the bomb: plant now, or walk in to a better spot first
 	bool LsFetchesBomb();							// one of the nearest two Ts to a dropped bomb
@@ -1189,7 +1221,7 @@ public:
 	bool LsHasNade(int id);
 	void LsNadeUpdate();							// grenades with a purpose (instead of the stock end-of-safe-time toss)
 	bool LsNadeGunUp();								// an enemy turned up with a flash or smoke in hand: the gun instead
-	void LsNadeStart(int id, const Vector &aim, float pause);
+	void LsNadeStart(int id, const Vector &aim, float pause, bool asked = false);	// asked: a person wants it thrown (ls_bot throw)
 	void LsNadeStop();
 	void LsStartOver();
 	bool LsOverwhelmed();							// several facing it at once: the less bold back off (once a fight, by its roll)
@@ -1764,6 +1796,7 @@ private:
 	float m_lsClearSawAt = -10.0f;					// its enemy last seen with no smoke in the way
 	float m_lsSmokeLostAt = -10.0f;					// ...and lost (behind smoke or a wall) after that
 	float m_lsSmokeUntil = 0.0f;					// still shooting into the smoke where they went till then
+	bool m_lsNadeAsked = false;						// this throw was asked for (ls_bot throw): at m_lsThrowAt, wherever it's walked to
 	Vector m_lsNadeFrom;							// where it was when it got the grenade out
 	Vector m_lsNadeAng;								// the throw's view angles, worked out there
 	float m_lsNadeRetryAt = 0.0f;
@@ -2032,6 +2065,9 @@ public:
 	float m_lsZeRodeFor = -2.0f;					// the round it rode the escape ride to its end (not got on again)
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 	int LsZeHoldFor() const { return m_lsZeHoldFor; }
+	void LsAirPathTick();							// in path movement: a gap only a strafe jump makes (cs_bot_ls_airmove.cpp)
+	bool LsAirFightFlight(float skill);
+	void LsAirHopTick();							// each think: hopping along (cs_bot_ls_airmove.cpp)
 	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
 	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
 	bool LsStuntActive() const;						// an ls_bot stunt or game going (cs_bot_ls_orders.cpp)
@@ -2182,6 +2218,19 @@ void LsSightStep();
 void LsHintsRegister();
 void LsHintsStep();
 bool LsHintsCosts();
+// Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
+void LsPlansRegister();
+void LsPlansStep();
+bool LsPlansActive(int team);			// a side is carrying one out
+bool LsClanMates(CBasePlayer *a, CBasePlayer *b);	// (cs_bot_ls.cpp: the same clan tag)
+int LsPlanSite(int team);				// the bomb site it goes to (-1 none)
+void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther);
+Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *src);	// a grenade leaving a hand: its speed
+void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
+void Bot_LsPlanCommand();				// ls_plan
+int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke
+bool LsModeActs();						// a scripted mode has the bots doing something
+void LsTSiteSet(int zone);				// the Ts' site this round, set
 float LsHintAreaCost(const CNavArea *area, int team);
 bool LsHintSpotWrongSide(CBaseEntity *me, const HidingSpot *spot);
 bool LsHintSpotYaw(const Vector &spot, float *yaw);
@@ -2201,6 +2250,19 @@ void LsCourseLinkAreas();
 bool LsDrOn();
 void LsDrStep();
 void LsDrCommand();
+// Loner-Strike air strafing and long jumps (bot/cs_bot_ls_airmove.cpp)
+void LsAirCommand();
+bool LsAirView(CBasePlayer *bot);
+bool LsAirJumping(int idx);
+void LsAirStop(int idx);
+void LsAirStep();
+bool LsAirKnife(CCSBot *me);
+void LsAirLinksClear();
+bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land);
+void LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d);
+bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
+int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
+bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
 bool LsSjOn();
@@ -2415,6 +2477,7 @@ CBasePlayer *LsApiForcedEnemy(const CBasePlayer *me);	// the enemy a plugin set 
 int LsApiThreat(const CBasePlayer *me, const CBasePlayer *pPlayer);	// 0 as usual, 1 left alone, 2 the plugin's enemy
 bool LsApiNoPickup(const CBasePlayer *me);				// touches no weapon (player.cpp)
 bool LsApiNoReload(const CBasePlayer *me);
+bool LsApiNoNades(const CBasePlayer *me);	// a plugin has it keep its grenades ("save your nades")
 bool LsApiKnifeOnly(const CBasePlayer *me);			// the knife out, even in a fight
 
 // Inlines
@@ -2973,6 +3036,7 @@ bool LsNoteBrokenFloor(CBaseEntity *pEntity);
 bool LsOverBrokenFloor(const CNavArea *area);
 void LsClearBrokenFloors();
 
+float LsLipCost(CNavArea *area, CNavArea *fromArea);	// a jump down over a low wall: dear (cs_bot_ls_orders.cpp)
 class PathCost
 {
 public:
@@ -3004,6 +3068,8 @@ public:
 		m_lsCut = LsStuckCuts();
 		m_lsFragile = !LsZeOn() && LsSkillOn(cv_bot_ls_fragile_cost) && LsFragileCosts() && cv_bot_ls_fragile_amount.value > 0.0f;
 		m_lsGap = !LsZeOn() && !LsDrCosts() && LsSkillOn(cv_bot_ls_gap_cost);
+		// (following someone: the open way, not over a low wall and down)
+		m_lsLip = LsFight() && !LsZeOn() && !LsDrCosts() && pBot->LsInFollow();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -3079,6 +3145,9 @@ public:
 					return -1.0f;
 				dist *= modeCost;
 			}
+			// Loner-Strike: a gap only a strafe jump makes is no way for one who can't (cs_bot_ls_airmove.cpp)
+			if (!ladder && LsAirCantLink(m_bot, area, fromArea))
+				return -1.0f;
 			if (m_lsDr)
 			{
 				float drCost = LsDrAreaCost(area);
@@ -3103,6 +3172,8 @@ public:
 				return -1.0f;
 			if (m_lsGap && !ladder)
 				dist += LsGapCost(area, fromArea);
+			if (m_lsLip && !ladder)
+				dist += LsLipCost(area, fromArea);
 			if (m_lsFragile && LsOverFragile(area))
 				dist += cv_bot_ls_fragile_amount.value;
 			if (m_lsBoost)
@@ -3245,6 +3316,7 @@ private:
 	bool m_lsBoost;
 	bool m_lsCut;
 	bool m_lsFragile;
+	bool m_lsLip;
 	bool m_lsGap;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)

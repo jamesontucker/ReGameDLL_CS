@@ -434,11 +434,15 @@ static bool LsCtLine(int zoneIndex, Vector *spot)
 // ---- throwing ---------------------------------------------------------------------------
 
 // Gets the grenade out and throws it at the view (aim) it worked out
-void CCSBot::LsNadeStart(int id, const Vector &aim, float pause)
+void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 {
+	// (told to save them: only one that's asked for)
+	if (!asked && LsApiNoNades(this))
+		return;
 	if (!IsUsingGrenade() || GetActiveWeapon()->m_iId != id)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
+	m_lsNadeAsked = asked;
 	m_lsNadeAim = aim;
 	// (kept as a direction from here: it keeps walking while the pin comes out)
 	m_lsNadeFrom = pev->origin;
@@ -475,6 +479,9 @@ bool CCSBot::LsNadeGunUp()
 	// throw - not put away again for it)
 	if (LsZpOn() && m_lsNadePhase && m_lsNadeId == WEAPON_FLASHBANG)
 		return false;
+	// (asked for, urgently: thrown first)
+	if (m_lsNadePhase && m_lsNadeAsked && LsThrowUrgent())
+		return true;
 	m_lsNadePhase = 0;
 	EquipBestWeapon(MUST_EQUIP);
 	return true;
@@ -504,7 +511,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		}
 		// (Zombie Plague, a human: one nearly on it before the throw's away - the gun again)
-		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && LsZpZombieClose(280.0f))
+		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && !m_lsNadeAsked && LsZpZombieClose(280.0f))
 		{
 			LsNadeStop();
 			LsWhy("zp: too close for the throw: the gun");
@@ -517,7 +524,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		// walked on too far since it planned this (the flight, and who'd be facing a flash,
 		// were worked out from there): called off; otherwise the same direction from here
-		if ((pev->origin - m_lsNadeFrom).IsLengthGreaterThan(180.0f))
+		if (!m_lsNadeAsked && (pev->origin - m_lsNadeFrom).IsLengthGreaterThan(180.0f))
 		{
 			LsNadeStop();
 			if (!m_lsSneaking && !IsRunning())
@@ -525,7 +532,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		}
 		UTIL_MakeVectors(m_lsNadeAng);
-		m_lsNadeAim = GetEyePosition() + gpGlobals->v_forward * 300.0f;
+		m_lsNadeAim = m_lsNadeAsked ? m_lsThrowAt : GetEyePosition() + gpGlobals->v_forward * 300.0f;
 
 		m_lsNadeAmmoType = pWeapon->m_iPrimaryAmmoType;
 		m_lsNadeAmmo = m_rgAmmo[m_lsNadeAmmoType];
@@ -573,6 +580,11 @@ void CCSBot::LsNadeUpdate()
 	}
 	case 3:
 		if (now - m_lsNadePhaseAt > 1.6f)
+			m_lsNadePhase = 0;
+		return;
+	case LS_NADE_PLAN:
+		// (a plan's saved throw: cs_bot_ls_plans.cpp sees to it)
+		if (!LsPlanThrowing())
 			m_lsNadePhase = 0;
 		return;
 	}
@@ -823,6 +835,8 @@ static int LsDecentBuy(int team)
 // the round the last pistol round was (LsTeamPlan: the one after is a force)
 static int s_lastPistol = -100;
 static bool LsPistolRound();
+static bool LsScrimEconomy();
+static bool LsWeaponMode();
 
 // Every player on the team still has about the start money: the first round of a half (or
 // of the map) whatever the start money is
@@ -894,6 +908,32 @@ static int LsTeamPlan(int team)
 	s_at[slot] = gpGlobals->time;
 	s_plan[slot] = plan;
 	return plan;
+}
+
+// What kind of round it is for a side: 1 a pistol round, 2 broke (saving), 0 neither. Asked as the round
+// starts, before anyone's bought
+int LsRoundMoney(int team)
+{
+	static int s_round = -1, s_kind[2];
+	int slot = LsTeamSlot(team);
+	if (s_round != LsRoundSerial())
+	{
+		s_round = LsRoundSerial();
+		s_kind[0] = s_kind[1] = -1;
+	}
+	if (s_kind[slot] >= 0 || !CSGameRules())
+		return Q_max(0, s_kind[slot]);
+	// (a mode that hands out the guns: no buying to speak of, every round's the same)
+	if (LsWeaponMode())
+		return s_kind[slot] = 0;
+	if (LsPistolRound())
+		return s_kind[slot] = 1;
+	if (LsScrimEconomy())
+	{
+		cvar_t *call = CVAR_GET_POINTER(team == CT ? "gm_scrim_buy_ct" : "gm_scrim_buy_t");
+		return s_kind[slot] = (call && int(call->value) == 1) ? 2 : 0;
+	}
+	return s_kind[slot] = LsTeamPlan(team) == LS_SAVE ? 2 : 0;
 }
 
 // A mode that hands out or limits the guns (Loner-Strike's gm_weapons: knife, pistols,

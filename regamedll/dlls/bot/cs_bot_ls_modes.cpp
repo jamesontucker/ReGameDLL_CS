@@ -454,6 +454,13 @@ void LsModeMapStart()
 	s_lsTargetsAt = 0.0f;
 }
 
+// A scripted mode (one that says it is one, or has creatures, a zone closing in, a peace): not the odd
+// goal or tag a plugin gave a bot once, which leaves s_lsModeOn set till the map changes
+bool LsModeActs()
+{
+	return (s_lsModeId[0] && Q_stricmp(s_lsModeId, "off")) || s_lsClassCount > 0 || s_lsRing.on || s_lsPeace || s_lsNoBuy;
+}
+
 bool LsModeNoBuy()
 {
 	return s_lsNoBuy;
@@ -2983,7 +2990,7 @@ void CCSBot::LsModeGoalTick(LsModeGoal &g)
 		if (reviveThreat > tolerance || (reviveThreat > 0 && away > 1600.0f))
 		{
 			// (a smoke on them, if it has one and isn't too far to throw it)
-			if (away < 1200.0f && LsHasNade(WEAPON_SMOKEGRENADE) && now - m_lsModeSmokeAt > 15.0f && !IsAttacking())
+			if (away < 1200.0f && LsHasNade(WEAPON_SMOKEGRENADE) && now - m_lsModeSmokeAt > 15.0f && !IsAttacking() && !LsApiNoNades(this))
 			{
 				m_lsModeSmokeAt = now;
 				m_lsModeSmokeOn = pGoalThing->pev->origin;

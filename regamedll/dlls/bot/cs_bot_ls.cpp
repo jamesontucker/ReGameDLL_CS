@@ -78,6 +78,8 @@ cvar_t cv_bot_ls_trace      = { "bot_ls_trace", "0", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_carrier_follow = { "bot_ls_carrier_follow", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_gift_hold      = { "bot_ls_gift_hold", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_force_orders   = { "bot_ls_force_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+// with the bomb down, a T keeps to a person's order and takes new ones (0: dropped, as before)
+cvar_t cv_bot_ls_planted_orders = { "bot_ls_planted_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // "for <secs>" on follow / goto / hold: up to 300 s (0: the old limits - 60, 45, 30 s)
 cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
@@ -89,6 +91,7 @@ const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 
 extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
+extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
@@ -97,6 +100,7 @@ extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
 extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
+extern cvar_t cv_bot_ls_ze_pass;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
 extern cvar_t cv_bot_ls_ze_end_step;
@@ -154,10 +158,13 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_gift_hold);
 	CVAR_REGISTER(&cv_bot_ls_force_orders);
 	CVAR_REGISTER(&cv_bot_ls_long_orders);
+	CVAR_REGISTER(&cv_bot_ls_planted_orders);
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
+	CVAR_REGISTER(&cv_bot_ls_airmove_hop);
+	CVAR_REGISTER(&cv_bot_ls_airmove);	// (cs_bot_ls_airmove.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe);
 	CVAR_REGISTER(&cv_bot_ls_snipe_open);
@@ -175,6 +182,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
+	CVAR_REGISTER(&cv_bot_ls_ze_pass);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
 	CVAR_REGISTER(&cv_bot_ls_ze_end_step);
@@ -189,6 +197,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
+	LsPlansRegister();	// (cs_bot_ls_plans.cpp: bot_ls_plans)
 	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
 }
 
@@ -651,6 +660,14 @@ const CCSBotManager::Zone *LsTSite()
 	return TheCSBots()->GetZone(Q_min(s_tSiteZone, TheCSBots()->GetZoneCount() - 1));
 }
 
+// A plan's site (cs_bot_ls_plans.cpp): the team's this round
+void LsTSiteSet(int zone)
+{
+	LsTSite();
+	s_tSiteZone = zone;
+	s_tSiteDeaths = 0;
+}
+
 // A person called the site for the team ("rush b", "go a"): the team's site this round, kept
 // (two deaths there don't switch it); a rush goes in at once, without gathering first
 static int s_callRound = -1;
@@ -696,8 +713,8 @@ void LsTSiteDeath(CBasePlayer *pVictim)
 		|| TheCSBots()->GetElapsedRoundTime() > 60.0f || gpGlobals->time == s_tSiteLastDeath)
 		return;
 	s_tSiteLastDeath = gpGlobals->time;
-	// (a person's call stands: they decide when to switch)
-	if (s_callRound == LsRoundSerial())
+	// (a person's call stands: they decide when to switch; so does a plan that goes there)
+	if (s_callRound == LsRoundSerial() || LsPlanSite(TERRORIST) >= 0)
 		return;
 	if ((pVictim->pev->origin - site->m_center).IsLengthGreaterThan(1300.0f))
 		return;
@@ -936,9 +953,15 @@ bool CCSBot::LsBusy() const
 
 // Too busy for a person's order (follow me, go b, wait): the bomb, a hostage, a grenade
 // on its way. Being in a hurry, or a noise a moment ago, doesn't stop it doing as asked
+// (the bomb down: a T still does as a person asks; a CT has a bomb to get to)
+static bool LsPlantedNo(const CCSBot *me)
+{
+	return TheCSBots()->IsBombPlanted() && !(me->m_iTeam == TERRORIST && cv_bot_ls_planted_orders.value > 0.0f);
+}
+
 bool CCSBot::LsOrderBusy(bool carrierOk) const
 {
-	return IsDefusingBomb() || IsEscapingFromBomb() || TheCSBots()->IsBombPlanted() || m_isWaitingToTossGrenade
+	return IsDefusingBomb() || IsEscapingFromBomb() || LsPlantedNo(this) || m_isWaitingToTossGrenade
 		|| GetHostageEscortCount() > 0 || (IsCarryingBomb() && !(CSGameRules() && CSGameRules()->IsFreezePeriod())
 			&& !(carrierOk && LsCarrierOrdersOk()));
 }
@@ -1213,7 +1236,7 @@ void CCSBot::LsOrderTick()
 	// plant: then off to plant)
 	bool carrier = IsCarryingBomb() && !CSGameRules()->IsFreezePeriod();
 	bool carrierOk = carrier && (o.kind == 1 || o.kind == 2) && LsCarrierOrdersOk();
-	if (now >= o.until || !IsAlive() || TheCSBots()->IsBombPlanted() || GetHostageEscortCount() > 0
+	if (now >= o.until || !IsAlive() || LsPlantedNo(this) || IsEscapingFromBomb() || GetHostageEscortCount() > 0
 		|| (carrier && !carrierOk))
 	{
 		bool replan = carrier && IsAlive() && !TheCSBots()->IsBombPlanted() && (o.kind == 1 || o.kind == 2);
@@ -1278,7 +1301,9 @@ void CCSBot::LsOrderTick()
 		// (sent off it by something: a fight that's over, a state change; on its way again; but
 		// a spot it can't get to is given up)
 		// (in cover for a moment - from a rush, a shot - it waits: no try spent)
-		if (!IsMovingTo() && !IsHiding() && now >= o.nextTry)
+		// (back to guarding the planted bomb after a fight isn't that: on its way again)
+		bool hidden = IsHiding() && !(m_iTeam == TERRORIST && TheCSBots()->IsBombPlanted() && GetTask() == GUARD_TICKING_BOMB);
+		if (!IsMovingTo() && !hidden && now >= o.nextTry)
 		{
 			// (a long way - down to a cellar, across the map - takes more than three goes; it's
 			// given up only after three that got it no closer)
@@ -1310,7 +1335,7 @@ void CCSBot::LsOrderTick()
 		return;
 	}
 	// (not following any more - a flag still up but another state took over: the shop, a hunt - again)
-	if ((!IsFollowing() || m_state != &m_followState) && now >= o.nextTry && (pLeader->pev->origin - pev->origin).IsLengthLessThan(LsCongaGap() > 0.0f ? 6000.0f : 1500.0f))
+	if ((!IsFollowing() || m_state != &m_followState) && now >= o.nextTry && (pLeader->pev->origin - pev->origin).IsLengthLessThan(6000.0f))
 	{
 		o.nextTry = now + 2.0f;
 		Follow(pLeader);
@@ -1531,8 +1556,19 @@ static float LsOrderNum(int i, float fallback)
 
 void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
 {
-	SelectItem(item);
 	m_lsThrowAt = at;
+	// (the brain's own throw - cs_bot_ls_nades.cpp - which waits for the pin, and keeps the grenade
+	// in hand till it's gone: put away again as soon as the button was let go, most never left it)
+	if (LsFight() && !LsSolo())
+	{
+		int id = FStrEq(item, "weapon_flashbang") ? WEAPON_FLASHBANG : FStrEq(item, "weapon_smokegrenade") ? WEAPON_SMOKEGRENADE : WEAPON_HEGRENADE;
+		m_lsThrowUntil = 0.0f;
+		m_lsThrowUrgentUntil = urgent ? gpGlobals->time + 6.0f : 0.0f;
+		m_lsNadeBurst = at;
+		LsNadeStart(id, at, 3.0f, true);
+		return;
+	}
+	SelectItem(item);
 	m_lsThrowUntil = gpGlobals->time + 3.0f;
 	m_lsThrowUrgentUntil = urgent ? m_lsThrowUntil : 0.0f;
 }

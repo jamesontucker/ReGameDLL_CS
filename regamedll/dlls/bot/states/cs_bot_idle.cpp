@@ -66,7 +66,8 @@ void IdleState::OnUpdate(CCSBot *me)
 	}
 
 	// if we are in the early "safe" time, grab a knife or grenade
-	if (me->IsSafe())
+	// (Loner-Strike: not with a plan's grenade on its way out)
+	if (me->IsSafe() && !me->LsPlanThrowing())
 	{
 		// if we have a grenade, use it
 		// (Loner-Strike: only the newer players who throw everything early run out with one)
@@ -119,6 +120,10 @@ void IdleState::OnUpdate(CCSBot *me)
 		me->ContinueFollowing();
 		return;
 	}
+
+	// (Loner-Strike: a person's plan for the map: its next step)
+	if (me->LsPlanIdle())
+		return;
 
 	// Scenario logic
 	switch (TheCSBots()->GetScenario())
