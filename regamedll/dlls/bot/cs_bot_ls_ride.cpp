@@ -4270,8 +4270,9 @@ bool LsRideArrived(CCSBot *me)
 	if (b.phase != P_RIDE || b.mover < 0 || b.mover >= int(s_movers.size()))
 		return false;
 	CBaseEntity *pM = s_movers[b.mover].ent;
-	// (stood still a moment after going a way)
-	if (!pM || pM->pev->velocity.IsLengthGreaterThan(8.0f) || b.rodeDist < 300.0f)
+	// (stood still a moment after going a way - not a ferry on the way there, turning round: ze_dustwood_lb's humans thought
+	// themselves at the end and nobody called its heli)
+	if (!pM || s_movers[b.mover].ferry || pM->pev->velocity.IsLengthGreaterThan(8.0f) || b.rodeDist < 300.0f)
 		return false;
 	b.stay = false;
 	SetPhase(me, b, P_NONE, "ride: there, off");

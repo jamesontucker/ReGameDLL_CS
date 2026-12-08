@@ -3705,7 +3705,7 @@ bool CCSBot::LsZeHumanTick()
 				nearest = Q_min(nearest, float((p->pev->origin - pev->origin).Length()));
 		}
 		Vector at = pev->origin;
-		if (nearest > 700.0f && LsRideWaitSpot(this, &at) && (at - pev->origin).IsLengthLessThan(1000.0f))
+		if (nearest > 700.0f && LsRideEntity(s_zeRide) && LsRideWaitSpot(this, &at) && (at - pev->origin).IsLengthLessThan(1000.0f))
 			StopAttacking();
 	}
 	if (IsOnLadder() || !LsFree())
@@ -4652,6 +4652,15 @@ void LsZePassBegin(edict_t *pPlayer)
 
 bool LsZeRidersPass(edict_t *pA, edict_t *pB)
 {
+	// (two humans side by side on a platform, walking through each other: carried into each other they'd stop it -
+	// ze_dustwood_lb's ferry stood a minute with six aboard)
+	if (LsZePass(pA, pB) && (pA->v.origin - pB->v.origin).Make2D().IsLengthLessThan(64.0f) && Q_fabs(pA->v.origin.z - pB->v.origin.z) < 90.0f)
+	{
+		CBaseEntity *pOn = pA->v.groundentity ? CBaseEntity::Instance(pA->v.groundentity) : nullptr;
+		CBaseEntity *pOn2 = pB->v.groundentity ? CBaseEntity::Instance(pB->v.groundentity) : nullptr;
+		if ((pOn && pOn->pev->movetype == MOVETYPE_PUSH) || (pOn2 && pOn2->pev->movetype == MOVETYPE_PUSH))
+			return true;
+	}
 	if (!s_zeOn || s_zeRide < 0 || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))
 		return false;
 	int a = ENTINDEX(pA), b = ENTINDEX(pB);
