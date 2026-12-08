@@ -968,6 +968,16 @@ static int LinkOf(const CNavArea *area, const CNavArea *fromArea)
 	return -1;
 }
 
+// (a link a train rides, not a ferry or a lift)
+bool LsRideTrainLink(const CNavArea *area, const CNavArea *fromArea)
+{
+	int k = LsRideOn() ? LinkOf(area, fromArea) : -1;
+	if (k < 0)
+		return false;
+	const Mover &m = s_movers[s_links[k].mover];
+	return (m.kind == K_TRAIN || m.kind == K_TRACK) && !m.ferry;
+}
+
 bool LsRideLink(const CNavArea *area, const CNavArea *fromArea)
 {
 	return fromArea && LinkOf(area, fromArea) >= 0;

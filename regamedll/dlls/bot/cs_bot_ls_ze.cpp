@@ -216,6 +216,7 @@ static bool ZeInBrush(CBaseEntity *pEnt, const Vector &pos)
 void LsModeBlockEnt(int ent, float secs);	// (cs_bot_ls_modes.cpp)
 void LsZeNavRepair();	// (cs_bot_ls_deathrun.cpp)
 static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in, bool teleports);
+bool LsRideTrainLink(const CNavArea *area, const CNavArea *fromArea);	// (cs_bot_ls_ride.cpp)
 
 static void ZeReachReport(const Vector &goal, bool frontier)
 {
@@ -733,6 +734,10 @@ static void ZeWalked(const std::vector<CNavArea *> &all, std::vector<char> &in, 
 		for (CNavArea *b : next)
 		{
 			int j = b ? idx(b) : -1;
+			// (a train's link isn't a walk: from its second round on ze_dustwood_lb's escape was one, over its heli's link,
+			// and nobody called the heli)
+			if (j >= 0 && !in[j] && !teleports && LsRideTrainLink(b, a))
+				continue;
 			if (j >= 0 && !in[j])
 			{
 				in[j] = 1;
