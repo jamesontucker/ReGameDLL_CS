@@ -3443,7 +3443,10 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// the heli, the rest a long way back or dead, till the zombies got there; waiting on them was waiting for nothing)
 	// (only when none of the rest can get here at all: on ze_moon_palace_b3 pressing with the pack a long walk back sent the
 	// train off without them - 0 of 16 rounds won with it, 2 of 12 without)
-	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && coming <= near && now - s_zeRideNearSince > 20.0f;
+	// (and with others alive further back, not while there's time for them: ze_dustwood_lb's first human over the pit
+	// took its heli at 2 minutes, alone, and the other ten stood on the empty pad till the clock ran out)
+	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && coming <= near && now - s_zeRideNearSince > 20.0f
+		&& (humans <= near || left < delay + 150.0f);
 	return near * 10 >= coming * 7 || twoLong || noneSoon || left < delay + 40.0f;
 }
 
