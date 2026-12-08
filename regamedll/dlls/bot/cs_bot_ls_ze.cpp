@@ -3311,6 +3311,11 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 		float l = byLeft ? ZeLeft(p->pev->origin) : -1.0f;
 		if (!byLeft || (l >= 0.0f && l < 6000.0f))
 			coming++;
+		// (and close by as the crow flies, no walk known - over a pit a ferry crosses: waited for a while. The first over
+		// ze_dustwood_lb's pit sent its heli off, the other nine at the edge)
+		else if (l < 0.0f && (p->pev->origin - at).IsLengthLessThan(2600.0f) && (p->pev->origin - at).IsLengthGreaterThan(reach)
+			&& s_zeRideNearSince >= 0.0f && now - s_zeRideNearSince < 75.0f)
+			coming++;
 		// (and the ones a short run off: worth waiting for)
 		if ((p->pev->origin - at).IsLengthGreaterThan(reach) && l >= 0.0f && l < 2500.0f)
 			soon++;
