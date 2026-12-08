@@ -10,7 +10,9 @@
 *
 *   ls_light <x> <y> <z>   the light level there into the cvar ls_light (for plugins: a hiding spot)
 *
-* Light styles count as normal ("m"): a mode that darkens the whole map (set_lights) isn't seen here.
+* Light styles count as normal ("m"), but for the map's own light (style 0) when a mode darkens the whole
+* map - Zombie Plague (zp_lighting), Hide and Seek (hns_lights) set it with a letter, a darkest to z
+* brightest, which the engine doesn't tell a game DLL: read from their cvars.
 */
 
 #include "precompiled.h"
@@ -45,6 +47,28 @@ namespace
 		int root = 0;
 	};
 	Map s_map;
+
+	// style 0's strength now (264 is "m", normal), from a mode's lighting cvar
+	int Style0()
+	{
+		static float s_at = -100.0f;
+		static int s_val = 264;
+		if (gpGlobals->time >= s_at && gpGlobals->time - s_at < 1.0f)
+			return s_val;
+		s_at = gpGlobals->time;
+		s_val = 264;
+		static const char *const names[] = { "zp_lighting", "hns_lights" };
+		for (const char *n : names)
+		{
+			const char *v = CVAR_GET_STRING(n);
+			if (v && v[0] >= 'a' && v[0] <= 'z' && !v[1])
+			{
+				s_val = (v[0] - 'a') * 22;
+				break;
+			}
+		}
+		return s_val;
+	}
 
 	template <typename T> bool Read(const unsigned char *data, int size, const Lump &l, std::vector<T> *out)
 	{
@@ -167,13 +191,13 @@ namespace
 			dt >>= 4;
 			int smax = (s_map.extS[fi] >> 4) + 1, tmax = (s_map.extT[fi] >> 4) + 1;
 			size_t at = size_t(face.lightOfs) + size_t(dt * smax + ds) * 3;
-			int sum = 0;
+			int sum = 0, style0 = Style0();
 			for (int m = 0; m < 4 && face.styles[m] != 255; m++)
 			{
 				if (at + 2 >= s_map.light.size())
 					break;
-				// (each style at normal strength: "m", 264/256)
-				sum += (s_map.light[at] + s_map.light[at + 1] + s_map.light[at + 2]) * 264 / 3;
+				// (the others at normal strength: "m", 264/256)
+				sum += (s_map.light[at] + s_map.light[at + 1] + s_map.light[at + 2]) * (face.styles[m] == 0 ? style0 : 264) / 3;
 				at += size_t(smax * tmax) * 3;
 			}
 			return Q_min(255, sum >> 8);
