@@ -3681,6 +3681,21 @@ bool CCSBot::LsZeHumanTick()
 	// (at a boost - the base holding, the climber going up: the moves are LsZeBoostDrive's)
 	if (LsZeBoosting(this))
 		return true;
+	// (by the escape's ride, shooting at zombies a long way off - across a pit: the ride's called first. ze_dustwood_lb's
+	// humans stood on its heli firing over the pit till the clock ran out)
+	if (s_zeRide >= 0 && IsAttacking() && !IsOnLadder() && m_lsZeRodeFor != s_zeRoundAt && LsRidePhase(this) >= 1 && now - s_zeRideCalledAt > 60.0f)
+	{
+		float nearest = 1.0e9f;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_ZOMBIE)
+				nearest = Q_min(nearest, float((p->pev->origin - pev->origin).Length()));
+		}
+		Vector at = pev->origin;
+		if (nearest > 700.0f && LsRideWaitSpot(this, &at) && (at - pev->origin).IsLengthLessThan(1000.0f))
+			StopAttacking();
+	}
 	if (IsOnLadder() || !LsFree())
 		return true;
 	int me = entindex();
@@ -3879,7 +3894,10 @@ bool CCSBot::LsZeHumanTick()
 			Vector pad;
 			// (or one that takes its time to go once called: there's time to get back to it)
 			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad) || ZeStarterDelay(s_zeSw[si], pRide->pev->targetname) >= 15.0f;
-			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
+			// (not off something moving)
+			CBaseEntity *pOn = pev->groundentity ? CBaseEntity::Instance(pev->groundentity) : nullptr;
+			bool moving = pOn && pOn->pev->velocity.IsLengthGreaterThan(20.0f);
+			if (LsRidePhase(this) >= 1 && !moving && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
 				LsRideLeave(this, far ? 25.0f : 8.0f);
 			if (LsRidePhase(this) == 0 && LsZePress(si))
 				return true;
