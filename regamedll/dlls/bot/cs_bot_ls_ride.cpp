@@ -1254,17 +1254,30 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 	if (below < 14.0f && Q_fabs(ly) < 72.0f)
 	{
 		// (in: its own place along the cabin)
-		// (two rows, the ends first, the doors last: packed on top of each other they'd wedge under its roof and it couldn't
-		// take off - ze_jurassicpark4's heli hung there with eleven aboard)
-		int rank = 0;
-		for (int i = 1; i < me->entindex() && i <= MAX_CLIENTS; i++)
-			if (s_bot[i].mover == b.mover && (s_bot[i].phase == P_RIDE || s_bot[i].phase == P_BOARD))
-				rank++;
-		int cols = Q_max(2, int((2.0f * m.cabinHalf) / 36.0f) + 1);
-		int k = (rank / 2) % cols;
-		float end = (k % 2) ? 1.0f : -1.0f;
-		float at = m.cabinAt.x + end * Q_max(0.0f, m.cabinHalf - 36.0f * float(k / 2));
-		to = Vector(at, (rank % 2) ? 18.0f : -18.0f, 0.0f);
+		// (two rows, the ends first, the doors last, none touching: the engine moves riders one at a time, and one pushed
+		// into the next stops the whole train - ze_jurassicpark4's heli hung there with eleven aboard. A place each, kept)
+		static int s_slot[MAX_CLIENTS + 1];
+		static float s_slotAt[MAX_CLIENTS + 1];
+		int mi = me->entindex();
+		float now = gpGlobals->time;
+		int cols = clamp(int((2.0f * m.cabinHalf - 16.0f) / 40.0f) + 1, 1, 12);
+		if (now - s_slotAt[mi] > 6.0f || now < s_slotAt[mi])
+		{
+			s_slot[mi] = 0;
+			for (bool taken = true; taken; )
+			{
+				taken = false;
+				for (int i = 1; i <= MAX_CLIENTS && !taken; i++)
+					taken = i != mi && now - s_slotAt[i] <= 6.0f && now >= s_slotAt[i] && s_slot[i] == s_slot[mi];
+				if (taken)
+					s_slot[mi]++;
+			}
+		}
+		s_slotAt[mi] = now;
+		int k = (s_slot[mi] / 2) % cols;
+		int col = (k % 2) ? cols - 1 - k / 2 : k / 2;
+		float at = m.cabinAt.x + (float(col) - 0.5f * float(cols - 1)) * 40.0f;
+		to = Vector(at, (s_slot[mi] % 2) ? 20.0f : -20.0f, 0.0f);
 		b.duck = true;
 		b.walk = true;
 	}
@@ -1291,7 +1304,7 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 	}
 	b.airDuck = !ground && below > 16.0f;
 	b.spot = OnMoverAt(pM, Vector(to.x, to.y + m.cabinAt.y, 0.0f));
-	b.move = (me->pev->origin - b.spot).Make2D().IsLengthGreaterThan(b.walk ? 10.0f : 4.0f);
+	b.move = (me->pev->origin - b.spot).Make2D().IsLengthGreaterThan(3.0f);
 }
 
 // Starting a ride: the link it's taking
