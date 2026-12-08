@@ -441,9 +441,9 @@ static bool LsStOnTarget(CCSBot *me, const Vector &at, float degrees)
 
 static void LsStFire(CCSBot *me)
 {
-	if (me->IsUsingPistol())
-		me->TogglePrimaryAttack();
-	else
+	// (a pistol: pressed and let go in turn - a toggle of the buttons, which start over every think,
+	// held it)
+	if (!me->IsUsingPistol() || me->LsTriggerTap())
 		me->PrimaryAttack();
 }
 
