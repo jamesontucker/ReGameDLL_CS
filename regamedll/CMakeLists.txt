@@ -323,6 +323,7 @@ set(GAMEDLL_SRCS
 	"dlls/bot/cs_bot_ls_soccer.cpp"
 	"dlls/bot/cs_bot_ls_hints.cpp"
 	"dlls/bot/cs_bot_ls_nadewar.cpp"
+	"dlls/bot/cs_bot_ls_tactics.cpp"
 	"dlls/bot/cs_bot_ls_mapio.cpp"
 	"dlls/bot/cs_bot_ls_zombie.cpp"
 	"dlls/bot/cs_bot_ls_ze.cpp"

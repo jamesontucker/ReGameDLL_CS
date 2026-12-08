@@ -1247,6 +1247,7 @@ public:
 	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
 	bool LsBuyPistolRound();
+	void LsPistolCombo();							// (bot_ls_pistol_buy) what its money goes on, all of it affordable
 	// custom weapons (cs_bot_ls_weapons.cpp)
 	const LsCustomWeapon *LsHeldCustom() const;		// the custom weapon in its hands (null: none)
 	float LsCustomFireDelay(float rangeToEnemy) const;	// its pace with a custom weapon (< 0: stock)
@@ -2401,6 +2402,9 @@ void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, i
 void LsApiRegisterCVars();
 void LsStuntMapStart();	// cs_bot_ls_orders.cpp
 void LsStuntRegisterCVars();
+// cs_bot_ls_tactics.cpp
+void LsTacticsRegisterCVars();
+extern cvar_t cv_bot_ls_pistol_buy;
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
 void LsApiMapStart();									// a new map: every override gone
 bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one

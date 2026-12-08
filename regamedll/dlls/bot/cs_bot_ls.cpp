@@ -139,6 +139,7 @@ void Bot_LsRegisterCVars()
 {
 	LsApiRegisterCVars();
 	LsStuntRegisterCVars();	// (cs_bot_ls_orders.cpp)
+	LsTacticsRegisterCVars();	// (cs_bot_ls_tactics.cpp)
 	CVAR_REGISTER(&cv_bot_ls_melee);
 	CVAR_REGISTER(&cv_bot_ls_melee_team);
 	CVAR_REGISTER(&cv_bot_ls_surf);

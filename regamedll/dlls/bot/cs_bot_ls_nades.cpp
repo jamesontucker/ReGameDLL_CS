@@ -1421,6 +1421,12 @@ bool CCSBot::LsBuyPistolRound()
 			ClientCommand("secammo");
 		return false;					// the usual: a vest
 	}
+	// (buys it can pay for: cs_bot_ls_tactics.cpp)
+	if (cv_bot_ls_pistol_buy.value > 0.0f)
+	{
+		LsPistolCombo();
+		return true;
+	}
 	if (t < 0.55f && TheCSBots()->AllowPistols())
 	{
 		// (a Deagle comes with one magazine: the money left goes on more, as people do)
