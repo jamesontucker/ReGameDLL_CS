@@ -1159,6 +1159,51 @@ static void RepairLinks(size_t n, const char *who)
 		if (made)
 			CONSOLE_ECHO("Loner-Strike deathrun: %d gap links made on this nav\n", made);
 	}
+
+	// wider ones, a strafe or a long jump's (cs_bot_ls_airmove.cpp): for the bots who can make them
+	LsAirLinksClear();
+	{
+		int made = 0;
+		for (size_t i = 0; i < n && made < 400; i++)
+		{
+			CNavArea *area = s_areas[i];
+			if (DeadlyAt(s_hurts, *area->GetCenter()))
+				continue;
+			const Extent *e = area->GetExtent();
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			{
+				bool ns = dir == NORTH || dir == SOUTH;
+				Vector2D dv;
+				DirectionToVector2D((NavDirType)dir, &dv);
+				float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
+				CNavArea *lastTo = nullptr;
+				for (float t = from + 0.5f * GenerationStepSize; t < to; t += GenerationStepSize)
+				{
+					Vector p, land;
+					p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x) - dv.x * 12.0f;
+					p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) - dv.y * 12.0f : t;
+					p.z = area->GetZ(&p);
+					if (!LsAirLongGap(p, dv, &land))
+						continue;
+					Vector at = land + Vector(0, 0, 8.0f);
+					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
+						continue;
+					if (Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
+						continue;
+					area->ConnectTo(dest, (NavDirType)dir);
+					LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+					int j = Index(dest);
+					if (j >= 0)
+						s_out[i].push_back(j);
+					lastTo = dest;
+					made++;
+				}
+			}
+		}
+		if (made)
+			CONSOLE_ECHO("Loner-Strike: %d links only a strafe jump makes\n", made);
+	}
 }
 
 static void Build()
@@ -2506,6 +2551,8 @@ void CCSBot::LsDrPathTick()
 		m_goalPosition = r.landing;
 		return;
 	}
+	if (LsAirJumping(idx) && !(pev->flags & FL_ONGROUND))
+		return;	// (in the air on a strafe jump)
 	r.gapArmed = false;
 	r.tele = false;
 	for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 3; i++)
@@ -2684,6 +2731,33 @@ void CCSBot::LsDrPathTick()
 					r.paceCached = sp;
 					break;
 				}
+			}
+		}
+		// (wider than a running jump surely makes: a strafe jump, if it's this one's to make; else today's jump)
+		if (!climb && r.paceCached <= 0.0f && (pev->origin - takeoff).Make2D().IsLengthLessThan(340.0f))
+		{
+			Vector p(takeoff.x - d.x * 12.0f, takeoff.y - d.y * 12.0f, 0.0f);
+			p.z = A->GetZ(&p);
+			int air = LsAirLink(this, A, B, p, d);
+			if (air < 0)
+			{
+				LsForceBadArea(B, 45.0f);
+				DestroyPath();
+				LsWhy("deathrun: can't make that jump, another way");
+				return;
+			}
+			if (air > 0)
+			{
+				r.armedAt = now;
+				m_goalPosition = land;
+				if (LsAirJumping(idx))
+				{
+					LsWhy("deathrun: a strafe jump");
+					ResetStuckMonitor();
+				}
+				else
+					m_goalPosition = takeoff - Vector(d.x * 40.0f, d.y * 40.0f, 0.0f);	// (lines up first)
+				return;
 			}
 		}
 		r.gapArmed = true;
@@ -2876,6 +2950,17 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 	return true;
 }
 
+// For the strafe jumps (cs_bot_ls_airmove.cpp): a deadly spot; a runner told to wait
+bool LsDrDeadlySpot(const Vector &floor)
+{
+	return DeadlyAt(s_hurts, floor);
+}
+
+bool LsDrHolding(int idx)
+{
+	return LsDrOn() && s_ready && gpGlobals->time < s_run[idx].holdUntil;
+}
+
 // The test bench's jump over a lane (ls_air test -2): armed as the path would
 static bool s_drTest = false;
 void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Vector2D &dir, bool on)
@@ -2905,6 +2990,8 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	Runner &r = s_run[idx];
 	if (!r.gapArmed || (!LsDrJumps() && !s_drTest))
 		return;
+	if (LsAirJumping(idx) && !s_drTest)
+		return;	// (a strafe jump's keys: cs_bot_ls_airmove.cpp)
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	float now = gpGlobals->time;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;

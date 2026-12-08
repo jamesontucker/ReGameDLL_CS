@@ -2211,6 +2211,13 @@ void LsDrCommand();
 // Loner-Strike air strafing and long jumps (bot/cs_bot_ls_airmove.cpp)
 void LsAirCommand();
 bool LsAirView(CBasePlayer *bot);
+bool LsAirJumping(int idx);
+void LsAirStop(int idx);
+void LsAirLinksClear();
+bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land);
+void LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d);
+bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
+int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
@@ -3093,6 +3100,9 @@ public:
 					return -1.0f;
 				dist *= modeCost;
 			}
+			// Loner-Strike: a gap only a strafe jump makes is no way for one who can't (cs_bot_ls_airmove.cpp)
+			if (!ladder && LsAirCantLink(m_bot, area, fromArea))
+				return -1.0f;
 			if (m_lsDr)
 			{
 				float drCost = LsDrAreaCost(area);
