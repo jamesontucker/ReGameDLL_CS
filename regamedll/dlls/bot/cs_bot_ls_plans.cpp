@@ -421,6 +421,9 @@ static int ModeKind(int team = 0)
 	// (Jailbreak's prisoners: gm_jail moves them - a breakout plan says where)
 	if (team == TERRORIST && cv_ls_plan_mode.string && !Q_stricmp(cv_ls_plan_mode.string, "jailbreak"))
 		return MK_LAYER;
+	// (Base Builder's builders: gm_botbuild builds and moves them - a plan says where the base goes)
+	if (team == CT && cv_ls_plan_mode.string && !Q_stricmp(cv_ls_plan_mode.string, "basebuilder"))
+		return MK_LAYER;
 	const char *id = cv_ls_plan_mode.string ? cv_ls_plan_mode.string : "";
 	static const char *const posts[] = { "laststand", "jailbreak" };
 	static const char *const none[] = { "ze", "zombie", "zp5", "deathrun", "soccerjam", "surf", "kreedz", "race", "csdm", "csdm_ffa", "gungame",
@@ -445,6 +448,8 @@ static int TeamWord(const char *s)
 		return TERRORIST;
 	if (!Q_stricmp(s, "prisoners"))
 		return TERRORIST;
+	if (!Q_stricmp(s, "builders"))
+		return CT;
 	return !Q_stricmp(s, "t") ? TERRORIST : !Q_stricmp(s, "ct") ? CT : 0;
 }
 
