@@ -5304,6 +5304,18 @@ bool CCSBot::LsZeShutBehind()
 		ZeSwitch &sw = s_zeSw[i];
 		CBaseEntity *pB = sw.behind;
 		Vector swAt = ZeSwitchAt(sw);
+		if (pB && cv_bot_ls_trace.value > 1.0f && (swAt - pev->origin).IsLengthLessThan(900.0f))
+		{
+			static float s_chkAt[64];
+			if (i < 64 && (now - s_chkAt[i] > 2.0f || now < s_chkAt[i]))
+			{
+				s_chkAt[i] = now;
+				char note[128];
+				Q_snprintf(note, sizeof(note), "ze shut-check %s: ready %d open %d dist %.0f door z %.0f-%.0f", STRING(pB->pev->targetname), int(ZeReady(sw)), int(ZeBehindOpen(sw)),
+					(swAt - pev->origin).Length(), pB->pev->absmin.z, pB->pev->absmax.z);
+				LsTraceNote(note);
+			}
+		}
 		if (!pB || !ZeReady(sw) || (swAt - pev->origin).IsLengthGreaterThan(600.0f))
 			continue;
 		if (!ZeBehindOpen(sw))
@@ -5338,8 +5350,38 @@ bool CCSBot::LsZeShutBehind()
 			Q_snprintf(note, sizeof(note), "ze shut %s: no walk known (at %.0f, mine %.0f)", STRING(pB->pev->targetname), at, mine);
 			LsTraceNote(note);
 		}
-		if (at < 0.0f || mine < 0.0f || mine > at - 60.0f)
+		// (a door: which side of it - the switch's side is past it, the way the ones who shut it go. By the walk left alone, a
+		// door off the route's own line is never passed: ze_armyescape_b10_v2's start gate, the humans' way through it bent
+		// round a breakable beside it)
+		int axis = -1;
+		float plane = 0.0f, swSign = 0.0f;
+		Vector doorMid = (lo + hi) * 0.5f;
+		if (!sw.drops)
+		{
+			Vector slo = pB->pev->absmin + sw.shift, shi = pB->pev->absmax + sw.shift;
+			axis = (shi.x - slo.x) < (shi.y - slo.y) ? 0 : 1;
+			plane = (slo[axis] + shi[axis]) * 0.5f;
+			swSign = swAt[axis] > plane ? 1.0f : -1.0f;
+			if (Q_fabs(swAt[axis] - plane) < 16.0f)
+				axis = -1;
+		}
+		// (1 past, -1 not, 0 no telling this way)
+		auto side = [&](const Vector &o) -> int {
+			// (only by the door: along it, within its width and a little; across it, within a room's depth - beyond, the plane
+			// cuts through the rest of the map and says nothing - ze_armyescape_b10_v2's last bastion is "behind" its start gate)
+			int along = 1 - axis;
+			if (axis < 0 || Q_fabs(o.z - doorMid.z) > 300.0f || Q_fabs(o[axis] - plane) > 700.0f
+				|| o[along] < lo[along] - 300.0f || o[along] > hi[along] + 300.0f)
+				return 0;
+			float d = (o[axis] - plane) * swSign;
+			return d > 40.0f ? 1 : d < -8.0f ? -1 : 0;
+		};
+		int mySide = side(pev->origin);
+		bool mePast = mySide > 0 || (mySide == 0 && at >= 0.0f && mine >= 0.0f && mine < at - 60.0f);
+		if (!mePast)
 			continue;
+		if (at < 0.0f)
+			at = mine >= 0.0f ? mine + 60.0f : 0.0f;
 		// (the humans still to come: none, all past - else the near ones coming are waited for, by the past one nearest the
 		// switch, a while; one further back is waited for too while the way from it is clear, and given up on only once
 		// zombies stand between it and the way - it's lost then, shut out or not)
@@ -5365,7 +5407,8 @@ bool CCSBot::LsZeShutBehind()
 			float l = ZeLeftOf(p->pev->origin);
 			Vector o = p->pev->origin;
 			bool in = o.x > lo.x - 80.0f && o.x < hi.x + 80.0f && o.y > lo.y - 80.0f && o.y < hi.y + 80.0f && o.z > lo.z - 100.0f && o.z < hi.z + 120.0f;
-			bool past = l >= 0.0f && l < at - 60.0f && !in;
+			int sd = side(o);
+			bool past = !in && (sd > 0 || (sd == 0 && l >= 0.0f && l < at - 60.0f));
 			if (past)
 			{
 				if ((o - swAt).Length() < nearestPast)
@@ -5414,20 +5457,24 @@ bool CCSBot::LsZeShutBehind()
 		}
 		if (still > lost)
 		{
-			// (waited for: by one, at the switch, 25 s at a time - a new wait once nobody's waited for a while)
-			if (nearestPastI != entindex())
-				continue;
-			// (one wait a round: waited out, it's not waited again - a fresh wait each time a new one came by held the run up
+			// (the near ones are never shut out: waited for 25 s, then left open; the far ones 40 s, then shut on - by whoever's
+			// by the switch then, not only the one that waited)
+			bool started = sw.waitRound == s_zeRoundAt;
+			// (nobody's shut out who might still come: a far one with no zombies between it and the way is waited for, never given
+			// up on - shut on after 40 s, ze_armyescape_b10_v2's start gate would have closed ten humans in the spawn)
+			bool gaveUp = false;
+			(void)started;
+			// (waited for: by one, at the switch - one wait a round: a fresh wait each time a new one came by held the run up
 			// till the clock ran out)
-			if (sw.waitRound != s_zeRoundAt)
+			if (!gaveUp && nearestPastI != entindex())
+				continue;
+			if (!started)
 			{
 				sw.waitRound = s_zeRoundAt;
 				sw.waitSince = now;
 			}
 			sw.waitLast = now;
-			// (the near ones are never shut out: waited for 25 s, then left open; the far ones 40 s, then shut on)
-			bool gaveUp = !close && now - sw.waitSince > 40.0f && now >= sw.waitSince;
-			if (!gaveUp && (now - sw.waitSince > (close ? 25.0f : 40.5f) || now < sw.waitSince))
+			if (!gaveUp && (now - sw.waitSince > (close ? 25.0f : 40.0f) || now < sw.waitSince))
 				continue;
 			if (!gaveUp)
 			{
