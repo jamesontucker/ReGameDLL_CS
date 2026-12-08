@@ -37,6 +37,7 @@ void DefuseBombState::OnEnter(CCSBot *me)
 	me->LsObjectiveBegins();	// Loner-Strike
 	// (Loner-Strike: a quick look round the site first, as people check the corners)
 	me->LsCheckBeforeDefuse();
+	me->LsFakeDefuseBegins();
 }
 
 // Defuse the bomb
@@ -50,6 +51,10 @@ void DefuseBombState::OnUpdate(CCSBot *me)
 		me->Idle();
 		return;
 	}
+
+	// (Loner-Strike: a fake: let go, the gun on the way they'd come)
+	if (me->LsFakeDefuse())
+		return;
 
 	// (Loner-Strike: a threat around - shot, shot at, or someone close by heard: some stop
 	// to deal with it, some risk it)

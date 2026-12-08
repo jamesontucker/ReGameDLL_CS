@@ -1817,6 +1817,7 @@ void CCSBotManager::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEnti
 	case EVENT_BOMB_PLANTED:
 		m_isBombPlanted = true;
 		m_bombPlantTimestamp = gpGlobals->time;
+		LsTSitePlanted(pEntity);	// Loner-Strike
 		break;
 
 	case EVENT_BOMB_DEFUSING:

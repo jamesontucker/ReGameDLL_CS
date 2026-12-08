@@ -1280,6 +1280,19 @@ public:
 	void LsNwPostUpdate();							// out of a grenade's way, a lob over cover
 	static bool LsWeaponModeOn();					// a mode that hands out or limits the guns
 	bool LsBuyPistolRound();
+	void LsBuyCtSmoke();							// (bot_ls_ct_smoke) a CT with money for one, and who uses them
+	bool LsCtSmoke();								// ...thrown: a way into its site the Ts are coming by, or the bomb before a defuse
+	bool LsSmokeBlinds(const Vector &at, bool snipersOnly);	// a smoke there would be in a teammate's way
+	float m_lsCtSmokeAt = 0.0f;						// next look at throwing one
+	int m_lsCtSmokeRound = -1;						// its mind made up about the bomb this round...
+	bool m_lsCtSmokeBomb = false;					// ...to smoke it
+	int m_lsCtSmokeTries = 0;
+	void LsFakeDefuseBegins();						// (bot_ls_fake_defuse) a defuse starts: a fake first?
+	bool LsFakeDefuse();							// ...let go and turned round (true: not defusing just now)
+	int m_lsFakePhase = 0;							// 1 tapping it, 2 let go, waiting for them to peek
+	float m_lsFakeUntil = 0.0f;						// ...that part's over then
+	int m_lsFakeRound = -1;							// thought about it this round
+	void LsPistolCombo();							// (bot_ls_pistol_buy) what its money goes on, all of it affordable
 	// custom weapons (cs_bot_ls_weapons.cpp)
 	const LsCustomWeapon *LsHeldCustom() const;		// the custom weapon in its hands (null: none)
 	float LsCustomFireDelay(float rangeToEnemy) const;	// its pace with a custom weapon (< 0: stock)
@@ -2466,6 +2479,11 @@ void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, i
 void LsApiRegisterCVars();
 void LsStuntMapStart();	// cs_bot_ls_orders.cpp
 void LsStuntRegisterCVars();
+// cs_bot_ls_tactics.cpp
+void LsTacticsRegisterCVars();
+extern cvar_t cv_bot_ls_pistol_buy, cv_bot_ls_fake_defuse;
+int LsPickTSite(int last, bool counts);		// the Ts' site for a new round (last: the round before's, if it counts)
+void LsTSitePlanted(CBaseEntity *pPlanter);
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
 void LsApiMapStart();									// a new map: every override gone
 bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one
