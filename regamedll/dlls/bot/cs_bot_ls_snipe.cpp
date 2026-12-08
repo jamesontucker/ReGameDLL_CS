@@ -20,6 +20,7 @@
 #include "precompiled.h"
 #include <vector>
 #include <algorithm>
+#include <string>
 
 extern cvar_t cv_bot_ls_trace;
 
@@ -135,6 +136,7 @@ struct Opening
 	std::vector<Vector> spot[2];		// where it's held from
 	std::vector<Vector> lane[2];		// ...and what it watches (three per spot)
 	std::vector<float> score[2];
+	std::string note[2];
 };
 static Opening s_open;
 static int s_openRound[2] = { -1, -1 }, s_openCount[2] = { 0, 0 };
@@ -178,17 +180,23 @@ static void LsOpeningBuild(int side)
 		ShortestPathCost cost;
 		if (!to || !NavAreaBuildPath(from, to, nullptr, cost))
 			continue;
-		for (CNavArea *a = to; a; a = a->GetParent())
+		// (every 80 units along the way, not only area middles: a doorway is a couple of small areas)
+		for (CNavArea *a = to; a && a->GetParent(); a = a->GetParent())
 		{
 			float along = a->GetCostSoFar();
-			if (along < 800.0f || along > 3200.0f)
+			if (along < 700.0f || along > 3200.0f)
 				continue;
-			Vector at = *a->GetCenter() + Vector(0, 0, HalfHumanHeight + 12.0f);
-			bool dup = false;
-			for (const Vector &c : cross)
-				dup = dup || (c - at).IsLengthLessThan(120.0f);
-			if (!dup)
-				cross.push_back(at);
+			Vector p0 = *a->GetParent()->GetCenter(), p1 = *a->GetCenter();
+			float len = float((p1 - p0).Length());
+			for (float u = 0.0f; u < len; u += 80.0f)
+			{
+				Vector at = p0 + (p1 - p0) * (u / Q_max(1.0f, len)) + Vector(0, 0, HalfHumanHeight + 12.0f);
+				bool dup = false;
+				for (const Vector &c : cross)
+					dup = dup || (c - at).IsLengthLessThan(70.0f);
+				if (!dup && cross.size() < 400)
+					cross.push_back(at);
+			}
 		}
 	}
 	if (cross.empty())
@@ -220,7 +228,7 @@ static void LsOpeningBuild(int side)
 			if (seen < 64)
 				found[seen++] = x;
 		}
-		if (seen < 2)
+		if (seen < 1)
 			continue;
 		// (and not stood out in its own spawn's open: something beside it)
 		int open = 0;
@@ -239,7 +247,7 @@ static void LsOpeningBuild(int side)
 	int tried = 0;
 	for (const Cand &c : cands)
 	{
-		if (s_open.spot[side].size() >= 3 || c.score < 0.8f || tried >= 40)
+		if (s_open.spot[side].size() >= 3 || c.score < 0.5f || tried >= 40)
 			break;
 		bool near = false;
 		for (const Vector &o : s_open.spot[side])
@@ -258,7 +266,8 @@ static void LsOpeningBuild(int side)
 			s_open.lane[side].push_back(c.lane[q]);
 	}
 	if (cv_bot_ls_trace.value > 0.0f)
-		CONSOLE_ECHO("ls_snipe: opening %s: %d crossing points, %d places see two or more, best %.1f\n", side ? "CT" : "T", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score);
+		CONSOLE_ECHO("ls_snipe: opening %s: %d crossing points, %d places see some, best %.1f, %d spots\n", side ? "CT" : "T", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score, int(s_open.spot[side].size()));
+	s_open.note[side] = UTIL_VarArgs("%d crossing points, %d places see some, best %.1f, %d spots", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score, int(s_open.spot[side].size()));
 	if (cv_bot_ls_trace.value > 0.0f)
 		for (size_t q = 0; q < s_open.spot[side].size(); q++)
 			CONSOLE_ECHO("ls_snipe: opening %s %d at %.0f %.0f %.0f score %.1f\n", side ? "CT" : "T", int(q), s_open.spot[side][q].x, s_open.spot[side][q].y, s_open.spot[side][q].z, s_open.score[side][q]);
@@ -296,7 +305,7 @@ void CCSBot::LsOpeningTick()
 		LsOpeningBuild(side);
 	if (s_open.spot[side].empty())
 	{
-		LsTraceNote("opening: no spot on this map");
+		LsTraceNote(UTIL_VarArgs("opening: no spot on this map (%s)", s_open.note[side].c_str()));
 		return;
 	}
 	if (s_openRound[side] != round)
@@ -352,7 +361,7 @@ void CCSBot::LsOpeningTick()
 	// (there, then the crossing's watched 10-20 s)
 	Hide(&spot, way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f), true);
 	SetDisposition(OPPORTUNITY_FIRE);
-	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f", pick, spot.x, spot.y));
+	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f (%s)", pick, spot.x, spot.y, s_open.note[side].c_str()));
 }
 
 // Where this side has seen enemies (each think)
