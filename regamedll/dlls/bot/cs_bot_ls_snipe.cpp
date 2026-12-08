@@ -67,6 +67,7 @@ struct Claim
 	float pressAt = 0.0f, noScope = 0.0f;
 	bool opening = false;			// on the opening hold (LsOpeningTick)
 	float openUntil = 0.0f;
+	float openFrags = 0.0f;
 	int openRound = -1;
 	Vector openLane[3];
 	int openLanes = 0;
@@ -279,6 +280,12 @@ void CCSBot::LsOpeningTick()
 {
 	Claim &c = s_claim[entindex()];
 	int round = LsRoundSerial();
+	// (a kill from it: noted, for the trace)
+	if (c.opening && c.openRound == round && pev->frags > c.openFrags)
+	{
+		c.openFrags = pev->frags;
+		LsWhy("opening hold: kill");
+	}
 	// (over: another round, its time's up, or it was hit - the crossing knows it's there)
 	if (c.opening && (c.openRound != round || gpGlobals->time > c.openUntil || c.openUntil > gpGlobals->time + 90.0f || GetTimeSinceAttacked() < 0.3f || !IsAlive()))
 	{
@@ -365,6 +372,7 @@ void CCSBot::LsOpeningTick()
 	SetTask(MOVE_TO_SNIPER_SPOT);
 	Run();
 	// (there, then the crossing's watched 10-20 s)
+	c.openFrags = pev->frags;
 	c.openUntil = gpGlobals->time + way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f);
 	Hide(&spot, c.openUntil - gpGlobals->time, true);
 	SetDisposition(OPPORTUNITY_FIRE);
@@ -1002,6 +1010,8 @@ bool CCSBot::LsSnipeStepOut()
 	c.peekAt = now;
 	if (c.peek == 0)
 	{
+		if (c.opening)
+			LsWhy("opening hold: shot");
 		c.peek = -1;
 		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.3f + 0.6f * LsSkill() || !(pev->flags & FL_ONGROUND))
 			return false;
