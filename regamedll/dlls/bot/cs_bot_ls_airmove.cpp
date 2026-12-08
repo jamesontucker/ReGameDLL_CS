@@ -702,7 +702,7 @@ static Fail s_fail[MAX_CLIENTS + 1];
 static std::vector<char> s_longFrom;	// (by area id: has one of those links)
 static bool s_anyTeam = false;			// (fun and hide and seek maps: both teams')
 static int s_longFor = -1;				// (the nav load they're for)
-static int s_fights = 0;
+static int s_fights = 0, s_rushes = 0;
 static int s_hopped = 0, s_hopRuns = 0;
 static int s_took[4], s_made[4], s_missed[4], s_aborted, s_dropped;
 static double s_fastTime = 0.0, s_fastCmds = 0.0;
@@ -922,8 +922,10 @@ static bool LsAirLowGravity()
 // How long a bot stays down between flights
 static float LsAirRest(float skill, float keen)
 {
-	float most = skill >= 0.7f ? 1.5f : skill >= 0.4f ? 8.0f : 30.0f;
-	return RANDOM_FLOAT(0.15f, 0.6f) + most * (1.0f - 0.7f * keen) * RANDOM_FLOAT(0.3f, 1.0f);
+	if (skill >= 0.7f)
+		return RANDOM_FLOAT(0.15f, 0.6f) + 1.5f * (1.0f - 0.7f * keen) * RANDOM_FLOAT(0.3f, 1.0f);
+	float least = skill >= 0.4f ? 4.0f : 25.0f;
+	return RANDOM_FLOAT(least, 2.0f * least) * (1.5f - keen);
 }
 
 // A flight from here comes down safely there: floor, room to stand, not a long fall, nothing in the way
@@ -991,6 +993,7 @@ bool CCSBot::LsAirFightFlight(float skill)
 		if (LsAirCanLand(this, feet, at, flight, &spot))
 		{
 			found = true;
+			s_rushes++;
 			s_knifeUntil[idx] = now + flight + 2.5f;
 			EquipKnife();
 		}
@@ -1612,8 +1615,8 @@ void LsAirCommand()
 	}
 	else if (FStrEq(what, "stop"))
 		s_testSkill = -1.0f;
-	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights), hops %d; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
-		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_hopped, s_fastTime, s_fastCmds);
+	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d with the knife), hops %d; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
+		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_hopped, s_fastTime, s_fastCmds);
 	for (int b = 0; b < 3; b++)
 		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving), stuck %.1f\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), s_band[b][3]);
 	CONSOLE_ECHO("ls_air: test %.2f, %d of %d jumps, mark %.0f noise %.1f fast %d\n", s_testSkill, s_next, s_total, s_mark, s_noise, s_fast);
