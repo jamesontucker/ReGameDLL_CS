@@ -1818,15 +1818,30 @@ cvar_t cv_bot_ls_trade = { "bot_ls_trade", "1", FCVAR_SERVER, 1.0f, nullptr };	/
 // one; the careful, campers and AWPers hold the angle he has to cross (the caller's hold, as before); a
 // newer one now and then freezes, or backs off. Its reaction is a person's (skill), and it goes for where
 // the shots came from as heard, never where he is. True: it's dealt with (the swing goes at m_lsPeekAt)
+static void LsTradeLog(CCSBot *me, CBasePlayer *pVictim, const char *how)
+{
+	UTIL_LogPrintf("LS_TRADE bot=\"%s\" for=\"%s\" dist=%.0f skill=%.2f %s\n", STRING(me->pev->netname), STRING(pVictim->pev->netname),
+		float((pVictim->pev->origin - me->pev->origin).Length()), me->LsSkill(), how);
+}
+
 bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vector &heard)
 {
 	if (LsPlanTrading(this))
+	{
+		LsTradeLog(this, pVictim, "plan");
 		return true;
+	}
 	if (IsAttacking() || IsEnemyVisible() || !LsFree() || IsSniper() || LsZpOn() || !LsTeamGame())
+	{
+		LsTradeLog(this, pVictim, IsAttacking() || IsEnemyVisible() ? "no: fighting" : "no: busy");
 		return false;
+	}
 	int style = LsStyle();
 	if (style == LS_STYLE_CAMPER || style == LS_STYLE_CAREFUL || style == LS_STYLE_AWPER)
+	{
+		LsTradeLog(this, pVictim, "hold (style)");
 		return false;
+	}
 	float now = gpGlobals->time;
 	float skill = LsSkill(), aggro = LsAggro(), team = LsTeamwork();
 	Vector here = pev->origin;
@@ -1839,11 +1854,13 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 		{
 			Hide(&here, RANDOM_FLOAT(1.5f, 3.0f), true);
 			LsWhy("trade: froze");
+			LsTradeLog(this, pVictim, "froze");
 			return true;
 		}
 		if (r < 0.45f && aggro < 0.5f && TryToRetreat())
 		{
 			LsWhy("trade: backed off");
+			LsTradeLog(this, pVictim, "backed off");
 			return true;
 		}
 	}
@@ -1853,13 +1870,19 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 	else if (style == LS_STYLE_LURKER || style == LS_STYLE_NINJA)
 		peek -= 0.1f;
 	if (RANDOM_FLOAT(0.0f, 1.0f) > peek)
+	{
+		LsTradeLog(this, pVictim, "hold (roll)");
 		return false;
+	}
 	// (how far a swing it takes: the bold a wide one, an average one a step out)
 	bool bold = skill >= 0.55f && aggro >= 0.45f;
 	float most = bold ? 420.0f : 200.0f;
 	Vector spot;
 	if (!LsTradeSwingSpot(this, foe, pVictim->pev->origin, most, &spot))
+	{
+		LsTradeLog(this, pVictim, "no spot");
 		return false;
+	}
 	// (a person's reaction: the better ones quicker; an average one with a flash throws it first)
 	float react = 0.2f + 0.7f * (1.0f - skill) + RANDOM_FLOAT(0.0f, 0.3f);
 	const char *how = bold ? "trade: swing" : "trade: peek";
@@ -1894,6 +1917,7 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 	}
 	Hide(&here, go - now + 0.2f, true);
 	LsWhy(how);
+	LsTradeLog(this, pVictim, how);
 	return true;
 }
 
