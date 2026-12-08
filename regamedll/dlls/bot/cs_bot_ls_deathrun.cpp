@@ -1523,6 +1523,10 @@ struct Runner
 	Vector holdLook;
 	int waitTrap = -1;				// the trap it's waiting at (or waited at: then it goes)
 	int passedTrap = -1;
+	unsigned char passed[32] = {};	// every trap it's decided on this life (not just the last: with two ahead it waited at each in turn, for ever -
+									// deathrun_death's runners stood at the end's pair of traps a quarter of the time)
+	bool Passed(int t) const { return t >= 0 && t < 256 && (passed[t >> 3] & (1 << (t & 7))); }
+	void Pass(int t) { passedTrap = t; if (t >= 0 && t < 256) passed[t >> 3] |= (unsigned char)(1 << (t & 7)); }
 	float floorWaitSince = 0.0f;	// waiting for a floor that isn't there
 	float teleWaitSince = 0.0f;		// standing in a teleport that doesn't send it anywhere
 	int openDoor = -1;				// a shut door on its way (s_doorLinks): its button, or a wait
@@ -1578,6 +1582,7 @@ static void ResetBots()
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 	{
 		s_run[i].waypoint = s_run[i].waitTrap = s_run[i].passedTrap = -1;
+		Q_memset(s_run[i].passed, 0, sizeof(s_run[i].passed));
 		s_run[i].gapArmed = false;
 	}
 	s_act.target = -1;
@@ -1950,7 +1955,7 @@ bool CCSBot::LsDrTick()
 			r.holdUntil = now + RANDOM_FLOAT(0.8f, 1.6f);
 		if (now >= r.holdUntil || (!armed && ButtonReady(t)))
 		{
-			r.passedTrap = r.waitTrap;
+			r.Pass(r.waitTrap);
 			r.waitTrap = -1;
 			r.holdUntil = 0.0f;
 			LsWhy("deathrun: go");
@@ -2103,12 +2108,12 @@ bool CCSBot::LsDrTick()
 			for (size_t ti = 0; ti < s_traps.size(); ti++)
 			{
 				Trap &t = s_traps[ti];
-				if (int(ti) == r.passedTrap || !ButtonReady(t) || !InTrap(t, m_path[k].pos, 24.0f))
+				if (r.Passed(int(ti)) || !ButtonReady(t) || !InTrap(t, m_path[k].pos, 24.0f))
 					continue;
 				if (!(pAct->pev->origin - t.btn).IsLengthLessThan(260.0f))
 					continue;
 				// (decided once per trap)
-				r.passedTrap = int(ti);
+				r.Pass(int(ti));
 				bool trapDeath;
 				int deaths = DeathsNear(t.mid, 400.0f, &trapDeath);
 				float chance = 0.2f + 0.55f * (1.0f - LsAggro()) + (trapDeath ? Q_min(0.3f, 0.1f * float(deaths)) : 0.0f);
