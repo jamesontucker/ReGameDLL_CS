@@ -2062,6 +2062,8 @@ public:
 	int LsZeHoldFor() const { return m_lsZeHoldFor; }
 	void LsAirPathTick();							// in path movement: a gap only a strafe jump makes (cs_bot_ls_airmove.cpp)
 	bool LsAirFightFlight(float skill);
+	bool LsAirRush(float skill, float flight, const Vector &feet);
+	bool LsAirZombieHop(bool *chase, Vector *to);
 	void LsAirHopTick();							// each think: hopping along (cs_bot_ls_airmove.cpp)
 	void LsStuckTick();								// each think: soft floors, stuck-link cuts (cs_bot_ls_stuck.cpp; not Zombie Escape: its own tick)
 	bool LsStuckWaiting() const;					// standing still on purpose (camping, planting, an order, a hold...): not stuck
