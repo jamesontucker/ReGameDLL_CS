@@ -2970,6 +2970,11 @@ Vector P::PreAim(CCSBot *me, const Vector &at)
 // careful and the far hold the corner he has to come round. A few seconds, then back to the plan
 void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 {
+	// (not where a mode's own code moves the bots - Jailbreak's prisoners, Hide and Seek, Zombie Plague's
+	// humans, Base Builder's builders: they fight its way)
+	int kind = ModeKind(victim->m_iTeam);
+	if (kind == MK_LAYER || kind == MK_NONE)
+		return;
 	float now = gpGlobals->time;
 	CCSBot *swing[MAX_CLIENTS];
 	float eta[MAX_CLIENTS];
@@ -3227,7 +3232,7 @@ bool P::Drive(CCSBot *me, Bot *b)
 		// (its crossfire partner in a fight: eyes on the corner the one he's fighting comes round, the moment the
 		// shooting starts - not when he's already down; still at it a moment later and out of its sight, it
 		// peeks him too, so he has two to deal with)
-		if (now >= b->helpAt)
+		if (now >= b->helpAt && ModeKind(me->m_iTeam) == MK_NORMAL)
 		{
 			b->helpAt = now + 0.3f;
 			CCSBot *mate = nullptr;
