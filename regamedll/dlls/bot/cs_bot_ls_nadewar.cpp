@@ -49,9 +49,12 @@ struct LsNw
 	// a grenade room (LsNwRoomTick): in one, what it walks to, the throw it's winding up
 	bool room = false;
 	float roomAt = 0.0f;			// next look at whether it's in one
+	float throwAt = -999.0f;		// a throw that gets there, last found then
+	float roomNotTill = 0.0f;		// no throw gets there (a wall up to the ceiling): no grenade room for a while
 	float acrossAt = -999.0f;		// someone across, with no way to them, last then
 	int roomYes = 0;
 	int roomLife = -1;
+	EntityHandle<CBaseEntity> pistol;	// the pistol it came in with
 	Vector roomPos;					// where it was last think (a teleport: out of it at once)
 	std::vector<CNavArea *> side;	// the floor on its own side
 	EntityHandle<CBaseEntity> pick;	// a grenade on the floor it's going for
@@ -104,7 +107,8 @@ bool CCSBot::LsNadeWar() const
 	// (2 or 3: the Terrorists or the CTs only - one side against stock, for tests)
 	if ((cv_bot_ls_nadewar.value == 2.0f && m_iTeam != TERRORIST) || (cv_bot_ls_nadewar.value == 3.0f && m_iTeam != CT))
 		return false;
-	if (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] || m_rgpPlayerItems[PISTOL_SLOT])
+	// (a grenade room with the pistol it came in with: nothing to shoot across there - LsNwRoomTick)
+	if (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] || (m_rgpPlayerItems[PISTOL_SLOT] && !LsNadeRoom()))
 		return false;
 	for (CBasePlayerItem *pItem = m_rgpPlayerItems[GRENADE_SLOT]; pItem; pItem = pItem->m_pNext)
 		if (pItem->m_iId == WEAPON_HEGRENADE)
@@ -307,7 +311,7 @@ static Vector LsNwTarget(CCSBot *me, CBasePlayer *p, bool *glass)
 	// (on the ground there, not in the air of a jump; and not the other side of a wall they're running at)
 	TraceResult tr;
 	UTIL_TraceLine(p->pev->origin, at, ignore_monsters, p->edict(), &tr);
-	if (tr.flFraction < 1.0f)
+	if (me->LsNadeRoom() && tr.flFraction < 1.0f)
 		at = p->pev->origin + (at - p->pev->origin) * (0.9f * tr.flFraction);
 	UTIL_TraceLine(at + Vector(0, 0, 20.0f), at - Vector(0, 0, 200.0f), ignore_monsters, p->edict(), &tr);
 	if (tr.flFraction < 1.0f)
@@ -383,7 +387,7 @@ static bool LsNwThroughPane(CCSBot *me, CBasePlayer *p)
 // nothing's shot across: it's played as people do - a grenade off the floor, over the wall, the next one, on
 // the move and spread out over their own side. By the bot and where it is, not by the mode or the map: it has
 // grenades (or a knife, with grenades lying on its side) and no gun, enemies are near, and there's no walking
-// to them. A gun in hand, a teleport or a way to them ends it there and then.
+// to them. A gun (but the spawn pistol, with nobody to shoot at), a teleport or a way to them ends it there and then.
 
 // The floor it can walk to from where it is, near enough to be its side of the room
 static void LsNwSideOf(CCSBot *me, CNavArea *from, std::vector<CNavArea *> &side)
@@ -448,11 +452,16 @@ void CCSBot::LsNwRoomTick()
 		return;
 	LsNw &w = s_lsNw[i];
 	float now = gpGlobals->time;
+	// (the pistol it spawned with and came in with - fun_allinone's start takes it off some and not others -
+	// counts for nothing while there's nobody to shoot with it; one got in there, or someone in its sights: out)
+	CBasePlayerItem *pPistol = m_rgpPlayerItems[PISTOL_SLOT];
+	bool pistol = pPistol && (IsEnemyVisible() || (w.room ? (CBaseEntity *)w.pistol != pPistol : GetTimeSinceLastSawEnemy() < 2.0f));
 	bool out = !IsAlive() || w.roomLife != m_iNumSpawns || (pev->origin - w.roomPos).IsLengthGreaterThan(300.0f) || w.roomAt > now + 5.0f
-		|| m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] || m_rgpPlayerItems[PISTOL_SLOT] || !LsFight() || cv_bot_ls_nadewar.value <= 0.0f;
+		|| m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] || pistol || !LsFight() || cv_bot_ls_nadewar.value <= 0.0f;
 	w.roomPos = pev->origin;
 	w.roomLife = m_iNumSpawns;
-	if (out || LsZpOn() || LsZeOn() || LsDrOn() || LsSjOn() || IsCarryingBomb() || LsPuppetActive() || LsOrderActive())
+	// (grenades that come back after every throw: Grenade War, which plays its own maps' walls and nets better)
+	if (out || infiniteGrenades.value > 0.0f || LsZpOn() || LsZeOn() || LsDrOn() || LsSjOn() || IsCarryingBomb() || LsPuppetActive() || LsOrderActive())
 	{
 		if (w.room)
 			LsWhy("nadewar: out of the grenade room");
@@ -478,7 +487,7 @@ void CCSBot::LsNwRoomTick()
 	if (near)
 	{
 		LsNwSideOf(this, m_lastKnownArea, w.side);
-		yes = LsHasNade(WEAPON_HEGRENADE) || LsNwFloorNade(this, w) != nullptr;
+		yes = (LsHasNade(WEAPON_HEGRENADE) || LsNwFloorNade(this, w) != nullptr) && (now >= w.roomNotTill || w.roomNotTill > now + 60.0f);
 		int looked = 0;
 		bool across = false;
 		for (int k = 1; k <= gpGlobals->maxClients && yes && !way && looked < 3; k++)
@@ -507,13 +516,32 @@ void CCSBot::LsNwRoomTick()
 	else if (way || now - w.acrossAt > 2.0f)
 		w.roomYes = 0;
 	bool was = w.room;
-	// (a grenade thrown, and none left lying about: the next one may come back yet, but there's nothing to play)
 	w.room = w.roomYes >= 2;
+	// (a grenade in hand for a while and not one throw that'd get there: not that sort of wall - a fun map's
+	// start, both teams shut in either side of it - so on with the map)
+	if (w.room && was && (!LsHasNade(WEAPON_HEGRENADE) || m_isWaitingToTossGrenade || now < w.fleeUntil))
+		w.throwAt = now;
+	// (none lying about for more: sooner)
+	if (w.room && was && now - w.throwAt > (LsNwFloorNade(this, w) ? 10.0f : 2.5f))
+	{
+		w.room = false;
+		w.roomYes = 0;
+		w.roomNotTill = now + 15.0f;
+	}
 	if (w.room != was)
 	{
+		w.throwAt = now;
+		w.pistol = pPistol;
+		// (one on its way out already, at whoever it saw coming in: over the wall with it)
+		if (w.room && m_isWaitingToTossGrenade)
+		{
+			w.at = GetEnemy();
+			w.finerAt = now;
+		}
 		w.pick = nullptr;
 		w.goalUntil = 0.0f;
-		w.finerAt = 0.0f;
+		if (!w.room)
+			w.finerAt = 0.0f;
 		LsWhy(w.room ? "nadewar: a grenade room" : "nadewar: out of the grenade room");
 	}
 }
@@ -687,6 +715,8 @@ void CCSBot::LsNwDivide()
 		w.noteAt = now + 2.0f;
 		LsTraceNote(UTIL_VarArgs("nadewar: divide plan %s err %.0f range %.0f%s", ok ? "ok" : "none", err, float((target - pev->origin).Length()), bestSeen ? " seen" : ""));
 	}
+	if (ok)
+		w.throwAt = now;
 	if (ok && err < 120.0f + 80.0f * (1.0f - skill))
 	{
 		ThrowGrenade(&aim);
