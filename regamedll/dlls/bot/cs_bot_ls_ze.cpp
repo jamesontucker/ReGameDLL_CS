@@ -98,6 +98,7 @@ struct ZeSwitch
 	Vector shift;							// (how far it moves to shut)
 	float waitSince = -1.0f;				// (the one by it waiting for stragglers, since then)
 	float waitRound = -100.0f;
+	float waitLast = -100.0f;				// (last waited for then)
 };
 static std::vector<ZeSwitch> s_zeSw;
 
@@ -5333,8 +5334,20 @@ bool CCSBot::LsZeShutBehind()
 		if (at < 0.0f || mine < 0.0f || mine > at - 60.0f)
 			continue;
 		// (the humans still to come: none, all past - else the near ones coming are waited for, by the past one nearest the
-		// switch, a while; one far back or lost isn't shut out either: then it's left open)
-		bool all = true, close = true;
+		// switch, a while; one further back is waited for too while the way from it is clear, and given up on only once
+		// zombies stand between it and the way - it's lost then, shut out or not)
+		std::vector<float> zl;
+		for (int k = 1; k <= gpGlobals->maxClients; k++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(k);
+			if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(k) == LS_ZP_ZOMBIE)
+			{
+				float l = ZeLeftOf(p->pev->origin);
+				if (l >= 0.0f)
+					zl.push_back(l);
+			}
+		}
+		int still = 0, close = 0, lost = 0;
 		float nearestPast = 1.0e9f;
 		int nearestPastI = 0;
 		for (int k = 1; k <= gpGlobals->maxClients; k++)
@@ -5346,29 +5359,57 @@ bool CCSBot::LsZeShutBehind()
 			Vector o = p->pev->origin;
 			bool in = o.x > lo.x - 80.0f && o.x < hi.x + 80.0f && o.y > lo.y - 80.0f && o.y < hi.y + 80.0f && o.z > lo.z - 100.0f && o.z < hi.z + 120.0f;
 			bool past = l >= 0.0f && l < at - 60.0f && !in;
-			if (!past)
+			if (past)
 			{
-				all = false;
-				close = close && l >= 0.0f && l < at + 1500.0f;
+				if ((o - swAt).Length() < nearestPast)
+				{
+					nearestPast = (o - swAt).Length();
+					nearestPastI = k;
+				}
+				continue;
 			}
-			else if ((o - swAt).Length() < nearestPast)
+			still++;
+			if (in || (l >= 0.0f && l < at + 1500.0f))
 			{
-				nearestPast = (o - swAt).Length();
-				nearestPastI = k;
+				close++;
+				continue;
+			}
+			// (cut off: two zombies or more between it and the way, nearer the way than it, past what it's still to walk)
+			int between = 0;
+			for (float z : zl)
+				between += (l >= 0.0f && z > at && z < l - 150.0f) ? 1 : 0;
+			if (l >= 0.0f && between >= 2)
+				lost++;
+		}
+		if (cv_bot_ls_trace.value > 0.0f && nearestPastI == entindex())
+		{
+			static float s_shutNoteAt[64];
+			if (i < 64 && (now - s_shutNoteAt[i] > 3.0f || now < s_shutNoteAt[i]))
+			{
+				s_shutNoteAt[i] = now;
+				char note[128];
+				Q_snprintf(note, sizeof(note), "ze shut %s: to come %d (close %d, lost %d), at %.0f, mine %.0f, switch %.0f away", STRING(pB->pev->targetname), still, close,
+					lost, at, mine, (swAt - pev->origin).Length());
+				LsTraceNote(note);
 			}
 		}
-		if (!all)
+		if (still > lost)
 		{
-			// (waited for: by one, at the switch, 25 s a round at most)
-			if (!close || nearestPastI != entindex())
+			// (waited for: by one, at the switch, 25 s at a time - a new wait once nobody's waited for a while)
+			if (nearestPastI != entindex())
 				continue;
-			if (sw.waitRound != s_zeRoundAt)
+			if (sw.waitRound != s_zeRoundAt || now - sw.waitLast > 12.0f || now < sw.waitLast)
 			{
 				sw.waitRound = s_zeRoundAt;
 				sw.waitSince = now;
 			}
-			if (now - sw.waitSince > 25.0f || now < sw.waitSince)
+			sw.waitLast = now;
+			// (the near ones are never shut out: waited for 25 s, then left open; the far ones 40 s, then shut on)
+			bool gaveUp = !close && now - sw.waitSince > 40.0f && now >= sw.waitSince;
+			if (!gaveUp && (now - sw.waitSince > (close ? 25.0f : 40.5f) || now < sw.waitSince))
 				continue;
+			if (!gaveUp)
+			{
 			Vector spot = LsZpOnMeshPublic(swAt);
 			if ((spot - pev->origin).IsLengthGreaterThan(90.0f))
 				LsModeMove(spot, true);
@@ -5379,6 +5420,7 @@ bool CCSBot::LsZeShutBehind()
 			}
 			LsWhy("ze: waiting at the switch for the last ones");
 			return true;
+			}
 		}
 		if (cv_bot_ls_trace.value > 0.0f && sw.claim != entindex())
 		{
