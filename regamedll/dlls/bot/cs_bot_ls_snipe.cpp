@@ -621,7 +621,11 @@ void CCSBot::LsSnipeTick()
 	Vector at = m_enemy->pev->origin;
 	CNavArea *under = TheNavAreaGrid.GetNearestNavArea(&at);
 	if (under && !(m_enemy->pev->flags & FL_ONGROUND))
-		at.z = under->GetZ(&at) + HalfHumanHeight;
+	{
+		Vector floor;
+		under->GetClosestPointOnArea(&at, &floor);
+		at = floor + Vector(0, 0, HalfHumanHeight);
+	}
 	s.at[s.next] = at;
 	s.next = (s.next + 1) % SEEN_MAX;
 	s.n = Q_min(s.n + 1, SEEN_MAX);
@@ -776,6 +780,23 @@ static bool LsViewOpen(CCSBot *me, float *dist)
 	return open >= 3 && me->pev->v_angle.x < 30.0f && me->pev->v_angle.x > -30.0f;
 }
 
+// Down the line to the floor where the one it's after was last seen (not the air over it, nor across a gap nobody
+// walks), 500 units off or more, clear, within 6 degrees
+static bool LsScopeAtTheirFloor(CCSBot *me)
+{
+	Vector where = me->GetLastKnownEnemyPosition();
+	CNavArea *under = TheNavAreaGrid.GetNearestNavArea(&where);
+	if (!under)
+		return false;
+	Vector floor;
+	under->GetClosestPointOnArea(&where, &floor);
+	where = floor + Vector(0, 0, HalfHumanHeight);
+	Vector eye = me->GetEyePosition(), to = where - eye;
+	float len = float(to.Length());
+	UTIL_MakeVectors(me->pev->v_angle);
+	return len >= 500.0f && DotProduct(gpGlobals->v_forward, to / len) > 0.9945f && Clear(eye, where);
+}
+
 // The scope's some use now: someone in view, or a way they'd come
 bool CCSBot::LsScopeUseful()
 {
@@ -798,17 +819,7 @@ bool CCSBot::LsScopeUseful()
 		return false;
 	// (someone gone from view: down the line they went, if it's a long clear one - not the wall they went behind - and
 	// at the floor where they were, not up in the air they jumped through or across a gap nobody walks)
-	if (!LsViewOpen(this, &dist) || dist < 500.0f)
-		return false;
-	Vector where = GetLastKnownEnemyPosition();
-	CNavArea *under = TheNavAreaGrid.GetNearestNavArea(&where);
-	if (!under)
-		return false;
-	where.z = under->GetZ(&where) + HalfHumanHeight;
-	Vector eye = GetEyePosition(), to = where - eye;
-	float len = float(to.Length());
-	UTIL_MakeVectors(pev->v_angle);
-	return len >= 500.0f && DotProduct(gpGlobals->v_forward, to / len) > 0.9945f && Clear(eye, where);	// (6 degrees)
+	return LsViewOpen(this, &dist) && dist >= 500.0f && LsScopeAtTheirFloor(this);
 }
 
 bool CCSBot::LsSnipeScopes() const
@@ -1003,8 +1014,9 @@ void CCSBot::LsScopeTick()
 		bool moving = pev->velocity.Make2D().IsLengthGreaterThan(60.0f);
 		// (a wall filling the scope: anyone sees that at once)
 		bool wall = dist < 300.0f;
-		// (sat holding a spot, the scope off its lanes - a noise, a glance: nobody comes from there)
-		bool offWay = holding && c.lanes > 0 && !onLane(8.0f);
+		// (sat holding a spot, the scope off its lanes - a noise, a glance: nobody comes from there; in a fight with them
+		// gone from view, off the floor where they went)
+		bool offWay = holding ? !onLane(8.0f) : !LsScopeAtTheirFloor(this);
 		bool bad = !open || wall || offWay || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || moving || IsActiveWeaponReloading();
 		if (!bad)
 			c.badSince = 0.0f;
