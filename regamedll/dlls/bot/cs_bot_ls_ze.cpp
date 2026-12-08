@@ -2251,6 +2251,40 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 	to->GetClosestPointOnArea(&pa, &pb);
 	if (pb.z - pa.z > StepHeight && pb.z - pa.z < JumpCrouchHeight + 6.0f)
 		return;
+	// (nor the only way there is: cut, it helps nobody - every human on ze_dustwood_lb's first deck turned back down the ramp
+	// into the zombies)
+	{
+		std::vector<const CNavArea *> queue(1, from);
+		std::set<const CNavArea *> seen;
+		seen.insert(from);
+		bool other = false;
+		for (size_t q = 0; q < queue.size() && !other; q++)
+		{
+			const CNavArea *A = queue[q];
+			auto go = [&](const CNavArea *B) {
+				if (!B || (A == from && B == to) || LsStuckCutHas(A, B) || !seen.insert(B).second)
+					return;
+				other = other || B == to;
+				queue.push_back(B);
+			};
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+					go(A->GetAdjacentArea((NavDirType)dir, k));
+			const NavLadderList *up = A->GetLadderList(LADDER_UP);
+			for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
+			{
+				go((*it)->m_topForwardArea);
+				go((*it)->m_topLeftArea);
+				go((*it)->m_topRightArea);
+				go((*it)->m_topBehindArea);
+			}
+			const NavLadderList *down = A->GetLadderList(LADDER_DOWN);
+			for (NavLadderList::const_iterator it = down->begin(); it != down->end(); it++)
+				go((*it)->m_bottomArea);
+		}
+		if (!other)
+			return;
+	}
 	LsStuckCutAdd(from, to, 120.0f);
 	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a body can't get through - a clip)\n", int(from->GetID()), int(to->GetID()));
 }

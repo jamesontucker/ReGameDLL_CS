@@ -2849,10 +2849,14 @@ void CCSBot::LsRideTick()
 		b.spot = mid + b.offset;
 		b.move = true;
 		// (a ferry still coming in: up to the edge, then on once it's a step off)
-		if (m.ferry && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) > 60.0f)
+		// (a stop's box, where it'll be: up against the edge by it)
+		Vector flo, fhi;
+		BoxAt(m, m.stops[b.from].origin, &flo, &fhi);
+		bool onWay = m.ferry && DotProduct(m.stops[b.from].origin - pM->pev->origin, pM->pev->velocity) > 0.0f;
+		if (m.ferry && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) > (onWay ? 70.0f : 110.0f))
 		{
-			b.spot = b.boardFrom;
-			b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(36.0f);
+			b.spot = Vector(clamp(float(pev->origin.x), float(flo.x), float(fhi.x)), clamp(float(pev->origin.y), float(flo.y), float(fhi.y)), pev->origin.z);
+			b.move = Dist2D(pev->origin, flo, fhi) > 52.0f;
 			b.jump = false;
 			break;
 		}
