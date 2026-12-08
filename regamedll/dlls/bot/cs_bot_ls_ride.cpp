@@ -2848,6 +2848,14 @@ void CCSBot::LsRideTick()
 		}
 		b.spot = mid + b.offset;
 		b.move = true;
+		// (a ferry still coming in: up to the edge, then on once it's a step off)
+		if (m.ferry && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) > 60.0f)
+		{
+			b.spot = b.boardFrom;
+			b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(36.0f);
+			b.jump = false;
+			break;
+		}
 		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
 		if (now >= b.gateCheckAt && now - b.since > 1.5f)
 		{
