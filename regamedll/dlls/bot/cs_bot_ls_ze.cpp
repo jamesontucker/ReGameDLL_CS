@@ -40,6 +40,7 @@ bool LsNavStroll(class CNavArea *A, class CNavArea *B);	// (cs_bot_ls_deathrun.c
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
 cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr };	// humans walk through each other
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
@@ -3290,7 +3291,8 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 {
 	float now = gpGlobals->time;
 	float delay = ZeStarterDelay(s_zeSw[si], pRide->pev->targetname);
-	Vector at = pRide->pev->origin;
+	// (its middle: a brush with no origin of its own starts at 0 0 0, wherever it's drawn - ze_dustwood_lb's heli, never called)
+	Vector at = (pRide->pev->absmin + pRide->pev->absmax) * 0.5f;
 	float reach = Q_min(1500.0f, Q_max(350.0f, 0.5f * 240.0f * delay));
 	// (called to a pad: by the pad, not where it starts - ze_jurassicpark4's heli)
 	if (LsRidePad(s_zeRide, s_zeRideBoard, &at))
@@ -4582,6 +4584,57 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 // Two humans in the escape's ride pass through each other, as Zombie Escape servers' semiclip has it: the engine moves a
 // train's riders one by one, and one carried into the next stops the train for good (ze_jurassicpark4's heli hung by its
 // pad with eleven aboard). People and bots alike; zombies still block, and are blocked
+// Zombie Escape's humans walk through each other, as ZE servers' semiclip has it: one stopped in a single-file way (a ramp,
+// a beam) held up everyone behind it - ze_dustwood_lb's first ramp, whose lane a human standing beside it blocks, caught the
+// whole pack in most rounds. Two caught inside each other as one turns walk out of each other
+bool LsZePass(edict_t *pA, edict_t *pB)
+{
+	if (!s_zeOn || cv_bot_ls_ze_pass.value <= 0.0f || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))
+		return false;
+	if (pA->v.deadflag != DEAD_NO || pB->v.deadflag != DEAD_NO)
+		return false;
+	int sa = LsZpSide(ENTINDEX(pA)), sb = LsZpSide(ENTINDEX(pB));
+	if (sa == LS_ZP_HUMAN && sb == LS_ZP_HUMAN)
+		return true;
+	return pA->v.absmin.x + 3.0f < pB->v.absmax.x - 3.0f && pA->v.absmax.x - 3.0f > pB->v.absmin.x + 3.0f
+		&& pA->v.absmin.y + 3.0f < pB->v.absmax.y - 3.0f && pA->v.absmax.y - 3.0f > pB->v.absmin.y + 3.0f
+		&& pA->v.absmin.z + 3.0f < pB->v.absmax.z - 3.0f && pA->v.absmax.z - 3.0f > pB->v.absmin.z + 3.0f;
+}
+
+bool LsZeWalksThrough(CBasePlayer *p)
+{
+	return s_zeOn && cv_bot_ls_ze_pass.value > 0.0f && LsZpSide(p->entindex()) == LS_ZP_HUMAN;
+}
+
+// for one player's move (the engine asks nothing about players in it): the ones it walks through, not solid meanwhile
+static int s_zePassed[MAX_CLIENTS + 1];
+void LsZePassEnd()
+{
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+		if (s_zePassed[i])
+		{
+			edict_t *e = INDEXENT(i);
+			if (e && e->v.solid == SOLID_NOT && e->v.deadflag == DEAD_NO)
+				e->v.solid = s_zePassed[i];
+			s_zePassed[i] = 0;
+		}
+}
+
+void LsZePassBegin(edict_t *pPlayer)
+{
+	LsZePassEnd();
+	if (!s_zeOn || !pPlayer)
+		return;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || p->pev->solid == SOLID_NOT || !LsZePass(pPlayer, p->edict()))
+			continue;
+		s_zePassed[i] = p->pev->solid;
+		p->pev->solid = SOLID_NOT;
+	}
+}
+
 bool LsZeRidersPass(edict_t *pA, edict_t *pB)
 {
 	if (!s_zeOn || s_zeRide < 0 || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))

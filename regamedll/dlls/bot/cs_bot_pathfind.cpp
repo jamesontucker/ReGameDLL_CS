@@ -27,6 +27,7 @@
 */
 
 #include "precompiled.h"
+bool LsZeWalksThrough(CBasePlayer *p);	// cs_bot_ls_ze.cpp
 
 
 
@@ -1543,7 +1544,7 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 
 	// dont use adjustedGoal, as it can vary wildly from the feeler adjustment
 	// (Loner-Strike: deathrun runners pass through each other)
-	if (!IsAttacking() && !LsDrRunner() && IsFriendInTheWay(&m_goalPosition))
+	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && IsFriendInTheWay(&m_goalPosition))
 	{
 		if (!m_isWaitingBehindFriend)
 		{
