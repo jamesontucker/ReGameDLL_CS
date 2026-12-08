@@ -2196,6 +2196,7 @@ bool LsHintsCosts();
 void LsPlansRegister();
 void LsPlansStep();
 bool LsPlansActive(int team);			// a side is carrying one out
+bool LsClanMates(CBasePlayer *a, CBasePlayer *b);	// (cs_bot_ls.cpp: the same clan tag)
 int LsPlanSite(int team);				// the bomb site it goes to (-1 none)
 void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther);
 Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *src);	// a grenade leaving a hand: its speed
