@@ -1719,7 +1719,7 @@ bool LsIoCosts()
 {
 	// (teleports only: on a map with teleports to use or keep out of, or rooms it never gets out of; in
 	// Zombie Escape, one with deadly floors too)
-	return LsIoOn() && s_ready && (LsIoFull() || s_teleMap || (LsZeOn() && s_anyDeadly));
+	return LsIoOn() && (s_ready && s_navLoads == g_lsNavLoads) && (LsIoFull() || s_teleMap || (LsZeOn() && s_anyDeadly));
 }
 
 // a link through a teleport (live or not)
@@ -2479,7 +2479,7 @@ void CCSBot::LsIoTick()
 // After the state machine: at a button, look at it and press (use, or shoot it)
 void CCSBot::LsIoPostUpdate()
 {
-	if (!LsIoOn() || !LsIoFull() || !s_ready || !IsAlive() || IsAttacking())
+	if (!LsIoOn() || !LsIoFull() || !(s_ready && s_navLoads == g_lsNavLoads) || !IsAlive() || IsAttacking())
 		return;
 	int me = entindex();
 	if (me < 1 || me > MAX_CLIENTS)
@@ -2592,7 +2592,7 @@ void CCSBot::LsIoPostUpdate()
 // since the path was made (another way)
 void CCSBot::LsIoPathTick()
 {
-	if (!LsIoOn() || !s_ready)
+	if (!LsIoOn() || !(s_ready && s_navLoads == g_lsNavLoads))
 		return;
 	int me = entindex();
 	if (me < 1 || me > MAX_CLIENTS)
@@ -2764,7 +2764,7 @@ bool CCSBot::LsIoDropMeant() const
 
 void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
-	if (!bot->IsBot() || !bot->IsAlive() || !LsIoOn() || !LsIoFull() || !s_ready || (*forward == 0.0f && *strafe == 0.0f))
+	if (!bot->IsBot() || !bot->IsAlive() || !LsIoOn() || !LsIoFull() || !(s_ready && s_navLoads == g_lsNavLoads) || (*forward == 0.0f && *strafe == 0.0f))
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	// (on its way into a teleport its path goes through - off a ledge, too)
@@ -2810,7 +2810,7 @@ void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short 
 // Grenade arenas: a bot with HE grenades and nothing else throws as in Grenade War
 bool LsIoNadeArena()
 {
-	return LsIoOn() && LsIoFull() && s_ready;
+	return LsIoOn() && LsIoFull() && (s_ready && s_navLoads == g_lsNavLoads);
 }
 
 // ---- ls_io --------------------------------------------------------------------------------------------
