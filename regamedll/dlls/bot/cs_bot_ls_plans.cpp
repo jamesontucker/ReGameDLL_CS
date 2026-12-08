@@ -516,6 +516,18 @@ static int ZoneAt(const Vector &at)
 	return best;
 }
 
+// Stops found to have no way there on this map (by the nav when a plan starts, or by a bot that tried for 15 s):
+// passed over at once after that, said once
+static std::vector<Vector> s_noWay;
+
+static bool NoWay(const Vector &at)
+{
+	for (const Vector &v : s_noWay)
+		if ((v - at).IsLengthLessThan(120.0f))
+			return true;
+	return false;
+}
+
 static Vector OnNav(const Vector &at)
 {
 	CNavArea *area = TheNavAreaGrid.GetNavArea(&at);
@@ -1212,6 +1224,27 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	s.plan = p;
 	s.on = true;
 	s.assigned = false;
+	// (a stop the nav has no way to from the side's spawn - a post inside a shut cell block, a typo: noted once,
+	// passed over by the bots)
+	const Vector *home = LsEnemySpawn(team == CT ? TERRORIST : CT);
+	CNavArea *homeArea = home ? TheNavAreaGrid.GetNearestNavArea(home) : nullptr;
+	for (int g = 0; homeArea && g < (int)s.plan.groups.size(); g++)
+		for (int k = 1; k < (int)s.plan.groups[g].stops.size(); k++)
+		{
+			Vector at = s.plan.groups[g].stops[k].at;
+			if (NoWay(at))
+				continue;
+			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at);
+			Vector on = OnNav(at);
+			ShortestPathCost cost;
+			bool far = (on - at).IsLengthGreaterThan(300.0f);
+			if (far || !area || (area != homeArea && !NavAreaBuildPath(homeArea, area, &on, cost)))
+			{
+				s_noWay.push_back(at);
+				Note("unreachable team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f (%s)", TeamName(team), p.name.c_str(), g, k, at.x, at.y, at.z,
+					far ? "off the nav" : "no way from the spawn");
+			}
+		}
 	s.why = why;
 	s.startAt = gpGlobals->time;
 	Publish(Slot(team), p.name.c_str(), !Q_strcmp(why, "called"));
@@ -2574,6 +2607,7 @@ void P::NewMap()
 	if (Q_strcmp(s_map, STRING(gpGlobals->mapname)) != 0)
 	{
 		Q_strlcpy(s_map, STRING(gpGlobals->mapname));
+		s_noWay.clear();
 		s_hash = 0;
 		s_navLoads = -1;
 		s_round = -1;
@@ -3162,8 +3196,10 @@ bool P::Drive(CCSBot *me, Bot *b)
 		if (!(mine && me->IsMovingTo()) && now >= b->nextTry)
 		{
 			// (fifteen seconds of trying and no nearer, no fight on: there's no way there. The next one)
-			if (now - b->progAt > 15.0f)
+			if (now - b->progAt > 15.0f || NoWay(g.stops[b->stop].at))
 			{
+				if (!NoWay(g.stops[b->stop].at))
+					s_noWay.push_back(g.stops[b->stop].at);
 				Note("skip team=%s bot=\"%s\" group=%d stop=%d (no way there) dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop, d);
 				Next(me, b);
 				return true;
