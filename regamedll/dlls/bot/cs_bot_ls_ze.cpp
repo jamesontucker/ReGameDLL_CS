@@ -99,6 +99,9 @@ struct ZeSwitch
 	float waitSince = -1.0f;				// (the one by it waiting for stragglers, since then)
 	float waitRound = -100.0f;
 	float waitLast = -100.0f;				// (last waited for then)
+	float sidesRound = -100.0f;				// (a door's two sides on the nav, read then)
+	int sidesNav = -1;
+	std::set<CNavArea *> near, far;
 };
 static std::vector<ZeSwitch> s_zeSw;
 
@@ -5352,29 +5355,69 @@ bool CCSBot::LsZeShutBehind()
 		}
 		// (a door: which side of it - the switch's side is past it, the way the ones who shut it go. By the walk left alone, a
 		// door off the route's own line is never passed: ze_armyescape_b10_v2's start gate, the humans' way through it bent
-		// round a breakable beside it)
-		int axis = -1;
-		float plane = 0.0f, swSign = 0.0f;
-		Vector doorMid = (lo + hi) * 0.5f;
-		if (!sw.drops)
+		// round a breakable beside it. The sides: the nav walked out from the switch, and from the door's far side, neither
+		// through the door, 1200 units each - beyond that, the route says)
+		if (!sw.drops && (sw.sidesRound != s_zeRoundAt || sw.sidesNav != g_lsNavLoads))
 		{
-			Vector slo = pB->pev->absmin + sw.shift, shi = pB->pev->absmax + sw.shift;
-			axis = (shi.x - slo.x) < (shi.y - slo.y) ? 0 : 1;
-			plane = (slo[axis] + shi[axis]) * 0.5f;
-			swSign = swAt[axis] > plane ? 1.0f : -1.0f;
-			if (Q_fabs(swAt[axis] - plane) < 16.0f)
-				axis = -1;
+			sw.sidesRound = s_zeRoundAt;
+			sw.sidesNav = g_lsNavLoads;
+			sw.near.clear();
+			sw.far.clear();
+			Vector slo = pB->pev->absmin + sw.shift - Vector(16, 16, 0), shi = pB->pev->absmax + sw.shift + Vector(16, 16, 0);
+			auto inDoor = [&](CNavArea *a) {
+				const Extent *e = a->GetExtent();
+				float z = a->GetCenter()->z;
+				return e->lo.x < shi.x && e->hi.x > slo.x && e->lo.y < shi.y && e->hi.y > slo.y && z > slo.z - 80.0f && z < shi.z;
+			};
+			auto flood = [&](std::vector<CNavArea *> seeds, std::set<CNavArea *> &out) {
+				std::map<CNavArea *, float> dist;
+				std::vector<CNavArea *> q;
+				for (CNavArea *a : seeds)
+					if (a && !inDoor(a))
+					{
+						dist[a] = 0.0f;
+						q.push_back(a);
+					}
+				for (size_t h = 0; h < q.size(); h++)
+				{
+					CNavArea *a = q[h];
+					out.insert(a);
+					for (int d = 0; d < NUM_DIRECTIONS; d++)
+						for (int k = 0; k < a->GetAdjacentCount((NavDirType)d); k++)
+						{
+							CNavArea *b = a->GetAdjacentArea((NavDirType)d, k);
+							if (!b || inDoor(b))
+								continue;
+							float nd = dist[a] + (*b->GetCenter() - *a->GetCenter()).Length();
+							if (nd > 1200.0f || (dist.count(b) && dist[b] <= nd))
+								continue;
+							dist[b] = nd;
+							q.push_back(b);
+						}
+				}
+			};
+			Vector sp = swAt;
+			CNavArea *swArea = TheNavAreaGrid.GetNearestNavArea(&sp);
+			flood(std::vector<CNavArea *>(1, swArea), sw.near);
+			// (the far side: areas by the door, not on the switch's side)
+			std::vector<CNavArea *> seeds;
+			for (CNavArea *a : TheNavAreaList)
+			{
+				const Extent *e = a->GetExtent();
+				if (e->lo.x < shi.x + 48.0f && e->hi.x > slo.x - 48.0f && e->lo.y < shi.y + 48.0f && e->hi.y > slo.y - 48.0f
+					&& a->GetCenter()->z > slo.z - 80.0f && a->GetCenter()->z < shi.z && !inDoor(a) && !sw.near.count(a))
+					seeds.push_back(a);
+			}
+			flood(seeds, sw.far);
 		}
 		// (1 past, -1 not, 0 no telling this way)
 		auto side = [&](const Vector &o) -> int {
-			// (only by the door: along it, within its width and a little; across it, within a room's depth - beyond, the plane
-			// cuts through the rest of the map and says nothing - ze_armyescape_b10_v2's last bastion is "behind" its start gate)
-			int along = 1 - axis;
-			if (axis < 0 || Q_fabs(o.z - doorMid.z) > 300.0f || Q_fabs(o[axis] - plane) > 700.0f
-				|| o[along] < lo[along] - 300.0f || o[along] > hi[along] + 300.0f)
+			if (sw.drops)
 				return 0;
-			float d = (o[axis] - plane) * swSign;
-			return d > 40.0f ? 1 : d < -8.0f ? -1 : 0;
+			Vector op = o;
+			CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&op);
+			bool n = a && sw.near.count(a), f = a && sw.far.count(a);
+			return n && !f ? 1 : f && !n ? -1 : 0;
 		};
 		int mySide = side(pev->origin);
 		bool mePast = mySide > 0 || (mySide == 0 && at >= 0.0f && mine >= 0.0f && mine < at - 60.0f);
