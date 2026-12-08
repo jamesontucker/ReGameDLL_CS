@@ -362,6 +362,17 @@ static std::string Plain(const char *s)
 	return out;
 }
 
+// and as it's heard: a plural is the same word ("tunnels rush", by voice)
+static std::string Heard(const char *s)
+{
+	std::string p = Plain(s) + " ", out;
+	for (size_t i = 0; i < p.size(); i++)
+		if (!(p[i] == 's' && i + 1 < p.size() && p[i + 1] == ' ' && i > 1 && p[i - 1] != ' '))
+			out += p[i];
+	out.erase(out.size() - 1);
+	return out;
+}
+
 static const char *NadeName(int id)
 {
 	return id == WEAPON_FLASHBANG ? "flash" : id == WEAPON_SMOKEGRENADE ? "smoke" : id == WEAPON_HEGRENADE ? "he" : "none";
@@ -544,14 +555,14 @@ P::Throw *P::FindThrow(int id)
 // The plan some words mean: its whole name, else all of its name's words said in order
 P::Plan *P::Match(int team, const char *words)
 {
-	std::string said = Plain(words);
+	std::string said = Heard(words);
 	if (said.empty())
 		return nullptr;
 	Plan *best = nullptr;
 	size_t bestLen = 0;
 	for (Plan &p : s_plans)
 	{
-		std::string name = Plain(p.name.c_str());
+		std::string name = Heard(p.name.c_str());
 		if (p.team != team || name.empty())
 			continue;
 		if (said == name)
