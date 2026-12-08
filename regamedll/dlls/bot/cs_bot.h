@@ -1228,6 +1228,12 @@ public:
 	bool LsNadeOnly() const;						// deathmatch with nothing but a knife and grenades (Gun Game's HE level)
 	bool LsNadeWar() const;						// Grenade War: grenades that come back, nothing to shoot with (cs_bot_ls_nadewar.cpp)
 	bool LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *err);	// a throw landing by a spot, banked if need be
+	void LsUnstackTick();							// stuck inside someone a teleport put it down on: beside them
+	void LsSnipeTick();								// where this side has seen enemies (cs_bot_ls_snipe.cpp)
+	bool LsSnipePick(CNavArea *source, float range, Vector *out);	// a spot to snipe from: a view, cover, nobody else there
+	bool LsSnipeStands() const;						// ...stood up at it, over a sill
+	bool LsSnipeIdle();								// nothing to guard: to one (false: hunting)
+	bool LsSnipeMoveOn();							// a fight from one over: another
 	bool LsNadeRoom() const;						// in a grenade room: no gun, them across a wall nobody gets round
 	void LsNwRoomTick();							// ...in one or not
 	void LsNwRoomMove();							// ...on the move on its own side of it

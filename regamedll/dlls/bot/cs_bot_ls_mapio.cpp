@@ -2216,7 +2216,8 @@ void CCSBot::LsIoTick()
 			here++;
 			enemies += IsEnemy(p) ? 1 : 0;
 		}
-		if (!enemies || (here > 4 && enemies > 2))
+		// (or sat at a sniper spot: that's its way of looking, for as long as it lasts)
+		if (!enemies || (here > 4 && enemies > 2) || IsSniping())
 		{
 			b.task = T_NONE;
 			return;

@@ -162,6 +162,9 @@ void AttackState::StopAttacking(CCSBot *me)
 {
 	if (me->m_task == CCSBot::SNIPING)
 	{
+		// (Loner-Strike: they know where it is now: another spot)
+		if (me->LsSnipeMoveOn())
+			return;
 		// stay in our hiding spot
 		me->Hide(me->GetLastKnownArea(), -1.0f, 50.0f);
 	}

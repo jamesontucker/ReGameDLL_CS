@@ -267,6 +267,8 @@ void CCSBot::Update()
 	LsZpTick();	// Loner-Strike: Zombie Plague's packs and holdouts (nothing unless the kit turned it on)
 	if (LsDrTick())	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
 		m_lsStillOnPurposeAt = gpGlobals->time;	// (waiting at a trap: not stuck)
+	LsUnstackTick();	// Loner-Strike: two on a teleport's one landing spot
+	LsSnipeTick();	// Loner-Strike: sniper spots (bot_ls_snipe)
 	LsNwRoomTick();	// Loner-Strike: a grenade room with a wall down its middle (bot_ls_nadewar)
 	LsIoTick();	// Loner-Strike: a fun map's buttons, teleports, equips and arenas (bot_ls_mapio)
 	LsRideTick();	// Loner-Strike: trains and lifts to ride (bot_ls_ride)
