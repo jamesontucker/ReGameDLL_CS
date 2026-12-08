@@ -956,7 +956,7 @@ using namespace LsRide;
 
 bool LsRideCosts()
 {
-	return LsRideOn() && s_ready;
+	return LsRideOn() && (s_ready && s_navFor == g_lsNavLoads);
 }
 
 static int LinkOf(const CNavArea *area, const CNavArea *fromArea)
@@ -2421,7 +2421,7 @@ void CCSBot::LsRideTick()
 	RBot &b = s_bot[me];
 	if (!LsRideOn() || !Ready() || !IsAlive())
 	{
-		if (b.phase != P_NONE && s_ready)
+		if (b.phase != P_NONE && (s_ready && s_navFor == g_lsNavLoads))
 			SetPhase(this, b, P_NONE, nullptr);
 		b.phase = P_NONE;
 		return;
