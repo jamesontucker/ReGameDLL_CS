@@ -910,6 +910,7 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 // Along the way: hop after hop where a zombie chases or a human runs, one long flight after another where there's
 // little gravity and a lot of air control (scoutzknivez). A think
 static float s_nextHop[MAX_CLIENTS + 1];
+static float s_band[3][4];					// under 0.4, 0.4 to 0.7, over: seconds alive, moving, in the air, stuck
 static float s_askedHop[MAX_CLIENTS + 1];	// asked to hop along (gm_humanbots' gm_hb_bhop: ls_air hop), when
 static int s_askedHops[MAX_CLIENTS + 1];
 
@@ -1031,6 +1032,18 @@ void CCSBot::LsAirHopTick()
 	int idx = entindex(), which = int(cv_bot_ls_airmove_hop.value);
 	if (idx < 1 || idx > MAX_CLIENTS || !IsAlive() || s_testSkill != -1.0f)
 		return;
+	// (ls_air's count: on the move, in the air and stuck, by how good they are)
+	{
+		int band = SkillOf(this) >= 0.7f ? 2 : SkillOf(this) >= 0.4f ? 1 : 0;
+		bool up = !(pev->flags & FL_ONGROUND) && !IsOnLadder();
+		s_band[band][0] += 0.1f;
+		if (up || pev->velocity.Make2D().Length() > 100.0f)
+			s_band[band][1] += 0.1f;
+		if (up)
+			s_band[band][2] += 0.1f;
+		if (m_isStuck)
+			s_band[band][3] += 0.1f;
+	}
 	struct LsAir::Jump &j = s_jump[idx];
 	float now = gpGlobals->time;
 	if (cv_bot_ls_airmove.value <= 0.0f)
@@ -1601,5 +1614,7 @@ void LsAirCommand()
 		s_testSkill = -1.0f;
 	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights), hops %d; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
 		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_hopped, s_fastTime, s_fastCmds);
+	for (int b = 0; b < 3; b++)
+		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving), stuck %.1f\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), s_band[b][3]);
 	CONSOLE_ECHO("ls_air: test %.2f, %d of %d jumps, mark %.0f noise %.1f fast %d\n", s_testSkill, s_next, s_total, s_mark, s_noise, s_fast);
 }
