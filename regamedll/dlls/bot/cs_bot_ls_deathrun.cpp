@@ -1678,7 +1678,7 @@ void LsZeNavRepair()
 
 static bool LsDrJumps()
 {
-	return (LsDrOn() && LsDr::s_ready) || (LsZeOn() && s_zeIndexed && s_zeIndexedFor == g_lsNavLoads && !LsDrOn());
+	return (LsDrOn() && (LsDr::s_ready && LsDr::s_navLoads == g_lsNavLoads)) || (LsZeOn() && s_zeIndexed && s_zeIndexedFor == g_lsNavLoads && !LsDrOn());
 }
 
 void LsDrStep()
@@ -1722,7 +1722,7 @@ void LsDrStep()
 // A walk through this area: deadly ones never; where people died this map, costlier
 bool LsDrCosts()
 {
-	return LsDrOn() && LsDr::s_ready;
+	return LsDrOn() && (LsDr::s_ready && LsDr::s_navLoads == g_lsNavLoads);
 }
 
 bool LsDrTeleport(const CNavArea *area, const CNavArea *fromArea)
@@ -1786,7 +1786,7 @@ bool CCSBot::LsDrJumpArmed() const
 
 bool CCSBot::LsDrRunner() const
 {
-	return LsDrOn() && s_ready && m_iTeam == CT;
+	return LsDrOn() && (s_ready && s_navLoads == g_lsNavLoads) && m_iTeam == CT;
 }
 
 // Each think, before the state machine. True: it's standing still this think (waiting to leave,
@@ -2295,7 +2295,7 @@ bool CCSBot::LsDrActivatorTick()
 // looking at it, pressing use)
 void CCSBot::LsDrPostUpdate()
 {
-	if (!LsDrOn() || !s_ready || !IsAlive() || IsAttacking())
+	if (!LsDrOn() || !(s_ready && s_navLoads == g_lsNavLoads) || !IsAlive() || IsAttacking())
 		return;
 	float now = gpGlobals->time;
 	int idx = entindex();
