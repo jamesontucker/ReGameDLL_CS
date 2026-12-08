@@ -733,10 +733,41 @@ static Link *LongLink(int from, int to)
 	return nullptr;
 }
 
+// Each gap's strafe jumps this map, everyone's: made and missed, by where it takes off (a 32-unit cell)
+struct GapRecord { int x, y, z, made, missed; };
+static std::vector<GapRecord> s_gapRec;
+static int s_gapRecFor = -1;
+
+static GapRecord *GapRec(const Vector &edge, bool add)
+{
+	if (s_gapRecFor != g_lsNavLoads)
+	{
+		s_gapRec.clear();
+		s_gapRecFor = g_lsNavLoads;
+	}
+	int x = int(floorf(edge.x / 32.0f)), y = int(floorf(edge.y / 32.0f)), z = int(floorf(edge.z / 32.0f));
+	for (GapRecord &g : s_gapRec)
+		if (abs(g.x - x) <= 1 && abs(g.y - y) <= 1 && abs(g.z - z) <= 1)
+			return &g;
+	if (!add || s_gapRec.size() >= 512)
+		return nullptr;
+	s_gapRec.push_back(GapRecord{ x, y, z, 0, 0 });
+	return &s_gapRec.back();
+}
+
+// A gap the strafe jump keeps missing here (people watching would see it): at least 4 tries, under 3 in 4 made
+static bool GapBad(const Vector &edge)
+{
+	GapRecord *g = GapRec(edge, false);
+	return g && g->made + g->missed >= 4 && g->made * 4 < (g->made + g->missed) * 3;
+}
+
 static void Note(CCSBot *me, int idx, bool ok)
 {
 	Jump &j = s_jump[idx];
 	(ok ? s_made : s_missed)[j.kind]++;
+	if (GapRecord *g = GapRec(j.edge, true))
+		(ok ? g->made : g->missed)++;
 	if (ok)
 		s_fail[idx].n = 0;
 	else
@@ -926,6 +957,10 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 	float least = 160.0f;
 	if (!l && (!Measure(p, d, &g) || (g.gap < least && !(g.land.z - g.edge.z > 20.0f && g.gap > 135.0f))))
 		return 0;
+	// (this map's own record of the jump here: one that's missed too often isn't taken - today's jump, or for a link
+	// only the strafe jump makes, another way)
+	if (GapBad(g.edge))
+		return l ? -1 : 0;
 	if (LsAirStart(bot, g, true))
 		return 1;
 	if (cv_bot_ls_airmove.value > 1.0f && f.askAt < -50.0f)
@@ -1138,6 +1173,46 @@ bool CCSBot::LsAirFightFlight(float skill)
 	return true;
 }
 
+// Where people fell or burned to death this map (zombie modes: no hopping by those places)
+struct FallSpot { Vector at; float when; };
+static std::vector<FallSpot> s_falls;
+static int s_fallsFor = -1;
+static bool s_wasAlive[MAX_CLIENTS + 1];
+static Vector s_lastGround[MAX_CLIENTS + 1];
+
+static void LsAirFallsStep()
+{
+	if (s_fallsFor != g_lsNavLoads)
+	{
+		s_falls.clear();
+		s_fallsFor = g_lsNavLoads;
+	}
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		bool alive = p && p->IsAlive();
+		if (alive && (p->pev->flags & FL_ONGROUND))
+			s_lastGround[i] = p->pev->origin;
+		if (s_wasAlive[i] && !alive && p)
+		{
+			// (killed by the world or a hurt, not a player: a fall, lava, a pit)
+			edict_t *infl = p->pev->dmg_inflictor;
+			bool byPlayer = infl && !FNullEnt(infl) && (infl->v.flags & FL_CLIENT) && infl != p->edict();
+			if (!byPlayer && s_falls.size() < 128)
+				s_falls.push_back(FallSpot{ s_lastGround[i], gpGlobals->time });
+		}
+		s_wasAlive[i] = alive;
+	}
+}
+
+static bool LsAirNearFall(const Vector &at)
+{
+	for (const FallSpot &f : s_falls)
+		if ((f.at - at).Make2D().IsLengthLessThan(320.0f) && Q_fabs(f.at.z - at.z) < 160.0f)
+			return true;
+	return false;
+}
+
 // A door (or a door that's a floor's edge, a gate) near a spot
 static bool LsAirNearDoor(const Vector &at)
 {
@@ -1332,7 +1407,7 @@ void CCSBot::LsAirHopTick()
 			z = at;
 			// (zombie modes: no drop beside the way - a hop that drifts doesn't go off a ledge - and no door or ladder by it)
 			if (floor && zombies)
-				floor = FloorAt(q.x - to.y * 56.0f, q.y + to.x * 56.0f, z, 30.0f, 40.0f, &side) && FloorAt(q.x + to.y * 56.0f, q.y - to.x * 56.0f, z, 30.0f, 40.0f, &side) && !LsAirNearDoor(q);
+				floor = !LsAirNearFall(q) && FloorAt(q.x - to.y * 56.0f, q.y + to.x * 56.0f, z, 30.0f, 40.0f, &side) && FloorAt(q.x + to.y * 56.0f, q.y - to.x * 56.0f, z, 30.0f, 40.0f, &side) && !LsAirNearDoor(q);
 		}
 		if (floor)
 		{
@@ -1379,7 +1454,11 @@ void CCSBot::LsAirHopTick()
 	j.chain = !low;
 	j.zombie = zombies;
 	if (zombies)
+	{
 		s_zr[4]++;
+		if (cv_bot_ls_airmove.value > 1.0f)
+			UTIL_LogPrintf("[air] %s hops at %.0f %.0f %.0f toward %.0f %.0f %.0f\n", STRING(pev->netname), pev->origin.x, pev->origin.y, pev->origin.z, spot.x, spot.y, spot.z);
+	}
 	j.asked = asked;
 	j.most = asked ? Q_max(3, s_askedHops[idx]) : 99;
 	if (asked)
@@ -1414,6 +1493,8 @@ static bool LsAirMapKind()
 // Each frame (CCSBotManager::StartFrame)
 void LsAirStep()
 {
+	if (cv_bot_ls_airmove.value > 0.0f && (LsZpOn() || LsZeOn()))
+		LsAirFallsStep();
 	// (after the map's first seconds: its mode's settings, its nav and the map I/O's own links are in by then)
 	if (cv_bot_ls_airmove.value <= 0.0f || gpGlobals->time < 8.0f || TheNavAreaList.empty() || !LsAirMapKind() || (s_linkFor == g_lsNavLoads && s_linkAt >= TheNavAreaList.size()))
 		return;
