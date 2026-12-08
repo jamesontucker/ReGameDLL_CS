@@ -56,6 +56,26 @@ static int s_finished = 0;
 
 extern cvar_t cv_bot_ls_ride;
 
+// A new map starts with no race (ServerActivate, before the plugins' plugin_cfg): Racing's plugin turns
+// it on again on a race map. Its "ls_mode race off" from plugin_end is queued, and the queue runs while
+// the next map loads (InstallGameRules' exec game.cfg), when the brain takes no commands: the race stayed
+// on into the next mode's map, and Classic's bots raced instead of fighting (1.2, after Racing)
+void LsRaceMapStart()
+{
+	s_raceOn = false;
+	s_raceRead = false;
+	s_raceNavFor = -1;
+	s_raceRoundAt = -2.0f;
+	s_cps.clear();
+	s_loop = false;
+	s_courseLen = 0.0f;
+	s_vehicles = false;
+	s_finishWhy[0] = '\0';
+	s_finished = 0;
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_rb[i] = RaceBot();
+}
+
 bool LsRaceOn()
 {
 	return s_raceOn && !TheNavAreaList.empty();
