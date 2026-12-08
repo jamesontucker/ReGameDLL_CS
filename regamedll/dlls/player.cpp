@@ -3538,13 +3538,14 @@ LINK_HOOK_CLASS_CHAIN(CGrenade *, CBasePlayer, ThrowGrenade, (CBasePlayerWeapon 
 CGrenade *CBasePlayer::__API_HOOK(ThrowGrenade)(CBasePlayerWeapon *pWeapon, VectorRef vecSrc, VectorRef vecThrow, float time, unsigned short usEvent)
 {
 	// (Loner-Strike: noted for /savethrow; a bot's saved throw: cs_bot_ls_plans.cpp)
-	Vector vecOut = LsPlansThrow(this, pWeapon->m_iId, vecThrow);
+	Vector vecFrom = vecSrc;
+	Vector vecOut = LsPlansThrow(this, pWeapon->m_iId, vecThrow, &vecFrom);
 	CGrenade *pGrenade = nullptr;
 	switch (pWeapon->m_iId)
 	{
-	case WEAPON_HEGRENADE:    pGrenade = CGrenade::ShootTimed2(pev, vecSrc, vecOut, time, m_iTeam, usEvent); break;
-	case WEAPON_FLASHBANG:    pGrenade = CGrenade::ShootTimed(pev, vecSrc, vecOut, time); break;
-	case WEAPON_SMOKEGRENADE: pGrenade = CGrenade::ShootSmokeGrenade(pev, vecSrc, vecOut, time, usEvent); break;
+	case WEAPON_HEGRENADE:    pGrenade = CGrenade::ShootTimed2(pev, vecFrom, vecOut, time, m_iTeam, usEvent); break;
+	case WEAPON_FLASHBANG:    pGrenade = CGrenade::ShootTimed(pev, vecFrom, vecOut, time); break;
+	case WEAPON_SMOKEGRENADE: pGrenade = CGrenade::ShootSmokeGrenade(pev, vecFrom, vecOut, time, usEvent); break;
 	}
 	LsPlansThrown(this, pGrenade);
 

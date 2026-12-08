@@ -48,7 +48,7 @@ enum { PA_GO, PA_WAIT, PA_HOLD };							// what's done at a stop
 enum { PW_ANY, PW_PISTOL, PW_BROKE };						// when a plan is used
 enum { PB_PISTOL, PB_WON, PB_LOST, PB_GUN, PB_SLUMP, PB_LAST, PB_SLOTS };
 enum { PH_NONE, PH_GO, PH_WAIT, PH_HOLD, PH_DONE, PH_OUT };	// where a bot is in it
-enum { SV_NONE, SV_WALK, SV_SETTLE, SV_AIM, SV_RUN, SV_AIR, SV_OUT, SV_PLAIN };	// a throw on its way
+enum { SV_NONE, SV_WALK, SV_SETTLE, SV_AIM, SV_RUN, SV_AIR, SV_OUT };	// a throw on its way
 enum { HOW_STAND, HOW_DUCK, HOW_JUMP, HOW_RUN };
 enum { K_ANY, K_AWP, K_ENTRY, K_SUPPORT, K_LURK, K_BOMB, K_CALLER, K_ANCHOR, K_ROTATOR };
 static const char *const s_kindName[] = { "any", "awp", "entry", "support", "lurk", "bomb", "caller", "anchor", "rotator" };
@@ -160,11 +160,12 @@ struct LsPlans
 		int reserve = 0;			// (a group's gun wish: the group + 1)
 		float stamp = -1.0f;		// the state it was put in (its time): still in it?
 		// a throw
-		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0;
-		bool svOnGo = false, letGo = false;
+		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0, svTry = 0;
+		bool svOnGo = false, letGo = false, svUnsafe = false;
 		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f;
 		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
 		Vector svTo;
+		Throw thr;					// the throw itself: the saved one, or one worked out on the spot
 	};
 	// the last throw of each player
 	struct Thrown
@@ -174,6 +175,8 @@ struct LsPlans
 		Vector at, vel, pv, pos, want;
 		float pitch = 0.0f, yaw = 0.0f;
 		bool flying = false, landed = false, planned = false;
+		int saved = 0;
+		float away = 0.0f, err = 0.0f;
 		EntityHandle<CBaseEntity> ent;
 	};
 
@@ -2032,7 +2035,8 @@ void P::Flights()
 		if (t.kind == WEAPON_SMOKEGRENADE && by && (by->m_iTeam == CT || by->m_iTeam == TERRORIST))
 			s_side[Slot(by->m_iTeam)].smokeAt = gpGlobals->time;
 		if (t.planned)
-			Note("landed who=%d kind=%s at=%.0f,%.0f,%.0f off=%.0f", i, NadeName(t.kind), t.pos.x, t.pos.y, t.pos.z, float((t.pos - t.want).Length()));
+			Note("landed who=%d kind=%s saved=%d how=%s away=%.1f err=%.1f at=%.0f,%.0f,%.0f off=%.0f", i, NadeName(t.kind), t.saved, s_howName[t.how], t.away, t.err,
+				t.pos.x, t.pos.y, t.pos.z, float((t.pos - t.want).Length()));
 	}
 	s_flying = flying;
 }
@@ -2166,7 +2170,9 @@ void P::Next(CCSBot *me, Bot *b)
 void P::Wait(CCSBot *me, Bot *b)
 {
 	me->SetTask(CCSBot::HOLD_POSITION);
-	me->Hide(me->GetLastKnownArea(), 40.0f, 150.0f, true);
+	// (where it is: each came to a spot of its own)
+	Vector here = OnNav(me->pev->origin);
+	me->Hide(&here, 40.0f, true);
 	me->SetDisposition(CCSBot::OPPORTUNITY_FIRE);
 	b->stamp = me->GetStateTimestamp();
 	b->nextTry = gpGlobals->time + 1.5f;
@@ -2437,11 +2443,14 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	b->svStop = b->stop;
 	b->svKind = kind;
 	b->svSaved = t ? t->id : 0;
+	b->thr = t ? *t : Throw();
 	// (a flash or HE at a meeting goes when they do; a smoke as soon as it's there)
 	b->svOnGo = st.meet >= 0 && s.meets <= st.meet && kind != WEAPON_SMOKEGRENADE;
 	b->svAt = now + RANDOM_FLOAT(0.1f, 0.4f) + (skill < 0.5f ? RANDOM_FLOAT(0.5f, 3.0f) * (1.0f - skill) : 0.0f);
 	b->svUntil = now + (t ? 14.0f : 9.0f);
 	b->svPhaseAt = now;
+	b->svTry = 0;
+	b->svUnsafe = false;
 	b->letGo = false;
 	// (how well it throws: its hand is off by this much, the same way as any of its grenades)
 	float bad = Q_min(1.0f, (1.0f - skill) * (1.2f - me->LsTrait(42)));
@@ -2545,60 +2554,57 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 		ThrowEnd(me, b, "took too long");
 		return false;
 	}
-	const Throw *t = b->svSaved ? FindThrow(b->svSaved) : nullptr;
-	if (b->svSaved && !t)
+	Throw *t = &b->thr;
+	if (!b->svSaved && b->sv == SV_WALK)
 	{
-		ThrowEnd(me, b, "gone");
-		return false;
-	}
-	if (!t)
-	{
-		// ---- just a flash, smoke or HE toward the next stretch
-		if (b->sv == SV_WALK)
-		{
-			if (now < b->svAt)
-				return true;
-			const Stop &st = g.stops[b->svStop];
-			const Stop *to = b->svStop + 1 < (int)g.stops.size() ? &g.stops[b->svStop + 1] : nullptr;
-			static const float fracs[] = { 1.0f, 0.75f, 1.3f, 0.5f };
-			Vector target, aim, burst;
-			bool ok = false, unsafe = false;
-			for (float f : fracs)
-			{
-				if (!StretchTarget(me, st, to, f, &target) || !me->LsPlanThrow(b->svKind, target, 260.0f, &aim, &burst))
-					continue;
-				if ((b->svKind == WEAPON_FLASHBANG && !me->LsFlashSafe(burst, false)) || (b->svKind == WEAPON_HEGRENADE && !LsHeSafe(me, burst)))
-				{
-					unsafe = true;
-					continue;
-				}
-				ok = true;
-				break;
-			}
-			if (!ok)
-			{
-				// (a teammate in the way of it: a moment, then never mind)
-				if (unsafe && now < b->svAt + 2.5f)
-					return true;
-				ThrowEnd(me, b, unsafe ? "a teammate's there" : "no throw lands there");
-				return false;
-			}
-			me->m_lsNadeBurst = burst;
-			b->svTo = burst;
-			me->LsNadeStart(b->svKind, aim, 4.0f);
-			b->sv = SV_PLAIN;
-			b->svPhaseAt = now;
-			b->svUntil = Q_max(b->svUntil, now + 7.0f);
-			me->LsWhy("plan: throwing");
+		// ---- just a flash, smoke or HE toward the next stretch: the grenade out, where it is
+		if (now < b->svAt)
 			return true;
-		}
-		// (called off by the grenade code: an enemy, walked on)
-		if (b->sv == SV_PLAIN && me->m_lsNadePhase == 0)
+		me->SelectItem(b->svKind == WEAPON_FLASHBANG ? "weapon_flashbang" : b->svKind == WEAPON_SMOKEGRENADE ? "weapon_smokegrenade" : "weapon_hegrenade");
+		me->m_lsNadePhase = CCSBot::LS_NADE_PLAN;
+		*t = Throw();
+		t->kind = b->svKind;
+		t->at = b->svTo = me->pev->origin;
+		me->DestroyPath();
+		b->sv = SV_SETTLE;
+		b->svPhaseAt = now;
+		b->svUntil = now + 7.0f;
+		return true;
+	}
+	if (!b->svSaved && b->sv == SV_SETTLE)
+	{
+		// (up from a crouch first: the arc's worked out from where its eyes will be)
+		if (now - b->svPhaseAt < 0.35f)
+			return true;
+		const Stop &st = g.stops[b->svStop];
+		const Stop *to = b->svStop + 1 < (int)g.stops.size() ? &g.stops[b->svStop + 1] : nullptr;
+		static const float fracs[] = { 1.0f, 0.75f, 1.3f, 0.5f };
+		Vector target, aim, burst;
+		// (as near the spot as it can; failing that, somewhere about it; one try a think: each works out
+		// a dozen arcs)
+		int k = b->svTry++;
+		bool ok = StretchTarget(me, st, to, fracs[k % 4], &target) && me->LsPlanThrow(b->svKind, target, k < 4 ? 260.0f : 480.0f, &aim, &burst);
+		if (ok && ((b->svKind == WEAPON_FLASHBANG && !me->LsFlashSafe(burst, false)) || (b->svKind == WEAPON_HEGRENADE && !LsHeSafe(me, burst))))
 		{
-			ThrowEnd(me, b, "called off");
+			ok = false;
+			b->svUnsafe = true;
+		}
+		if (!ok)
+		{
+			// (a teammate in the way of it: once more round, then never mind)
+			if (k < (b->svUnsafe ? 15 : 7))
+				return true;
+			ThrowEnd(me, b, b->svUnsafe ? "a teammate's there" : "no throw lands there");
 			return false;
 		}
-		me->ResetStuckMonitor();
+		Vector ang = UTIL_VecToAngles(aim - me->GetEyePosition());
+		t->yaw = float(ang.y);
+		t->pitch = -NormalizeAngle(float(ang.x));
+		t->land = burst;
+		b->svAt = now;
+		b->sv = SV_AIM;
+		b->svPhaseAt = now;
+		me->LsWhy("plan: throwing");
 		return true;
 	}
 
@@ -2643,12 +2649,25 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 		}
 		return true;
 	case SV_SETTLE:
-		if (float((b->svTo - me->pev->origin).Length2D()) < 5.0f || now - b->svPhaseAt > 2.0f)
+	{
+		// (right on it; or close, after a moment; a teammate standing there: not from beside it)
+		float off = float((b->svTo - me->pev->origin).Length2D()), waited = now - b->svPhaseAt;
+		// (and stopped: it slides a step from a run)
+		bool still = me->pev->velocity.Make2D().IsLengthLessThan(25.0f);
+		if (still && (off < 5.0f || (waited > 2.0f && off < 16.0f)))
 		{
 			b->sv = SV_AIM;
 			b->svPhaseAt = now;
 		}
+		else if (waited > 4.0f)
+		{
+			Note("spot off=%.0f speed=%.0f z=%.0f state=%.0f why=%s", off, float(me->pev->velocity.Length2D()), float(me->pev->origin.z - t->at.z),
+				now - me->GetStateTimestamp(), me->m_lsWhy ? me->m_lsWhy : "");
+			ThrowEnd(me, b, "couldn't get on the spot");
+			return false;
+		}
 		return true;
+	}
 	case SV_AIM:
 	{
 		CBasePlayerWeapon *w = me->GetActiveWeapon();
@@ -2794,11 +2813,9 @@ void CCSBot::LsPlanPostUpdate()
 	if (!LsPlanThrowing())
 		return;
 	P::Bot *b = P::Of(this);
-	const P::Throw *t = b->svSaved ? P::FindThrow(b->svSaved) : nullptr;
+	const P::Throw *t = &b->thr;
 	ResetStuckMonitor();
 	LsHoldStill();
-	if (!t)
-		return;
 	if (t->how == HOW_DUCK && b->sv >= SV_AIM)
 		Crouch();
 	else
@@ -2806,9 +2823,11 @@ void CCSBot::LsPlanPostUpdate()
 	if (b->sv == SV_SETTLE || b->sv == SV_AIM)
 	{
 		float d = float((b->svTo - pev->origin).Length2D());
-		if (d > 3.0f && b->sv == SV_SETTLE)
+		// (brakes in time: a walk for the last steps, the keys up right by it)
+		float speed = float(pev->velocity.Length2D());
+		if (d > 3.0f && b->sv == SV_SETTLE && d > speed * 0.06f)
 		{
-			if (d < 40.0f)
+			if (d < 70.0f)
 				Walk();
 			MoveTowardsPosition(&b->svTo);
 		}
@@ -2829,11 +2848,25 @@ bool CCSBot::LsPlanAimTick()
 	if (!LsPlanThrowing())
 		return false;
 	P::Bot *b = P::Of(this);
-	const P::Throw *t = b->svSaved ? P::FindThrow(b->svSaved) : nullptr;
-	if (!t || b->sv < SV_AIM || b->sv == SV_PLAIN)
+	const P::Throw *t = &b->thr;
+	if (b->sv < SV_AIM)
 		return false;
 	SetLookAngles(t->yaw + b->errYaw, t->pitch + b->errPitch);
 	return true;
+}
+
+// Its own flash is on its way: a look away from it, as with any it throws (the careless don't)
+void CCSBot::LsPlanFlashed(int kind, const Vector &burst)
+{
+	if (kind != WEAPON_FLASHBANG || !(LsSkill() >= 0.45f || LsMatch() || LsTrait(43) > 0.4f))
+		return;
+	Vector away = GetEyePosition() - (burst - GetEyePosition()).Normalize() * 300.0f;
+	away.z = GetEyePosition().z - 40.0f;
+	m_lsNadeBurst = burst;
+	ClearLookAt();
+	SetLookAt("Loner-Strike: away from its flash", &away, PRIORITY_HIGH, 1.4f);
+	m_lsNadePhase = 3;
+	m_lsNadePhaseAt = gpGlobals->time;
 }
 
 bool CCSBot::LsPlanLetGo() const
@@ -2932,7 +2965,7 @@ void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther
 // A grenade leaving someone's hand: noted (for /savethrow), and a bot's saved throw given the speed it
 // was saved with, off by the bot's own error. (It's on the very spot, so its own hand would be close;
 // the frame it lets go on isn't a person's.)
-Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel)
+Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *src)
 {
 	Vector out = vel;
 	int i = pPlayer->entindex();
@@ -2947,22 +2980,33 @@ Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel)
 		if (b && b->sv >= SV_SETTLE && b->svKind == kind)
 		{
 			th.planned = true;
-			th.want = b->svTo;
-			const P::Throw *t = b->svSaved ? P::FindThrow(b->svSaved) : nullptr;
-			if (t)
+			const P::Throw t = b->thr;
+			th.want = t.land;
+			float away = float((t.at - pPlayer->pev->origin).Length2D());
+			if (b->svSaved)
+				P::Note("release saved=%d how=%s away=%.1f speed_off=%.0f err=%.1f,%.1f", t.id, s_howName[t.how], away, float((vel - t.vel).Length()), b->errYaw, b->errPitch);
+			if (b->svSaved && cv_bot_ls_throw_fix.value > 0.0f && away < (t.how == HOW_RUN || t.how == HOW_JUMP ? 90.0f : 48.0f))
 			{
-				th.want = t->land;
-				float away = float((t->at - pPlayer->pev->origin).Length2D());
-				P::Note("release saved=%d away=%.1f speed_off=%.0f err=%.1f,%.1f", t->id, away, float((vel - t->vel).Length()), b->errYaw, b->errPitch);
-				if (cv_bot_ls_throw_fix.value > 0.0f && away < 48.0f)
+				float a = b->errYaw * float(M_PI) / 180.0f;
+				out = Vector(t.vel.x * cosf(a) - t.vel.y * sinf(a), t.vel.x * sinf(a) + t.vel.y * cosf(a), t.vel.z);
+				out.z -= float(t.vel.Length2D()) * sinf(b->errPitch * float(M_PI) / 180.0f);
+				out = out * b->errSpeed;
+				// (a few units off the spot: from the spot, if nothing's in between)
+				Vector shift(t.at.x - pPlayer->pev->origin.x, t.at.y - pPlayer->pev->origin.y, 0.0f);
+				if (away < (t.how == HOW_STAND || t.how == HOW_DUCK ? 20.0f : 48.0f))
 				{
-					float a = b->errYaw * float(M_PI) / 180.0f;
-					out = Vector(t->vel.x * cosf(a) - t->vel.y * sinf(a), t->vel.x * sinf(a) + t->vel.y * cosf(a), t->vel.z);
-					out.z -= float(t->vel.Length2D()) * sinf(b->errPitch * float(M_PI) / 180.0f);
-					out = out * b->errSpeed;
+					TraceResult tr;
+					UTIL_TraceLine(*src, *src + shift, ignore_monsters, pPlayer->edict(), &tr);
+					if (tr.flFraction >= 1.0f && !tr.fStartSolid)
+						*src = *src + shift;
 				}
 			}
+			th.saved = b->svSaved;
+			th.away = away;
+			th.err = Q_fabs(b->errYaw) + Q_fabs(b->errPitch);
+			th.how = t.how;
 			P::ThrowEnd(me, b, "thrown");
+			me->LsPlanFlashed(kind, t.land);
 		}
 	}
 	th.uid = Uid(pPlayer);

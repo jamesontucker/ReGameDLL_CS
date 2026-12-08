@@ -1168,6 +1168,7 @@ public:
 	bool LsPlanMoving() const;						// and not (yet) holding a spot for it
 	bool LsPlanThrowing() const;					// its throw, right now
 	bool LsPlanLetGo() const;
+	void LsPlanFlashed(int kind, const Vector &burst);
 	bool LsPlanHoldYaw(float *yaw) const;			// where to look from the spot it's holding
 	void LsPlanPush(const CCSBotManager::Zone *site, const Vector &dest);	// its last leg into a site: the team's push
 	bool LsPlanStays() const;						// told not to rotate
@@ -2186,7 +2187,7 @@ void LsPlansStep();
 bool LsPlansActive(int team);			// a side is carrying one out
 int LsPlanSite(int team);				// the bomb site it goes to (-1 none)
 void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther);
-Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel);	// a grenade leaving a hand: its speed
+Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *src);	// a grenade leaving a hand: its speed
 void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
 void Bot_LsPlanCommand();				// ls_plan
 int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke
