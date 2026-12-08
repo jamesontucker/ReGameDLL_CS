@@ -173,7 +173,7 @@ struct LsPlans
 	};
 	struct Bot
 	{
-		int uid = 0, round = -1, phase = PH_NONE;
+		int uid = 0, round = -1, team = 0, phase = PH_NONE;
 		int group = 0, slot = 0, stop = 0, tries = 0;
 		Vector dest;
 		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f;
@@ -1172,7 +1172,11 @@ P::Bot *P::Of(const CCSBot *me)
 	if (i < 1 || i > MAX_CLIENTS)
 		return nullptr;
 	Bot &b = s_bots[i];
-	if (b.phase == PH_NONE || b.round != LsRoundSerial() || b.uid != Uid(const_cast<CCSBot *>(me)))
+	if (b.phase == PH_NONE || b.round != LsRoundSerial() || b.uid != Uid(const_cast<CCSBot *>(me)) || (me->m_iTeam != CT && me->m_iTeam != TERRORIST))
+		return nullptr;
+	// (moved to the other side mid-round: that plan isn't its own)
+	const std::vector<Group> &gs = s_side[Slot(me->m_iTeam)].plan.groups;
+	if (b.team != me->m_iTeam || b.group >= (int)gs.size() || b.stop >= (int)gs[b.group].stops.size())
 		return nullptr;
 	return &b;
 }
@@ -1453,6 +1457,7 @@ void P::Assign(int team, bool midRound)
 			Bot &b = s_bots[me->entindex()];
 			b = Bot();
 			b.uid = Uid(me);
+			b.team = team;
 			b.round = LsRoundSerial();
 			b.phase = PH_GO;
 			b.group = g;
@@ -1746,6 +1751,7 @@ bool P::Post(int team)
 		int uid = b.uid;
 		b = Bot();
 		b.uid = uid;
+		b.team = team;
 		b.round = LsRoundSerial();
 		b.phase = PH_GO;
 		b.group = to[i];
