@@ -913,6 +913,14 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 		return 0;
 	if (LsAirStart(bot, g, true))
 		return 1;
+	if (cv_bot_ls_airmove.value > 1.0f && f.askAt < -50.0f)
+	{
+		float spare = 0.0f, T = 0.0f;
+		Kind k = Plan(bot, HandsFor(SkillOf(bot)), g.gap, g.land.z - g.edge.z, g.room, g.narrow, &spare, &T);
+		UTIL_LogPrintf("[air] %s today's jump: gap %.0f dz %.0f room %.0f%s depth %.0f, its best jump %s (%+.0f) at %.0f %.0f %.0f\n", STRING(bot->pev->netname), g.gap, g.land.z - g.edge.z,
+			g.room, g.narrow ? " narrow" : "", g.depth, k == NONE ? "doesn't make it" : "makes it, not lined up", spare, g.edge.x, g.edge.y, g.edge.z);
+		f.askAt = -40.0f;
+	}
 	if (l)
 	{
 		// (a while at it and it can't start: lined up badly, no run-up, a slower gun out)

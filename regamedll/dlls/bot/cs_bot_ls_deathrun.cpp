@@ -2760,7 +2760,9 @@ void CCSBot::LsDrPathTick()
 			}
 		}
 		// (wider than a running jump surely makes: a strafe jump, if it's this one's to make; else today's jump)
-		if (!climb && r.paceCached <= 0.0f && (pev->origin - takeoff).Make2D().IsLengthLessThan(340.0f))
+		// (every gap but a ledge it climbs: judged by its own reach - the length, the height, the run-up there is, what its
+		// hands get out of it - including the small blocks a full run carries past, which it can brake for in the air)
+		if (!climb && (pev->origin - takeoff).Make2D().IsLengthLessThan(340.0f))
 		{
 			Vector p(takeoff.x - d.x * 12.0f, takeoff.y - d.y * 12.0f, 0.0f);
 			p.z = A->GetZ(&p);
