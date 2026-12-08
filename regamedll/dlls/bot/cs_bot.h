@@ -1232,7 +1232,9 @@ public:
 	bool LsScopeUseful();							// someone in view, or a way they'd come: worth looking down the scope
 	bool LsSnipeScopes() const;						// the scope's LsScopeTick's
 	void LsScopeTick();								// ...up down a lane, down off a wall
-	void LsOpeningTick();							// the round's first seconds: the long line to their first crossing
+	void LsOpeningTick();
+	bool LsOpeningResume();
+	bool LsOpeningOn() const;						// on it this round							// ...back to it from idle							// the round's first seconds: the long line to their first crossing
 	bool LsBuyAwp();								// about one a side, with the money (BuyState)
 	bool LsSnipeHoldFire();							// scoped, the shot not there yet: waits for it
 	bool LsSnipeStepOut();							// the bolt coming back: behind something

@@ -66,6 +66,7 @@ struct Claim
 	float badSince = 0.0f;			// scoped on nothing since then
 	float pressAt = 0.0f, noScope = 0.0f;
 	bool opening = false;			// on the opening hold (LsOpeningTick)
+	float openUntil = 0.0f;
 	int openRound = -1;
 	Vector openLane[3];
 	int openLanes = 0;
@@ -278,8 +279,13 @@ void CCSBot::LsOpeningTick()
 {
 	Claim &c = s_claim[entindex()];
 	int round = LsRoundSerial();
-	if (c.opening && (c.openRound != round || (!IsHiding() && !IsAttacking())))
+	// (over: another round, its time's up, or it was hit - the crossing knows it's there)
+	if (c.opening && (c.openRound != round || gpGlobals->time > c.openUntil || c.openUntil > gpGlobals->time + 90.0f || GetTimeSinceAttacked() < 0.3f || !IsAlive()))
+	{
+		if (c.opening && IsAlive() && c.openRound == round)
+			LsWhy("opening hold: done");
 		c.opening = false;
+	}
 	if (cv_bot_ls_snipe.value <= 0.0f || cv_bot_ls_snipe_open.value <= 0.0f || !LsFight() || LsSolo() || !LsTeamGame() || !IsAlive() || c.openRound == round)
 		return;
 	if (!TheCSBots() || TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEATHMATCH || (CSGameRules() && CSGameRules()->IsFreezePeriod()))
@@ -359,9 +365,36 @@ void CCSBot::LsOpeningTick()
 	SetTask(MOVE_TO_SNIPER_SPOT);
 	Run();
 	// (there, then the crossing's watched 10-20 s)
-	Hide(&spot, way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f), true);
+	c.openUntil = gpGlobals->time + way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f);
+	Hide(&spot, c.openUntil - gpGlobals->time, true);
 	SetDisposition(OPPORTUNITY_FIRE);
 	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f (%s)", pick, spot.x, spot.y, s_open.note[side].c_str()));
+}
+
+bool CCSBot::LsOpeningOn() const
+{
+	const Claim &c = s_claim[ENTINDEX(ENT(pev))];
+	return c.opening && c.openRound == LsRoundSerial();
+}
+
+// Back to the opening hold when something else took it off it (a grenade to get away from, the buy's end, a
+// look round): from the idle state. True: on its way back
+bool CCSBot::LsOpeningResume()
+{
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time;
+	if (!c.opening || c.openRound != LsRoundSerial() || now > c.openUntil - 2.0f || IsCarryingBomb() || LsOrderActive())
+		return false;
+	SetTask(MOVE_TO_SNIPER_SPOT);
+	Hide(&c.spot, c.openUntil - now, true);
+	if (!IsHiding())
+	{
+		c.opening = false;
+		return false;
+	}
+	SetDisposition(OPPORTUNITY_FIRE);
+	LsWhy("opening hold: back to it");
+	return true;
 }
 
 // Where this side has seen enemies (each think)
