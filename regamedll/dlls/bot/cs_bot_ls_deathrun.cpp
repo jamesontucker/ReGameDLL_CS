@@ -3410,7 +3410,10 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				// (a full jump wants a run at it; a hop its own pace, give or take)
 				// (a full jump: fast enough for the gap it is - air time about two thirds of a second - not always a full run;
 				// a short gap off a narrow catwalk has no room for the run)
-				float needSpeed = LsZeOn() ? Q_max(120.0f, Q_min(200.0f, need / 0.6f)) : 200.0f;	// (Zombie Escape only: deathrun's courses keep the full run)
+				// (fast enough for the gap it is, in every mode: a short one from a standing start at its very edge wants a step
+				// or two of run, not a full run from 40 units back - temple's runners, crowded at the edge of its first gap,
+				// couldn't back up for one, stood "stuck" and the stuck jump dropped them in)
+				float needSpeed = Q_max(120.0f, Q_min(200.0f, Q_max(0.0f, need + toEdge) / 0.6f));
 				// (a hop's pace held close: a third too fast carried runners past temple's small blocks - and with no floor
 				// behind to back up onto for a run at it, what pace there is)
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.7f * r.hopSpeed && speed < 1.15f * r.hopSpeed) : speed > needSpeed;
