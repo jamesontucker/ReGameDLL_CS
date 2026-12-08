@@ -513,7 +513,12 @@ static bool LsViewOpen(CCSBot *me, float *dist)
 bool CCSBot::LsScopeUseful()
 {
 	float dist;
-	return !LsFight() || cv_bot_ls_snipe.value <= 0.0f || IsEnemyVisible() || LsViewOpen(this, &dist);
+	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || IsEnemyVisible())
+		return true;
+	// (on the run or in the air, after someone gone from view: not down a scope)
+	if (pev->velocity.IsLengthGreaterThan(120.0f) || !(pev->flags & FL_ONGROUND))
+		return false;
+	return LsViewOpen(this, &dist);
 }
 
 bool CCSBot::LsSnipeScopes() const
