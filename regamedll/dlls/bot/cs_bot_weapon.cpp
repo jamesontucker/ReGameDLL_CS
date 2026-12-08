@@ -277,7 +277,7 @@ void CCSBot::SetAimOffset(float accuracy)
 	float range = (m_lastEnemyPosition - pev->origin).Length();
 	// (Loner-Strike: between a sniper's shots, the scope it's about to look down again - worked out from the
 	// bare view while the bolt came back, the next shot was aimed more than twice as wildly as a scoped one)
-	int fov = (LsFight() && m_bResumeZoom) ? m_iLastZoom : m_iFOV;
+	int fov = (LsFight() && m_bResumeZoom && LsSkill() > 0.4f && LsScopeHelp() > 0.0f) ? m_iLastZoom : m_iFOV;
 	const real_t maxOffset = range * (real_t(fov) / DEFAULT_FOV) * 0.1;
 	float error = maxOffset * (1 - accuracy);
 	// (Loner-Strike: a Zombie Plague human on a zombie running straight at it - no strafing,

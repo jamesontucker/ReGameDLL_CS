@@ -92,7 +92,7 @@ void CCSBot::Upkeep()
 
 				// (Loner-Strike: crouched, they're half as tall: a scoped shot at where the chest would be stood up goes over)
 				if (aimBlocked)
-					m_aimSpot.z -= feetOffset * 0.25f + (LsFight() && IsUsingSniperRifle() && (m_enemy->pev->flags & FL_DUCKING) ? 8.0f : 0.0f);
+					m_aimSpot.z -= feetOffset * 0.25f + (LsFight() && IsUsingSniperRifle() && LsScopeHelp() > 0.0f && (m_enemy->pev->flags & FL_DUCKING) ? 8.0f : 0.0f);
 
 				// (Loner-Strike: the head showing: aimed about the middle of the chest, a little
 				// higher for a good player; the recoil climbs from there. Stomach height (stock) gave
@@ -1074,6 +1074,7 @@ void CCSBot::Update()
 	LsRidePostUpdate();	// Loner-Strike: riding something (bot_ls_ride)
 	LsSjPostUpdate();	// Loner-Strike: SoccerJam movement, look and kicks (bot_ls_soccer)
 	LsZeZombieQueue();	// Loner-Strike: Zombie Escape's zombies at a ladder (bot_ls_ze_ladder_queue)
+	LsScopeTick();	// Loner-Strike: what a sniper looks at down the scope (bot_ls_snipe)
 	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
 	LsStuntPostUpdate();	// Loner-Strike: a person's fun order or party game (ls_bot boost / duel / seek ...)
 	LsApiPostUpdate();	// Loner-Strike: a plugin's freeze, look, knife, trigger (ls_bot freeze ...; nothing unless one asked)

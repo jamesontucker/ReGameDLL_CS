@@ -52,6 +52,13 @@ struct Claim
 	Vector hide, home;
 	bool hideDuck = false;
 	float clockAt = 0.0f;
+	Vector lane[5];					// where someone could come into view, from where it's sat
+	float laneWeight[5];
+	int lanes = 0;
+	Vector laneFrom;
+	float lanesAt = -999.0f, lookAt = 0.0f;
+	float badSince = 0.0f;			// scoped on nothing since then
+	float pressAt = 0.0f, noScope = 0.0f;
 	float inSince = 0.0f;			// inside another player since then
 	int round = -1;
 };
@@ -95,6 +102,16 @@ bool Clear(const Vector &a, const Vector &b)
 	UTIL_TraceLine(a, b, ignore_monsters, ignore_glass, nullptr, &tr);
 	return tr.flFraction >= 1.0f && !tr.fStartSolid;
 }
+}
+
+// How much a scope steadies a bot's shot: none on Easy (nobody new should be picked off from across the map), half
+// on Normal; gm_humanbots' bullets go by the same
+float LsScopeHelp()
+{
+	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || !TheCSBots())
+		return 0.0f;
+	int d = int(cv_bot_difficulty.value);
+	return d <= 0 ? 0.0f : d == 1 ? 0.5f : 1.0f;
 }
 
 // Where this side has seen enemies (each think)
@@ -173,6 +190,199 @@ void CCSBot::LsUnstackTick()
 			LsWhy("out of a stack");
 			return;
 		}
+}
+
+// How far it can see down the middle of its view and just round it: false a wall, the floor or the sky
+static bool LsViewOpen(CCSBot *me, float *dist)
+{
+	static const float at[5][2] = { { 0.0f, 0.0f }, { 1.5f, 0.0f }, { -1.5f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, -1.0f } };
+	Vector eye = me->GetEyePosition();
+	float middle = 0.0f;
+	int open = 0;
+	for (int k = 0; k < 5; k++)
+	{
+		Vector ang(me->pev->v_angle.x + at[k][1], me->pev->v_angle.y + at[k][0], 0.0f);
+		UTIL_MakeVectors(ang);
+		TraceResult tr;
+		UTIL_TraceLine(eye, eye + gpGlobals->v_forward * 4096.0f, ignore_monsters, ignore_glass, me->edict(), &tr);
+		float d = 4096.0f * tr.flFraction;
+		// (over everything, into the sky)
+		bool sky = tr.flFraction < 1.0f && me->pev->v_angle.x < -6.0f && UTIL_PointContents(tr.vecEndPos + gpGlobals->v_forward * 2.0f) == CONTENTS_SKY;
+		// (the floor not far off's a floor)
+		if (d > 500.0f && !sky && !(tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.7f && me->pev->v_angle.x > 12.0f && d < 900.0f))
+			open++;
+		if (k == 0)
+			middle = d;
+	}
+	*dist = middle;
+	return open >= 3 && me->pev->v_angle.x < 30.0f && me->pev->v_angle.x > -30.0f;
+}
+
+// The scope's some use now: someone in view, or a way they'd come
+bool CCSBot::LsScopeUseful()
+{
+	float dist;
+	return !LsFight() || cv_bot_ls_snipe.value <= 0.0f || IsEnemyVisible() || LsViewOpen(this, &dist);
+}
+
+bool CCSBot::LsSnipeScopes() const
+{
+	return LsFight() && cv_bot_ls_snipe.value > 0.0f;
+}
+
+// Where someone could come into view from where it's sat: the ways they've been seen, the ways in, the floor a
+// long way off on the enemy's side - only ones with a clear line to them, each a different way
+static void LsSnipeLanes(CCSBot *me, Claim &c, const Vector *ways, int nWays)
+{
+	c.lanes = 0;
+	Vector eye = me->GetEyePosition();
+	Vector theirs(0, 0, 0), mine(0, 0, 0);
+	int nTheirs = 0, nMine = 0;
+	CBaseEntity *p = nullptr;
+	while ((p = UTIL_FindEntityByClassname(p, me->m_iTeam == CT ? "info_player_deathmatch" : "info_player_start")) != nullptr && nTheirs < 8)
+	{
+		theirs = theirs + p->pev->origin;
+		nTheirs++;
+	}
+	p = nullptr;
+	while ((p = UTIL_FindEntityByClassname(p, me->m_iTeam == CT ? "info_player_start" : "info_player_deathmatch")) != nullptr && nMine < 8)
+	{
+		mine = mine + p->pev->origin;
+		nMine++;
+	}
+	if (nTheirs)
+		theirs = theirs / float(nTheirs);
+	if (nMine)
+		mine = mine / float(nMine);
+	struct Found { Vector at; float weight; };
+	std::vector<Found> found;
+	auto look = [&](const Vector &at, float weight) {
+		float d = float((at - eye).Length());
+		if (d < 500.0f || d > 4000.0f || Q_fabs(at.z - eye.z) > 0.45f * d || !Clear(eye, at))
+			return;
+		Found f;
+		f.at = at;
+		f.weight = weight * (0.5f + Q_min(d, 1500.0f) / 1500.0f);
+		found.push_back(f);
+	};
+	const Seen &s = s_seen[me->m_iTeam == CT ? 1 : 0];
+	for (int k = 0; k < s.n; k++)
+		look(s.at[k], 3.0f);
+	for (int k = 0; k < nWays; k++)
+		look(ways[k] + Vector(0, 0, HalfHumanHeight + 12.0f), 2.0f);
+	int step = Q_max(1, int(TheNavAreaList.size()) / 160), n = RANDOM_LONG(0, step - 1);
+	for (CNavArea *area : TheNavAreaList)
+	{
+		if (n++ % step)
+			continue;
+		Vector at = *area->GetCenter() + Vector(0, 0, HalfHumanHeight + 12.0f);
+		// (their side of it)
+		bool ahead = nTheirs && nMine && (at - theirs).Length() - (at - mine).Length() < (eye - theirs).Length() - (eye - mine).Length();
+		look(at, ahead ? 1.0f : 0.4f);
+	}
+	while (c.lanes < 5 && !found.empty())
+	{
+		size_t top = 0;
+		for (size_t k = 1; k < found.size(); k++)
+			if (found[k].weight > found[top].weight)
+				top = k;
+		Vector to = found[top].at - eye;
+		float yaw = atan2f(float(to.y), float(to.x)) * 57.2958f, weight = 0.0f;
+		c.lane[c.lanes] = found[top].at;
+		for (size_t k = found.size(); k-- > 0; )
+		{
+			Vector o = found[k].at - eye;
+			float off = atan2f(float(o.y), float(o.x)) * 57.2958f - yaw;
+			off = float(fmod(off + 540.0f, 360.0f)) - 180.0f;
+			if (Q_fabs(off) < 14.0f)
+			{
+				weight += found[k].weight;
+				found.erase(found.begin() + k);
+			}
+		}
+		c.laneWeight[c.lanes++] = Q_min(weight, 12.0f);
+	}
+}
+
+// Holding a spot with a scoped rifle: eyes on a way someone could come, another now and then; the scope up only
+// with a clear long view down one (near: the first zoom, a long lane: the second), and down off a wall, the
+// floor, or on the move
+void CCSBot::LsScopeTick()
+{
+	if (!LsSnipeScopes() || !IsAlive() || !IsUsingSniperRifle())
+		return;
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time;
+	bool holding = IsAtHidingSpot() && !IsAttacking() && !IsEnemyVisible();
+	bool scoped = IsUsingScope();
+	if (c.lookAt > now + 20.0f || c.pressAt > now + 5.0f || c.noScope > now + 10.0f || c.lanesAt > now)
+	{
+		c.lookAt = c.pressAt = c.noScope = 0.0f;
+		c.lanesAt = -999.0f;
+	}
+	if (holding && !IsLookingAtSpot(PRIORITY_HIGH))
+	{
+		if ((pev->origin - c.laneFrom).IsLengthGreaterThan(48.0f) || now - c.lanesAt > 25.0f)
+		{
+			c.laneFrom = pev->origin;
+			c.lanesAt = now;
+			c.lookAt = 0.0f;
+			LsSnipeLanes(this, c, m_approachPoint, m_approachPointCount);
+		}
+		if (c.lanes > 0 && now >= c.lookAt && GetTimeSinceLastSawEnemy() > 2.0f)
+		{
+			float sum = 0.0f;
+			for (int k = 0; k < c.lanes; k++)
+				sum += c.laneWeight[k];
+			float roll = RANDOM_FLOAT(0.0f, sum);
+			int pick = 0;
+			while (pick < c.lanes - 1 && roll > c.laneWeight[pick])
+				roll -= c.laneWeight[pick++];
+			float hold = RANDOM_FLOAT(4.0f, 9.0f);
+			c.lookAt = now + hold;
+			ClearLookAt();
+			SetLookAt("Loner-Strike: lane", &c.lane[pick], PRIORITY_MEDIUM, hold, false, 3.0f);
+		}
+	}
+	if (!scoped && !holding)
+	{
+		c.badSince = 0.0f;
+		return;
+	}
+	float dist = 0.0f;
+	bool open = LsViewOpen(this, &dist);
+	if (scoped && !IsEnemyVisible() && !m_bResumeZoom)
+	{
+		// (and the far zoom's for a long way off)
+		bool bad = !open || (GetZoomLevel() == HIGH_ZOOM && dist < 1000.0f) || pev->velocity.IsLengthGreaterThan(60.0f) || IsActiveWeaponReloading();
+		if (!bad)
+			c.badSince = 0.0f;
+		else if (c.badSince <= 0.0f || c.badSince > now)
+			c.badSince = now;
+		else if (now - c.badSince > 0.4f + 0.5f * (1.0f - LsSkill()) && now >= c.pressAt)
+		{
+			// (the button goes round: near zoom, far zoom, out)
+			c.pressAt = now + 0.35f;
+			c.noScope = now + 1.5f;
+			c.lookAt = Q_min(c.lookAt, now + 0.2f);
+			SecondaryAttack();
+		}
+		if (bad)
+			return;
+	}
+	else
+		c.badSince = 0.0f;
+	// up, or the other zoom (the newer ones wait till they see someone)
+	if (!holding || !open || dist < 700.0f || IsSafe() || IsActiveWeaponReloading() || IsViewMoving() || LsSkill() < 0.4f || now < c.noScope || now < c.pressAt
+		|| !IsNotMoving())
+		return;
+	int have = int(GetZoomLevel());
+	int want = dist > (have == int(HIGH_ZOOM) ? 1500.0f : 2000.0f) ? int(HIGH_ZOOM) : int(LOW_ZOOM);
+	if (have != want)
+	{
+		c.pressAt = now + 0.4f;
+		SecondaryAttack();
+	}
 }
 
 // The spot to snipe from, walked to from an area within a range (false: none worth it)
@@ -439,7 +649,7 @@ bool CCSBot::LsSnipeIdle()
 // swinging, or on someone running across - a person waits for it, the better ones longer; a new player fires
 bool CCSBot::LsSnipeHoldFire()
 {
-	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || !IsUsingScope() || !m_enemy.IsValid() || LsZpOn())
+	if (LsScopeHelp() <= 0.0f || !IsUsingScope() || !m_enemy.IsValid() || LsZpOn())
 		return false;
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time, skill = LsSkill();

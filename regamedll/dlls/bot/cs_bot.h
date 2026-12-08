@@ -1260,6 +1260,9 @@ public:
 	bool LsNadeOnly() const;						// deathmatch with nothing but a knife and grenades (Gun Game's HE level)
 	bool LsNadeWar() const;						// Grenade War: grenades that come back, nothing to shoot with (cs_bot_ls_nadewar.cpp)
 	bool LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *err);	// a throw landing by a spot, banked if need be
+	bool LsScopeUseful();							// someone in view, or a way they'd come: worth looking down the scope
+	bool LsSnipeScopes() const;						// the scope's LsScopeTick's
+	void LsScopeTick();								// ...up down a lane, down off a wall
 	bool LsSnipeHoldFire();							// scoped, the shot not there yet: waits for it
 	bool LsSnipeStepOut();							// the bolt coming back: behind something
 	bool LsSnipePeekBack();							// ...and out again
@@ -2369,6 +2372,7 @@ bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): i
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
+float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)
 int LsRoundSerial();
 const CCSBotManager::Zone *LsTSite();	// the Ts' site this round

@@ -491,10 +491,11 @@ void AttackState::OnUpdate(CCSBot *me)
 			targetRange = Q_max(targetRange, 400.0f);
 
 		// dont adjust zoom level if we're already zoomed in - just fire
-		if (me->GetZoomLevel() == CCSBot::NO_ZOOM && me->AdjustZoom(targetRange))
+		// (Loner-Strike: not at the wall they went behind)
+		if (me->GetZoomLevel() == CCSBot::NO_ZOOM && me->LsScopeUseful() && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
 		// (Loner-Strike: the far zoom for a long way off, for the ones who know to)
-		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && me->AdjustZoom(targetRange))
+		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && LsScopeHelp() > 0.0f && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
 
 		const float waitScopeTime = 0.2f + me->GetProfile()->GetReactionTime();
