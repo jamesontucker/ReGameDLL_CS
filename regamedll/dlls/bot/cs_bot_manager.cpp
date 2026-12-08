@@ -266,10 +266,11 @@ void CCSBotManager::ServerActivate()
 	LsWeaponsReset();	// Loner-Strike: the last map's custom weapons (the plugin tells this map's, if it's here)
 	LsStuntMapStart();	// Loner-Strike: and the fun orders' state
 	{
-		void LsRideMapStart(); void LsIoMapStart(); void LsDrMapStart();
+		void LsRideMapStart(); void LsIoMapStart(); void LsDrMapStart(); void LsRaceMapStart();
 		LsRideMapStart();	// Loner-Strike: rides, map I/O and deathrun forget the last map's nav (its areas are freed by the load)
 		LsIoMapStart();
 		LsDrMapStart();
+		LsRaceMapStart();	// Loner-Strike: and no race (Racing turns it on again; its plugin_end "off" can't reach the brain)
 	}	// Loner-Strike: and a plugin's overrides
 
 	LoadNavigationMap();
@@ -404,7 +405,14 @@ void PrintAllEntities()
 void CCSBotManager::ServerCommand(const char *pcmd)
 {
 	if (!m_bServerActive || !AreBotsAllowed())
+	{
+		// Loner-Strike: said, not dropped silently. A plugin's plugin_end command queued at a map change runs
+		// while the next map loads (InstallGameRules execs game.cfg and runs the queue); every mode the
+		// brain plays is off at a new map's start anyway (LsModeMapStart, LsRaceMapStart...)
+		if (!Q_strncmp(pcmd, "ls_", 3) && AreBotsAllowed())
+			CONSOLE_ECHO("%s %s: not taken while a map loads (a new map starts with every bot mode off)\n", pcmd, CMD_ARGV(1));
 		return;
+	}
 
 	char buffer[400];
 	const char *msg = CMD_ARGV(1);
