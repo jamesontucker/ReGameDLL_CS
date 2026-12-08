@@ -1321,6 +1321,19 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 	b.move = (me->pev->origin - b.spot).Make2D().IsLengthGreaterThan(3.0f);
 }
 
+// A Zombie Escape human's ferry that only goes back the way it came: ze_dustwood_lb's humans, over the pit with a path left
+// from before, took it back to the zombies
+float LsZeLeftAt(const Vector &pos);
+static bool GoesBack(CCSBot *me, int k)
+{
+	const Link &l = s_links[k];
+	const Mover &m = s_movers[l.mover];
+	if (!m.ferry || LsZpSide(me->entindex()) != LS_ZP_HUMAN || m.stops[l.from].boardAt.empty() || m.stops[l.to].boardAt.empty())
+		return false;
+	float a = LsZeLeftAt(m.stops[l.from].boardAt[0]), b = LsZeLeftAt(m.stops[l.to].boardAt[0]);
+	return a >= 0.0f && (b < 0.0f || b > a + 100.0f);
+}
+
 // Starting a ride: the link it's taking
 static void Begin(CCSBot *me, RBot &b, int k)
 {
@@ -2508,6 +2521,12 @@ void CCSBot::LsRideTick()
 				int k = LinkOf(B, A);
 				if (k < 0)
 					continue;
+				if (GoesBack(this, k))
+				{
+					DestroyPath();
+					Idle();
+					break;
+				}
 				const Stop &s = s_movers[s_links[k].mover].stops[s_links[k].from];
 				if ((pev->origin - s.boardAt[0]).IsLengthLessThan(900.0f))
 				{
@@ -2715,7 +2734,7 @@ void CCSBot::LsRideTick()
 				if (m_path[i].ladder || A == B)
 					continue;
 				int k = LinkOf(B, A);
-				if (k >= 0 && s_links[k].mover != b.mover && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
+				if (k >= 0 && s_links[k].mover != b.mover && !GoesBack(this, k) && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
 					take = k;
 			}
 			if (take >= 0)
@@ -3203,6 +3222,12 @@ void CCSBot::LsRideTick()
 			else
 				s_count.wrongStop++;
 			SetPhase(this, b, P_NONE, "ride: off");
+			// (the way it was on led to the ferry: a new one)
+			if (m.ferry && LsZpSide(entindex()) == LS_ZP_HUMAN)
+			{
+				DestroyPath();
+				Idle();
+			}
 			if (b.joy)
 				b.noJoyUntil = now + RANDOM_FLOAT(30.0f, 60.0f);
 			break;

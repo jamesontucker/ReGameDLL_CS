@@ -1213,6 +1213,35 @@ static void ZeLinkAcross()
 				float rise = pb.z - pa.z;
 				if (rise <= StepHeight || rise > 54.0f || (pb - pa).Make2D().IsLengthGreaterThan(48.0f))
 					continue;
+				// (a few steps' walk gets there - on up a ramp, whose side this is: walked. ze_dustwood_lb's last ramp: its
+				// humans jumped at the deck beside it, over and over, and the heli went)
+				{
+					std::vector<std::pair<CNavArea *, int>> queue(1, std::make_pair(A, 0));
+					std::set<CNavArea *> seen;
+					seen.insert(A);
+					for (size_t q = 0; q < queue.size() && !seen.count(B); q++)
+					{
+						CNavArea *C = queue[q].first;
+						if (queue[q].second >= 12)
+							break;
+						for (int d2 = 0; d2 < NUM_DIRECTIONS; d2++)
+							for (int k2 = 0; k2 < C->GetAdjacentCount((NavDirType)d2); k2++)
+							{
+								CNavArea *D = C->GetAdjacentArea((NavDirType)d2, k2);
+								if (!D || seen.count(D))
+									continue;
+								Vector c1, c2;
+								C->GetClosestPointOnArea(D->GetCenter(), &c1);
+								D->GetClosestPointOnArea(&c1, &c2);
+								if (Q_fabs(c2.z - c1.z) > 26.0f)
+									continue;
+								seen.insert(D);
+								queue.push_back(std::make_pair(D, queue[q].second + 1));
+							}
+					}
+					if (seen.count(B))
+						continue;
+				}
 				Vector d = (pb - pa).Make2D().IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : (pb - pa);
 				d.z = 0.0f;
 				d = d.Normalize();
@@ -3875,6 +3904,17 @@ bool CCSBot::LsZeHumanTick()
 		if (pressed)
 		{
 			s_zeRideCalledAt = now;
+			// (and done pressing: the goal to use it ran its 20 s, its presser stood there and the ride went without it)
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!UTIL_IsValidPlayer(p) || !p->IsBot())
+					continue;
+				CCSBot *pB = static_cast<CCSBot *>(p);
+				pB->LsModeClearGoals(LS_GOAL_USE, s_zeSw[si].ent->entindex());
+				if (pB->m_lsZePressSi == si)
+					pB->m_lsZePressSi = -1;
+			}
 			// (it's going: back for it at once - the one who pressed it sat out the rest of its 8 s off the ride, then
 			// ran the 824 units back to ze_moon_palace_b3's train and got there as it went, twice)
 			if (!(LsZeOff() & 8192))
