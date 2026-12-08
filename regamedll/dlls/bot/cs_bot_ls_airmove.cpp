@@ -104,6 +104,7 @@ struct Jump
 	Vector hop0;						// where its first hop went, and when (ls_air's count)
 	float hop0At = 0.0f;
 	float cap = 9999.0f;
+	bool rush = false;	// a knife rush's flight
 	bool zombie = false;	// a zombie mode's hop (no shooting in the air)
 	bool asked = false, freed = false, fight = false;	// fight: a flight in a fight (low gravity)
 	int most = 99;						// (hops at most)
@@ -708,6 +709,7 @@ static std::vector<char> s_longFrom;	// (by area id: has one of those links)
 static bool s_anyTeam = false;			// (fun and hide and seek maps: both teams')
 static int s_longFor = -1;				// (the nav load they're for)
 static float s_hopDist = 0.0f, s_hopTime = 0.0f;
+static int s_rushLanded = 0, s_rushKnife = 0, s_rushClose = 0;
 static int s_fights = 0, s_rushes = 0, s_rushTry = 0, s_rushNoLand = 0;
 static int s_hopped = 0, s_hopRuns = 0;
 static int s_took[4], s_made[4], s_missed[4], s_aborted, s_dropped;
@@ -994,7 +996,7 @@ bool CCSBot::LsAirRush(float skill, float flight, const Vector &feet)
 	if (!going)
 	{
 		// (looked at once a second a fight; the knife's for the ones who like it)
-		if (s_rushCheck[idx] > now + 30.0f)
+		if (s_rushCheck[idx] > now + 300.0f)
 			s_rushCheck[idx] = 0.0f;
 		if (now < s_rushCheck[idx] || LsTrait(0xa3) < 0.35f)
 			return false;
@@ -1036,7 +1038,7 @@ bool CCSBot::LsAirRush(float skill, float flight, const Vector &feet)
 		h.strafes = 2;
 	Arm(this, h, flight, feet, spot, 40.0f);
 	struct LsAir::Jump &j = s_jump[idx];
-	j.hop = j.fight = j.freed = true;
+	j.hop = j.fight = j.freed = j.rush = true;
 	j.skill = skill;
 	j.kind = STRAFE;
 	j.mark = 0.0f;
@@ -1056,7 +1058,7 @@ bool CCSBot::LsAirFightFlight(float skill)
 	CBasePlayer *pEnemy = GetEnemy();
 	if (!IsAttacking() || !IsEnemyVisible() || !pEnemy || IsUsingLadder() || IsOnLadder() || pev->waterlevel >= 1 || (pev->flags & (FL_FROZEN | FL_DUCKING)) || IsCrouching())
 		return false;
-	if (s_nextDodge[idx] > now + 30.0f)
+	if (s_nextDodge[idx] > now + 300.0f)
 		s_nextDodge[idx] = 0.0f;
 	if (now < s_nextDodge[idx])
 		return false;
@@ -1204,7 +1206,7 @@ void CCSBot::LsAirHopTick()
 	// (bot_ls_airmove_hop + 4: terrorists only, 8: counter-terrorists only - to measure one side against the other)
 	if (!asked && (((which & 4) && m_iTeam != TERRORIST) || ((which & 8) && m_iTeam != CT)))
 		return;
-	if (s_nextHop[idx] > now + 30.0f)
+	if (s_nextHop[idx] > now + 300.0f)
 		s_nextHop[idx] = 0.0f;	// (a new map's clock)
 	float skill = Clamp(SkillOf(this), 0.0f, 1.0f);
 	bool ground = (pev->flags & FL_ONGROUND) != 0;
@@ -1532,6 +1534,18 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 			bool off = me->IsOnLadder() || bot->pev->waterlevel >= 2 || (ground && now - j.jumpAt > 0.15f && ((j.air && (!j.chain || j.hops >= j.most)) || now - j.keepAt > 0.35f || now - j.startAt > 12.0f || (me->IsAttacking() && !(j.fight && !j.air && now - j.startAt < 0.5f))));
 			if (off)
 			{
+				if (j.rush)
+				{
+					CBasePlayer *pE = me->GetEnemy();
+					float range = pE ? (pE->pev->origin - bot->pev->origin).Length() : -1.0f;
+					s_rushLanded++;
+					if (me->IsUsingKnife())
+						s_rushKnife++;
+					if (range >= 0.0f && range < 150.0f)
+						s_rushClose++;
+					if (cv_bot_ls_airmove.value > 1.0f)
+						UTIL_LogPrintf("[air] %s rush down: knife %d, %.0f from them (alive %d, hp %.0f)\n", STRING(bot->pev->netname), me->IsUsingKnife() ? 1 : 0, range, pE && pE->IsAlive() ? 1 : 0, pE ? pE->pev->health : 0.0f);
+				}
 				s_hopped += j.hops;
 				if (j.hops >= 2 && j.hop0At > 0.0f)
 				{
@@ -1774,8 +1788,8 @@ void LsAirCommand()
 	}
 	else if (FStrEq(what, "stop"))
 		s_testSkill = -1.0f;
-	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d knife rushes of %d looks, %d no floor), hops %d at %.0f u/s; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
-		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_rushTry, s_rushNoLand, s_hopped, s_hopDist / Q_max(0.1f, s_hopTime), s_fastTime, s_fastCmds);
+	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d knife rushes of %d looks, %d no floor; %d down, %d with the knife out, %d within 150), hops %d at %.0f u/s; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
+		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_rushTry, s_rushNoLand, s_rushLanded, s_rushKnife, s_rushClose, s_hopped, s_hopDist / Q_max(0.1f, s_hopTime), s_fastTime, s_fastCmds);
 	for (int b = 0; b < 3; b++)
 		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving; on flights of ours %.0f%%), stuck %.1f\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), 100.0f * s_band[b][4] / Q_max(1.0f, s_band[b][1]), s_band[b][3]);
 	CONSOLE_ECHO("ls_air: test %.2f, %d of %d jumps, mark %.0f noise %.1f fast %d\n", s_testSkill, s_next, s_total, s_mark, s_noise, s_fast);
