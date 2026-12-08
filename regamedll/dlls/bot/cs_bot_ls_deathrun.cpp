@@ -2876,6 +2876,23 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 	return true;
 }
 
+// The test bench's jump over a lane (ls_air test -2): armed as the path would
+static bool s_drTest = false;
+void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Vector2D &dir, bool on)
+{
+	s_drTest = on;
+	Runner &r = s_run[idx];
+	r.gapArmed = on;
+	r.tele = r.climb = false;
+	r.hopSpeed = 0.0f;
+	r.armedAt = gpGlobals->time;
+	r.takeoff = takeoff;
+	r.landing = landing;
+	r.gapDir = dir;
+	r.edge = DotProduct(takeoff.Make2D(), dir);
+	r.duckJump = landing.z > takeoff.z + 12.0f;
+}
+
 // Each command: the jump across a gap, timed at the edge (a think is too coarse for that), with a
 // run-up if it got there slowly, steered at the landing, tucked for one that's higher up
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
@@ -2886,14 +2903,14 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
 	Runner &r = s_run[idx];
-	if (!r.gapArmed || !LsDrJumps())
+	if (!r.gapArmed || (!LsDrJumps() && !s_drTest))
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	float now = gpGlobals->time;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	// (only while the path keeps arming it, or in the air on the jump; not in a fight)
 	bool fresh = now - r.armedAt < 0.35f || (!ground && now - r.jumpedAt < 1.5f);
-	if (!fresh || bot->m_iTeam != CT || me->IsAttacking() || me->IsOnLadder())
+	if (!fresh || (bot->m_iTeam != CT && !s_drTest) || me->IsAttacking() || me->IsOnLadder())
 	{
 		r.gapArmed = false;
 		return;

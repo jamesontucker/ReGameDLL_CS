@@ -2208,6 +2208,10 @@ void LsCourseLinkAreas();
 bool LsDrOn();
 void LsDrStep();
 void LsDrCommand();
+// Loner-Strike air strafing and long jumps (bot/cs_bot_ls_airmove.cpp)
+void LsAirCommand();
+bool LsAirView(CBasePlayer *bot);
+bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
 bool LsSjOn();
