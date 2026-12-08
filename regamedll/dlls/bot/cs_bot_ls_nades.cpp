@@ -439,6 +439,7 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause)
 	if (!IsUsingGrenade() || GetActiveWeapon()->m_iId != id)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
+	m_lsNadeAsked = false;
 	m_lsNadeAim = aim;
 	// (kept as a direction from here: it keeps walking while the pin comes out)
 	m_lsNadeFrom = pev->origin;
@@ -475,6 +476,9 @@ bool CCSBot::LsNadeGunUp()
 	// throw - not put away again for it)
 	if (LsZpOn() && m_lsNadePhase && m_lsNadeId == WEAPON_FLASHBANG)
 		return false;
+	// (asked for, urgently: thrown first)
+	if (m_lsNadePhase && m_lsNadeAsked && LsThrowUrgent())
+		return true;
 	m_lsNadePhase = 0;
 	EquipBestWeapon(MUST_EQUIP);
 	return true;
@@ -504,7 +508,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		}
 		// (Zombie Plague, a human: one nearly on it before the throw's away - the gun again)
-		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && LsZpZombieClose(280.0f))
+		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && !m_lsNadeAsked && LsZpZombieClose(280.0f))
 		{
 			LsNadeStop();
 			LsWhy("zp: too close for the throw: the gun");
@@ -517,7 +521,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		// walked on too far since it planned this (the flight, and who'd be facing a flash,
 		// were worked out from there): called off; otherwise the same direction from here
-		if ((pev->origin - m_lsNadeFrom).IsLengthGreaterThan(180.0f))
+		if (!m_lsNadeAsked && (pev->origin - m_lsNadeFrom).IsLengthGreaterThan(180.0f))
 		{
 			LsNadeStop();
 			if (!m_lsSneaking && !IsRunning())
@@ -525,7 +529,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		}
 		UTIL_MakeVectors(m_lsNadeAng);
-		m_lsNadeAim = GetEyePosition() + gpGlobals->v_forward * 300.0f;
+		m_lsNadeAim = m_lsNadeAsked ? m_lsThrowAt : GetEyePosition() + gpGlobals->v_forward * 300.0f;
 
 		m_lsNadeAmmoType = pWeapon->m_iPrimaryAmmoType;
 		m_lsNadeAmmo = m_rgAmmo[m_lsNadeAmmoType];
