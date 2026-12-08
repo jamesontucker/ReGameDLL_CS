@@ -2583,7 +2583,7 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 		if (!id || !me->LsHasNade(id) || (t && (t->at - me->pev->origin).IsLengthGreaterThan(1200.0f)))
 			continue;
 		bit = 1 << k;
-		done |= bit;
+		done = (unsigned char)(done | bit);
 		kind = id;
 	}
 	if (!kind)
@@ -2631,7 +2631,7 @@ void P::ThrowEnd(CCSBot *me, Bot *b, const char *how)
 		s.missed++;
 		// (called off by a fight: someone else may still throw it)
 		if (b->svBit && b->group < MAX_GROUPS && b->svStop < MAX_STOPS)
-			s.thrown[b->group][b->svStop] &= ~b->svBit;
+			s.thrown[b->group][b->svStop] = (unsigned char)(s.thrown[b->group][b->svStop] & ~b->svBit);
 		b->svBit = 0;
 	}
 	b->sv = SV_NONE;
@@ -3108,7 +3108,7 @@ void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther
 		{
 			P::Bot &b = s_bots[p->entindex()];
 			if (b.sv != SV_NONE && b.round == LsRoundSerial() && b.svBit && b.group < MAX_GROUPS)
-				s.thrown[b.group][b.svStop] &= ~b.svBit;
+				s.thrown[b.group][b.svStop] = (unsigned char)(s.thrown[b.group][b.svStop] & ~b.svBit);
 			b.sv = SV_NONE;
 		}
 		if (!s.died)
