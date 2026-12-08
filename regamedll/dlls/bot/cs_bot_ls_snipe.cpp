@@ -19,6 +19,7 @@
 
 #include "precompiled.h"
 #include <vector>
+#include <algorithm>
 
 extern cvar_t cv_bot_ls_trace;
 
@@ -232,24 +233,32 @@ static void LsOpeningBuild(int side)
 			c.lane[q] = found[(q * seen) / 3];
 		cands.push_back(c);
 	}
-	// the best few, apart
-	for (int pick = 0; pick < 3 && !cands.empty(); pick++)
+	// the best few, apart, and a short walk from its spawn (straight-line near can be the long way round)
+	std::sort(cands.begin(), cands.end(), [](const Cand &x, const Cand &y) { return x.score > y.score; });
+	CNavArea *home = TheNavAreaGrid.GetNearestNavArea(&mine);
+	int tried = 0;
+	for (const Cand &c : cands)
 	{
-		size_t top = 0;
-		for (size_t q = 1; q < cands.size(); q++)
-			if (cands[q].score > cands[top].score)
-				top = q;
-		if (cands[top].score < 1.5f)
+		if (s_open.spot[side].size() >= 3 || c.score < 0.8f || tried >= 40)
 			break;
-		Cand c = cands[top];
+		bool near = false;
+		for (const Vector &o : s_open.spot[side])
+			near = near || (o - c.at).IsLengthLessThan(300.0f);
+		if (near)
+			continue;
+		tried++;
+		ShortestPathCost cost;
+		CNavArea *at = TheNavAreaGrid.GetNearestNavArea(&c.at);
+		float way = home && at ? NavAreaTravelDistance(home, at, cost) : -1.0f;
+		if (way < 0.0f || way > 1500.0f)
+			continue;
 		s_open.spot[side].push_back(c.at);
 		s_open.score[side].push_back(c.score);
 		for (int q = 0; q < 3; q++)
 			s_open.lane[side].push_back(c.lane[q]);
-		for (size_t q = cands.size(); q-- > 0; )
-			if ((cands[q].at - c.at).IsLengthLessThan(300.0f))
-				cands.erase(cands.begin() + q);
 	}
+	if (cv_bot_ls_trace.value > 0.0f)
+		CONSOLE_ECHO("ls_snipe: opening %s: %d crossing points, %d places see two or more, best %.1f\n", side ? "CT" : "T", int(cross.size()), int(cands.size()), cands.empty() ? 0.0f : cands[0].score);
 	if (cv_bot_ls_trace.value > 0.0f)
 		for (size_t q = 0; q < s_open.spot[side].size(); q++)
 			CONSOLE_ECHO("ls_snipe: opening %s %d at %.0f %.0f %.0f score %.1f\n", side ? "CT" : "T", int(q), s_open.spot[side][q].x, s_open.spot[side][q].y, s_open.spot[side][q].z, s_open.score[side][q]);
@@ -286,7 +295,10 @@ void CCSBot::LsOpeningTick()
 	if (!s_open.built[side])
 		LsOpeningBuild(side);
 	if (s_open.spot[side].empty())
+	{
+		LsTraceNote("opening: no spot on this map");
 		return;
+	}
 	if (s_openRound[side] != round)
 	{
 		s_openRound[side] = round;
