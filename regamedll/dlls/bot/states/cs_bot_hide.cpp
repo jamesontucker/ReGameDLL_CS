@@ -297,7 +297,11 @@ void HideState::OnUpdate(CCSBot *me)
 	// if we are at our hiding spot, crouch and wait
 	if (m_isAtSpot)
 	{
-		me->Crouch();
+		// (Loner-Strike: a sniper at a window stands if it can't see over the sill)
+		if (me->LsSnipeStands())
+			me->StandUp();
+		else
+			me->Crouch();
 
 		// if we have a shield, hide behind it
 		if (me->HasShield() && !me->IsProtectedByShield())

@@ -62,6 +62,12 @@ void CCSBot::FireWeaponAtEnemy()
 			m_lsZpNoFire = 3;
 			return;
 		}
+		// (Loner-Strike: nor till the crosshair's on them and not on the wall in front - cs_bot_ls_snipe.cpp)
+		if (LsSnipeHoldFire())
+		{
+			m_lsZpNoFire = 3;
+			return;
+		}
 	}
 
 	m_lsZpNoFire = gpGlobals->time <= m_fireWeaponTimestamp ? 4 : 5;
@@ -269,7 +275,10 @@ void CCSBot::SetAimOffset(float accuracy)
 	PrintIfWatched("Accuracy = %4.3f\n", accuracy);
 
 	float range = (m_lastEnemyPosition - pev->origin).Length();
-	const real_t maxOffset = range * (real_t(m_iFOV) / DEFAULT_FOV) * 0.1;
+	// (Loner-Strike: between a sniper's shots, the scope it's about to look down again - worked out from the
+	// bare view while the bolt came back, the next shot was aimed more than twice as wildly as a scoped one)
+	int fov = (LsFight() && m_bResumeZoom) ? m_iLastZoom : m_iFOV;
+	const real_t maxOffset = range * (real_t(fov) / DEFAULT_FOV) * 0.1;
 	float error = maxOffset * (1 - accuracy);
 	// (Loner-Strike: a Zombie Plague human on a zombie running straight at it - no strafing,
 	// no peeking, the easiest shot there is: people hit it a lot more than a player dodging.

@@ -81,6 +81,7 @@ struct Mover
 	std::vector<char> jump;		// per stop: getting to the next one is a teleport (no ride)
 	float speed = 100.0f;
 	Vector mins, maxs;			// its own box (about its origin)
+	bool ferry = false;			// to and fro over a gap, never waiting: got on and off as it passes
 	bool cabin = false;			// it has a cabin to get into (read where it crawls by a pad): its middle's place on the mover
 	Vector cabinAt;
 	float doorX = 0.0f;			// ...and where along it its sides are open (the doors, either side)
@@ -662,6 +663,18 @@ static void FindBoarding(Mover &m, Stop &s)
 		}
 		if (dz > 44.0f || dz < -90.0f)
 			continue;
+		// (a ferry: not through the wall it runs along - ze_dustwood_lb's humans stood in the next room, by its far end)
+		if (m.kind == K_TRAIN && m.loop && m.stops.size() == 2)
+		{
+			Vector onIt, edge(0, 0, top);
+			edge.x = clamp(float(close.x), float(lo.x) + 8.0f, float(hi.x) - 8.0f);
+			edge.y = clamp(float(close.y), float(lo.y) + 8.0f, float(hi.y) - 8.0f);
+			onIt = edge + Vector(0, 0, 48.0f);
+			TraceResult tr;
+			UTIL_TraceLine(close + Vector(0, 0, 48.0f), onIt, ignore_monsters, nullptr, &tr);
+			if (tr.fStartSolid || (tr.flFraction < 1.0f && (FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0))))
+				continue;
+		}
 		got.push_back({ gap + Q_fabs(dz) * 0.5f, int(i) });
 	}
 	if (got.size() > cand.size())
@@ -750,6 +763,7 @@ static void BuildLinks()
 			Vector leg = m.stops[1].origin - m.stops[0].origin;
 			if (Q_fabs(leg.z) < 8.0f && leg.IsLengthGreaterThan(250.0f) && leg.IsLengthLessThan(1200.0f))
 			{
+				m.ferry = true;
 				rests.clear();
 				rests.push_back(0);
 				rests.push_back(1);
@@ -1305,6 +1319,25 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 	b.airDuck = !ground && below > 16.0f;
 	b.spot = OnMoverAt(pM, Vector(to.x, to.y + m.cabinAt.y, 0.0f));
 	b.move = (me->pev->origin - b.spot).Make2D().IsLengthGreaterThan(3.0f);
+}
+
+// A Zombie Escape human's ferry that only goes back the way it came: ze_dustwood_lb's humans, over the pit with a path left
+// from before, took it back to the zombies
+bool LsZeEscapeAt(Vector *at);
+static int s_offMover[MAX_CLIENTS + 1];
+static float s_offAt[MAX_CLIENTS + 1];
+static bool GoesBack(CCSBot *me, int k)
+{
+	const Link &l = s_links[k];
+	const Mover &m = s_movers[l.mover];
+	if (!m.ferry || LsZpSide(me->entindex()) != LS_ZP_HUMAN || m.stops[l.from].boardAt.empty() || m.stops[l.to].boardAt.empty())
+		return false;
+	// (only the one it just came over on)
+	int me1 = me->entindex();
+	if (s_offMover[me1] != l.mover || gpGlobals->time < s_offAt[me1] || gpGlobals->time - s_offAt[me1] > 120.0f)
+		return false;
+	Vector at;
+	return LsZeEscapeAt(&at) && (m.stops[l.to].boardAt[0] - at).Length() > (m.stops[l.from].boardAt[0] - at).Length() + 200.0f;
 }
 
 // Starting a ride: the link it's taking
@@ -2494,6 +2527,12 @@ void CCSBot::LsRideTick()
 				int k = LinkOf(B, A);
 				if (k < 0)
 					continue;
+				if (GoesBack(this, k))
+				{
+					DestroyPath();
+					Idle();
+					break;
+				}
 				const Stop &s = s_movers[s_links[k].mover].stops[s_links[k].from];
 				if ((pev->origin - s.boardAt[0]).IsLengthLessThan(900.0f))
 				{
@@ -2701,7 +2740,7 @@ void CCSBot::LsRideTick()
 				if (m_path[i].ladder || A == B)
 					continue;
 				int k = LinkOf(B, A);
-				if (k >= 0 && s_links[k].mover != b.mover && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
+				if (k >= 0 && s_links[k].mover != b.mover && !GoesBack(this, k) && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
 					take = k;
 			}
 			if (take >= 0)
@@ -2724,7 +2763,16 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_BOARD, "ride: after it, on");
 			break;
 		}
-		if (there && !pad && (AtStop(m, b.from, 24.0f) || PassingBy(this, m, b.from)))
+		// (a ferry: on as it comes in, all of them at once - a fall costs little, waiting for it to be right there let on
+		// one or two a trip)
+		bool ferry = false;
+		if (m.ferry && there)
+		{
+			Vector to = m.stops[b.from].origin - pM->pev->origin;
+			float d = float(to.Length());
+			ferry = d < 60.0f || (d < 170.0f && DotProduct(to, pM->pev->velocity) > 0.0f);
+		}
+		if (there && !pad && (AtStop(m, b.from, 24.0f) || ferry || PassingBy(this, m, b.from)))
 		{
 			SetPhase(this, b, P_BOARD, "ride: it's here, on");
 			s_count.waits++;
@@ -2801,7 +2849,17 @@ void CCSBot::LsRideTick()
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
 		}
-		if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
+		if (m.ferry)
+		{
+			// (gone past a jump: the next one)
+			Vector to = m.stops[b.from].origin - pM->pev->origin;
+			if (DotProduct(to, pM->pev->velocity) < 0.0f && to.IsLengthGreaterThan(130.0f))
+			{
+				SetPhase(this, b, P_WAIT, "ride: missed it");
+				break;
+			}
+		}
+		else if (!AtStop(m, b.from, 48.0f) && pM->pev->velocity.IsLengthGreaterThan(30.0f) && !PassingBy(this, m, b.from, 120.0f) && !chase)
 		{
 			SetPhase(this, b, P_WAIT, "ride: missed it");
 			break;
@@ -2815,6 +2873,18 @@ void CCSBot::LsRideTick()
 		}
 		b.spot = mid + b.offset;
 		b.move = true;
+		// (a ferry still coming in: up to the edge, then on once it's a step off)
+		// (a stop's box, where it'll be: up against the edge by it)
+		Vector flo, fhi;
+		BoxAt(m, m.stops[b.from].origin, &flo, &fhi);
+		bool onWay = m.ferry && DotProduct(m.stops[b.from].origin - pM->pev->origin, pM->pev->velocity) > 0.0f;
+		if (m.ferry && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) > (!onWay && pev->velocity.Make2D().IsLengthGreaterThan(180.0f) ? 80.0f : 36.0f))
+		{
+			b.spot = Vector(clamp(float(pev->origin.x), float(flo.x), float(fhi.x)), clamp(float(pev->origin.y), float(flo.y), float(fhi.y)), pev->origin.z);
+			b.move = Dist2D(pev->origin, flo, fhi) > 22.0f;
+			b.jump = false;
+			break;
+		}
 		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
 		if (now >= b.gateCheckAt && now - b.since > 1.5f)
 		{
@@ -2896,9 +2966,11 @@ void CCSBot::LsRideTick()
 			if (b.duck && d2 < 110.0f)
 				b.jump = false;
 		}
+		// (a ferry right there: walked on - a jump from a stand falls short)
+		bool walkOn = m.ferry && !pev->velocity.Make2D().IsLengthGreaterThan(180.0f);
 		// (a gap between the floor and it - its rails' trench: jumped across at the edge, not walked into. On
 		// ze_moon_palace_b3 the riders ran off the platform's edge into the trench and stood under the train till it went)
-		if (!b.jump && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
+		if (!b.jump && !walkOn && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
 		{
 			Vector dir = (b.spot - pev->origin);
 			dir.z = 0.0f;
@@ -2918,14 +2990,14 @@ void CCSBot::LsRideTick()
 			}
 		}
 		// (held at its side - a sill, a heli's door lip half a man high: a crouch-jump over it)
-		if (!b.jump && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
+		if (!b.jump && !m.ferry && now - b.since > 1.0f && d2 < 220.0f && (pev->flags & FL_ONGROUND) && pev->velocity.Make2D().IsLengthLessThan(40.0f)
 			&& now - b.hopAt > 1.2f)
 		{
 			b.jump = true;
 			b.hopAt = now;
 		}
 		b.airDuck = !(pev->flags & FL_ONGROUND) && now - b.hopAt < 1.0f;
-		if (now - b.since > (m.cabin && m.stops[b.from].crawl ? 30.0f : 8.0f) && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
+		if (!m.ferry && now - b.since > (m.cabin && m.stops[b.from].crawl ? 30.0f : 8.0f) && !(m.pressBy && m.pressBy != me && now < m.pressUntil))
 		{
 			s_count.giveUps++;
 			MarkBad(me, b.link);
@@ -3056,7 +3128,28 @@ void CCSBot::LsRideTick()
 		if (b.stay)
 			break;
 		float rode = now - b.startedAt;
-		if (b.link >= 0 && at == b.to)
+		// (on one by chance: off at the end that's further on)
+		if (m.ferry && b.link < 0 && m.stops.size() == 2 && !m.stops[0].board.empty() && !m.stops[1].board.empty())
+		{
+			float LsZeLeftAt(const Vector &pos);
+			float l0 = LsZeLeftAt(m.stops[0].boardAt[0]), l1 = LsZeLeftAt(m.stops[1].boardAt[0]);
+			Vector esc;
+			if (LsZeEscapeAt(&esc))
+			{
+				l0 = (m.stops[0].boardAt[0] - esc).Length();
+				l1 = (m.stops[1].boardAt[0] - esc).Length();
+			}
+			int want = l1 >= 0.0f && (l0 < 0.0f || l1 < l0) ? 1 : 0;
+			if ((pM->pev->origin - m.stops[want].origin).IsLengthLessThan(48.0f))
+			{
+				b.to = want;
+				b.exitArea = m.stops[want].board[0];
+				SetPhase(this, b, P_EXIT, "ride: a stop, off");
+				break;
+			}
+		}
+		bool ferryIn = m.ferry && b.link >= 0 && b.to >= 0 && b.to < int(m.stops.size()) && (pM->pev->origin - m.stops[b.to].origin).IsLengthLessThan(48.0f);
+		if ((b.link >= 0 && at == b.to) || ferryIn)
 		{
 			SetPhase(this, b, P_EXIT, "ride: our stop, off");
 			break;
@@ -3124,6 +3217,12 @@ void CCSBot::LsRideTick()
 		b.spot = close;
 		b.move = true;
 		b.jump = false;
+		// (off one that won't wait: at a run, over the last of the gap)
+		if (m.ferry)
+		{
+			b.walk = false;
+			b.jump = on && Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) < 64.0f && Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) > 20.0f;
+		}
 		if (!on && (pev->flags & FL_ONGROUND))
 		{
 			bool right = Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) < 48.0f;
@@ -3135,6 +3234,14 @@ void CCSBot::LsRideTick()
 			else
 				s_count.wrongStop++;
 			SetPhase(this, b, P_NONE, "ride: off");
+			// (the way it was on led to the ferry: a new one)
+			if (m.ferry && LsZpSide(entindex()) == LS_ZP_HUMAN)
+			{
+				s_offMover[entindex()] = b.mover;
+				s_offAt[entindex()] = now;
+				DestroyPath();
+				Idle();
+			}
 			if (b.joy)
 				b.noJoyUntil = now + RANDOM_FLOAT(30.0f, 60.0f);
 			break;
@@ -4163,8 +4270,9 @@ bool LsRideArrived(CCSBot *me)
 	if (b.phase != P_RIDE || b.mover < 0 || b.mover >= int(s_movers.size()))
 		return false;
 	CBaseEntity *pM = s_movers[b.mover].ent;
-	// (stood still a moment after going a way)
-	if (!pM || pM->pev->velocity.IsLengthGreaterThan(8.0f) || b.rodeDist < 300.0f)
+	// (stood still a moment after going a way - not a ferry on the way there, turning round: ze_dustwood_lb's humans thought
+	// themselves at the end and nobody called its heli)
+	if (!pM || s_movers[b.mover].ferry || pM->pev->velocity.IsLengthGreaterThan(8.0f) || b.rodeDist < 300.0f)
 		return false;
 	b.stay = false;
 	SetPhase(me, b, P_NONE, "ride: there, off");

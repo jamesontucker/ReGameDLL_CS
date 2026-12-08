@@ -926,6 +926,19 @@ void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 	climb = climb || zeClimb;
 	if (!LsFight() || !area || (IsAttacking() && !zeClimb))
 		return;
+	// (Zombie Escape: off its path - beside a ramp, pushing at its side - the area up there isn't a bad one: its humans
+	// marked all of ze_dustwood_lb's last ramp bad from beside it and stood there)
+	if (zeHuman && !IsOnLadder())
+	{
+		Vector pn;
+		area->GetClosestPointOnArea(&pev->origin, &pn);
+		float up = pn.z - GetFeetZ();
+		if ((pn - pev->origin).Make2D().IsLengthGreaterThan(120.0f) || (up > JumpCrouchHeight + 10.0f && !zeClimb))
+		{
+			DestroyPath();
+			return;
+		}
+	}
 	// (Zombie Escape: pushed off a beam - an area marked precise - isn't a way that can't be walked)
 	if (LsZeOn() && (area->GetAttributes() & NAV_PRECISE))
 		return;
@@ -1045,6 +1058,8 @@ void CCSBot::LsSniperStep()
 	if (!LsFight())
 		return;
 	float now = gpGlobals->time;
+	if (now - m_lsSnipeStepAt > 1.2f || m_lsSnipeStepAt > now)
+		m_lsSnipeStepEnd = now + RANDOM_FLOAT(0.25f, 0.5f);
 	if (now - m_lsSnipeStepAt > 1.2f)
 		m_lsSnipeStepDir = RANDOM_FLOAT(0.0f, 1.0f) < 0.15f + 0.65f * LsSkill() ? RANDOM_LONG(1, 2) : 0;
 	m_lsSnipeStepAt = now;
@@ -1064,6 +1079,9 @@ void CCSBot::LsSniperStep()
 		if (!clear(m_lsSnipeStepDir))
 			m_lsSnipeStepDir = clear(3 - m_lsSnipeStepDir) ? 3 - m_lsSnipeStepDir : 0;
 	}
+	// (a step, not a walk out into the open for the whole of the bolt)
+	if (now > m_lsSnipeStepEnd)
+		return;
 	if (m_lsSnipeStepDir == 1)
 		StrafeLeft();
 	else if (m_lsSnipeStepDir == 2)
@@ -1205,6 +1223,9 @@ void CCSBot::LsTremorTick()
 		float distant = Q_max(0.0f, Q_min(1.0f, (float((m_enemy->pev->origin - pev->origin).Length()) - 500.0f) / 1000.0f));
 		sigma *= 1.0f - (0.25f + 0.35f * LsSkill()) * distant;
 	}
+	// (down a scope the same hand moves the view that much less)
+	if (IsUsingScope())
+		sigma *= Q_max(0.3f, m_iFOV / 90.0f);
 	const float theta = 6.0f;
 	auto gauss = []() { return (RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f)) * 0.577f; };
 	m_lsTremorYaw += -theta * m_lsTremorYaw * dt + sigma * 2.4f * sqrtf(dt) * gauss();
@@ -1255,7 +1276,7 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 	if (fight && m_enemy.IsValid())
 	{
 		float range = Q_max(64.0f, float((m_enemy->pev->origin - pev->origin).Length()));
-		width = Q_max(0.6f, 2.0f * 57.2958f * atanf(14.0f / range));
+		width = Q_max(IsUsingScope() ? 0.3f : 0.6f, 2.0f * 57.2958f * atanf(14.0f / range));
 	}
 
 	if (h.moving)
@@ -1310,7 +1331,7 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 	if (!h.moving)
 	{
 		// when to move: a big change at once; a small one only past the dead zone, after a rest
-		float deadZone = fight ? Q_max(0.2f, 0.5f * width) * (1.6f - 0.8f * skill) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
+		float deadZone = fight ? Q_max(IsUsingScope() ? 0.1f : 0.2f, (IsUsingScope() ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
 		// (walking a beam: the smallest drift is put right at once - a few degrees off would walk
 		// it off the side; UpdateLookAngles)
 		bool rested = now >= h.restUntil;

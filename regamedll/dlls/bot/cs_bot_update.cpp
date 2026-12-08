@@ -90,8 +90,9 @@ void CCSBot::Upkeep()
 					}
 				}
 
+				// (Loner-Strike: crouched, they're half as tall: a scoped shot at where the chest would be stood up goes over)
 				if (aimBlocked)
-					m_aimSpot.z -= feetOffset * 0.25f;
+					m_aimSpot.z -= feetOffset * 0.25f + (LsFight() && IsUsingSniperRifle() && (m_enemy->pev->flags & FL_DUCKING) ? 8.0f : 0.0f);
 
 				// (Loner-Strike: the head showing: aimed about the middle of the chest, a little
 				// higher for a good player; the recoil climbs from there. Stomach height (stock) gave
@@ -269,6 +270,8 @@ void CCSBot::Update()
 	LsZpTick();	// Loner-Strike: Zombie Plague's packs and holdouts (nothing unless the kit turned it on)
 	if (LsDrTick())	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
 		m_lsStillOnPurposeAt = gpGlobals->time;	// (waiting at a trap: not stuck)
+	LsUnstackTick();	// Loner-Strike: two on a teleport's one landing spot
+	LsSnipeTick();	// Loner-Strike: sniper spots (bot_ls_snipe)
 	LsNwRoomTick();	// Loner-Strike: a grenade room with a wall down its middle (bot_ls_nadewar)
 	LsIoTick();	// Loner-Strike: a fun map's buttons, teleports, equips and arenas (bot_ls_mapio)
 	LsRideTick();	// Loner-Strike: trains and lifts to ride (bot_ls_ride)

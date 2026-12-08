@@ -829,6 +829,7 @@ static int LsDecentBuy(int team)
 static int s_lastPistol = -100;
 static bool LsPistolRound();
 static bool LsScrimEconomy();
+static bool LsWeaponMode();
 
 // Every player on the team still has about the start money: the first round of a half (or
 // of the map) whatever the start money is
@@ -915,6 +916,9 @@ int LsRoundMoney(int team)
 	}
 	if (s_kind[slot] >= 0 || !CSGameRules())
 		return Q_max(0, s_kind[slot]);
+	// (a mode that hands out the guns: no buying to speak of, every round's the same)
+	if (LsWeaponMode())
+		return s_kind[slot] = 0;
 	if (LsPistolRound())
 		return s_kind[slot] = 1;
 	if (LsScrimEconomy())
