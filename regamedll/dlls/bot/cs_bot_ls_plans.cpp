@@ -2909,17 +2909,18 @@ bool CCSBot::LsPlanThrowing() const
 	return b && b->sv >= SV_SETTLE;
 }
 
-// Following another bot, by a plugin's word or its own: not while the team's on a plan
+// Following another bot of its own accord (a clan mate, as the round starts; a radio "follow me"): not while
+// the team's on a plan. A person's "stick with Ethan" is theirs
 void CCSBot::LsPlanNoTail()
 {
 	CBasePlayer *pLeader = m_lsOrder.leader;
-	if (m_lsOrder.kind == 2 && pLeader && pLeader->IsBot())
+	if (m_lsOrder.kind == 2 && pLeader && pLeader->IsBot() && LsClanMates(this, pLeader) && P::RoundTime() < 8.0f && LsCongaGap() <= 0.0f)
 	{
 		m_lsOrder = LsOrder();
 		pev->vuser1.x = 0.0f;
 		m_lsPuppet.followUntil = 0.0f;
 	}
-	if (IsFollowing() && GetFollowLeader() && GetFollowLeader()->IsBot())
+	if (m_lsOrder.kind == 0 && IsFollowing() && GetFollowLeader() && GetFollowLeader()->IsBot())
 	{
 		StopFollowing();
 		if (m_state == &m_followState && !IsAttacking())
