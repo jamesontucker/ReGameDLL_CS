@@ -97,10 +97,11 @@ void CCSBot::Upkeep()
 				{
 					bool ducked = (m_enemy->pev->flags & FL_DUCKING) != 0;
 					float eyes = m_enemy->pev->view_ofs.z;
-					if (IsUsingAWP() || !IsEnemyPartVisible(HEAD))
-						m_aimSpot.z += (ducked ? 5.0f : 11.0f) - 4.0f * (1.0f - LsSkill());
-					else
-						m_aimSpot.z += eyes - 2.0f - (ducked ? 6.0f : 14.0f) * Q_max(0.0f, 0.7f - LsSkill()) / 0.7f;
+					// (the view's angle is worked out from its feet's height, not its eyes': the crosshair lands its
+					// own eye height above the spot - stock's "below the middle" put it on the chest by that)
+					float want = (IsUsingAWP() || !IsEnemyPartVisible(HEAD)) ? (ducked ? 4.0f : 10.0f) - 3.0f * (1.0f - LsSkill())
+						: eyes + 1.0f - (ducked ? 6.0f : 14.0f) * Q_max(0.0f, 0.7f - LsSkill()) / 0.7f;
+					m_aimSpot.z += want - pev->view_ofs.z;
 				}
 				else if (aimBlocked)
 					m_aimSpot.z -= feetOffset * 0.25f;
