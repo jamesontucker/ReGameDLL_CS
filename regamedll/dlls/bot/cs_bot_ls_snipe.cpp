@@ -68,6 +68,7 @@ struct Claim
 	bool opening = false;			// on the opening hold (LsOpeningTick)
 	float openUntil = 0.0f;
 	float openFrags = 0.0f;
+	float resumeAt = 0.0f;
 	int openRound = -1;
 	Vector openLane[3];
 	int openLanes = 0;
@@ -292,6 +293,16 @@ void CCSBot::LsOpeningTick()
 		if (c.opening && IsAlive() && c.openRound == round)
 			LsWhy("opening hold: done");
 		c.opening = false;
+	}
+	// (on it, and something else sent it somewhere: back to the spot, once a second)
+	if (c.opening && c.openRound == round && !IsAttacking() && gpGlobals->time >= c.resumeAt && gpGlobals->time < c.openUntil - 2.0f)
+	{
+		const Vector *goal = LsHideGoal();
+		if (!goal || (*goal - c.spot).Make2D().IsLengthGreaterThan(100.0f))
+		{
+			c.resumeAt = gpGlobals->time + 1.0f;
+			LsOpeningResume();
+		}
 	}
 	if (cv_bot_ls_snipe.value <= 0.0f || cv_bot_ls_snipe_open.value <= 0.0f || !LsFight() || LsSolo() || !LsTeamGame() || !IsAlive() || c.openRound == round)
 		return;

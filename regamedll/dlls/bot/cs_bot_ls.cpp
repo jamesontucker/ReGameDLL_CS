@@ -317,6 +317,7 @@ bool CCSBot::LsTeamGame() const
 bool CCSBot::LsFree() const
 {
 	return !IsAttacking() && !IsBusy() && !IsCarryingBomb() && !m_lsSaving && !LsPuppetActive() && !LsOrderActive() && !IsDefusingBomb() && !m_bIsVIP
+		&& !LsOpeningOn()	// (a sniper's opening hold: cs_bot_ls_snipe.cpp)
 		&& GetTask() != VIP_ESCAPE && GetTask() != GUARD_VIP_ESCAPE_ZONE
 		&& !IsEscapingFromBomb() && GetHostageEscortCount() == 0 && !m_isWaitingToTossGrenade
 		&& GetTask() != GUARD_TICKING_BOMB && !IsUsingLadder() && m_state != &m_plantBombState && m_state != &m_defuseBombState;
