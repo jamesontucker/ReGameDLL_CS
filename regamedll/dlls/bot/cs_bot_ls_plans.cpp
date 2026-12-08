@@ -1796,7 +1796,8 @@ void P::Rotate(CCSBot **bots, int n)
 		CBasePlayer *e = UTIL_PlayerByIndex(i);
 		if (!OnTeam(e, TERRORIST))
 			continue;
-		int z = NearSite(e->pev->origin, 1400.0f);
+		// (on its way in counts: B's tunnels are 1500 from the site)
+		int z = NearSite(e->pev->origin, 1800.0f);
 		if (z < 0 || z >= zones)
 			continue;
 		bool known = false;
@@ -1837,7 +1838,7 @@ void P::Rotate(CCSBot **bots, int n)
 		CBasePlayer *by = UTIL_PlayerByIndex(i);
 		if (!t.landed || now - t.landedAt > 5.0f || now < t.landedAt || !by || by->m_iTeam != TERRORIST)
 			continue;
-		int z = NearSite(t.pos, 1400.0f);
+		int z = NearSite(t.pos, 1600.0f);
 		if (z >= 0 && z < zones && CtHears(t.pos, 1500.0f))
 			score[z] += 0.75f;
 	}
