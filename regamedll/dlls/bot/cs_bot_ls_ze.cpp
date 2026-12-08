@@ -93,6 +93,11 @@ struct ZeSwitch
 	float skipUntil = 0.0f;					// not tried again till then (no getting to it)
 	EntityHandle<CBaseEntity> behind;		// what it shuts behind the humans: a floor it drops (a bridge), a door it closes
 	bool drops = false;
+	bool train = false;						// (a door that's a train sliding across: shut till it comes back)
+	Vector restAt;							// (where the door/train stands open)
+	Vector shift;							// (how far it moves to shut)
+	float waitSince = -1.0f;				// (the one by it waiting for stragglers, since then)
+	float waitRound = -100.0f;
 };
 static std::vector<ZeSwitch> s_zeSw;
 
@@ -370,7 +375,30 @@ static void ZeRead()
 						}
 					}
 					else if (pass == 1 && !Q_strncmp(STRING(pT->pev->classname), "func_door", 9) && (pT->pev->spawnflags & SF_DOOR_START_OPEN))
+					{
 						sw.behind = pT;
+						CBaseToggle *pD = static_cast<CBaseToggle *>(pT);
+						sw.shift = pD->m_vecPosition2 - pD->m_vecPosition1;
+					}
+					else if (pass == 1 && FClassnameIs(pT->pev, "func_train") && Q_min(hi.x - lo.x, hi.y - lo.y) <= 24.0f && hi.z - lo.z >= 64.0f
+						&& !FStringNull(pT->pev->target))
+					{
+						// (a train that's a door: thin, tall, sliding a little to its next corner - ze_armyescape_b10_v2's barracks doors)
+						CBaseEntity *pNext = UTIL_FindEntityByTargetname(nullptr, STRING(pT->pev->target));
+						CFuncTrain *pTr = static_cast<CFuncTrain *>(pT);
+						entvars_t *pCur = pTr->m_pevCurrentTarget;
+						if (pNext && pCur)
+						{
+							Vector d = pNext->pev->origin - pCur->origin;
+							if (d.Length() >= 16.0f && d.Length() <= 256.0f)
+							{
+								sw.behind = pT;
+								sw.train = true;
+								sw.shift = d;
+								sw.restAt = pT->pev->origin;
+							}
+						}
+					}
 				}
 				if (sw.behind)
 					break;
@@ -3233,6 +3261,8 @@ static bool ZeBehindOpen(const ZeSwitch &sw)
 		return false;
 	if (sw.drops)
 		return pB->pev->solid != SOLID_NOT && pB->pev->health > 0.0f;
+	if (sw.train)
+		return pB->pev->velocity.IsLengthLessThan(1.0f) && (pB->pev->origin - sw.restAt).IsLengthLessThan(2.0f);
 	if (static_cast<CBaseToggle *>(pB)->m_toggle_state != TS_AT_BOTTOM)
 		return false;
 	Vector mid = (pB->pev->absmin + pB->pev->absmax) * 0.5f;
@@ -3765,6 +3795,59 @@ bool CCSBot::LsZeHumanTick()
 		if (nearest > 700.0f && LsRideEntity(s_zeRide) && LsRideWaitSpot(this, &at) && (at - pev->origin).IsLengthLessThan(1000.0f))
 			StopAttacking();
 	}
+	// (down a ladder with others still to come: the bottom held a few seconds, guns up it, while they climb down - a
+	// zombie on a ladder is knocked off it; the ones queued at ze_armyescape_b10_v2's deck ladder were taken from behind)
+	{
+		static float s_ladAt[MAX_CLIENTS + 1], s_ladTop[MAX_CLIENTS + 1], s_holdUntil[MAX_CLIENTS + 1];
+		static Vector s_ladPos[MAX_CLIENTS + 1];
+		int li = entindex();
+		if (li >= 1 && li <= MAX_CLIENTS)
+		{
+			if (now < s_ladAt[li])
+				s_ladAt[li] = s_holdUntil[li] = 0.0f;	// (a new map)
+			if (IsOnLadder())
+			{
+				if (now - s_ladAt[li] > 2.0f)
+					s_ladTop[li] = pev->origin.z;
+				s_ladTop[li] = Q_max(s_ladTop[li], float(pev->origin.z));
+				s_ladAt[li] = now;
+				s_ladPos[li] = pev->origin;
+			}
+			else if (now - s_ladAt[li] < 1.0f && s_ladTop[li] - pev->origin.z > 96.0f && s_holdUntil[li] < s_ladAt[li])
+				s_holdUntil[li] = now + 8.0f;
+			if (!IsOnLadder() && now < s_holdUntil[li] && LsFree() && !LsZpZombieClose(300.0f))
+			{
+				// (someone on it, or by its top, still coming)
+				bool coming = false;
+				for (int k = 1; k <= gpGlobals->maxClients && !coming; k++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(k);
+					if (!UTIL_IsValidPlayer(p) || p == this || !p->IsAlive() || LsZpSide(k) != LS_ZP_HUMAN)
+						continue;
+					Vector d = p->pev->origin - s_ladPos[li];
+					coming = d.Make2D().IsLengthLessThan(p->IsOnLadder() ? 120.0f : 300.0f) && p->pev->origin.z > pev->origin.z + 64.0f;
+				}
+				if (coming)
+				{
+					Vector out = pev->origin - s_ladPos[li];
+					out.z = 0.0f;
+					out = out.IsLengthGreaterThan(1.0f) ? out.Normalize() : Vector(1, 0, 0);
+					Vector side(-out.y, out.x, 0.0f);
+					Vector spot = LsZpOnMeshPublic(Vector(s_ladPos[li].x, s_ladPos[li].y, pev->origin.z) + out * 150.0f + side * (float(li % 3) - 1.0f) * 60.0f);
+					if ((spot - pev->origin).IsLengthGreaterThan(60.0f))
+						LsModeMove(spot, true);
+					if (!IsAttacking())
+					{
+						Vector up(s_ladPos[li].x, s_ladPos[li].y, s_ladTop[li]);
+						SetLookAt("Loner-Strike: ze holding the ladder's foot", &up, PRIORITY_MEDIUM, 0.6f);
+					}
+					LsWhy("ze: holding the ladder's foot for the others");
+					return true;
+				}
+				s_holdUntil[li] = 0.0f;
+			}
+		}
+	}
 	if (IsOnLadder() || !LsFree())
 		return true;
 	int me = entindex();
@@ -3805,8 +3888,14 @@ bool CCSBot::LsZeHumanTick()
 				m_lsZeHoldFor = 5;
 				s_queueSince[me] = now;
 				LsModeClearGoals(LS_GOAL_DEFEND, 0);
-				Vector back = pev->origin + (pev->origin - entry).Normalize() * 24.0f;
+				// (spread out back from it, not in a clump one zombie takes three of: each its own spot, a step or two apart)
+				Vector out = (pev->origin - entry);
+				out.z = 0.0f;
+				out = out.IsLengthGreaterThan(1.0f) ? out.Normalize() : Vector(1, 0, 0);
+				Vector side(-out.y, out.x, 0.0f);
+				Vector back = entry + out * (70.0f + float(me % 3) * 45.0f) + side * (float(me % 5) - 2.0f) * 40.0f;
 				back.z = pev->origin.z;
+				back = LsZpOnMeshPublic(back);
 				LsModeSetGoal(LS_GOAL_DEFEND, back, 80.0f, 0, 85, 0.0f);
 				LsWhy("ze: waiting my turn at the ladder");
 			}
@@ -5207,16 +5296,24 @@ bool CCSBot::LsZeShutBehind()
 	{
 		ZeSwitch &sw = s_zeSw[i];
 		CBaseEntity *pB = sw.behind;
-		if (!pB || !ZeReady(sw) || (ZeSwitchAt(sw) - pev->origin).IsLengthGreaterThan(400.0f))
+		Vector swAt = ZeSwitchAt(sw);
+		if (!pB || !ZeReady(sw) || (swAt - pev->origin).IsLengthGreaterThan(600.0f))
 			continue;
 		if (!ZeBehindOpen(sw))
 			continue;	// (done, or shut to begin with)
 		ZeLeftEnsure(s_zeAt);
-		// (the walk left from it: least over its top, or its doorway)
+		// (its box, where it stands and where it goes to shut)
 		Vector lo = pB->pev->absmin, hi = pB->pev->absmax;
+		if (!sw.drops)
+		{
+			Vector lo2 = lo + sw.shift, hi2 = hi + sw.shift;
+			lo = Vector(Q_min(lo.x, lo2.x), Q_min(lo.y, lo2.y), Q_min(lo.z, lo2.z));
+			hi = Vector(Q_max(hi.x, hi2.x), Q_max(hi.y, hi2.y), Q_max(hi.z, hi2.z));
+		}
+		// (the walk left from it: least over its top, or its doorway)
 		float at = -1.0f;
-		for (float x = lo.x; x <= hi.x + 1.0f; x += Q_max(32.0f, (hi.x - lo.x) / 8.0f))
-			for (float y = lo.y; y <= hi.y + 1.0f; y += Q_max(32.0f, (hi.y - lo.y) / 8.0f))
+		for (float x = lo.x - 24.0f; x <= hi.x + 25.0f; x += Q_max(24.0f, (hi.x - lo.x + 48.0f) / 8.0f))
+			for (float y = lo.y - 24.0f; y <= hi.y + 25.0f; y += Q_max(24.0f, (hi.y - lo.y + 48.0f) / 8.0f))
 			{
 				Vector p(x, y, sw.drops ? hi.z : lo.z + 8.0f);
 				CNavArea *a = TheNavAreaGrid.GetNavArea(&p, 120.0f);
@@ -5230,8 +5327,12 @@ bool CCSBot::LsZeShutBehind()
 		float mine = ZeLeftOf(pev->origin);
 		if (at < 0.0f || mine < 0.0f || mine > at - 60.0f)
 			continue;
-		bool all = true;
-		for (int k = 1; k <= gpGlobals->maxClients && all; k++)
+		// (the humans still to come: none, all past - else the near ones coming are waited for, by the past one nearest the
+		// switch, a while; one far back or lost isn't shut out either: then it's left open)
+		bool all = true, close = true;
+		float nearestPast = 1.0e9f;
+		int nearestPastI = 0;
+		for (int k = 1; k <= gpGlobals->maxClients; k++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(k);
 			if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(k) != LS_ZP_HUMAN)
@@ -5239,17 +5340,49 @@ bool CCSBot::LsZeShutBehind()
 			float l = ZeLeftOf(p->pev->origin);
 			Vector o = p->pev->origin;
 			bool in = o.x > lo.x - 80.0f && o.x < hi.x + 80.0f && o.y > lo.y - 80.0f && o.y < hi.y + 80.0f && o.z > lo.z - 100.0f && o.z < hi.z + 120.0f;
-			all = l >= 0.0f && l < at - 60.0f && !in;
+			bool past = l >= 0.0f && l < at - 60.0f && !in;
+			if (!past)
+			{
+				all = false;
+				close = close && l >= 0.0f && l < at + 1500.0f;
+			}
+			else if ((o - swAt).Length() < nearestPast)
+			{
+				nearestPast = (o - swAt).Length();
+				nearestPastI = k;
+			}
 		}
 		if (!all)
-			continue;
+		{
+			// (waited for: by one, at the switch, 25 s a round at most)
+			if (!close || nearestPastI != entindex())
+				continue;
+			if (sw.waitRound != s_zeRoundAt)
+			{
+				sw.waitRound = s_zeRoundAt;
+				sw.waitSince = now;
+			}
+			if (now - sw.waitSince > 25.0f || now < sw.waitSince)
+				continue;
+			Vector spot = LsZpOnMeshPublic(swAt);
+			if ((spot - pev->origin).IsLengthGreaterThan(90.0f))
+				LsModeMove(spot, true);
+			if (!IsAttacking())
+			{
+				Vector c = (lo + hi) * 0.5f;
+				SetLookAt("Loner-Strike: ze waiting for the last ones", &c, PRIORITY_LOW, 1.0f);
+			}
+			LsWhy("ze: waiting at the switch for the last ones");
+			return true;
+		}
 		if (cv_bot_ls_trace.value > 0.0f && sw.claim != entindex())
 		{
 			char note[96];
 			Q_snprintf(note, sizeof(note), "ze: shutting the way behind (%s), all past", STRING(pB->pev->targetname));
 			LsTraceNote(note);
 		}
-		(void)now;
+		if ((swAt - pev->origin).IsLengthGreaterThan(400.0f))
+			continue;
 		s_zeShutting = true;
 		bool pressed = LsZePress(int(i));
 		s_zeShutting = false;
