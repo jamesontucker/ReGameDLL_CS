@@ -1375,7 +1375,7 @@ static int OpenerOf(CBaseEntity *pDoor, const Vector &from)
 static bool TimeToGo(const Mover &m, float waited)
 {
 	int want = m.riders + m.heading;
-	return (want > 0 && m.riders * 10 >= want * 7) || waited > 25.0f;
+	return (want > 0 && m.riders * 10 >= want * 7) || waited > (LsZeOn() ? 10.0f : 25.0f);
 }
 
 // ---- driving ------------------------------------------------------------------------------------------
@@ -2705,7 +2705,7 @@ void CCSBot::LsRideTick()
 		b.move = (pev->origin - wait).Make2D().IsLengthGreaterThan(20.0f);
 		// (far off: walked there on its own path)
 		// (Zombie Escape: not while it holds with the pack on the long way there - waiting for them, covering them)
-		if ((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f) && !(LsZeOn() && (m_lsZeHoldFor == 3 || m_lsZeHoldFor == 4)))
+		if (((pev->origin - wait).Make2D().IsLengthGreaterThan(200.0f) || Q_fabs(pev->origin.z - wait.z) > 120.0f) && !(LsZeOn() && (m_lsZeHoldFor == 3 || m_lsZeHoldFor == 4)))
 			LsModeMove(wait, true);
 		if (!b.move)
 		{
@@ -3545,7 +3545,8 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		return false;
 	CCSBot *pBot = static_cast<CCSBot *>(bot);
 	// (waiting off at the stop, or walking there: the path's own moves, unless it's by the stop)
-	if ((b.phase == P_WAIT && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(200.0f))
+	// (nor right under it: a stop up a ladder - ze_jurassicpark4's car - is walked to)
+	if ((b.phase == P_WAIT && ((bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(200.0f) || Q_fabs(bot->pev->origin.z - b.spot.z) > 120.0f))
 		|| (b.phase == P_PRESS && (bot->EyePosition() - b.spot).IsLengthGreaterThan(140.0f))
 		|| (b.phase == P_GETIN && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(250.0f))
 		|| (b.phase == P_GUNTO && (bot->pev->origin - b.spot).Make2D().IsLengthGreaterThan(130.0f))

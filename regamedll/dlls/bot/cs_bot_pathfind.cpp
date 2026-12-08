@@ -286,7 +286,8 @@ bool CCSBot::UpdateLadderMovement()
 	{
 		// (Loner-Strike: that ladder is out for this bot for a while, so the next path
 		// doesn't send it straight back to it)
-		if (LsFight() && GetTimeSinceAttacked() > 3.0f && !IsAttacking())
+		// (not in Zombie Escape: a queue at the only way out - ze_jurassicpark4's pool - isn't a bad ladder)
+		if (LsFight() && !LsZeOn() && GetTimeSinceAttacked() > 3.0f && !IsAttacking())
 			LsLadderStuck(m_pathLadder);
 
 		// jump off ladder and give up
