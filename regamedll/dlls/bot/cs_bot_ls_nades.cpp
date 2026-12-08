@@ -434,12 +434,15 @@ static bool LsCtLine(int zoneIndex, Vector *spot)
 // ---- throwing ---------------------------------------------------------------------------
 
 // Gets the grenade out and throws it at the view (aim) it worked out
-void CCSBot::LsNadeStart(int id, const Vector &aim, float pause)
+void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 {
+	// (told to save them: only one that's asked for)
+	if (!asked && LsApiNoNades(this))
+		return;
 	if (!IsUsingGrenade() || GetActiveWeapon()->m_iId != id)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
-	m_lsNadeAsked = false;
+	m_lsNadeAsked = asked;
 	m_lsNadeAim = aim;
 	// (kept as a direction from here: it keeps walking while the pin comes out)
 	m_lsNadeFrom = pev->origin;

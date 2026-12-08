@@ -635,6 +635,10 @@ bool CCSBot::EquipGrenade(bool noSmoke)
 	if (LsStuntLockItem())
 		return false;
 
+	// (Loner-Strike: told to save them - but for a mode of nothing but grenades)
+	if (LsApiNoNades(this) && !LsNadeOnly())
+		return false;
+
 	// snipers don't use grenades
 	if (IsSniper())
 		return false;

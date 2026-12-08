@@ -16,6 +16,7 @@
 *   ls_bot <index> lookent <ent> <secs>                ...on an entity, following it
 *   ls_bot <index> nopickup <secs>                     touches no weapon (nor the bomb)
 *   ls_bot <index> noreload <secs>                     never presses reload
+*   ls_bot <index> nonades <secs>                      keeps its grenades (one asked for - throw - still goes)
 *   ls_bot <index> knifeonly <secs>                    the knife out, even in a fight
 *   ls_bot <index> fire <secs> [2]                     the trigger held (2: the secondary attack)
 *   ls_bot <index> api_clear                           all of the above off
@@ -30,13 +31,13 @@
 *   ends, the enemy a plugin set (0 none), and the name the bot really is (gm_people's, when
 *   the shown one is a variant; else the shown one). The name is last: it may hold spaces.
 *
-*   ls_api_ver: the API's version, for plugins to check before sending any of this (1).
+*   ls_api_ver: the API's version, for plugins to check before sending any of this (2: nonades too).
 *
 */
 
 #include "precompiled.h"
 
-cvar_t cv_ls_api_ver = { "ls_api_ver", "1", 0, 1.0f, nullptr };
+cvar_t cv_ls_api_ver = { "ls_api_ver", "2", 0, 2.0f, nullptr };
 cvar_t cv_ls_bot_q = { "ls_bot_q", "", 0, 0.0f, nullptr };
 
 struct LsApiBot
@@ -56,6 +57,7 @@ struct LsApiBot
 	bool lookFollows = false;		// on an entity (gone: the look ends)
 	float noPickupUntil = 0.0f;
 	float noReloadUntil = 0.0f;
+	float noNadeUntil = 0.0f;
 	float knifeUntil = 0.0f;
 	float fireUntil = 0.0f;
 	bool fireSecondary = false;
@@ -183,6 +185,12 @@ bool LsApiNoReload(const CBasePlayer *me)
 	return a && LsApiOn(a->noReloadUntil);
 }
 
+bool LsApiNoNades(const CBasePlayer *me)
+{
+	LsApiBot *a = LsApiOf(me);
+	return a && LsApiOn(a->noNadeUntil);
+}
+
 bool LsApiKnifeOnly(const CBasePlayer *me)
 {
 	LsApiBot *a = LsApiOf(me);
@@ -255,7 +263,7 @@ bool LsApiCommand()
 {
 	const char *what = CMD_ARGV(2);
 	if (!FStrEq(what, "enemy") && !FStrEq(what, "ignore") && !FStrEq(what, "freeze") && !FStrEq(what, "lookat")
-		&& !FStrEq(what, "lookent") && !FStrEq(what, "nopickup") && !FStrEq(what, "noreload") && !FStrEq(what, "knifeonly")
+		&& !FStrEq(what, "lookent") && !FStrEq(what, "nopickup") && !FStrEq(what, "noreload") && !FStrEq(what, "nonades") && !FStrEq(what, "knifeonly")
 		&& !FStrEq(what, "fire") && !FStrEq(what, "api_clear") && !FStrEq(what, "query"))
 		return false;
 
@@ -364,6 +372,8 @@ bool LsApiCommand()
 		a->noPickupUntil = LsApiUntil(secsArg(3, 10.0f));
 	else if (FStrEq(what, "noreload"))
 		a->noReloadUntil = LsApiUntil(secsArg(3, 10.0f));
+	else if (FStrEq(what, "nonades"))
+		a->noNadeUntil = LsApiUntil(secsArg(3, 10.0f));
 	else if (FStrEq(what, "knifeonly"))
 	{
 		a->knifeUntil = LsApiUntil(secsArg(3, 10.0f));
