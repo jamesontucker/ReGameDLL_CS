@@ -1054,6 +1054,8 @@ bool CCSBot::LsAirRush(float skill, float flight, const Vector &feet)
 		s_rushes++;
 	s_knifeUntil[idx] = now + flight + 2.5f;
 	EquipKnife();
+	if (cv_bot_ls_airmove.value > 1.0f)
+		UTIL_LogPrintf("[air] %s rush %s: holding %s after the switch, %.0f from them\n", STRING(pev->netname), going ? "on" : "starts", m_pActiveItem ? STRING(m_pActiveItem->pev->classname) : "-", range);
 	Hands h = HandsFor(skill);
 	h.prestrafe = false;
 	h.tuck = true;
@@ -1590,7 +1592,7 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 					if (range >= 0.0f && range < 150.0f)
 						s_rushClose++;
 					if (cv_bot_ls_airmove.value > 1.0f)
-						UTIL_LogPrintf("[air] %s rush down: knife %d, %.0f from them (alive %d, hp %.0f)\n", STRING(bot->pev->netname), me->IsUsingKnife() ? 1 : 0, range, pE && pE->IsAlive() ? 1 : 0, pE ? pE->pev->health : 0.0f);
+						UTIL_LogPrintf("[air] %s rush down: knife %d (%s), %.0f from them (alive %d, hp %.0f)\n", STRING(bot->pev->netname), me->IsUsingKnife() ? 1 : 0, me->m_pActiveItem ? STRING(me->m_pActiveItem->pev->classname) : "-", range, pE && pE->IsAlive() ? 1 : 0, pE ? pE->pev->health : 0.0f);
 				}
 				s_hopped += j.hops;
 				s_landAt[idx] = now;
