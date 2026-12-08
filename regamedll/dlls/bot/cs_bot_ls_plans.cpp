@@ -176,7 +176,7 @@ struct LsPlans
 		int uid = 0, round = -1, team = 0, phase = PH_NONE;
 		int group = 0, slot = 0, stop = 0, tries = 0;
 		Vector dest;
-		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, sentAt = -10.0f, helpAt = 0.0f;
+		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, progAt = 0.0f, helpAt = 0.0f;
 		int forgot = -1;			// (a stop whose throw it didn't think of)
 		int reserve = 0;			// (a group's gun wish: the group + 1)
 		float stamp = -1.0f;		// the state it was put in (its time): still in it?
@@ -1592,6 +1592,7 @@ void P::Balance(int team)
 				b->dest = Spread(s.plan.groups[to].stops[b->stop].at, b->slot);
 				b->stamp = -1.0f;
 				b->nextTry = 0.0f;
+				b->best = 1e9f;
 				return;
 			}
 		}
@@ -2475,8 +2476,9 @@ void P::SendGo(CCSBot *me, Bot *b)
 	me->MoveTo(&b->dest, FASTEST_ROUTE);
 	me->Run();
 	b->stamp = me->GetStateTimestamp();
-	b->nextTry = gpGlobals->time + 1.0f;
-	me->LsWhy(UTIL_VarArgs("plan: to stop %d of group %d", b->stop, b->group));
+	// (its path lost - a teammate in the way as they all leave the spawn: off again straight away)
+	b->nextTry = gpGlobals->time + 0.4f;
+	me->LsWhy("plan: to its next stop");
 }
 
 void P::Next(CCSBot *me, Bot *b)
@@ -2494,6 +2496,7 @@ void P::Next(CCSBot *me, Bot *b)
 	b->phase = PH_GO;
 	b->tries = 0;
 	b->best = 1e9f;
+	b->progAt = 0.0f;
 	b->dest = Spread(g.stops[b->stop].at, b->slot);
 	SendGo(me, b);
 }
@@ -2626,6 +2629,7 @@ bool P::Drive(CCSBot *me, Bot *b)
 		return false;
 	if (Busy(me))
 	{
+		b->progAt = now;
 		if (b->sv != SV_NONE && !(b->svOnGo && b->sv == SV_WALK))
 			ThrowEnd(me, b, "a fight");
 		return false;
@@ -2660,18 +2664,15 @@ bool P::Drive(CCSBot *me, Bot *b)
 			Next(me, b);
 			return true;
 		}
+		if (b->progAt <= 0.0f || d < b->best - 100.0f)
+		{
+			b->best = d;
+			b->progAt = now;
+		}
 		if (!(mine && me->IsMovingTo()) && now >= b->nextTry)
 		{
-			if (d < b->best - 200.0f)
-			{
-				b->best = d;
-				b->tries = 0;
-			}
-			// (no way there - it came straight back, time after time: the next one. A fight on the way isn't that)
-			if (now - b->sentAt < 2.5f)
-				b->tries++;
-			b->sentAt = now;
-			if (b->tries > 6)
+			// (fifteen seconds of trying and no nearer, no fight on: there's no way there. The next one)
+			if (now - b->progAt > 15.0f)
 			{
 				Note("skip team=%s bot=\"%s\" group=%d stop=%d (no way there) dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), b->group, b->stop, d);
 				Next(me, b);
