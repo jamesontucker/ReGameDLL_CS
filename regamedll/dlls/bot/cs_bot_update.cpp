@@ -1000,7 +1000,8 @@ void CCSBot::Update()
 
 		// decide whether to continue following them
 		const float highTeamwork = 0.85f;
-		if (LsTeamwork() < highTeamwork)
+		// (Loner-Strike: not of one a person told it to follow: that's till the order's over)
+		if (LsTeamwork() < highTeamwork && !(LsFight() && LsOrderActive() && m_lsOrder.kind == 2))
 		{
 			float minFollowDuration = 15.0f;
 			if (GetFollowDuration() > minFollowDuration + 40.0f * LsTeamwork())

@@ -264,6 +264,7 @@ public:
 	virtual const char *GetName() const { return "Follow"; }
 
 	void SetLeader(CBasePlayer *pLeader) { m_leader = pLeader; }
+	CBasePlayer *LsLeader() { return m_leader; }
 
 private:
 	void ComputeLeaderMotionState(float leaderSpeed);
@@ -293,6 +294,12 @@ private:
 
 	float m_waitTime;
 	CountdownTimer m_idleTimer;
+
+	// Loner-Strike: left behind by a leader who's gone, and not getting anywhere
+	bool LsStalled(CCSBot *me, float away);
+	Vector m_lsFrom;				// where it was when it last got anywhere
+	float m_lsFromAt = 0.0f;
+	int m_lsStalls = 0;				// goes at getting free since
 };
 
 class UseEntityState: public BotState
@@ -1131,6 +1138,13 @@ public:
 	bool LsStuntSilent() const;						// hiding: no chatter
 	void LsStuntClear(const char *why);				// all of it off (why: logged, nullptr not)
 	CBasePlayerItem *LsStuntLockItem();				// the gun it's locked to (weaponlock; the knife for a race or duel)
+	void LsFollowUnstick(float away, int n);
+	bool LsInFollow() const { return m_state == &m_followState; }
+	bool LsAtDrop() const;							// at the top of a jump down on its path
+	void LsLipJump();								// a low wall along the edge of one: jumped
+	float m_lsLipAt = 0.0f;
+	bool LsHeldStill() const;						// told to stand (a hold), or reloading, at a ladder...
+	float m_lsFollowFreeUntil = 0.0f;				// left behind and stuck: getting free till then (FollowState)
 	bool LsCongaTick(CBasePlayer *pLeader);			// FollowState: single file on the trail (true: it moved itself)
 	void LsCongaSet(float gap);
 	float LsCongaGap() const;						// the conga gap set (0 none)						// follow ... gap <units> (0: the usual follow)
@@ -1756,6 +1770,7 @@ private:
 	float m_lsClearSawAt = -10.0f;					// its enemy last seen with no smoke in the way
 	float m_lsSmokeLostAt = -10.0f;					// ...and lost (behind smoke or a wall) after that
 	float m_lsSmokeUntil = 0.0f;					// still shooting into the smoke where they went till then
+	bool m_lsNadeAsked = false;						// this throw was asked for (ls_bot throw): at m_lsThrowAt, wherever it's walked to
 	Vector m_lsNadeFrom;							// where it was when it got the grenade out
 	Vector m_lsNadeAng;								// the throw's view angles, worked out there
 	float m_lsNadeRetryAt = 0.0f;
@@ -2964,6 +2979,7 @@ bool LsNoteBrokenFloor(CBaseEntity *pEntity);
 bool LsOverBrokenFloor(const CNavArea *area);
 void LsClearBrokenFloors();
 
+float LsLipCost(CNavArea *area, CNavArea *fromArea);	// a jump down over a low wall: dear (cs_bot_ls_orders.cpp)
 class PathCost
 {
 public:
@@ -2995,6 +3011,8 @@ public:
 		m_lsCut = LsStuckCuts();
 		m_lsFragile = !LsZeOn() && LsSkillOn(cv_bot_ls_fragile_cost) && LsFragileCosts() && cv_bot_ls_fragile_amount.value > 0.0f;
 		m_lsGap = !LsZeOn() && !LsDrCosts() && LsSkillOn(cv_bot_ls_gap_cost);
+		// (following someone: the open way, not over a low wall and down)
+		m_lsLip = LsFight() && !LsZeOn() && !LsDrCosts() && pBot->LsInFollow();
 		m_lsModeInside = 0;
 		m_lsModeTeam = pBot->m_iTeam | LsZpPathBits(pBot);	// (Zombie Plague: its side too)
 		if (m_lsMode)
@@ -3094,6 +3112,8 @@ public:
 				return -1.0f;
 			if (m_lsGap && !ladder)
 				dist += LsGapCost(area, fromArea);
+			if (m_lsLip && !ladder)
+				dist += LsLipCost(area, fromArea);
 			if (m_lsFragile && LsOverFragile(area))
 				dist += cv_bot_ls_fragile_amount.value;
 			if (m_lsBoost)
@@ -3236,6 +3256,7 @@ private:
 	bool m_lsBoost;
 	bool m_lsCut;
 	bool m_lsFragile;
+	bool m_lsLip;
 	bool m_lsGap;
 	int m_lsModeTeam;
 	const CNavArea *m_lsZpEye;	// (Zombie Plague, a zombie: where its human is, roughly...)

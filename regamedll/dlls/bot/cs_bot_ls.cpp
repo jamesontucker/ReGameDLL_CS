@@ -1542,8 +1542,20 @@ static float LsOrderNum(int i, float fallback)
 
 void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
 {
-	SelectItem(item);
 	m_lsThrowAt = at;
+	// (the brain's own throw - cs_bot_ls_nades.cpp - which waits for the pin, and keeps the grenade
+	// in hand till it's gone: put away again as soon as the button was let go, most never left it)
+	if (LsFight() && !LsSolo())
+	{
+		int id = FStrEq(item, "weapon_flashbang") ? WEAPON_FLASHBANG : FStrEq(item, "weapon_smokegrenade") ? WEAPON_SMOKEGRENADE : WEAPON_HEGRENADE;
+		m_lsThrowUntil = 0.0f;
+		m_lsThrowUrgentUntil = urgent ? gpGlobals->time + 6.0f : 0.0f;
+		m_lsNadeBurst = at;
+		LsNadeStart(id, at, 3.0f);
+		m_lsNadeAsked = true;
+		return;
+	}
+	SelectItem(item);
 	m_lsThrowUntil = gpGlobals->time + 3.0f;
 	m_lsThrowUrgentUntil = urgent ? m_lsThrowUntil : 0.0f;
 }

@@ -1374,6 +1374,15 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	if (LsZeOn())
 		newIndex = LsZePathStep(newIndex, &m_goalPosition);
 
+	// (Loner-Strike: over the edge of a drop, or up on the lip before it: on to the bottom. Its way made
+	// again from up there began at the edge each time - right under it - and it stood there:
+	// dust2's wall over the tunnel ramp)
+	if (LsFight() && !LsZeOn() && !LsDrRunner() && (pev->flags & FL_ONGROUND) && newIndex <= m_pathIndex && LsAtDrop())
+	{
+		newIndex = m_pathIndex + 1;
+		m_goalPosition = m_path[newIndex].pos;
+	}
+
 	// BOTPORT: Why is prevIndex sometimes -1?
 	if (prevIndex < 0)
 		prevIndex = 0;
@@ -1543,8 +1552,8 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	}
 
 	// dont use adjustedGoal, as it can vary wildly from the feeler adjustment
-	// (Loner-Strike: deathrun runners pass through each other)
-	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && IsFriendInTheWay(&m_goalPosition))
+	// (Loner-Strike: deathrun runners pass through each other; a follower stuck behind someone goes round)
+	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && gpGlobals->time >= m_lsFollowFreeUntil && IsFriendInTheWay(&m_goalPosition))
 	{
 		if (!m_isWaitingBehindFriend)
 		{
@@ -1577,6 +1586,7 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	{
 		// Move along path
 		MoveTowardsPosition(&adjustedGoal);
+		LsLipJump();	// Loner-Strike
 
 		// Stuck check
 		if (m_isStuck && !IsJumping())

@@ -221,7 +221,13 @@ void CCSBot::LsApiPostUpdate()
 		if (a->fireSecondary)
 			SecondaryAttack();
 		else if (IsUsingPistol())
-			TogglePrimaryAttack();
+		{
+			// (the buttons start over every think: a toggle is a press each time, the trigger held)
+			if (LsTriggerTap())
+				PrimaryAttack();
+			else
+				ClearPrimaryAttack();
+		}
 		else
 			PrimaryAttack();
 	}
