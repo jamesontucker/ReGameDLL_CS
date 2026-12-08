@@ -416,8 +416,11 @@ static bool InList(const std::string &list, const char *word)
 // (MK_LAYER: the mode's own plugin moves the bots - Hide and Seek's; the plan only says who goes where,
 // read with ls_plan route)
 enum { MK_NORMAL, MK_POSTS, MK_NONE, MK_LAYER };
-static int ModeKind()
+static int ModeKind(int team = 0)
 {
+	// (Jailbreak's prisoners: gm_jail moves them - a breakout plan says where)
+	if (team == TERRORIST && cv_ls_plan_mode.string && !Q_stricmp(cv_ls_plan_mode.string, "jailbreak"))
+		return MK_LAYER;
 	const char *id = cv_ls_plan_mode.string ? cv_ls_plan_mode.string : "";
 	static const char *const posts[] = { "laststand", "jailbreak" };
 	static const char *const none[] = { "ze", "zombie", "zp5", "deathrun", "soccerjam", "surf", "kreedz", "race", "csdm", "csdm_ffa", "gungame",
@@ -439,6 +442,8 @@ static int TeamWord(const char *s)
 	if (!Q_stricmp(s, "defenders") || !Q_stricmp(s, "guards") || !Q_stricmp(s, "seekers"))
 		return CT;
 	if (!Q_stricmp(s, "hiders"))
+		return TERRORIST;
+	if (!Q_stricmp(s, "prisoners"))
 		return TERRORIST;
 	return !Q_stricmp(s, "t") ? TERRORIST : !Q_stricmp(s, "ct") ? CT : 0;
 }
@@ -924,7 +929,7 @@ const char *P::WhyNot(int team)
 		return "no plans on this map";
 	if (!TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
 		return "no bot navigation";
-	int kind = ModeKind();
+	int kind = ModeKind(team);
 	if (kind == MK_NONE)
 		return "a mode that plays its own way";
 	// (the mode's plugin moves them: both sides, the brain's fighting habits off or on)
@@ -2174,12 +2179,12 @@ void P::SideStep(int team)
 	if (TheCSBots()->IsRoundOver())
 		return;
 	float now = gpGlobals->time;
-	if (ModeKind() == MK_LAYER)
+	if (ModeKind(team) == MK_LAYER)
 	{
 		Join(team);
 		return;
 	}
-	if (ModeKind() == MK_POSTS)
+	if (ModeKind(team) == MK_POSTS)
 	{
 		Join(team);
 		Meetings(team);
@@ -3334,7 +3339,7 @@ void CCSBot::LsPlanNoTail()
 
 void CCSBot::LsPlanTick()
 {
-	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver() || ModeKind() == MK_LAYER)
+	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver() || ModeKind(m_iTeam) == MK_LAYER)
 		return;
 	LS_PROF("LsPlanTick");
 	P::Bot *b = P::Of(this);
@@ -3407,7 +3412,7 @@ bool CCSBot::LsPlanIdle()
 	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || LsOrderActive())
 		return false;
 	// (a mode's goals, or its plugin, do the moving)
-	if (ModeKind() == MK_POSTS || ModeKind() == MK_LAYER)
+	if (ModeKind(m_iTeam) == MK_POSTS || ModeKind(m_iTeam) == MK_LAYER)
 		return false;
 	return P::Drive(this, P::Of(this));
 }
