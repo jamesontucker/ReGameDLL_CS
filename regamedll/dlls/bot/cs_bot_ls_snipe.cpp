@@ -45,6 +45,13 @@ struct Claim
 	float lastAt = -999.0f;
 	float seenAt = 0.0f;			// next note of where an enemy is
 	float wentAt = 0.0f;
+	float holdSince = 0.0f, holdLast = -999.0f;	// a shot waited for
+	int peek = 0;					// after a shot: 1 out of sight, 2 back for another look, -1 stays put
+	float peekAt = -999.0f;			// ...last thought about then
+	float peekFrom = 0.0f;			// ...back from then
+	Vector hide, home;
+	bool hideDuck = false;
+	float clockAt = 0.0f;
 	float inSince = 0.0f;			// inside another player since then
 	int round = -1;
 };
@@ -97,6 +104,14 @@ void CCSBot::LsSnipeTick()
 	int team = m_iTeam == CT ? 1 : 0;
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time;
+	// the clock running down, and nobody to shoot at from here: up, and somewhere else (LsSnipeIdle)
+	if (now >= c.clockAt || c.clockAt > now + 5.0f)
+	{
+		c.clockAt = now + RANDOM_FLOAT(1.0f, 2.0f);
+		if (cv_bot_ls_snipe.value > 0.0f && LsFight() && IsAlive() && IsSniping() && IsAtHidingSpot() && !IsAttacking() && LsTimeLeft() < 45.0f
+			&& TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEATHMATCH && GetTimeSinceLastSawEnemy() > 6.0f && now - c.wentAt > 6.0f)
+			Idle();
+	}
 	if (!m_isEnemyVisible || !m_enemy.IsValid() || (now < c.seenAt && c.seenAt < now + 5.0f))
 		return;
 	c.seenAt = now + 2.0f;
@@ -362,6 +377,45 @@ bool CCSBot::LsSnipeIdle()
 		odds *= 0.35f;
 	if (!GetFriendsRemaining())
 		odds *= 0.6f;
+	// (time short: some go in after them where there's a way on foot; the rest have a look from somewhere else)
+	float left = LsTimeLeft();
+	bool late = left < 45.0f;
+	if (late && m_lastKnownArea)
+	{
+		odds = 1.0f;
+		if (RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.5f * LsAggro())
+		{
+			CBasePlayer *pNear = nullptr;
+			float nearest = 1.0e9f;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!p || !p->IsAlive() || !IsEnemy(p) || (p->pev->origin - pev->origin).Length() >= nearest)
+					continue;
+				nearest = float((p->pev->origin - pev->origin).Length());
+				pNear = p;
+			}
+			PathCost cost(this, FASTEST_ROUTE, true);
+			CNavArea *to = pNear ? TheNavAreaGrid.GetNearestNavArea(&pNear->pev->origin) : nullptr;
+			if (to && NavAreaTravelDistance(m_lastKnownArea, to, cost) >= 0.0f)
+			{
+				// (about where they'd be, not a beeline to them)
+				Vector at = *to->GetCenter();
+				SetTask(SEEK_AND_DESTROY);
+				Run();
+				MoveTo(&at, FASTEST_ROUTE);
+				LsWhy("time's short: goes in");
+				return true;
+			}
+		}
+	}
+	// (low gravity - a scoutzknivez: the fight's in the air, a spot's only a moment's rest)
+	static cvar_t *s_gravity = nullptr;
+	if (!s_gravity)
+		s_gravity = CVAR_GET_POINTER("sv_gravity");
+	bool air = s_gravity && s_gravity->value < 500.0f;
+	if (air)
+		odds *= 0.35f;
 	// (deathmatch: now and then, and not for long; the Fun mode says deathmatch too, but it's rounds)
 	bool dm = LsSolo() && !LsIoOn();
 	if (dm)
@@ -375,9 +429,145 @@ bool CCSBot::LsSnipeIdle()
 	c.wentAt = now;
 	SetTask(MOVE_TO_SNIPER_SPOT);
 	Run();
-	Hide(&spot, dm ? RANDOM_FLOAT(5.0f, 9.0f) : RANDOM_FLOAT(12.0f, 22.0f), true);
+	Hide(&spot, dm || air || late ? RANDOM_FLOAT(5.0f, 9.0f) : RANDOM_FLOAT(12.0f, 22.0f), true);
 	SetDisposition(OPPORTUNITY_FIRE);
 	LsWhy("to a sniper spot");
+	return true;
+}
+
+// Scoped, and the shot not there yet: the crosshair on the sill they're behind, above or below them, still
+// swinging, or on someone running across - a person waits for it, the better ones longer; a new player fires
+bool CCSBot::LsSnipeHoldFire()
+{
+	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || !IsUsingScope() || !m_enemy.IsValid() || LsZpOn())
+		return false;
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time, skill = LsSkill();
+	Vector eye = GetEyePosition();
+	float range = float((m_enemy->pev->origin - eye).Length());
+	if (range < 350.0f)
+		return false;
+	if (now - c.holdLast > 1.0f)
+		c.holdSince = now;
+	c.holdLast = now;
+	if (now - c.holdSince > 0.3f + 1.7f * skill)
+	{
+		c.holdSince = now + 0.2f;	// (long enough: lets it go, and starts over)
+		return false;
+	}
+	UTIL_MakeVectors(pev->v_angle);
+	Vector fwd = gpGlobals->v_forward;
+	// up and down as well as across (the trigger only looked across)
+	Vector at = eye + fwd * range;
+	if (Q_fabs(at.z - m_aimSpot.z - 14.0f) > 20.0f + 25.0f * (1.0f - skill))
+		return true;
+	if (Q_fabs(m_lookYawVel) > 12.0f + 30.0f * (1.0f - skill))
+		return true;
+	// something in the way of it
+	if (skill > 0.2f)
+	{
+		TraceResult tr;
+		UTIL_TraceLine(eye, eye + fwd * (range - 40.0f), ignore_monsters, edict(), &tr);
+		if (tr.flFraction < 1.0f && !(tr.pHit && FClassnameIs(tr.pHit, "func_breakable")))
+			return true;
+	}
+	// running across, a long way off: it waits for them to stop or turn
+	if (skill > 0.45f && range > 800.0f)
+	{
+		Vector v = m_enemy->pev->velocity;
+		v.z = 0.0f;
+		Vector across(-fwd.y, fwd.x, 0.0f);
+		if (Q_fabs(DotProduct(v, across)) > 140.0f && now - c.holdSince < 0.9f)
+			return true;
+	}
+	return false;
+}
+
+// Its shot's gone and the bolt's coming back: a step behind something (or down behind it), as people do who
+// want to see the next one. False: nothing to get behind, or it just stands there
+bool CCSBot::LsSnipeStepOut()
+{
+	if (cv_bot_ls_snipe.value <= 0.0f || !m_enemy.IsValid() || IsUsingLadder())
+		return false;
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time;
+	if (now - c.peekAt > 1.0f)
+		c.peek = 0;
+	c.peekAt = now;
+	if (c.peek == 0)
+	{
+		c.peek = -1;
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.3f + 0.6f * LsSkill() || !(pev->flags & FL_ONGROUND))
+			return false;
+		Vector from = m_enemy->pev->origin + m_enemy->pev->view_ofs;
+		c.home = pev->origin;
+		// down behind it
+		TraceResult tr;
+		if (!(pev->flags & FL_DUCKING) && !Clear(from, pev->origin + Vector(0, 0, -6.0f)))
+		{
+			c.peek = 1;
+			c.hide = pev->origin;
+			c.hideDuck = true;
+		}
+		float turn = float(RANDOM_LONG(0, 7)) * 45.0f;
+		for (float out = 40.0f; out <= 88.0f && c.peek < 0; out += 24.0f)
+			for (int k = 0; k < 8; k++)
+			{
+				Vector to = pev->origin + Vector(BotCOS(turn + k * 45.0f), BotSIN(turn + k * 45.0f), 0.0f) * out;
+				if (Clear(from, to + pev->view_ofs) || Clear(from, to))
+					continue;
+				UTIL_TraceHull(pev->origin, to, dont_ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, edict(), &tr);
+				if (tr.flFraction < 1.0f || tr.fStartSolid)
+					continue;
+				UTIL_TraceLine(to, to - Vector(0, 0, 64.0f), ignore_monsters, edict(), &tr);
+				if (tr.flFraction >= 1.0f)
+					continue;
+				c.peek = 1;
+				c.hide = to;
+				c.hideDuck = false;
+				break;
+			}
+		if (c.peek == 1)
+			LsWhy(c.hideDuck ? "bolt: down" : "bolt: out of sight");
+	}
+	if (c.peek != 1)
+		return false;
+	c.peekFrom = now + 0.01f;
+	if (c.hideDuck)
+		Crouch();
+	else if ((c.hide - pev->origin).Make2D().IsLengthGreaterThan(10.0f))
+		MoveTowardsPosition(&c.hide);
+	return true;
+}
+
+// ...and back out for another look, not to quite the same place (true: at it)
+bool CCSBot::LsSnipePeekBack()
+{
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time;
+	if (c.peek <= 0 || now - c.peekAt > 1.0f)
+		return false;
+	c.peekAt = now;
+	if (c.peek == 1)
+	{
+		c.peek = 2;
+		c.peekFrom = now + RANDOM_FLOAT(0.1f, 0.9f) * (1.3f - LsAggro());
+		if (!c.hideDuck)
+			c.home = c.home + (c.home - c.hide) * RANDOM_FLOAT(-0.2f, 0.25f);
+	}
+	if (now < c.peekFrom)
+		return true;
+	if (IsEnemyVisible() || now - c.peekFrom > 1.5f || (!c.hideDuck && (c.home - pev->origin).Make2D().IsLengthLessThan(12.0f)))
+	{
+		if (c.hideDuck)
+			StandUp();
+		c.peek = 0;
+		return false;
+	}
+	if (c.hideDuck)
+		StandUp();
+	else
+		MoveTowardsPosition(&c.home);
 	return true;
 }
 

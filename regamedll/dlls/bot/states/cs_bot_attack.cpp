@@ -475,9 +475,13 @@ void AttackState::OnUpdate(CCSBot *me)
 		{
 			m_scopeTimestamp = gpGlobals->time;
 			// (Loner-Strike: the better ones step out of the line while the bolt comes back)
-			me->LsSniperStep();
+			if (!me->LsSnipeStepOut())
+				me->LsSniperStep();
 			return;
 		}
+		// (Loner-Strike: and back out for another look)
+		if (LsFight() && me->LsSnipePeekBack())
+			return;
 
 		Vector toAimSpot3D = me->m_aimSpot - me->pev->origin;
 		float targetRange = toAimSpot3D.Length();
@@ -488,6 +492,9 @@ void AttackState::OnUpdate(CCSBot *me)
 
 		// dont adjust zoom level if we're already zoomed in - just fire
 		if (me->GetZoomLevel() == CCSBot::NO_ZOOM && me->AdjustZoom(targetRange))
+			m_scopeTimestamp = gpGlobals->time;
+		// (Loner-Strike: the far zoom for a long way off, for the ones who know to)
+		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
 
 		const float waitScopeTime = 0.2f + me->GetProfile()->GetReactionTime();

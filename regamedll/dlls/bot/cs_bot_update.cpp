@@ -88,8 +88,9 @@ void CCSBot::Upkeep()
 					}
 				}
 
+				// (Loner-Strike: crouched, they're half as tall: a scoped shot at where the chest would be stood up goes over)
 				if (aimBlocked)
-					m_aimSpot.z -= feetOffset * 0.25f;
+					m_aimSpot.z -= feetOffset * 0.25f + (LsFight() && IsUsingSniperRifle() && (m_enemy->pev->flags & FL_DUCKING) ? 8.0f : 0.0f);
 
 				// (Loner-Strike: the head showing: aimed about the middle of the chest, a little
 				// higher for a good player; the recoil climbs from there. Stomach height (stock) gave
