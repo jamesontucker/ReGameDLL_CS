@@ -385,6 +385,9 @@ void CCSBot::LsOpeningTick()
 	// (there, then the crossing's watched 10-20 s)
 	c.openFrags = pev->frags;
 	c.openUntil = gpGlobals->time + way / 230.0f + RANDOM_FLOAT(10.0f, 20.0f);
+	// (a path worked out this same think - the CT perch's - holds the next one back half a second, and a Hide with no
+	// path drops to idle: this one goes ahead)
+	m_repathTimer.Invalidate();
 	Hide(&spot, c.openUntil - gpGlobals->time, true);
 	SetDisposition(OPPORTUNITY_FIRE);
 	LsWhy(UTIL_VarArgs("opening hold %d at %.0f %.0f (%s)", pick, spot.x, spot.y, s_open.note[side].c_str()));
@@ -405,6 +408,7 @@ bool CCSBot::LsOpeningResume()
 	if (!c.opening || c.openRound != LsRoundSerial() || now > c.openUntil - 2.0f || IsCarryingBomb() || LsOrderActive())
 		return false;
 	SetTask(MOVE_TO_SNIPER_SPOT);
+	m_repathTimer.Invalidate();
 	Hide(&c.spot, c.openUntil - now, true);
 	if (!IsHiding())
 	{
