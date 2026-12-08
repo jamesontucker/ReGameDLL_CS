@@ -276,7 +276,11 @@ void AttackState::OnUpdate(CCSBot *me)
 	// again, LsMeleeTick; it ran off to a hiding spot and sat there, most of the round; nor a
 	// zombie - it goes round instead, LsZpCorridorCheck - nor a human with a zombie close: it
 	// backs off facing it, LsZpBackOff, never turning its back to run)
-	if (m_retreatTimer.IsElapsed() && !(LsFight() && (me->LsHoldsPost() || me->LsMeleeOn(pEnemy) || me->LsZpZombie() || me->LsZpFacing(pEnemy))))
+	// (nor with a knife after one running off, or knife against knife: Hide and Seek's seekers turned and
+	// walked away from the hiders they'd found, "outnumbered" by people who can't hurt them)
+	bool lsKnives = LsFight() && me->IsUsingKnife() && pEnemy && (me->LsRunningOff(pEnemy)
+		|| (pEnemy->m_pActiveItem && static_cast<CBasePlayerItem *>(pEnemy->m_pActiveItem)->m_iId == WEAPON_KNIFE));
+	if (m_retreatTimer.IsElapsed() && !lsKnives && !(LsFight() && (me->LsHoldsPost() || me->LsMeleeOn(pEnemy) || me->LsZpZombie() || me->LsZpFacing(pEnemy))))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
