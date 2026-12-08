@@ -1650,6 +1650,9 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 			j.vFrom = bot->pev->velocity;
 		}
 	}
+	// (a knife rush keeps the knife in hand all the way down, whatever else picks up the gun meanwhile)
+	if (j.rush && !me->IsUsingKnife() && me->m_rgpPlayerItems[KNIFE_SLOT])
+		me->SelectItem(STRING(me->m_rgpPlayerItems[KNIFE_SLOT]->pev->classname));
 	if (LsAirFast(bot))
 	{
 		s_fastTime += msec * 0.001;
