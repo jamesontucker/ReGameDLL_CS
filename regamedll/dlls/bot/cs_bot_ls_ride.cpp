@@ -1343,6 +1343,17 @@ static int StarterInReach(const Mover &m, const Vector &eye, float reach)
 		CBaseEntity *p = sw.ent;
 		if (!p || sw.kind == SW_WALK)
 			continue;
+		// (a button's used from 64 units off at most, its box's nearest: ze_jurassicpark4's riders tried the car's from 80
+		// and sat there till the zombies came)
+		if (sw.kind == SW_USE)
+		{
+			Vector o = eye;
+			Vector in(clamp(float(o.x), float(p->pev->absmin.x), float(p->pev->absmax.x)), clamp(float(o.y), float(p->pev->absmin.y), float(p->pev->absmax.y)),
+				clamp(float(o.z), float(p->pev->absmin.z), float(p->pev->absmax.z)));
+			if ((in - o).IsLengthLessThan(60.0f))
+				return si;
+			continue;
+		}
 		if ((sw.at - eye).IsLengthLessThan(reach))
 			return si;
 	}
@@ -2924,7 +2935,7 @@ void CCSBot::LsRideTick()
 			float waited = now - b.startedAt;
 			int si = StarterInReach(m, EyePosition(), 150.0f);
 			// (none in reach: the one aboard nearest a starter off to press it, once it's time)
-			if (si < 0 && TimeToGo(m, waited) && waited > 8.0f && (m.pressBy == 0 || now > m.pressUntil))
+			if (si < 0 && TimeToGo(m, waited) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
 			{
 				int bestSi = -1;
 				float bestD = 3000.0f;
@@ -2970,7 +2981,7 @@ void CCSBot::LsRideTick()
 					SetPhase(static_cast<CCSBot *>(UTIL_PlayerByIndex(helper)), h, P_PRESS, "ride: sending them off");
 					break;
 				}
-				bool nearest = bestSi >= 0 && (m.riders >= 2 || waited > 40.0f);
+				bool nearest = bestSi >= 0 && (m.riders >= 2 || waited > (LsZeOn() ? 5.0f : 40.0f));
 				for (int i = 1; i <= gpGlobals->maxClients && nearest; i++)
 				{
 					CBasePlayer *p2 = UTIL_PlayerByIndex(i);
