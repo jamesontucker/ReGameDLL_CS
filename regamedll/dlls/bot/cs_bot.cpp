@@ -189,6 +189,10 @@ void CCSBot::Killed(entvars_t *pevAttacker, int iGib)
 
 	GetChatter()->OnDeath();
 
+	// (Loner-Strike: a CT's smoke it never got to throw - the trace says why: bot_ls_ct_smoke)
+	if (LsFight())
+		LsCtSmokeUnused("died with it");
+
 	// increase the danger where we died
 	const float deathDanger = 1.0f;
 	const float deathDangerRadius = 500.0f;

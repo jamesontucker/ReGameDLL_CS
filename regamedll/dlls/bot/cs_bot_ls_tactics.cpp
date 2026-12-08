@@ -137,7 +137,8 @@ void CCSBot::LsBuyCtSmoke()
 		cts++;
 		smokes += pPlayer->HasNamedPlayerItem("weapon_smokegrenade") ? 1 : 0;
 	});
-	if (smokes >= (cts >= 4 ? 2 : 1))
+	bool test = cv_bot_ls_ct_smoke.value >= 2.0f;	// (2: every CT with the money, kept for after the plant - tests)
+	if (smokes >= (cts >= 4 ? 2 : 1) && !test)
 		return;
 	float p = 0.1f + 0.4f * LsSkill() + 0.3f * (LsTrait(902) - 0.5f) + (LsMatch() ? 0.2f : 0.0f);
 	if (style == LS_STYLE_NADER)
@@ -146,7 +147,7 @@ void CCSBot::LsBuyCtSmoke()
 		p += 0.1f;
 	else if (style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER)
 		p -= 0.2f;
-	if (RANDOM_FLOAT(0.0f, 1.0f) < p)
+	if (test || RANDOM_FLOAT(0.0f, 1.0f) < p)
 	{
 		ClientCommand("sgren");
 		if (LsHasNade(WEAPON_SMOKEGRENADE))
@@ -225,7 +226,7 @@ bool CCSBot::LsCtSmoke()
 	if (LsOrderActive() || LsWeaponModeOn() || !(pev->flags & FL_ONGROUND))
 		LS_NO("busy");
 	static float s_teamAt = -100.0f;	// (one at a time, the whole team)
-	if (s_teamAt <= now && now - s_teamAt < 10.0f)
+	if (s_teamAt <= now && now - s_teamAt < 6.0f)
 		LS_NO("a teammate's just went");
 
 	int round = LsRoundSerial();
@@ -235,9 +236,12 @@ bool CCSBot::LsCtSmoke()
 		// (how surely it thinks of it, going for the bomb)
 		m_lsCtSmokeBomb = RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + LsNadeUse();
 		m_lsCtSmokeTries = 0;
+		m_lsCtRetakeTried = false;
+		// (the retake smoke: most who still have one think of it)
+		m_lsCtRetakeMinded = RANDOM_FLOAT(0.0f, 1.0f) < 0.45f + 0.6f * LsNadeUse();
 	}
 	// (working out a throw is a lot of traces: a few tries a round)
-	if (m_lsCtSmokeTries >= 12)
+	if (m_lsCtSmokeTries >= 20)
 		LS_NO("no throw found");
 	bool careless = !LsMatch() && LsSkill() < 0.4f && LsTrait(903) < 0.5f;
 	Vector aim, burst;
@@ -249,7 +253,10 @@ bool CCSBot::LsCtSmoke()
 			m_lsCtSmokeWhy = "already smoked";
 			return false;
 		}
-		if (!LsPlanThrow(WEAPON_SMOKEGRENADE, at, within, &aim, &burst))
+		// (a spot it can't land it on exactly: a bit nearer, or not quite on it - a smoke is wide)
+		Vector nearer = at + (pev->origin - at).Normalize() * 120.0f;
+		if (!LsPlanThrow(WEAPON_SMOKEGRENADE, at, within, &aim, &burst) && !LsPlanThrow(WEAPON_SMOKEGRENADE, nearer, within, &aim, &burst)
+			&& !LsPlanThrow(WEAPON_SMOKEGRENADE, at, within * 1.6f, &aim, &burst))
 		{
 			m_lsCtSmokeWhy = "no throw found";
 			return false;
@@ -262,6 +269,7 @@ bool CCSBot::LsCtSmoke()
 		s_teamAt = now;
 		m_lsNadeBurst = burst;
 		LsNadeStart(WEAPON_SMOKEGRENADE, aim, pause);
+		m_lsNadeInFight = IsAttacking();
 		char note[96];
 		Q_snprintf(note, sizeof(note), "ct smoke: %s (at %.0f %.0f)", what, burst.x, burst.y);
 		LsTraceNote(note);
@@ -274,6 +282,23 @@ bool CCSBot::LsCtSmoke()
 	else if (GetTimeSinceLastSawEnemy() < 6.0f && GetEnemy() && GetEnemy()->IsAlive())
 		coming = &GetLastKnownEnemyPosition();
 
+	// in a fight, the enemy just out of sight round a corner some way off: the smoke on them now, a
+	// moment's lull, rather than dying with it in the next exchange (not one that's being hit)
+	if (IsAttacking())
+	{
+		if (IsEnemyVisible() || GetTimeSinceLastSawEnemy() > 4.0f || GetTimeSinceAttacked() < 1.5f || !GetEnemy() || !GetEnemy()->IsAlive())
+			LS_NO("in a fight");
+		Vector at = GetLastKnownEnemyPosition();
+		float away = float((at - pev->origin).Length());
+		if (away < 500.0f || away > 1400.0f)
+			LS_NO("in a fight, too close or far");
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.3f + 0.4f * LsNadeUse())
+			LS_NO("in a fight: not this time");
+		return throwAt(at + Vector(0, 0, 8.0f), 220.0f, false, RANDOM_FLOAT(3.0f, 5.0f), "in a fight, on them");
+	}
+
+	if (!TheCSBots()->IsBombPlanted() && cv_bot_ls_ct_smoke.value >= 2.0f)
+		LS_NO("kept for the retake (test)");
 	if (TheCSBots()->IsBombPlanted())
 	{
 		const Vector *bomb = GetGameState()->GetBombPosition();
@@ -281,13 +306,54 @@ bool CCSBot::LsCtSmoke()
 			LS_NO("planted: nobody to smoke");
 		float dist = float((*bomb - pev->origin).Length());
 		float left = TheCSBots()->GetBombTimeLeft();
-		// the retake: a T heard or seen guarding it, smoked off on the way in (from the far side of
-		// it, so the way to the bomb is clear and they can't see across)
-		if (coming && dist > 400.0f && dist < 1600.0f && (*coming - *bomb).IsLengthLessThan(1100.0f) && left > 15.0f
-			&& (*coming - pev->origin).IsLengthGreaterThan(400.0f) && RANDOM_FLOAT(0.0f, 1.0f) < 0.6f * LsNadeUse() + 0.15f)
+		float need = (m_bHasDefuser ? 5.0f : 10.0f) + dist / 200.0f + 8.0f;
+		// the retake, on its way in with time for it: a T seen or heard guarding it lately smoked off
+		// (so they can't see across to the bomb); else the way in it's coming by, so it crosses unseen.
+		// Once it's thought of it (most of the better ones do), one go a round
+		bool retaking = (GetTask() == DEFUSE_BOMB || IsHunting() || IsMovingTo()) && !TheCSBots()->GetBombDefuser();
+		if (cv_bot_ls_trace.value > 0.0f && !m_lsCtRetakeTried && gpGlobals->time >= m_lsCtRetakeNoteAt)
 		{
-			Vector at = *coming + Vector(0, 0, 8.0f);
-			return throwAt(at, 220.0f, true, RANDOM_FLOAT(3.0f, 6.0f), "the retake");
+			// (tests: why no retake smoke, every few seconds)
+			m_lsCtRetakeNoteAt = gpGlobals->time + 4.0f;
+			char note[160];
+			Q_snprintf(note, sizeof(note), "ct smoke: retake check (minded %d, task %d, state %s, dist %.0f, left %.0f, need %.0f)", m_lsCtRetakeMinded ? 1 : 0, int(GetTask()),
+				LsStateName(), dist, left, need + 4.0f);
+			LsTraceNote(note);
+		}
+		if (m_lsCtRetakeMinded && !m_lsCtRetakeTried && retaking && dist > 450.0f && dist < 2000.0f && left > need + 4.0f)
+		{
+			const Vector *guard = nullptr;
+			if (coming && (*coming - *bomb).IsLengthLessThan(1100.0f))
+				guard = coming;
+			else if (GetTimeSinceLastSawEnemy() < 12.0f && (GetLastKnownEnemyPosition() - *bomb).IsLengthLessThan(1100.0f))
+				guard = &GetLastKnownEnemyPosition();
+			if (guard && (*guard - pev->origin).IsLengthGreaterThan(400.0f) && (*guard - pev->origin).IsLengthLessThan(1300.0f))
+			{
+				m_lsCtRetakeTried = true;
+				return throwAt(*guard + Vector(0, 0, 8.0f), 220.0f, true, RANDOM_FLOAT(3.0f, 6.0f), "the retake: the guard");
+			}
+			const CCSBotManager::Zone *bsite = nullptr;
+			float best = 1e9f;
+			for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+			{
+				float d = float((TheCSBots()->GetZone(z)->m_center - *bomb).Length());
+				if (d < best)
+				{
+					best = d;
+					bsite = TheCSBots()->GetZone(z);
+				}
+			}
+			Vector line;
+			if (!bsite || !LsSiteWayIn(bsite, pev->origin, &line))
+				LS_NO("planted: no way in found");
+			float toLine = float((line - pev->origin).Length());
+			// (closer than that it's walked past it: the spot in the site the guards would see it from)
+			if (toLine <= 250.0f)
+				LS_NO("planted: at the way in already");
+			if (toLine >= 1100.0f)
+				LS_NO("planted: the way in's still far");
+			m_lsCtRetakeTried = true;
+			return throwAt(line, 200.0f, true, RANDOM_FLOAT(3.0f, 6.0f), "the retake: the way in");
 		}
 		// on the bomb before the defuse
 		if (!m_lsCtSmokeBomb || GetTask() != DEFUSE_BOMB || !IsMovingTo() || TheCSBots()->GetBombDefuser())
@@ -295,7 +361,7 @@ bool CCSBot::LsCtSmoke()
 		if (dist < 280.0f || dist > 1100.0f)
 			LS_NO("planted: not in range of the bomb");
 		// (the throw, the rest of the way and the defuse, with some to spare)
-		if (left < (m_bHasDefuser ? 5.0f : 10.0f) + dist / 200.0f + 6.0f)
+		if (left < need - 2.0f)
 			LS_NO("planted: no time");
 		return throwAt(*bomb + Vector(0, 0, 8.0f), 160.0f, true, RANDOM_FLOAT(4.0f, 8.0f), "the bomb");
 	}
@@ -329,7 +395,7 @@ bool CCSBot::LsCtSmoke()
 		float off = float((*coming - site->m_center).Length());
 		if (away < 450.0f || off < 350.0f)
 			LS_NO("too close for it");
-		odds = (0.25f + 0.6f * LsNadeUse()) * (LsTrait(901) < 0.4f ? 0.5f : 1.0f);	// (some would rather keep it for the bomb)
+		odds = (0.45f + 0.5f * LsNadeUse()) * (LsTrait(901) < 0.4f ? 0.5f : 1.0f);	// (some would rather keep it for the bomb)
 		what = "a push";
 	}
 	else if (elapsed < 25.0f && LsTrait(902) >= 0.6f && LsTrait(901) >= 0.4f)
@@ -362,12 +428,17 @@ bool CCSBot::LsCtSmoke()
 	}
 	Vector line;
 	m_lsCtSmokeTries++;
-	if (!LsSiteWayIn(site, from, &line))
-		LS_NO("no way in");
+	bool way = LsSiteWayIn(site, from, &line);
 	// (from the defenders' side of it, within a throw)
-	float toLine = float((line - pev->origin).Length());
-	if (toLine < 300.0f || toLine > 1400.0f || (site->m_center - pev->origin).Length2D() > (site->m_center - line).Length2D() + 350.0f)
-		LS_NO("the way in's out of reach");
+	float toLine = way ? float((line - pev->origin).Length()) : 0.0f;
+	if (!way || toLine < 300.0f || toLine > 1400.0f || (site->m_center - pev->origin).Length2D() > (site->m_center - line).Length2D() + 350.0f)
+	{
+		// (a push it can't smoke the way in for from here: on them, if they're within a throw)
+		float away = coming ? float((*coming - pev->origin).Length()) : 0.0f;
+		if (what[0] == 'a' && away > 500.0f && away < 1300.0f)
+			return throwAt(*coming + Vector(0, 0, 8.0f), 220.0f, false, RANDOM_FLOAT(4.0f, 8.0f), "a push, on them");
+		LS_NO(way ? "the way in's out of reach" : "no way in");
+	}
 	char note[40];
 	Q_snprintf(note, sizeof(note), "%s, site %d", what, site->m_index);
 	return throwAt(line, 180.0f, false, RANDOM_FLOAT(6.0f, 12.0f), note);
@@ -379,8 +450,9 @@ void CCSBot::LsCtSmokeUnused(const char *how)
 {
 	if (m_iTeam != CT || cv_bot_ls_trace.value <= 0.0f || cv_bot_ls_ct_smoke.value <= 0.0f || !TheCSBots() || TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || !LsHasNade(WEAPON_SMOKEGRENADE))
 		return;
-	char note[120];
-	Q_snprintf(note, sizeof(note), "ct smoke: unused, %s (%s, %.0f s in)", how, m_lsCtSmokeWhy ? m_lsCtSmokeWhy : "-",
+	char note[200];
+	Q_snprintf(note, sizeof(note), "ct smoke: unused, %s (%s; %s, seen %.0f s ago, %s, %.0f s in)", how, m_lsCtSmokeWhy ? m_lsCtSmokeWhy : "-",
+		IsAttacking() ? "fighting" : "not fighting", GetTimeSinceLastSawEnemy(), TheCSBots()->IsBombPlanted() ? "planted" : "not planted",
 		TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f);
 	LsTraceNote(note);
 	m_lsSmokeHeldAt = -100.0f;

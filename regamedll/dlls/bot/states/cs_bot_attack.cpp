@@ -201,6 +201,8 @@ void AttackState::OnUpdate(CCSBot *me)
 				keep = true;
 			// (nor Zombie Plague's frost or fire on its way out at the holdout)
 			keep = keep || (LsFight() && LsZpOn() && me->LsNadeBusy());
+			// (nor a CT's smoke on its way out at them in a lull of the fight)
+			keep = keep || (LsFight() && me->LsSmokeInFight() && !me->IsEnemyVisible());
 			if (!keep)
 			{
 				if (LsFight() && me->LsNadeOnly())

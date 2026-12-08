@@ -1287,6 +1287,9 @@ public:
 	int m_lsCtSmokeRound = -1;						// its mind made up about the bomb this round...
 	bool m_lsCtSmokeBomb = false;					// ...to smoke it
 	int m_lsCtSmokeTries = 0;
+	bool m_lsCtRetakeTried = false;
+	bool m_lsCtRetakeMinded = false;
+	float m_lsCtRetakeNoteAt = 0.0f;
 	float m_lsSmokeHeldAt = -100.0f;					// last seen carrying one
 	const char *m_lsCtSmokeWhy = nullptr;				// ...and why it wasn't thrown then
 	void LsCtSmokeUnused(const char *how);
@@ -1807,6 +1810,8 @@ private:
 	float m_lsClearSawAt = -10.0f;					// its enemy last seen with no smoke in the way
 	float m_lsSmokeLostAt = -10.0f;					// ...and lost (behind smoke or a wall) after that
 	float m_lsSmokeUntil = 0.0f;					// still shooting into the smoke where they went till then
+	bool m_lsNadeInFight = false;					// a CT's smoke out mid-fight (the gun stays down for it while they're out of sight)
+	bool LsSmokeInFight() const { return m_lsNadePhase && m_lsNadeInFight; }
 	bool m_lsNadeAsked = false;						// this throw was asked for (ls_bot throw): at m_lsThrowAt, wherever it's walked to
 	Vector m_lsNadeFrom;							// where it was when it got the grenade out
 	Vector m_lsNadeAng;								// the throw's view angles, worked out there

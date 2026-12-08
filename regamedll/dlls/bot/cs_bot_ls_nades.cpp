@@ -446,6 +446,7 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
 	m_lsNadeAsked = asked;
+	m_lsNadeInFight = false;
 	m_lsNadeAim = aim;
 	// (kept as a direction from here: it keeps walking while the pin comes out)
 	m_lsNadeFrom = pev->origin;
@@ -485,6 +486,7 @@ bool CCSBot::LsNadeGunUp()
 	// (asked for, urgently: thrown first)
 	if (m_lsNadePhase && m_lsNadeAsked && LsThrowUrgent())
 		return true;
+	// (a CT's smoke mid-fight on them as they show again: the gun)
 	m_lsNadePhase = 0;
 	EquipBestWeapon(MUST_EQUIP);
 	return true;
@@ -609,6 +611,14 @@ void CCSBot::LsNadeUpdate()
 	if (IsUsingGrenade() && !m_isWaitingToTossGrenade && !dumping && !IsSafe())
 	{
 		EquipBestWeapon(MUST_EQUIP);
+		return;
+	}
+
+	// (a CT mid-fight, its enemy just out of sight: the smoke now - cs_bot_ls_tactics.cpp)
+	if (m_iTeam == CT && IsAttacking() && !IsEnemyVisible() && HasGrenade() && now >= m_lsNadeNextAt && !m_isWaitingToTossGrenade && !IsUsingLadder()
+		&& !IsBlind() && !IsActiveWeaponReloading() && LsCtSmoke())
+	{
+		s_lsTeamNadeAt[LsTeamSlot(m_iTeam)][LS_SMOKE] = now;
 		return;
 	}
 
