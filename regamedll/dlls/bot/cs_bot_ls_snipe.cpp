@@ -121,14 +121,14 @@ bool Clear(const Vector &a, const Vector &b)
 }
 }
 
-// How much a scope steadies a bot's shot: none on Easy (nobody new should be picked off from across the map), three
-// quarters on Normal; gm_humanbots' bullets go by the same
+// How much a scope steadies a bot's shot: none on Easy (nobody new should be picked off from across the map), all of it
+// from Normal up; gm_humanbots' bullets go by the same
 float LsScopeHelp()
 {
 	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || !TheCSBots())
 		return 0.0f;
 	int d = int(cv_bot_difficulty.value);
-	return d <= 0 ? 0.0f : d == 1 ? 0.75f : 1.0f;
+	return d <= 0 ? 0.0f : 1.0f;
 }
 
 // ---- the opening hold ----------------------------------------------------------------------------------
