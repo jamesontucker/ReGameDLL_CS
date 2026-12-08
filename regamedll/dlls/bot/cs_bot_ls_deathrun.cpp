@@ -2341,7 +2341,19 @@ static bool LsDrFloorThere(const CNavArea *area, const Vector &nearPos, float st
 		Vector n;
 		edict_t *hit = nullptr;
 		if (!GroundBelow(Vector(spots[k].x, spots[k].y, area->GetZ(&spots[k]) + 40.0f), 100.0f, &z, &n, &hit))
+		{
+			// (Zombie Escape: a ramp of player clip, over stairs or on its own - a line goes through it, a body stands on it:
+			// ze_dustwood_lb's humans waited at the foot of one for its floor)
+			if (LsZeOn())
+			{
+				TraceResult tr;
+				float az = area->GetZ(&spots[k]);
+				UTIL_TraceHull(Vector(spots[k].x, spots[k].y, az + 18.0f + 30.0f), Vector(spots[k].x, spots[k].y, az + 18.0f - 30.0f), ignore_monsters, head_hull, nullptr, &tr);
+				if (!tr.fStartSolid && tr.flFraction < 1.0f && (FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0)))
+					return true;
+			}
 			continue;
+		}
 		if (stay <= 0.0f || !hit || FNullEnt(hit) || hit == INDEXENT(0))
 			return true;
 		entvars_t *pv = VARS(hit);
