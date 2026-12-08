@@ -2552,6 +2552,11 @@ void CCSBot::LsDrPostUpdate()
 		// (waiting on a floor that carries you - a conveyor, a push, a moving platform's edge - isn't
 		// standing still: walk against the drift so the wait doesn't end in the pit it carries you to)
 		Vector2D drift = pev->basevelocity.Make2D();
+		// (a push trigger's shove isn't always in basevelocity when it looks: the creep itself, standing with no keys,
+		// is the drift - temple's spawn floor pushes toward the lava at 15, and runners waiting for the strip's trap at
+		// its edge crept off it, a third of all deaths there)
+		if (!drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
+			drift = pev->velocity.Make2D();
 		if (drift.IsLengthGreaterThan(1.0f) && (pev->flags & FL_ONGROUND))
 		{
 			Vector2D up = -drift.Normalize() * 48.0f;
