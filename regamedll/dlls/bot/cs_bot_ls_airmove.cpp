@@ -921,7 +921,9 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 		g = l->g;
 	// (deathrun: every gap it can judge - its length, the height, the run-up, the speed its hands get out of it - with just
 	// the jump that makes it; elsewhere only past what today's running jump makes surely)
-	float least = LsDrOn() ? 96.0f : 160.0f;
+	// (where today's running jump makes it surely - up to about 160 level - it's that jump: the strafe jump on deathrun_death's
+	// short stones missed more, 1 in 4 against none)
+	float least = 160.0f;
 	if (!l && (!Measure(p, d, &g) || (g.gap < least && !(g.land.z - g.edge.z > 20.0f && g.gap > 135.0f))))
 		return 0;
 	if (LsAirStart(bot, g, true))
