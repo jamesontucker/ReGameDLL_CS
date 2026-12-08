@@ -170,10 +170,11 @@ static float Reach(const Hands &h, float v0, float maxspeed, float up, float gra
 // to edge; room: floor to run up on
 static Kind Plan(CBasePlayer *bot, const Hands &h, float gap, float dz, float room, bool narrow, float *spare, float *time)
 {
-	float top = Q_max(1.0f, Q_min(bot->pev->maxspeed, CVAR_GET_FLOAT("sv_maxspeed")));
-	float g = Q_max(50.0f, CVAR_GET_FLOAT("sv_gravity") * (bot->pev->gravity > 0.0f ? bot->pev->gravity : 1.0f));
+	// (no bot: a fresh runner with a knife)
+	float top = Q_max(1.0f, Q_min(bot ? bot->pev->maxspeed : 250.0f, CVAR_GET_FLOAT("sv_maxspeed")));
+	float g = Q_max(50.0f, CVAR_GET_FLOAT("sv_gravity") * (bot && bot->pev->gravity > 0.0f ? bot->pev->gravity : 1.0f));
 	// (the last jump's slowdown: what's left of it after the run-up)
-	float tired = Q_max(0.0f, bot->pev->fuser2 - 1000.0f * Q_min(room, 200.0f) / top);
+	float tired = bot ? Q_max(0.0f, bot->pev->fuser2 - 1000.0f * Q_min(room, 200.0f) / top) : 0.0f;
 	float up = 268.3f * (1.0f - 0.00019f * tired);
 	float aa = CVAR_GET_FLOAT("sv_airaccelerate");
 	*spare = -999.0f;
@@ -701,7 +702,7 @@ static bool Measure(const Vector &p, const Vector2D &d, GapInfo *g)
 }
 
 // What the path's jumps came to
-struct Link { int from, to; GapInfo g; float askedAt[MAX_CLIENTS + 1]; bool can[MAX_CLIENTS + 1]; };
+struct Link { int from, to; GapInfo g; bool course; float askedAt[MAX_CLIENTS + 1]; bool can[MAX_CLIENTS + 1]; };
 static std::vector<Link> s_long;		// links only a strafe or a long jump makes (made at map start)
 struct Fail { int to = -1, n = 0; float at = -99.0f, askAt = -99.0f, off = -99.0f; };
 static Fail s_fail[MAX_CLIENTS + 1];
@@ -767,9 +768,9 @@ bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land)
 	if (cv_bot_ls_airmove.value <= 0.0f)
 		return false;
 	GapInfo g;
-	// (narrower ones today's check has looked at: what it turned down - a small block a run carries past, a hole behind -
-	// isn't taken here)
-	if (!Measure(p, d, &g) || g.gap < 168.0f || g.room < 100.0f || g.depth < 24.0f)
+	// (narrower ones too where today's check turned them down: a block a full run carries past is braked for in the air -
+	// the landing's depth is in the reach)
+	if (!Measure(p, d, &g) || g.gap < 130.0f || g.room < 100.0f || g.depth < 24.0f)
 		return false;
 	Hands h = HandsFor(1.0f);
 	float T = 0.7f, v0 = (g.room >= 200.0f && !g.narrow) ? 264.0f : 235.0f;
@@ -782,7 +783,9 @@ bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land)
 	return true;
 }
 
-void LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d)
+// 0: not kept (no clear gap there); 1: kept, the best hands' only; 2: kept, and an average runner makes it too - a part of
+// the course (deathrun's course is worked out over it: a map built for that jump goes on past it)
+int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d)
 {
 	Link l;
 	l.from = from;
@@ -790,11 +793,14 @@ void LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d)
 	for (float &t : l.askedAt)
 		t = -99.0f;
 	if (!Measure(p, d, &l.g))
-		return;
+		return 0;
+	float spare, T;
+	l.course = Plan(nullptr, HandsFor(0.5f), l.g.gap, l.g.land.z - l.g.edge.z, l.g.room, l.g.narrow, &spare, &T) != NONE;
 	s_long.push_back(l);
 	if (size_t(from) >= s_longFrom.size())
 		s_longFrom.resize(from + 1, 0);
 	s_longFrom[from] = 1;
+	return l.course ? 2 : 1;
 }
 
 // A path over a link: one of those this bot's own jumps don't make is no way for it
@@ -806,9 +812,9 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea)
 	if (!l)
 		return false;
 	int idx = bot->entindex();
-	// (deathrun: only as a short cut along the course, never onto floor the course doesn't reach without it - dojo's led
-	// the runners off down a branch that killed them, 137 deaths to 32)
-	if (LsDrOn() && !LsDrShortcut(fromArea, area))
+	// (deathrun: one of the best hands' only, only as a short cut along the course - never onto floor the course doesn't
+	// otherwise reach)
+	if (LsDrOn() && !l->course && !LsDrShortcut(fromArea, area))
 		return true;
 	if (cv_bot_ls_airmove.value <= 0.0f || (bot->m_iTeam != CT && !s_anyTeam))
 		return true;

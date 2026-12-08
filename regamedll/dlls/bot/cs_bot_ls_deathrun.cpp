@@ -1216,9 +1216,15 @@ static void RepairLinks(size_t n, const char *who)
 						lastTo = dest;
 						continue;
 					}
-					// (not in the course's own links, s_out: where the course goes is worked out without them)
+					// (in the course's own links, s_out, only when an average runner makes it: then the map's built for that
+					// jump and the course goes on past it - dojo's stops short of it without, its runners going back and forth)
 					area->ConnectTo(dest, (NavDirType)dir);
-					LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+					if (LsAirLongAdd(area->GetID(), dest->GetID(), p, dv) == 2)
+					{
+						int j = Index(dest);
+						if (j >= 0)
+							s_out[i].push_back(j);
+					}
 					lastTo = dest;
 					made++;
 				}

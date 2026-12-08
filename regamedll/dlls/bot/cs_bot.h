@@ -2256,7 +2256,7 @@ void LsAirStep();
 bool LsAirKnife(CCSBot *me);
 void LsAirLinksClear();
 bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land);
-void LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d);
+int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d);
 bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
 int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
