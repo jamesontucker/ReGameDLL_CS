@@ -36,6 +36,7 @@
 */
 
 #include "precompiled.h"
+#include <vector>
 
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
