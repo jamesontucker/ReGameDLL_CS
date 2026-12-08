@@ -398,6 +398,14 @@ static void ReadTrain(Mover &m, CFuncTrain *pTrain)
 static void ReadTrack(Mover &m, CFuncTrackTrain *pTrain)
 {
 	CPathTrack *start = pTrain->m_ppath;
+	// (from the track it starts at: read as a round starts, before the train's put back, it's still at its far end -
+	// ze_jurassicpark4's heli had no way to the pad the round after it flew)
+	if (!FStringNull(pTrain->pev->target))
+	{
+		edict_t *pFirst = FIND_ENTITY_BY_TARGETNAME(nullptr, STRING(pTrain->pev->target));
+		if (!FNullEnt(pFirst) && FClassnameIs(pFirst, "path_track"))
+			start = static_cast<CPathTrack *>(CBaseEntity::Instance(pFirst));
+	}
 	m.speed = Q_max(50.0f, pTrain->m_speed);
 	Vector up(0, 0, pTrain->m_height);
 	if (!start)
