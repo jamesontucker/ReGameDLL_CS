@@ -2412,6 +2412,8 @@ void LsStuntRegisterCVars();
 // cs_bot_ls_tactics.cpp
 void LsTacticsRegisterCVars();
 extern cvar_t cv_bot_ls_pistol_buy;
+int LsPickTSite(int last, bool counts);		// the Ts' site for a new round (last: the round before's, if it counts)
+void LsTSitePlanted(CBaseEntity *pPlanter);
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
 void LsApiMapStart();									// a new map: every override gone
 bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one

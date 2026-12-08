@@ -637,6 +637,9 @@ static int s_tSiteRound = -1;
 static int s_tSiteZone = 0;
 static int s_tSiteDeaths = 0;
 static float s_tSiteLastDeath = -1.0f;
+// (a person's call for the site: LsTeamCall, below)
+static int s_callRound = -1;
+static bool s_callRush = false;
 
 const CCSBotManager::Zone *LsTSite()
 {
@@ -644,8 +647,11 @@ const CCSBotManager::Zone *LsTSite()
 		return nullptr;
 	if (s_tSiteRound != LsRoundSerial())
 	{
+		// (what worked lately leans it: cs_bot_ls_tactics.cpp. Where a person sent them isn't their
+		// own choice: nothing's learned from it)
+		bool counts = s_tSiteRound == LsRoundSerial() - 1 && s_callRound != s_tSiteRound;
 		s_tSiteRound = LsRoundSerial();
-		s_tSiteZone = RANDOM_LONG(0, TheCSBots()->GetZoneCount() - 1);
+		s_tSiteZone = LsPickTSite(s_tSiteZone, counts);
 		s_tSiteDeaths = 0;
 	}
 	return TheCSBots()->GetZone(Q_min(s_tSiteZone, TheCSBots()->GetZoneCount() - 1));
@@ -653,8 +659,6 @@ const CCSBotManager::Zone *LsTSite()
 
 // A person called the site for the team ("rush b", "go a"): the team's site this round, kept
 // (two deaths there don't switch it); a rush goes in at once, without gathering first
-static int s_callRound = -1;
-static bool s_callRush = false;
 
 void LsTeamCall(const CCSBotManager::Zone *zone, bool rush)
 {

@@ -5,7 +5,8 @@
 *   for each bot's own leanings. Each has its own cvar, 0: as before)
 *
 *   Traits used here (LsTrait): 900 its pistol-round buy, 901 keeps its smoke for the
-*   bomb, 902 likes smokes, 903 throws one without a thought for teammates
+*   bomb, 902 likes smokes, 903 throws one without a thought for teammates,
+*   910+ the site it likes on this map (a T)
 *
 */
 
@@ -13,11 +14,13 @@
 
 cvar_t cv_bot_ls_pistol_buy = { "bot_ls_pistol_buy", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_ct_smoke = { "bot_ls_ct_smoke", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_site_memory = { "bot_ls_site_memory", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 void LsTacticsRegisterCVars()
 {
 	CVAR_REGISTER(&cv_bot_ls_pistol_buy);
 	CVAR_REGISTER(&cv_bot_ls_ct_smoke);
+	CVAR_REGISTER(&cv_bot_ls_site_memory);
 }
 
 // ---- the pistol round (bot_ls_pistol_buy) ----------------------------------------------------
@@ -327,4 +330,192 @@ bool CCSBot::LsCtSmoke()
 	Q_snprintf(note, sizeof(note), "ct smoke: %s (site %d at %.0f %.0f)", coming ? "a push" : "early", site->m_index, burst.x, burst.y);
 	LsTraceNote(note);
 	return true;
+}
+
+// ---- where the Ts go (bot_ls_site_memory) -----------------------------------------------------
+//
+// Which site a round, without a person's call: still a guess for the CTs, but leaning (60/40 or so)
+// to the one that's been working and away from one just lost twice, as a pub team does without anyone
+// saying so. It fades over a few rounds, and starts over on a new map, a restart, a half or a swap. A
+// better team reads it more; now and then one who clearly leads takes them to the site they like. A
+// round a person called ("go b") counts for nothing here: the call is that round's and no more
+
+static struct
+{
+	char map[64];
+	float score[CCSBotManager::MAX_ZONES];		// how it's been going there, -1 to 1
+	int lost[CCSBotManager::MAX_ZONES];			// times lost there, one after another
+	int zones, tWins, ctWins;
+	int planted;								// where the bomb went down this round (-1: nowhere)
+	float at;
+	int ts[MAX_CLIENTS];						// who the Ts were (user ids)
+	int tCount;
+} s_lsSites = { "", {}, {}, 0, 0, 0, -1, 0.0f, {}, 0 };
+
+static void LsSitesForget()
+{
+	for (int z = 0; z < CCSBotManager::MAX_ZONES; z++)
+	{
+		s_lsSites.score[z] = 0.0f;
+		s_lsSites.lost[z] = 0;
+	}
+}
+
+void LsTSitePlanted(CBaseEntity *pPlanter)
+{
+	if (!TheCSBots() || !pPlanter)
+		return;
+	float best = 1e9f;
+	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+	{
+		Vector d = TheCSBots()->GetZone(z)->m_center - pPlanter->pev->origin;
+		d.z *= 2.5f;	// (nuke's are one above the other)
+		if (float(d.Length()) < best)
+		{
+			best = float(d.Length());
+			s_lsSites.planted = z;
+		}
+	}
+	CBasePlayer *pPlayer = pPlanter->IsPlayer() ? static_cast<CBasePlayer *>(pPlanter) : nullptr;
+	if (pPlayer && pPlayer->IsBot())
+		static_cast<CCSBot *>(pPlayer)->LsTraceNote(s_lsSites.planted == 0 ? "planted: site 0" : s_lsSites.planted == 1 ? "planted: site 1" : "planted");
+}
+
+int LsPickTSite(int last, bool counts)
+{
+	int zones = Q_min(TheCSBots()->GetZoneCount(), int(CCSBotManager::MAX_ZONES));
+	int planted = s_lsSites.planted;
+	s_lsSites.planted = -1;
+	if (cv_bot_ls_site_memory.value <= 0.0f || zones < 2 || !CSGameRules() || TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB)
+	{
+		LsSitesForget();
+		return RANDOM_LONG(0, Q_max(0, TheCSBots()->GetZoneCount() - 1));
+	}
+
+	// the Ts now; how many of the last round's are on the other side
+	int swapped = 0, ts = 0;
+	int ids[MAX_CLIENTS];
+	float skill = 0.0f, best = 0.0f, second = 0.0f;
+	int bots = 0;
+	CCSBot *pLeader = nullptr;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (!pPlayer || FNullEnt(pPlayer->pev))
+			continue;
+		int id = GETPLAYERUSERID(pPlayer->edict());
+		if (pPlayer->m_iTeam == CT)
+		{
+			for (int k = 0; k < s_lsSites.tCount; k++)
+				swapped += s_lsSites.ts[k] == id ? 1 : 0;
+		}
+		if (pPlayer->m_iTeam != TERRORIST)
+			continue;
+		if (ts < MAX_CLIENTS)
+			ids[ts++] = id;
+		if (!pPlayer->IsBot())
+			continue;
+		CCSBot *pBot = static_cast<CCSBot *>(pPlayer);
+		bots++;
+		skill += pBot->LsSkill();
+		int style = pBot->LsStyle();
+		float lead = 0.4f * pBot->LsTeamwork() + 0.3f * pBot->LsSkill() + 0.3f * pBot->LsAggro()
+			+ (style == LS_STYLE_OBJECTIVE ? 0.15f : style == LS_STYLE_LURKER || style == LS_STYLE_NINJA || style == LS_STYLE_CAMPER ? -0.2f : 0.0f);
+		if (lead > best)
+		{
+			second = best;
+			best = lead;
+			pLeader = pBot;
+		}
+		else if (lead > second)
+			second = lead;
+	}
+	int tWins = CSGameRules()->m_iNumTerroristWins, ctWins = CSGameRules()->m_iNumCTWins;
+	bool fresh = Q_strcmp(s_lsSites.map, STRING(gpGlobals->mapname)) != 0 || gpGlobals->time < s_lsSites.at || zones != s_lsSites.zones
+		|| tWins < s_lsSites.tWins || ctWins < s_lsSites.ctWins || (swapped > 0 && swapped * 2 >= s_lsSites.tCount);
+	if (fresh)
+		LsSitesForget();
+	else
+	{
+		for (int z = 0; z < zones; z++)
+		{
+			s_lsSites.score[z] *= 0.7f;
+			if (s_lsSites.score[z] > -0.2f)
+				s_lsSites.lost[z] = 0;
+		}
+		int at = planted >= 0 && planted < zones ? planted : last;
+		bool won = tWins > s_lsSites.tWins, lost = ctWins > s_lsSites.ctWins;
+		if (counts && at >= 0 && at < zones && won != lost)
+		{
+			if (won)
+			{
+				s_lsSites.lost[at] = 0;
+				s_lsSites.score[at] = Q_min(1.0f, s_lsSites.score[at] + (planted >= 0 ? 1.0f : 0.6f));
+			}
+			else
+			{
+				s_lsSites.lost[at]++;
+				// (got the bomb down at least: not the site's fault)
+				s_lsSites.score[at] -= planted >= 0 ? 0.2f : 0.5f;
+				if (s_lsSites.lost[at] >= 2)
+					s_lsSites.score[at] -= 0.4f;
+				s_lsSites.score[at] = Q_max(-1.0f, s_lsSites.score[at]);
+			}
+		}
+	}
+	Q_strlcpy(s_lsSites.map, STRING(gpGlobals->mapname));
+	s_lsSites.zones = zones;
+	s_lsSites.tWins = tWins;
+	s_lsSites.ctWins = ctWins;
+	s_lsSites.at = gpGlobals->time;
+	s_lsSites.tCount = ts;
+	for (int k = 0; k < ts; k++)
+		s_lsSites.ts[k] = ids[k];
+
+	// (newer players hardly notice what worked)
+	float reads = bots > 0 ? 0.3f + 0.9f * skill / float(bots) : 0.6f;
+	if (LsMatch())
+		reads = Q_max(reads, 0.9f);
+	int taste = -1;
+	if (pLeader && best > 0.5f && best - second > 0.06f && RANDOM_FLOAT(0.0f, 1.0f) < (LsMatch() ? 0.2f : 0.3f))
+	{
+		unsigned int map = 0;
+		for (const char *c = s_lsSites.map; *c; c++)
+			map = map * 31 + (unsigned char)*c;
+		float most = -1.0f;
+		for (int z = 0; z < zones; z++)
+		{
+			float like = pLeader->LsTrait(910 + z + 16 * (map % 4096));
+			if (like > most)
+			{
+				most = like;
+				taste = z;
+			}
+		}
+	}
+	float weight[CCSBotManager::MAX_ZONES], sum = 0.0f, top = 0.0f;
+	for (int z = 0; z < zones; z++)
+	{
+		float lean = 0.45f * reads * s_lsSites.score[z] + (z == taste ? 0.4f : 0.0f);
+		weight[z] = exp(lean);
+		top = Q_max(top, weight[z]);
+	}
+	// (never a sure thing: no site under half as likely as the likeliest)
+	for (int z = 0; z < zones; z++)
+	{
+		weight[z] = Q_max(weight[z], 0.5f * top);
+		sum += weight[z];
+	}
+	float roll = RANDOM_FLOAT(0.0f, sum);
+	int pick = 0;
+	while (pick < zones - 1 && roll >= weight[pick])
+		roll -= weight[pick++];
+	if (pLeader)
+	{
+		char note[128];
+		Q_snprintf(note, sizeof(note), "t site: %d of %d (%.0f%% score %.2f %.2f taste %d last %d counts %d fresh %d)", pick, zones, 100.0f * weight[pick] / sum,
+			s_lsSites.score[0], s_lsSites.score[1], taste, last, counts ? 1 : 0, fresh ? 1 : 0);
+		pLeader->LsTraceNote(note);
+	}
+	return pick;
 }
