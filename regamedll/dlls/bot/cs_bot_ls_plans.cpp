@@ -2830,6 +2830,8 @@ void CCSBot::LsPlanPostUpdate()
 			if (d < 70.0f)
 				Walk();
 			MoveTowardsPosition(&b->svTo);
+			// (the last steps slower and slower: a tap of the key, not a run past it)
+			LsSlow(clamp(d / 50.0f, 0.2f, 1.0f));
 		}
 	}
 	else if (b->sv == SV_RUN || (b->sv >= SV_AIR && t->how != HOW_STAND && t->how != HOW_DUCK && t->pv.Length2D() > 50.0f))

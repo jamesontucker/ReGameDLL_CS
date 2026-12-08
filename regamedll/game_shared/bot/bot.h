@@ -132,6 +132,7 @@ public:
 	virtual void ClearMovement();
 	// (Loner-Strike: no move keys or speeds, the other buttons kept - a plugin's freeze; a button let go)
 	void LsHoldStill() { m_forwardSpeed = m_strafeSpeed = 0.0f; m_buttonFlags &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP); }
+	void LsSlow(float k) { m_forwardSpeed *= k; m_strafeSpeed *= k; }
 	void LsLetGo(int buttons) { m_buttonFlags &= ~buttons; }
 
 	// Weapon interface
