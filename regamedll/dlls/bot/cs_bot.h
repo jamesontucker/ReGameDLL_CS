@@ -2485,6 +2485,7 @@ extern cvar_t cv_bot_ls_pistol_buy, cv_bot_ls_fake_defuse;
 int LsPickTSite(int last, bool counts);		// the Ts' site for a new round (last: the round before's, if it counts)
 void LsTSitePlanted(CBaseEntity *pPlanter);
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
+bool LsDirectKeyValue(KeyValueData *pkvd);					// ls_cmd: one brain command run now, not through the command queue
 void LsApiMapStart();									// a new map: every override gone
 bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one
 CBasePlayer *LsApiForcedEnemy(const CBasePlayer *me);	// the enemy a plugin set (nullptr none)
