@@ -759,7 +759,8 @@ void CCSBot::UpdateLookAround(bool updateNow)
 		if (IsUsingSniperRifle())
 		{
 			// low skill bots don't pre-zoom
-			if (GetProfile()->GetSkill() > 0.4f)
+			// (Loner-Strike: the scope's its own affair - LsScopeTick)
+			if (GetProfile()->GetSkill() > 0.4f && !LsSnipeScopes())
 			{
 				if (!IsViewMoving())
 				{

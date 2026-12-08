@@ -1212,7 +1212,7 @@ void CCSBot::LsTremorTick()
 	}
 	// (down a scope the same hand moves the view that much less)
 	if (IsUsingScope())
-		sigma *= Q_max(0.3f, m_iFOV / 90.0f);
+		sigma *= 1.0f - Q_min(1.0f, 1.6f * LsSkill()) * (1.0f - Q_max(0.3f, m_iFOV / 90.0f));
 	const float theta = 6.0f;
 	auto gauss = []() { return (RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f)) * 0.577f; };
 	m_lsTremorYaw += -theta * m_lsTremorYaw * dt + sigma * 2.4f * sqrtf(dt) * gauss();
