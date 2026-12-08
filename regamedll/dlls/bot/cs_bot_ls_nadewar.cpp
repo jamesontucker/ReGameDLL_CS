@@ -93,7 +93,7 @@ static bool LsNwShort(const std::vector<CNavArea *> &side, const Vector &burst)
 // In a grenade room now: grenades and nothing else, them across a divide nobody walks round
 bool CCSBot::LsNadeRoom() const
 {
-	int i = entindex();
+	int i = ENTINDEX(ENT(pev));
 	return i >= 1 && i <= MAX_CLIENTS && s_lsNw[i].room;
 }
 
