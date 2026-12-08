@@ -941,7 +941,8 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 // Along the way: hop after hop where a zombie chases or a human runs, one long flight after another where there's
 // little gravity and a lot of air control (scoutzknivez). A think
 static float s_nextHop[MAX_CLIENTS + 1];
-static float s_band[3][5];					// under 0.4, 0.4 to 0.7, over: seconds alive, moving, in the air, stuck, in the air on a flight of ours
+static float s_landAt[MAX_CLIENTS + 1];	// its last flight came down
+static float s_band[3][6];					// under 0.4, 0.4 to 0.7, over: seconds alive, moving, in the air, stuck, in the air on a flight of ours
 static float s_askedHop[MAX_CLIENTS + 1];	// asked to hop along (gm_humanbots' gm_hb_bhop: ls_air hop), when
 static int s_askedHops[MAX_CLIENTS + 1];
 
@@ -1194,6 +1195,9 @@ void CCSBot::LsAirHopTick()
 			s_band[band][3] += 0.1f;
 		if (up && s_jump[idx].on)
 			s_band[band][4] += 0.1f;
+		// (stuck on a flight, or within 3 s of coming down from one)
+		if (m_isStuck && (s_jump[idx].on || gpGlobals->time - s_landAt[idx] < 3.0f))
+			s_band[band][5] += 0.1f;
 	}
 	struct LsAir::Jump &j = s_jump[idx];
 	float now = gpGlobals->time;
@@ -1561,6 +1565,7 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 						UTIL_LogPrintf("[air] %s rush down: knife %d, %.0f from them (alive %d, hp %.0f)\n", STRING(bot->pev->netname), me->IsUsingKnife() ? 1 : 0, range, pE && pE->IsAlive() ? 1 : 0, pE ? pE->pev->health : 0.0f);
 				}
 				s_hopped += j.hops;
+				s_landAt[idx] = now;
 				if (j.hops >= 2 && j.hop0At > 0.0f)
 				{
 					s_hopDist += (bot->pev->origin - j.hop0).Make2D().Length();
@@ -1805,6 +1810,6 @@ void LsAirCommand()
 	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d knife rushes of %d looks, %d no floor; %d down, %d with the knife out, %d within 150), hops %d at %.0f u/s; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
 		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_rushTry, s_rushNoLand, s_rushLanded, s_rushKnife, s_rushClose, s_hopped, s_hopDist / Q_max(0.1f, s_hopTime), s_fastTime, s_fastCmds);
 	for (int b = 0; b < 3; b++)
-		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving; on flights of ours %.0f%%), stuck %.1f\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), 100.0f * s_band[b][4] / Q_max(1.0f, s_band[b][1]), s_band[b][3]);
+		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving; on flights of ours %.0f%%), stuck %.1f (%.1f on or just after a flight)\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), 100.0f * s_band[b][4] / Q_max(1.0f, s_band[b][1]), s_band[b][3], s_band[b][5]);
 	CONSOLE_ECHO("ls_air: test %.2f, %d of %d jumps, mark %.0f noise %.1f fast %d\n", s_testSkill, s_next, s_total, s_mark, s_noise, s_fast);
 }
