@@ -187,7 +187,9 @@ static Counts s_count;
 
 static int Index(const CNavArea *area)
 {
-	if (!area)
+	// (only for the nav it was read from: on a new map's first frames, before the read, the old one's areas are gone -
+	// a ZE map's upkeep asked about its links 2 s after ze_jurassicpark4 loaded and read freed memory)
+	if (!area || s_navFor != g_lsNavLoads)
 		return -1;
 	// (areas are numbered from 1 in the order they were read)
 	auto it = std::lower_bound(s_areas.begin(), s_areas.end(), area, [](const CNavArea *a, const CNavArea *b) { return a->GetID() < b->GetID(); });
