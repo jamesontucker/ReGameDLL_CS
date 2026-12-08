@@ -973,6 +973,9 @@ void IdleState::OnUpdate(CCSBot *me)
 	default:
 	{
 		// sniping check
+		// (Loner-Strike: a spot of its own, most of the time - cs_bot_ls_snipe.cpp)
+		if (me->LsSnipeIdle())
+			return;
 		// (Loner-Strike: in deathmatch a sniper holds a spot now and then, briefly)
 		if ((me->GetFriendsRemaining() || (LsFight() && LsSolo())) && me->IsSniper()
 			&& RANDOM_FLOAT(0, 100.0f) < (LsFight() && LsSolo() ? ((me->LsStyle() == LS_STYLE_AWPER || me->LsStyle() == LS_STYLE_CAMPER) ? 35.0f : 0.3f * offenseSniperCampChance) : offenseSniperCampChance))

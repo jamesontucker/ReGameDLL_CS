@@ -155,6 +155,11 @@ void CCSBot::Hide(CNavArea *searchFromArea, float duration, float hideRange, boo
 	// Loner-Strike: some pick a spot off to the side of where someone coming in would look
 	pos = LsOffAngle(pos, &sourcePos, source, hideRange);
 
+	// Loner-Strike: a sniper's: a view, cover and nobody else there, not just any
+	Vector snipeSpot;
+	if (hideRange >= 1500.0f && GetTask() == MOVE_TO_SNIPER_SPOT && LsSnipePick(source, hideRange, &snipeSpot))
+		pos = &snipeSpot;
+
 	if (!pos)
 	{
 		PrintIfWatched("No available hiding spots.\n");
