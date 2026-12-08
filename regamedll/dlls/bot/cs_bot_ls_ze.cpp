@@ -3281,7 +3281,9 @@ bool CCSBot::LsZePress(int si)
 		return false;
 	// (one that shuts the way behind is pressed only once all are past it - LsZeShutBehind: as a way ahead's opener,
 	// ze_armyescape_b10_v2's bridge was blown with the humans on it)
-	if (sw.behind && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
+	// (a door's switch can open the way ahead too - ze_armyescape_b10_v2's first hold-out: its button shuts one door behind
+	// and opens the next; a bridge's only drops it)
+	if (sw.behind && sw.drops && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
 		return false;
 	float now = gpGlobals->time;
 	int me = entindex();
