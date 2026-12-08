@@ -267,11 +267,16 @@ void CCSBot::LsOpeningTick()
 	if (!TheCSBots() || TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEATHMATCH || (CSGameRules() && CSGameRules()->IsFreezePeriod()))
 		return;
 	float t = TheCSBots()->GetElapsedRoundTime();
-	if (t > 8.0f || IsBuying())
+	if (t > 14.0f || IsBuying())
 		return;
 	c.openRound = round;
-	if (!IsSniper() || IsCarryingBomb() || LsOrderActive() || LsPuppetActive() || IsAttacking() || IsFollowing() || m_iTeam < TERRORIST || m_iTeam > CT)
+	if (!IsSniper() || m_iTeam < TERRORIST || m_iTeam > CT)
 		return;
+	if (IsCarryingBomb() || LsOrderActive() || LsPuppetActive() || IsAttacking() || IsFollowing())
+	{
+		LsTraceNote(UTIL_VarArgs("opening: busy (bomb %d order %d puppet %d fight %d follow %d)", IsCarryingBomb(), LsOrderActive(), LsPuppetActive(), IsAttacking(), IsFollowing()));
+		return;
+	}
 	if (Q_strcmp(s_open.map, STRING(gpGlobals->mapname)))
 	{
 		Q_strlcpy(s_open.map, STRING(gpGlobals->mapname));
@@ -293,7 +298,10 @@ void CCSBot::LsOpeningTick()
 	if (s_openCount[side] >= 1)
 		odds = s_openCount[side] >= 2 ? 0.0f : 0.15f * skill;
 	if (RANDOM_FLOAT(0.0f, 1.0f) > odds)
+	{
+		LsTraceNote(UTIL_VarArgs("opening: not this round (%.2f)", odds));
 		return;
+	}
 	// a spot nobody else on the side has
 	int pick = -1;
 	for (size_t q = 0; q < s_open.spot[side].size() && pick < 0; q++)
@@ -314,8 +322,11 @@ void CCSBot::LsOpeningTick()
 	PathCost cost(this, FASTEST_ROUTE, true);
 	CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&spot);
 	float way = m_lastKnownArea && to ? NavAreaTravelDistance(m_lastKnownArea, to, cost) : -1.0f;
-	if (way < 0.0f || way > 1400.0f)
+	if (way < 0.0f || way > 1900.0f)
+	{
+		LsTraceNote(UTIL_VarArgs("opening: too far (%.0f)", way));
 		return;
+	}
 	s_openCount[side]++;
 	c.opening = true;
 	c.spot = spot;
