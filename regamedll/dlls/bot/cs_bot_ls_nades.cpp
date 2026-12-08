@@ -65,6 +65,8 @@ bool CCSBot::LsHasNade(int id)
 
 void CCSBot::LsNadeReset()
 {
+	if (LsFight())
+		LsCtSmokeUnused("round over");
 	m_lsNadePhase = 0;
 	m_lsNadeNextAt = 0.0f;
 	m_lsNadeNextThink = 0.0f;

@@ -1287,6 +1287,9 @@ public:
 	int m_lsCtSmokeRound = -1;						// its mind made up about the bomb this round...
 	bool m_lsCtSmokeBomb = false;					// ...to smoke it
 	int m_lsCtSmokeTries = 0;
+	float m_lsSmokeHeldAt = -100.0f;					// last seen carrying one
+	const char *m_lsCtSmokeWhy = nullptr;				// ...and why it wasn't thrown then
+	void LsCtSmokeUnused(const char *how);
 	void LsFakeDefuseBegins();						// (bot_ls_fake_defuse) a defuse starts: a fake first?
 	bool LsFakeDefuse();							// ...let go and turned round (true: not defusing just now)
 	int m_lsFakePhase = 0;							// 1 tapping it, 2 let go, waiting for them to peek
@@ -2484,6 +2487,8 @@ void LsTacticsRegisterCVars();
 extern cvar_t cv_bot_ls_pistol_buy, cv_bot_ls_fake_defuse;
 int LsPickTSite(int last, bool counts);		// the Ts' site for a new round (last: the round before's, if it counts)
 void LsTSitePlanted(CBaseEntity *pPlanter);
+void LsCtSiteHeat(int zone, float amount);		// Ts seen at that site (bot_ls_site_memory: the CTs read it too)
+float LsCtSiteRead(const CCSBot *me, int zone);	// ...how much this CT leans to holding it
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
 bool LsDirectKeyValue(KeyValueData *pkvd);					// ls_cmd: one brain command run now, not through the command queue
 void LsApiMapStart();									// a new map: every override gone

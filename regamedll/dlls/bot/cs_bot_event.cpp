@@ -66,6 +66,8 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 
 	// Loner-Strike: its own death (where, by whom), noted before the alive check below
 	if (event == EVENT_PLAYER_DIED && pEntity == this && LsFight())
+		LsCtSmokeUnused("died with it");
+	if (event == EVENT_PLAYER_DIED && pEntity == this && LsFight())
 		LsNoteDeath((pOther && pOther->IsPlayer()) ? static_cast<CBasePlayer *>(pOther) : nullptr);
 	// (and a person's, which no bot notes for itself: human teammates count as much)
 	else if (event == EVENT_PLAYER_DIED && pEntity && pEntity != this && LsFight() && static_cast<CBasePlayer *>(pEntity)->IsPlayer()
