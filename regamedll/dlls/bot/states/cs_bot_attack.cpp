@@ -366,16 +366,6 @@ void AttackState::OnUpdate(CCSBot *me)
 		if (LsFight() && me->LsZpChase(pEnemy))
 			return;
 
-		// (Loner-Strike: a Hide and Seek seeker that hasn't seen him for a few seconds: the fight's over -
-		// gm_botnav takes it on with the search and its eyes on the hiding spots, not locked on to someone
-		// out of sight half a minute across the map)
-		if (LsHnsOn() && me->m_iTeam == CT && !me->IsEnemyVisible() && me->GetTimeSinceLastSawEnemy() > 2.5f)
-		{
-			me->LsWhy("hns: lost him");
-			StopAttacking(me);
-			return;
-		}
-
 		// (Loner-Strike: one running off with his back to it: no creeping up nor knife dance - after him
 		// at a run, at where he's going)
 		bool runningOff = me->LsKnifeChase() && me->LsRunningOff(pEnemy);
