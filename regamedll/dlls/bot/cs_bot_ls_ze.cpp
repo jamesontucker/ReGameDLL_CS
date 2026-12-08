@@ -352,13 +352,14 @@ static void ZeRead()
 				sw.end = true;
 		// (or shuts the way behind them: breaks a floor only a trigger breaks - a bridge, blown once they're over - or closes
 		// a door that stands open - ze_armyescape_b10_v2's start gate)
-		if (!sw.end && kind == ZE_SW_USE)
+		// (a floor before a door: a bridge's switch also drops a clip on what's left of it)
+		for (int pass = 0; pass < 2 && !sw.end && kind == ZE_SW_USE && !sw.behind; pass++)
 			for (const char *n : sw.reach)
 			{
 				for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByTargetname(pT, n)) != nullptr && !sw.behind;)
 				{
 					Vector lo = pT->pev->absmin, hi = pT->pev->absmax;
-					if (FClassnameIs(pT->pev, "func_breakable") && (pT->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && hi.x - lo.x >= 96.0f && hi.y - lo.y >= 96.0f)
+					if (pass == 0 && FClassnameIs(pT->pev, "func_breakable") && (pT->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && hi.x - lo.x >= 96.0f && hi.y - lo.y >= 96.0f)
 					{
 						Vector top((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, hi.z);
 						CNavArea *a = TheNavAreaGrid.GetNavArea(&top, 80.0f);
@@ -368,7 +369,7 @@ static void ZeRead()
 							sw.drops = true;
 						}
 					}
-					else if (!Q_strncmp(STRING(pT->pev->classname), "func_door", 9) && (pT->pev->spawnflags & SF_DOOR_START_OPEN))
+					else if (pass == 1 && !Q_strncmp(STRING(pT->pev->classname), "func_door", 9) && (pT->pev->spawnflags & SF_DOOR_START_OPEN))
 						sw.behind = pT;
 				}
 				if (sw.behind)
