@@ -78,6 +78,8 @@ cvar_t cv_bot_ls_trace      = { "bot_ls_trace", "0", FCVAR_SERVER, 0.0f, nullptr
 cvar_t cv_bot_ls_carrier_follow = { "bot_ls_carrier_follow", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_gift_hold      = { "bot_ls_gift_hold", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_force_orders   = { "bot_ls_force_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+// with the bomb down, a T keeps to a person's order and takes new ones (0: dropped, as before)
+cvar_t cv_bot_ls_planted_orders = { "bot_ls_planted_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // "for <secs>" on follow / goto / hold: up to 300 s (0: the old limits - 60, 45, 30 s)
 cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
@@ -153,6 +155,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_gift_hold);
 	CVAR_REGISTER(&cv_bot_ls_force_orders);
 	CVAR_REGISTER(&cv_bot_ls_long_orders);
+	CVAR_REGISTER(&cv_bot_ls_planted_orders);
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
@@ -932,9 +935,15 @@ bool CCSBot::LsBusy() const
 
 // Too busy for a person's order (follow me, go b, wait): the bomb, a hostage, a grenade
 // on its way. Being in a hurry, or a noise a moment ago, doesn't stop it doing as asked
+// (the bomb down: a T still does as a person asks; a CT has a bomb to get to)
+static bool LsPlantedNo(const CCSBot *me)
+{
+	return TheCSBots()->IsBombPlanted() && !(me->m_iTeam == TERRORIST && cv_bot_ls_planted_orders.value > 0.0f);
+}
+
 bool CCSBot::LsOrderBusy(bool carrierOk) const
 {
-	return IsDefusingBomb() || IsEscapingFromBomb() || TheCSBots()->IsBombPlanted() || m_isWaitingToTossGrenade
+	return IsDefusingBomb() || IsEscapingFromBomb() || LsPlantedNo(this) || m_isWaitingToTossGrenade
 		|| GetHostageEscortCount() > 0 || (IsCarryingBomb() && !(CSGameRules() && CSGameRules()->IsFreezePeriod())
 			&& !(carrierOk && LsCarrierOrdersOk()));
 }
@@ -1209,7 +1218,7 @@ void CCSBot::LsOrderTick()
 	// plant: then off to plant)
 	bool carrier = IsCarryingBomb() && !CSGameRules()->IsFreezePeriod();
 	bool carrierOk = carrier && (o.kind == 1 || o.kind == 2) && LsCarrierOrdersOk();
-	if (now >= o.until || !IsAlive() || TheCSBots()->IsBombPlanted() || GetHostageEscortCount() > 0
+	if (now >= o.until || !IsAlive() || LsPlantedNo(this) || IsEscapingFromBomb() || GetHostageEscortCount() > 0
 		|| (carrier && !carrierOk))
 	{
 		bool replan = carrier && IsAlive() && !TheCSBots()->IsBombPlanted() && (o.kind == 1 || o.kind == 2);
@@ -1274,7 +1283,9 @@ void CCSBot::LsOrderTick()
 		// (sent off it by something: a fight that's over, a state change; on its way again; but
 		// a spot it can't get to is given up)
 		// (in cover for a moment - from a rush, a shot - it waits: no try spent)
-		if (!IsMovingTo() && !IsHiding() && now >= o.nextTry)
+		// (back to guarding the planted bomb after a fight isn't that: on its way again)
+		bool hidden = IsHiding() && !(m_iTeam == TERRORIST && TheCSBots()->IsBombPlanted() && GetTask() == GUARD_TICKING_BOMB);
+		if (!IsMovingTo() && !hidden && now >= o.nextTry)
 		{
 			// (a long way - down to a cellar, across the map - takes more than three goes; it's
 			// given up only after three that got it no closer)
@@ -1306,7 +1317,7 @@ void CCSBot::LsOrderTick()
 		return;
 	}
 	// (not following any more - a flag still up but another state took over: the shop, a hunt - again)
-	if ((!IsFollowing() || m_state != &m_followState) && now >= o.nextTry && (pLeader->pev->origin - pev->origin).IsLengthLessThan(LsCongaGap() > 0.0f ? 6000.0f : 1500.0f))
+	if ((!IsFollowing() || m_state != &m_followState) && now >= o.nextTry && (pLeader->pev->origin - pev->origin).IsLengthLessThan(6000.0f))
 	{
 		o.nextTry = now + 2.0f;
 		Follow(pLeader);
