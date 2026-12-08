@@ -941,6 +941,7 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 // Along the way: hop after hop where a zombie chases or a human runs, one long flight after another where there's
 // little gravity and a lot of air control (scoutzknivez). A think
 static float s_nextHop[MAX_CLIENTS + 1];
+static int s_zr[5];	// zombie modes' hop looks: no zombie/human about as it should be, not running or busy, no open way, a mate in the way, hopped
 static float s_landAt[MAX_CLIENTS + 1];	// its last flight came down
 static float s_band[3][6];					// under 0.4, 0.4 to 0.7, over: seconds alive, moving, in the air, stuck, in the air on a flight of ours
 static float s_askedHop[MAX_CLIENTS + 1];	// asked to hop along (gm_humanbots' gm_hb_bhop: ls_air hop), when
@@ -1231,15 +1232,21 @@ void CCSBot::LsAirHopTick()
 	// (a fight has its own pace: a dodge or a knife rush doesn't wait for the travel's rest)
 	if (low && !j.on && ground && LsAirFightFlight(skill))
 		return;
-	if (!j.on && ((now < s_nextHop[idx] && !asked) || (!low && skill < 0.7f)))
+	if (!j.on && ((now < s_nextHop[idx] && !asked) || (!low && skill < (zombies ? 0.5f : 0.7f))))	// (from 0.5 a chain pays: 276 u/s against 250 on the bench)
 		return;
 	if (j.on && !ground && !j.chain)
 		return;
 	// (zombie modes: a human with a zombie close behind it, a zombie with a human ahead - the only times hops pay)
 	Vector chaseTo;
 	bool chase = false;
-	if (zombies && !LsAirZombieHop(&chase, &chaseTo))
+	if (zombies && !j.on && !LsAirZombieHop(&chase, &chaseTo))
+	{
+		s_zr[0]++;
 		return;
+	}
+	if (zombies && j.on)
+		LsAirZombieHop(&chase, &chaseTo);
+	int zr = 1;
 	if (chase && !j.on && (!HasPath() || m_pathLength < 2))
 	{
 		// (a zombie running at somebody, no path: straight at them)
@@ -1247,7 +1254,11 @@ void CCSBot::LsAirHopTick()
 	}
 	if (((!HasPath() || m_pathLength < 2) && !chase) || (IsAttacking() && !zombies) || IsUsingLadder() || IsOnLadder() || IsCrouching() || (!j.on && !ground) || pev->waterlevel >= 1 || IsUsingScope() || m_bIsDefusing
 		|| (pev->flags & FL_FROZEN) || (!j.on && pev->velocity.Make2D().Length() < (low ? 0.5f : 0.8f) * pev->maxspeed) || LsNarrowFooting() || (IsEnemyVisible() && !zombies) || (CSGameRules() && CSGameRules()->IsFreezePeriod()))
+	{
+		if (zombies && !j.on)
+			s_zr[zr]++;
 		return;
+	}
 	// the farthest point of its path it can go straight to (a flight: one about as far as it flies)
 	float g = Q_max(50.0f, CVAR_GET_FLOAT("sv_gravity") * (pev->gravity > 0.0f ? pev->gravity : 1.0f));
 	float flight = 2.0f * 268.0f / g, most = low ? 1.05f * pev->maxspeed * flight : 1200.0f, least = low ? 260.0f : 600.0f;	// (hops pay from about three: one jump's slowdown costs what it gains)
@@ -1319,7 +1330,11 @@ void CCSBot::LsAirHopTick()
 		}
 	}
 	if (best < 0)
+	{
+		if (zombies && !j.on)
+			s_zr[2]++;
 		return;
+	}
 	// (nobody on its side in the way)
 	Vector2D to = spot.Make2D() - feet.Make2D();
 	to.NormalizeInPlace();
@@ -1331,7 +1346,11 @@ void CCSBot::LsAirHopTick()
 		Vector2D off = (p->pev->origin - pev->origin).Make2D();
 		float ahead = DotProduct(off, to);
 		if (ahead > 0.0f && ahead < 220.0f && Q_fabs(off.x * to.y - off.y * to.x) < 48.0f && Q_fabs(p->pev->origin.z - pev->origin.z) < 100.0f)
+		{
+			if (zombies && !j.on)
+				s_zr[3]++;
 			return;
+		}
 	}
 	if (j.on)
 	{
@@ -1348,6 +1367,8 @@ void CCSBot::LsAirHopTick()
 	j.hop = true;
 	j.chain = !low;
 	j.zombie = zombies;
+	if (zombies)
+		s_zr[4]++;
 	j.asked = asked;
 	j.most = asked ? Q_max(3, s_askedHops[idx]) : 99;
 	if (asked)
@@ -1566,7 +1587,7 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 				}
 				s_hopped += j.hops;
 				s_landAt[idx] = now;
-				if (j.hops >= 2 && j.hop0At > 0.0f)
+				if (j.hops >= 2 && j.hop0At > 0.0f && (bot->pev->origin - j.hop0).Make2D().Length() < 450.0f * (now - j.hop0At))
 				{
 					s_hopDist += (bot->pev->origin - j.hop0).Make2D().Length();
 					s_hopTime += now - j.hop0At;
@@ -1809,6 +1830,7 @@ void LsAirCommand()
 		s_testSkill = -1.0f;
 	CONSOLE_ECHO("ls_air: %d long links; started plain %d strafe %d long %d; made %d %d %d, missed %d %d %d; stopped short %d, let go %d; hop runs %d (%d in fights, %d knife rushes of %d looks, %d no floor; %d down, %d with the knife out, %d within 150), hops %d at %.0f u/s; a command a frame for %.1f s (%.0f)\n", int(s_long.size()),
 		s_took[1], s_took[2], s_took[3], s_made[1], s_made[2], s_made[3], s_missed[1], s_missed[2], s_missed[3], s_aborted, s_dropped, s_hopRuns, s_fights, s_rushes, s_rushTry, s_rushNoLand, s_rushLanded, s_rushKnife, s_rushClose, s_hopped, s_hopDist / Q_max(0.1f, s_hopTime), s_fastTime, s_fastCmds);
+	CONSOLE_ECHO("ls_air: zombie-mode hop looks: no chase or flight %d, not running/busy %d, no open way %d, a mate in the way %d, hopped %d\n", s_zr[0], s_zr[1], s_zr[2], s_zr[3], s_zr[4]);
 	for (int b = 0; b < 3; b++)
 		CONSOLE_ECHO("ls_air: %s: alive %.0f s, moving %.0f, in the air %.0f (%.0f%% of moving; on flights of ours %.0f%%), stuck %.1f (%.1f on or just after a flight)\n", b == 0 ? "under 0.4" : b == 1 ? "0.4-0.7" : "over 0.7", s_band[b][0], s_band[b][1], s_band[b][2], 100.0f * s_band[b][2] / Q_max(1.0f, s_band[b][1]), 100.0f * s_band[b][4] / Q_max(1.0f, s_band[b][1]), s_band[b][3], s_band[b][5]);
 	CONSOLE_ECHO("ls_air: test %.2f, %d of %d jumps, mark %.0f noise %.1f fast %d\n", s_testSkill, s_next, s_total, s_mark, s_noise, s_fast);
