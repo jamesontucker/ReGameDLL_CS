@@ -451,10 +451,15 @@ static void LsZpFindSpots()
 
 // A holdout for a group now: a good one near them, away from the zombies, not one that fell and
 // not one another group holds or is near (-1 none)
+bool LsPlanHoldouts(std::vector<Vector> *out);	// (cs_bot_ls_plans.cpp)
+
 static int LsZpPickSpot(const Vector &mid, int group)
 {
 	int best = -1;
 	float bestScore = 0.0f;
+	// (the map's plan for the humans, if there's one this round: the holdouts it names come first)
+	std::vector<Vector> planned;
+	LsPlanHoldouts(&planned);
 	for (int i = 0; i < s_zpSpotCount; i++)
 	{
 		LsZpSpot &s = s_zpSpot[i];
@@ -468,6 +473,9 @@ static int LsZpPickSpot(const Vector &mid, int group)
 		// (near counts for a lot: the run there is where a group gets caught - people camp
 		// the good spot close by, not the best one across the map)
 		float score = s.score - LsZpDist2D(s.at, mid) / 700.0f - Q_fabs(s.at.z - mid.z) / 500.0f;
+		for (const Vector &p : planned)
+			if (LsZpDist2D(p, s.at) < 500.0f && Q_fabs(p.z - s.at.z) < 150.0f)
+				score += 3.0f;
 		bool overrun = false;
 		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
 			float d = (pZombie->pev->origin - s.at).Length();

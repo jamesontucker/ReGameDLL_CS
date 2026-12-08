@@ -421,6 +421,9 @@ static int ModeKind(int team = 0)
 	// (Jailbreak's prisoners: gm_jail moves them - a breakout plan says where)
 	if (team == TERRORIST && cv_ls_plan_mode.string && !Q_stricmp(cv_ls_plan_mode.string, "jailbreak"))
 		return MK_LAYER;
+	// (Zombie Plague's humans: its holdout code moves them - a plan says which holdouts)
+	if (team == CT && cv_ls_plan_mode.string && (!Q_stricmp(cv_ls_plan_mode.string, "zombie") || !Q_stricmp(cv_ls_plan_mode.string, "zp5")))
+		return MK_LAYER;
 	// (Base Builder's builders: gm_botbuild builds and moves them - a plan says where the base goes)
 	if (team == CT && cv_ls_plan_mode.string && !Q_stricmp(cv_ls_plan_mode.string, "basebuilder"))
 		return MK_LAYER;
@@ -448,7 +451,7 @@ static int TeamWord(const char *s)
 		return TERRORIST;
 	if (!Q_stricmp(s, "prisoners"))
 		return TERRORIST;
-	if (!Q_stricmp(s, "builders"))
+	if (!Q_stricmp(s, "builders") || !Q_stricmp(s, "humans"))
 		return CT;
 	return !Q_stricmp(s, "t") ? TERRORIST : !Q_stricmp(s, "ct") ? CT : 0;
 }
@@ -4028,3 +4031,18 @@ void CCSBot::LsPlanCalled(int team)
 		}
 	}
 }
+
+// Where the CTs' plan this round holds (Zombie Plague's humans: the holdouts it names): the last stop of
+// each group and any hold on the way. False: no plan this round
+bool LsPlanHoldouts(std::vector<Vector> *out)
+{
+	out->clear();
+	if (!s_side[1].on)
+		return false;
+	for (const P::Group &g : s_side[1].plan.groups)
+		for (size_t k = 1; k < g.stops.size(); k++)
+			if (k + 1 == g.stops.size() || g.stops[k].act == PA_HOLD)
+				out->push_back(OnNav(g.stops[k].at));
+	return !out->empty();
+}
+
