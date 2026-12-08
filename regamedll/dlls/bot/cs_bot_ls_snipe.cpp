@@ -104,6 +104,16 @@ bool Clear(const Vector &a, const Vector &b)
 }
 }
 
+// How much a scope steadies a bot's shot: none on Easy (nobody new should be picked off from across the map), half
+// on Normal; gm_humanbots' bullets go by the same
+float LsScopeHelp()
+{
+	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || !TheCSBots())
+		return 0.0f;
+	int d = int(cv_bot_difficulty.value);
+	return d <= 0 ? 0.0f : d == 1 ? 0.5f : 1.0f;
+}
+
 // Where this side has seen enemies (each think)
 void CCSBot::LsSnipeTick()
 {
@@ -639,7 +649,7 @@ bool CCSBot::LsSnipeIdle()
 // swinging, or on someone running across - a person waits for it, the better ones longer; a new player fires
 bool CCSBot::LsSnipeHoldFire()
 {
-	if (!LsFight() || cv_bot_ls_snipe.value <= 0.0f || !IsUsingScope() || !m_enemy.IsValid() || LsZpOn())
+	if (LsScopeHelp() <= 0.0f || !IsUsingScope() || !m_enemy.IsValid() || LsZpOn())
 		return false;
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time, skill = LsSkill();

@@ -495,7 +495,7 @@ void AttackState::OnUpdate(CCSBot *me)
 		if (me->GetZoomLevel() == CCSBot::NO_ZOOM && me->LsScopeUseful() && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
 		// (Loner-Strike: the far zoom for a long way off, for the ones who know to)
-		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && me->AdjustZoom(targetRange))
+		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && LsScopeHelp() > 0.0f && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
 
 		const float waitScopeTime = 0.2f + me->GetProfile()->GetReactionTime();

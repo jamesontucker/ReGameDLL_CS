@@ -2326,6 +2326,7 @@ bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): i
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
+float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)
 int LsRoundSerial();
 const CCSBotManager::Zone *LsTSite();	// the Ts' site this round

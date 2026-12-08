@@ -1212,7 +1212,7 @@ void CCSBot::LsTremorTick()
 	}
 	// (down a scope the same hand moves the view that much less)
 	if (IsUsingScope())
-		sigma *= 1.0f - Q_min(1.0f, 1.6f * LsSkill()) * (1.0f - Q_max(0.3f, m_iFOV / 90.0f));
+		sigma *= 1.0f - LsScopeHelp() * Q_min(1.0f, 1.6f * LsSkill()) * (1.0f - Q_max(0.3f, m_iFOV / 90.0f));
 	const float theta = 6.0f;
 	auto gauss = []() { return (RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f)) * 0.577f; };
 	m_lsTremorYaw += -theta * m_lsTremorYaw * dt + sigma * 2.4f * sqrtf(dt) * gauss();
@@ -1258,12 +1258,13 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 	// (up-down counts for more: it's the harder way for a wrist)
 	float off = sqrtf(offY * offY + 1.56f * offP * offP);
 
+	bool lsScoped = IsUsingScope() && LsScopeHelp() > 0.0f;
 	// the target's size, in degrees: a person in a fight (smaller far away), a spot when calm
 	float width = 4.0f;
 	if (fight && m_enemy.IsValid())
 	{
 		float range = Q_max(64.0f, float((m_enemy->pev->origin - pev->origin).Length()));
-		width = Q_max(IsUsingScope() ? 0.3f : 0.6f, 2.0f * 57.2958f * atanf(14.0f / range));
+		width = Q_max(lsScoped ? 0.3f : 0.6f, 2.0f * 57.2958f * atanf(14.0f / range));
 	}
 
 	if (h.moving)
@@ -1318,7 +1319,7 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 	if (!h.moving)
 	{
 		// when to move: a big change at once; a small one only past the dead zone, after a rest
-		float deadZone = fight ? Q_max(IsUsingScope() ? 0.1f : 0.2f, (IsUsingScope() ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
+		float deadZone = fight ? Q_max(lsScoped ? 0.1f : 0.2f, (lsScoped ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
 		// (walking a beam: the smallest drift is put right at once - a few degrees off would walk
 		// it off the side; UpdateLookAngles)
 		bool rested = now >= h.restUntil;
