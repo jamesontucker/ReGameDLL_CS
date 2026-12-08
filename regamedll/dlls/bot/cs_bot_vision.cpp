@@ -570,7 +570,7 @@ void CCSBot::SetLookAt(const char *desc, const Vector *pos, PriorityType pri, fl
 	// grate or pressing a button overhead, a ladder's top, someone just noticed)
 	bool lsDoing = !desc || !Q_strncmp(desc, "Grenade", 7) || !Q_strncmp(desc, "Breakable", 9) || !Q_strncmp(desc, "Use entity", 10)
 		|| !Q_strncmp(desc, "Loner-Strike: breaking", 22) || !Q_strncmp(desc, "Loner-Strike: button", 20)
-		|| !Q_strncmp(desc, "Loner-Strike: ladder", 20) || !Q_strncmp(desc, "Loner-Strike: caught", 20);
+		|| !Q_strncmp(desc, "Loner-Strike: ladder", 20) || !Q_strncmp(desc, "Loner-Strike: caught", 20) || !Q_strncmp(desc, "Loner-Strike: a plugin", 22);
 	if (LsFight() && !lsDoing)
 	{
 		Vector eye = pev->origin + pev->view_ofs;
