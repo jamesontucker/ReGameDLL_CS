@@ -4072,6 +4072,10 @@ bool CCSBot::LsZeHumanTick()
 	// something shut across the way: open it if a press does, else hold short of it
 	Vector hold;
 	CBaseEntity *pGate = LsZeGateAhead(900.0f, RANDOM_FLOAT(140.0f, 320.0f), &hold);
+	// (a ride across the way isn't a gate: its button isn't one to press to get by it - ze_dustwood_lb's heli, called by the
+	// first one over the pit, left empty)
+	if (pGate && (FClassnameIs(pGate->pev, "func_train") || FClassnameIs(pGate->pev, "func_tracktrain")))
+		pGate = nullptr;
 	if (pGate)
 	{
 		// (a breakable standing across the way - a barricade, boards, a pane: not a slab, a glass floor or roof the path
