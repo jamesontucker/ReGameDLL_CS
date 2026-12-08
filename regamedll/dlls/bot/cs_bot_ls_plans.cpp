@@ -45,6 +45,7 @@ cvar_t cv_ls_plan_ct = { "ls_plan_ct", "", 0, 0.0f, nullptr };
 // (a round over: "<serial> <1 won, 0 lost> <the plan it began with>", for gm_tactics' record)
 cvar_t cv_ls_plan_done_t = { "ls_plan_done_t", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_plan_done_ct = { "ls_plan_done_ct", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_plan_route = { "ls_plan_route", "", 0, 0.0f, nullptr };	// ls_plan route's answer (longer than ls_plan_ev's)
 cvar_t cv_ls_plan_mode = { "ls_plan_mode", "", 0, 0.0f, nullptr };	// the game mode's id (gm_tactics): plans made for some modes only
 cvar_t cv_ls_plan_ev = { "ls_plan_ev", "", 0, 0.0f, nullptr };
 
@@ -406,16 +407,20 @@ static bool InList(const std::string &list, const char *word)
 
 // How a plan is carried out in the game mode that's on (gm_tactics says which: ls_plan_mode): as a normal
 // round; as a post to hold, through the mode's own goals (the mode comes first); not at all
-enum { MK_NORMAL, MK_POSTS, MK_NONE };
+// (MK_LAYER: the mode's own plugin moves the bots - Hide and Seek's; the plan only says who goes where,
+// read with ls_plan route)
+enum { MK_NORMAL, MK_POSTS, MK_NONE, MK_LAYER };
 static int ModeKind()
 {
 	const char *id = cv_ls_plan_mode.string ? cv_ls_plan_mode.string : "";
 	static const char *const posts[] = { "laststand", "jailbreak" };
 	static const char *const none[] = { "ze", "zombie", "zp5", "deathrun", "soccerjam", "surf", "kreedz", "race", "csdm", "csdm_ffa", "gungame",
-		"gungame_solo", "gungame_team", "knife", "grenadewar", "fun", "paintball", "hns", "basebuilder", "br", "br_duo", "br_squads" };
+		"gungame_solo", "gungame_team", "knife", "grenadewar", "fun", "paintball", "basebuilder", "br", "br_duo", "br_squads" };
 	for (const char *m : posts)
 		if (!Q_stricmp(id, m))
 			return MK_POSTS;
+	if (!Q_stricmp(id, "hns"))
+		return MK_LAYER;
 	for (const char *m : none)
 		if (!Q_stricmp(id, m))
 			return MK_NONE;
@@ -427,6 +432,8 @@ static int TeamWord(const char *s)
 	// (a mode's own name for a side: the side it plays on)
 	if (!Q_stricmp(s, "defenders") || !Q_stricmp(s, "guards") || !Q_stricmp(s, "seekers"))
 		return CT;
+	if (!Q_stricmp(s, "hiders"))
+		return TERRORIST;
 	return !Q_stricmp(s, "t") ? TERRORIST : !Q_stricmp(s, "ct") ? CT : 0;
 }
 
@@ -911,11 +918,14 @@ const char *P::WhyNot(int team)
 		return "no plans on this map";
 	if (!TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
 		return "no bot navigation";
-	if (!LsFight())
-		return "bot_ls_fight is 0";
 	int kind = ModeKind();
 	if (kind == MK_NONE)
 		return "a mode that plays its own way";
+	// (the mode's plugin moves them: both sides, the brain's fighting habits off or on)
+	if (kind == MK_LAYER)
+		return nullptr;
+	if (!LsFight())
+		return "bot_ls_fight is 0";
 	// (a mode's posts: the side that holds them)
 	if (kind == MK_POSTS)
 		return team == CT ? nullptr : "only the CTs hold posts in this mode";
@@ -2128,6 +2138,11 @@ void P::SideStep(int team)
 	if (TheCSBots()->IsRoundOver())
 		return;
 	float now = gpGlobals->time;
+	if (ModeKind() == MK_LAYER)
+	{
+		Join(team);
+		return;
+	}
 	if (ModeKind() == MK_POSTS)
 	{
 		Join(team);
@@ -3178,7 +3193,7 @@ void CCSBot::LsPlanNoTail()
 
 void CCSBot::LsPlanTick()
 {
-	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver())
+	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver() || ModeKind() == MK_LAYER)
 		return;
 	LS_PROF("LsPlanTick");
 	P::Bot *b = P::Of(this);
@@ -3250,8 +3265,8 @@ bool CCSBot::LsPlanIdle()
 {
 	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || LsOrderActive())
 		return false;
-	// (a mode's goals do the moving)
-	if (ModeKind() == MK_POSTS)
+	// (a mode's goals, or its plugin, do the moving)
+	if (ModeKind() == MK_POSTS || ModeKind() == MK_LAYER)
 		return false;
 	return P::Drive(this, P::Of(this));
 }
@@ -3350,6 +3365,7 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_ls_plan_done_ct);
 	CVAR_REGISTER(&cv_ls_plan_ct);
 	CVAR_REGISTER(&cv_ls_plan_mode);
+	CVAR_REGISTER(&cv_ls_plan_route);
 }
 
 void LsPlansStep()
@@ -3666,6 +3682,41 @@ void Bot_LsPlanCommand()
 				all += (all.empty() ? "" : ", ") + t.name;
 		}
 		P::Answer("throws %d %s", (int)s_throws.size(), all.c_str());
+		return;
+	}
+	// route <player>: the part of the side's plan this one has, for a mode's plugin that moves its bots itself
+	// (ls_plan_route "<serial> <group> <in it> <its place in it> <stops>", a stop "x y z do secs": do g go,
+	// w wait, h hold; secs its for=, else its until= as a negative number, else 0; "<serial> none": no part)
+	if (FStrEq(what, "route"))
+	{
+		int i = Q_atoi(CMD_ARGV(2));
+		CBasePlayer *p = (i >= 1 && i <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(i) : nullptr;
+		const P::Bot *b = (p && p->IsBot()) ? P::Of(static_cast<CCSBot *>(p)) : nullptr;
+		std::string out = std::to_string(++s_evSerial);
+		if (!b || !s_side[P::Slot(p->m_iTeam)].on)
+			out += " none";
+		else
+		{
+			const P::Group &g = s_side[P::Slot(p->m_iTeam)].plan.groups[b->group];
+			int in = 0;
+			for (int k = 1; k <= gpGlobals->maxClients; k++)
+			{
+				CBasePlayer *o = UTIL_PlayerByIndex(k);
+				const P::Bot *ob = (o && o->IsBot() && o->m_iTeam == p->m_iTeam) ? P::Of(static_cast<CCSBot *>(o)) : nullptr;
+				in += ob && ob->group == b->group ? 1 : 0;
+			}
+			char buf[96];
+			Q_snprintf(buf, sizeof(buf), " %d %d %d", b->group, in, b->slot);
+			out += buf;
+			for (size_t k = 0; k < g.stops.size(); k++)
+			{
+				const P::Stop &st = g.stops[k];
+				Q_snprintf(buf, sizeof(buf), " %.0f %.0f %.0f %c %.0f", st.at.x, st.at.y, st.at.z, st.act == PA_WAIT ? 'w' : st.act == PA_HOLD ? 'h' : 'g',
+					st.secs > 0.0f ? st.secs : st.until > 0.0f ? -st.until : 0.0f);
+				out += buf;
+			}
+		}
+		CVAR_SET_STRING("ls_plan_route", out.c_str());
 		return;
 	}
 	if (FStrEq(what, "savethrow"))
