@@ -704,7 +704,7 @@ static bool Measure(const Vector &p, const Vector2D &d, GapInfo *g)
 // What the path's jumps came to
 struct Link { int from, to; GapInfo g; bool course; float askedAt[MAX_CLIENTS + 1]; bool can[MAX_CLIENTS + 1]; };
 static std::vector<Link> s_long;		// links only a strafe or a long jump makes (made at map start)
-struct Fail { int to = -1, n = 0; float at = -99.0f, askAt = -99.0f, off = -99.0f; };
+struct Fail { int to = -1, n = 0, drops = 0; float at = -99.0f, askAt = -99.0f, off = -99.0f, dropAt = -99.0f, seen = -99.0f; };
 static Fail s_fail[MAX_CLIENTS + 1];
 static std::vector<char> s_longFrom;	// (by area id: has one of those links)
 static bool s_anyTeam = false;			// (fun and hide and seek maps: both teams')
@@ -819,7 +819,7 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea)
 	if (cv_bot_ls_airmove.value <= 0.0f || (bot->m_iTeam != CT && !s_anyTeam))
 		return true;
 	// (missed it twice lately: not again for a while)
-	if (s_fail[idx].to == l->to && s_fail[idx].n >= 2 && gpGlobals->time - s_fail[idx].at < 60.0f)
+	if (s_fail[idx].to == l->to && (s_fail[idx].n >= 2 || s_fail[idx].drops >= 3) && gpGlobals->time - s_fail[idx].seen < 60.0f)
 		return true;
 	if (Q_fabs(gpGlobals->time - l->askedAt[idx]) > 2.0f)
 	{
@@ -893,16 +893,23 @@ int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p
 	}
 	const Link *l = LongLink(A->GetID(), B->GetID());
 	Fail &f = s_fail[idx];
-	if (f.to != B->GetID() || now - f.at > 60.0f)
+	// (forgotten when it's been away from this gap a minute: not after a minute of anything)
+	if (f.to != B->GetID() || now - f.seen > 60.0f)
 	{
 		float asked = f.to == B->GetID() ? f.askAt : -99.0f;
 		f = Fail();
 		f.to = B->GetID();
 		f.askAt = asked;
 	}
+	f.seen = now;
 	// (a newbie's is a running jump: today's, which times it well enough)
 	if (!l && HandsFor(SkillOf(bot)).strafes <= 0)
 		return 0;
+	// (it let go of this one a moment ago - held up, lined up wrong, stuck behind somebody: not again straight away; let go
+	// three times, it's today's jump for this gap - not one started and dropped every think: deathrun_death's runners
+	// stood at its end like that)
+	if (f.drops >= 3 || now - f.dropAt < 1.5f || LsDrHolding(idx))
+		return l ? (f.drops >= 3 ? -1 : 1) : 0;
 	if (f.n >= 2)
 		return l ? -1 : 0;
 	if (!(bot->pev->flags & FL_ONGROUND) || bot->pev->waterlevel >= 2)
@@ -1621,6 +1628,11 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 			if (off)
 			{
 				s_dropped++;
+				if (j.link)
+				{
+					s_fail[idx].drops++;
+					s_fail[idx].dropAt = now;
+				}
 				j.on = false;
 				return;
 			}
