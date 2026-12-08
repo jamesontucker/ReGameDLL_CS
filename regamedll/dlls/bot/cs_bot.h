@@ -2198,6 +2198,8 @@ void LsHintsStep();
 bool LsHintsCosts();
 // Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
 void LsPlansRegister();
+void LsLightCommand();
+void LsLightRegister();
 void LsPlansStep();
 bool LsPlansActive(int team);			// a side is carrying one out
 bool LsClanMates(CBasePlayer *a, CBasePlayer *b);	// (cs_bot_ls.cpp: the same clan tag)
@@ -2350,7 +2352,7 @@ float LsMapSafeTime();
 bool LsCrossesSky(const Vector &from, const Vector &to, float step);	// a line through sky brushes (traces pass, eyes don't)
 bool LsSkyInPlay();
 bool LsHeadroom(const CNavArea *area);
-int LsLightAt(const Vector &pos);			// how lit a spot is (0 dark - 255), from the map's lighting	// room to stand there (not a nav area wedged under sky or a ceiling)						// this map has sky brushes between places people stand
+int LsLightAt(const Vector &pos);			// how lit a spot is (0 dark - 255), from the map's lightmaps (cs_bot_ls_light.cpp)	// room to stand there (not a nav area wedged under sky or a ceiling)						// this map has sky brushes between places people stand
 int LsMapLean();						// +1 a long map (rifles, AWPs), -1 a close one (SMGs, shotguns), 0 neither or unknown					// how long the round's early "safe" part lasts on this map
 void LsExposurePoint(const CNavArea *area, int point, Vector *out);	// one of 9 across it (the outer ones by its edges), on the floor
 bool LsMatch();

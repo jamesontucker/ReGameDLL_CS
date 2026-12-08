@@ -325,6 +325,7 @@ set(GAMEDLL_SRCS
 	"dlls/bot/cs_bot_ls_plans.cpp"
 	"dlls/bot/cs_bot_ls_nadewar.cpp"
 	"dlls/bot/cs_bot_ls_snipe.cpp"
+	"dlls/bot/cs_bot_ls_light.cpp"
 	"dlls/bot/cs_bot_ls_mapio.cpp"
 	"dlls/bot/cs_bot_ls_zombie.cpp"
 	"dlls/bot/cs_bot_ls_ze.cpp"

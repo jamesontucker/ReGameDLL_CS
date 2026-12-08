@@ -311,7 +311,8 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
 	AddServerCommand("ls_weapon");	// Loner-Strike: custom weapons (cs_bot_ls_weapons.cpp)
 	AddServerCommand("ls_sj");	// Loner-Strike: what the brain knows of a SoccerJam pitch (cs_bot_ls_soccer.cpp)
-	AddServerCommand("ls_mark");	// Loner-Strike: a moment flagged in the trace
+	AddServerCommand("ls_mark");
+	AddServerCommand("ls_light");	// Loner-Strike: how lit a spot is (cs_bot_ls_light.cpp)	// Loner-Strike: a moment flagged in the trace
 	AddServerCommand("bot_knives_only");
 	AddServerCommand("bot_pistols_only");
 	AddServerCommand("bot_snipers_only");
@@ -779,6 +780,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_mark"))
 	{
 		LsTraceMark();
+	}
+	else if (FStrEq(pcmd, "ls_light"))
+	{
+		LsLightCommand();
 	}
 	else if (FStrEq(pcmd, "bot_memory_usage"))
 	{

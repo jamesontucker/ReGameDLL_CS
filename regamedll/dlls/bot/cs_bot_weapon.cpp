@@ -146,7 +146,19 @@ void CCSBot::FireWeaponAtEnemy()
 				{
 					m_lsZpNoFire = 0;
 					// if we are using a knife, only swing it if we're close
-					if (IsUsingKnife())
+					// (Loner-Strike: a Hide and Seek seeker stabs, the way they play it - the mode takes the
+					// slash away for a few rounds, making it a stab that doesn't reach, and a slash barely
+					// scratches a hider in armor - and only once it's close enough for one to land: a stab
+					// swung at 75 missed, and the second after it was his to run in)
+					if (IsUsingKnife() && LsHnsOn() && m_iTeam == CT)
+					{
+						if (rangeToEnemy < 46.0f)
+						{
+							ForceRun(5.0f);
+							SecondaryAttack();
+						}
+					}
+					else if (IsUsingKnife())
 					{
 						const float knifeRange = 75.0f; // 50.0f
 						if (rangeToEnemy < knifeRange)
