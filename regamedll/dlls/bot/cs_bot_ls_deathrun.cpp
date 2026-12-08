@@ -1293,11 +1293,40 @@ static void Build()
 		if (to < 0)
 			continue;
 		Vector lo = pTele->pev->absmin, hi = pTele->pev->absmax;
+		// (a small one - a doorway's few units, deathrun_dojo's way out of its first room: 8 by 8 inside a doorway the nav
+		// stops short of - is walked into from the floor round it: the areas within a body's width of its middle)
+		bool tiny = hi.x - lo.x < 32.0f || hi.y - lo.y < 32.0f;
+		Vector mid = (lo + hi) * 0.5f;
 		int linked = 0;
 		for (size_t i = 0; i < n && linked < 16; i++)
 		{
 			const Extent *e = s_areas[i]->GetExtent();
 			const Vector *c = s_areas[i]->GetCenter();
+			if (tiny)
+			{
+				float dx = Q_max(Q_max(e->lo.x - mid.x, 0.0f), mid.x - e->hi.x), dy = Q_max(Q_max(e->lo.y - mid.y, 0.0f), mid.y - e->hi.y);
+				if (dx > 40.0f || dy > 40.0f || c->z < lo.z - 72.0f || c->z > hi.z || int(i) == to)
+					continue;
+				// (and a body gets from there into it: nothing solid between)
+				TraceResult tr;
+				Vector from(Q_max(e->lo.x, Q_min(e->hi.x, mid.x)), Q_max(e->lo.y, Q_min(e->hi.y, mid.y)), c->z + HalfHumanHeight + 2.0f);
+				Vector into(mid.x, mid.y, c->z + HalfHumanHeight + 2.0f);
+				UTIL_TraceHull(from, into, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+					continue;
+				Vector at(mid.x, mid.y, c->z);
+				Vector d = *s_areas[to]->GetCenter() - at;
+				NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+				s_areas[i]->ConnectTo(s_areas[to], dir);
+				s_out[i].push_back(to);
+				Tele tl;
+				tl.from = int(i);
+				tl.to = to;
+				tl.at = at;
+				s_teles.push_back(tl);
+				linked++;
+				continue;
+			}
 			if (e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y || c->z < lo.z - 72.0f || c->z > hi.z)
 				continue;
 			if (int(i) == to)
