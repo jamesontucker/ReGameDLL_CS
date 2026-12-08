@@ -1173,9 +1173,13 @@ bool CCSBot::LsSnipeMoveOn()
 	Claim &o = s_claim[entindex()];
 	if (o.opening)
 	{
-		o.opening = false;
-		Idle();
-		LsWhy("opening hold: done");
+		// (hit, or nearly out of its time: on with the round; else back on the line for the next one through)
+		if (GetTimeSinceAttacked() < 3.0f || gpGlobals->time > o.openUntil - 3.0f || !LsOpeningResume())
+		{
+			o.opening = false;
+			Idle();
+			LsWhy("opening hold: done");
+		}
 		return true;
 	}
 	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEATHMATCH || (LsSolo() && !LsIoOn()) || !m_lastKnownArea)
