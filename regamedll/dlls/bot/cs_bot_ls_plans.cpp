@@ -2741,12 +2741,24 @@ Vector P::CrossfireSpot(CCSBot *me, Bot *b, const Stop &st)
 	if (!st.hasLook)
 		return stop;
 	std::vector<Vector> mates;
+	// (and the ones holding near it for other groups: where their eyes are, so whoever takes one of them on is in
+	// this one's sight too - the trade)
+	std::vector<Vector> near;
+	Side &side = s_side[Slot(me->m_iTeam)];
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
 		const Bot *o = (p && p != me && p->IsBot() && p->m_iTeam == me->m_iTeam) ? Of(static_cast<CCSBot *>(p)) : nullptr;
 		if (o && o->group == b->group && o->stop == b->stop && o->holdSpot)
 			mates.push_back(o->holdAt);
+		else if (o && o->holdSpot && o->group < (int)side.plan.groups.size() && o->stop < (int)side.plan.groups[o->group].stops.size()
+			&& (o->holdAt - stop).IsLengthLessThan(1000.0f))
+		{
+			const Stop &their = side.plan.groups[o->group].stops[o->stop];
+			if (their.hasLook)
+				near.push_back(their.look);
+			near.push_back(o->holdAt + Vector(0, 0, 36.0f));
+		}
 	}
 	Vector best = stop;
 	float bestScore = -1e9f;
@@ -2759,6 +2771,12 @@ Vector P::CrossfireSpot(CCSBot *me, Bot *b, const Stop &st)
 		if (tr.flFraction < 1.0f)
 			return;
 		float score = -fromStop - 0.3f * float((at - st.look).Length2D()) + RANDOM_FLOAT(0.0f, 60.0f);
+		for (const Vector &n : near)
+		{
+			UTIL_TraceLine(at + Vector(0, 0, 54.0f), n, ignore_monsters, ignore_glass, nullptr, &tr);
+			if (tr.flFraction >= 1.0f)
+				score += 150.0f;
+		}
 		Vector2D mine = (st.look - at).Make2D();
 		mine.NormalizeInPlace();
 		for (const Vector &m : mates)
@@ -3019,9 +3037,14 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 		}
 		else
 		{
-			// (it holds the corner: wherever it was going, it stops there)
-			Vector here = me->pev->origin;
-			me->Hide(&here, b->tradeUntil - now, true);
+			// (it holds the corner: one at its spot stays there; one on its way goes on, eyes on it)
+			if (b->phase == PH_HOLD || b->phase == PH_WAIT)
+			{
+				Vector here = me->pev->origin;
+				me->Hide(&here, b->tradeUntil - now, true);
+			}
+			else
+				b->tradeUntil = 0.0f;
 			me->LsWhy("plan: trading (the angle)");
 		}
 		b->stamp = -1.0f;
