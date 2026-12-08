@@ -82,6 +82,19 @@ bool CCSBot::LsMeleeOn(CBasePlayer *pEnemy) const
 	return pTheirs && pTheirs->m_iId == WEAPON_KNIFE && (mode >= 2.0f || LsKnifeOnly());
 }
 
+// Running away from it with its back to it: on the ground or in the air, faster than a walk, and
+// away (people chase a runner flat out: no creeping up on someone who's off)
+bool CCSBot::LsRunningOff(CBasePlayer *pEnemy)
+{
+	if (!pEnemy || !pEnemy->IsAlive() || IsPlayerFacingMe(pEnemy))
+		return false;
+	Vector vel = pEnemy->pev->velocity;
+	vel.z = 0.0f;
+	Vector to = pEnemy->pev->origin - pev->origin;
+	to.z = 0.0f;
+	return vel.IsLengthGreaterThan(150.0f) && DotProduct(vel, to) > 0.5f * vel.Length() * to.Length();
+}
+
 bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 {
 	LS_PROF("LsMeleeTick");
