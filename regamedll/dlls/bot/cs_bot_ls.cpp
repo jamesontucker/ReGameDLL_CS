@@ -98,6 +98,7 @@ extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
 extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
+extern cvar_t cv_bot_ls_ze_pass;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
 extern cvar_t cv_bot_ls_ze_end_step;
@@ -175,6 +176,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
+	CVAR_REGISTER(&cv_bot_ls_ze_pass);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
 	CVAR_REGISTER(&cv_bot_ls_ze_end_step);

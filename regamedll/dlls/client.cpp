@@ -3919,6 +3919,10 @@ void EXT_FUNC ServerActivate(edict_t *pEdictList, int edictCount, int clientMax)
 #endif
 }
 
+void LsZePassBegin(edict_t *pPlayer);	// bot/cs_bot_ls_ze.cpp
+void LsZePassEnd();
+bool LsZePass(edict_t *pA, edict_t *pB);
+
 void EXT_FUNC PlayerPreThink(edict_t *pEntity)
 {
 	LS_PROF("PlayerPreThink");
@@ -3928,12 +3932,15 @@ void EXT_FUNC PlayerPreThink(edict_t *pEntity)
 	if (pPlayer)
 	{
 		pPlayer->PreThink();
+		// (Zombie Escape: the humans walk through each other)
+		LsZePassBegin(pEntity);
 	}
 }
 
 void EXT_FUNC PlayerPostThink(edict_t *pEntity)
 {
 	LS_PROF("PlayerPostThink");
+	LsZePassEnd();
 	entvars_t *pev = &pEntity->v;
 	CBasePlayer *pPlayer = (CBasePlayer *)GET_PRIVATE(pEntity);
 
@@ -4704,6 +4711,8 @@ BOOL EXT_FUNC AddToFullPack(struct entity_state_s *state, int e, edict_t *ent, e
 
 	state->scale = ent->v.scale;
 	state->solid = ent->v.solid;
+	if (player && LsZePass(ent, host))
+		state->solid = SOLID_NOT;	// (its client moves through them too)
 	state->colormap = ent->v.colormap;
 	state->movetype = ent->v.movetype;
 	state->sequence = ent->v.sequence;

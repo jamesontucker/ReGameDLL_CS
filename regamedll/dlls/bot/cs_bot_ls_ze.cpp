@@ -34,11 +34,13 @@
 #include <map>
 #include <queue>
 #include <functional>
+bool LsNavStroll(class CNavArea *A, class CNavArea *B);	// (cs_bot_ls_deathrun.cpp)
 
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
 cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr };	// humans walk through each other
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
@@ -1213,6 +1215,10 @@ static void ZeLinkAcross()
 				float rise = pb.z - pa.z;
 				if (rise <= StepHeight || rise > 54.0f || (pb - pa).Make2D().IsLengthGreaterThan(48.0f))
 					continue;
+				// (a few steps' walk gets there - on up a ramp, whose side this is: walked. ze_dustwood_lb's last ramp: its
+				// humans jumped at the deck beside it, over and over, and the heli went)
+				if (LsNavStroll(A, B))
+					continue;
 				Vector d = (pb - pa).Make2D().IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : (pb - pa);
 				d.z = 0.0f;
 				d = d.Normalize();
@@ -2251,6 +2257,40 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 	to->GetClosestPointOnArea(&pa, &pb);
 	if (pb.z - pa.z > StepHeight && pb.z - pa.z < JumpCrouchHeight + 6.0f)
 		return;
+	// (nor the only way there is: cut, it helps nobody - every human on ze_dustwood_lb's first deck turned back down the ramp
+	// into the zombies)
+	{
+		std::vector<const CNavArea *> queue(1, from);
+		std::set<const CNavArea *> seen;
+		seen.insert(from);
+		bool other = false;
+		for (size_t q = 0; q < queue.size() && !other; q++)
+		{
+			const CNavArea *A = queue[q];
+			auto go = [&](const CNavArea *B) {
+				if (!B || (A == from && B == to) || LsStuckCutHas(A, B) || !seen.insert(B).second)
+					return;
+				other = other || B == to;
+				queue.push_back(B);
+			};
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+					go(A->GetAdjacentArea((NavDirType)dir, k));
+			const NavLadderList *up = A->GetLadderList(LADDER_UP);
+			for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
+			{
+				go((*it)->m_topForwardArea);
+				go((*it)->m_topLeftArea);
+				go((*it)->m_topRightArea);
+				go((*it)->m_topBehindArea);
+			}
+			const NavLadderList *down = A->GetLadderList(LADDER_DOWN);
+			for (NavLadderList::const_iterator it = down->begin(); it != down->end(); it++)
+				go((*it)->m_bottomArea);
+		}
+		if (!other)
+			return;
+	}
 	LsStuckCutAdd(from, to, 120.0f);
 	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a body can't get through - a clip)\n", int(from->GetID()), int(to->GetID()));
 }
@@ -3251,7 +3291,8 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 {
 	float now = gpGlobals->time;
 	float delay = ZeStarterDelay(s_zeSw[si], pRide->pev->targetname);
-	Vector at = pRide->pev->origin;
+	// (its middle: a brush with no origin of its own starts at 0 0 0, wherever it's drawn - ze_dustwood_lb's heli, never called)
+	Vector at = (pRide->pev->absmin + pRide->pev->absmax) * 0.5f;
 	float reach = Q_min(1500.0f, Q_max(350.0f, 0.5f * 240.0f * delay));
 	// (called to a pad: by the pad, not where it starts - ze_jurassicpark4's heli)
 	if (LsRidePad(s_zeRide, s_zeRideBoard, &at))
@@ -3269,6 +3310,11 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 		// (the ones that can get here: a walk left the clock allows, not stuck far back behind a ledge or a portal)
 		float l = byLeft ? ZeLeft(p->pev->origin) : -1.0f;
 		if (!byLeft || (l >= 0.0f && l < 6000.0f))
+			coming++;
+		// (and close by as the crow flies, no walk known - over a pit a ferry crosses: waited for a while. The first over
+		// ze_dustwood_lb's pit sent its heli off, the other nine at the edge)
+		else if (l < 0.0f && (p->pev->origin - at).IsLengthLessThan(2600.0f) && (p->pev->origin - at).IsLengthGreaterThan(reach)
+			&& (s_zeRideNearSince < 0.0f || now - s_zeRideNearSince < 75.0f))
 			coming++;
 		// (and the ones a short run off: worth waiting for)
 		if ((p->pev->origin - at).IsLengthGreaterThan(reach) && l >= 0.0f && l < 2500.0f)
@@ -3647,6 +3693,21 @@ bool CCSBot::LsZeHumanTick()
 	// (at a boost - the base holding, the climber going up: the moves are LsZeBoostDrive's)
 	if (LsZeBoosting(this))
 		return true;
+	// (by the escape's ride, shooting at zombies a long way off - across a pit: the ride's called first. ze_dustwood_lb's
+	// humans stood on its heli firing over the pit till the clock ran out)
+	if (s_zeRide >= 0 && IsAttacking() && !IsOnLadder() && m_lsZeRodeFor != s_zeRoundAt && LsRidePhase(this) >= 1 && now - s_zeRideCalledAt > 60.0f)
+	{
+		float nearest = 1.0e9f;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_ZOMBIE)
+				nearest = Q_min(nearest, float((p->pev->origin - pev->origin).Length()));
+		}
+		Vector at = pev->origin;
+		if (nearest > 700.0f && LsRideEntity(s_zeRide) && LsRideWaitSpot(this, &at) && (at - pev->origin).IsLengthLessThan(1000.0f))
+			StopAttacking();
+	}
 	if (IsOnLadder() || !LsFree())
 		return true;
 	int me = entindex();
@@ -3826,6 +3887,17 @@ bool CCSBot::LsZeHumanTick()
 		if (pressed)
 		{
 			s_zeRideCalledAt = now;
+			// (and done pressing: the goal to use it ran its 20 s, its presser stood there and the ride went without it)
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!UTIL_IsValidPlayer(p) || !p->IsBot())
+					continue;
+				CCSBot *pB = static_cast<CCSBot *>(p);
+				pB->LsModeClearGoals(LS_GOAL_USE, s_zeSw[si].ent->entindex());
+				if (pB->m_lsZePressSi == si)
+					pB->m_lsZePressSi = -1;
+			}
 			// (it's going: back for it at once - the one who pressed it sat out the rest of its 8 s off the ride, then
 			// ran the 824 units back to ze_moon_palace_b3's train and got there as it went, twice)
 			if (!(LsZeOff() & 8192))
@@ -3843,8 +3915,12 @@ bool CCSBot::LsZeHumanTick()
 		{
 			Vector at = ZeSwitchAt(s_zeSw[si]);
 			Vector pad;
-			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad);
-			if (LsRidePhase(this) >= 1 && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
+			// (or one that takes its time to go once called: there's time to get back to it)
+			bool far = LsRidePad(s_zeRide, s_zeRideBoard, &pad) || ZeStarterDelay(s_zeSw[si], pRide->pev->targetname) >= 15.0f;
+			// (not off something moving)
+			CBaseEntity *pOn = pev->groundentity ? CBaseEntity::Instance(pev->groundentity) : nullptr;
+			bool moving = pOn && pOn->pev->velocity.IsLengthGreaterThan(20.0f);
+			if (LsRidePhase(this) >= 1 && !moving && (at - pev->origin).IsLengthLessThan(far ? 1400.0f : 700.0f) && !ZeSomeoneCloser(this, at, (at - pev->origin).Length()))
 				LsRideLeave(this, far ? 25.0f : 8.0f);
 			if (LsRidePhase(this) == 0 && LsZePress(si))
 				return true;
@@ -4037,6 +4113,10 @@ bool CCSBot::LsZeHumanTick()
 	// something shut across the way: open it if a press does, else hold short of it
 	Vector hold;
 	CBaseEntity *pGate = LsZeGateAhead(900.0f, RANDOM_FLOAT(140.0f, 320.0f), &hold);
+	// (a ride across the way isn't a gate: its button isn't one to press to get by it - ze_dustwood_lb's heli, called by the
+	// first one over the pit, left empty)
+	if (pGate && (FClassnameIs(pGate->pev, "func_train") || FClassnameIs(pGate->pev, "func_tracktrain")))
+		pGate = nullptr;
 	if (pGate)
 	{
 		// (a breakable standing across the way - a barricade, boards, a pane: not a slab, a glass floor or roof the path
@@ -4316,6 +4396,21 @@ static float ZeLeftOf(const Vector &pos)
 	return ZeLeft(pos);
 }
 
+// Where the ride that's the escape is got on
+bool LsZeEscapeAt(Vector *at)
+{
+	CBaseEntity *pRide = s_zeOn && s_zeRide >= 0 ? LsRideEntity(s_zeRide) : nullptr;
+	if (!pRide)
+		return false;
+	*at = (pRide->pev->absmin + pRide->pev->absmax) * 0.5f;
+	return true;
+}
+
+float LsZeLeftAt(const Vector &pos)
+{
+	return s_zeOn && s_zeLeftNav == g_lsNavLoads ? ZeLeftOf(pos) : -1.0f;
+}
+
 // The back of the pack covers the rest: on a long run with zombies coming up behind, the humans at the back
 // (with another human by them) turn and hold where they are for a few seconds, guns on the zombies - the
 // knockback of two or three guns together stops a zombie that runs down one alone - while the front goes on.
@@ -4459,7 +4554,43 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 		if (rise > 20.0f && rise < 400.0f)
 		{
 			*point = m_path[j].pos;
-			return j;
+			index = j;
+			break;
+		}
+	}
+	// (a point further on that only a line gets to: an invisible wall between - player clip along a deck's edge, as all
+	// over ze_dustwood_lb, whose humans pushed at it at every corner. The next point of the path a body gets to)
+	if (!(pev->flags & FL_ONGROUND) || index < 1 || index >= m_pathLength)
+		return index;
+	auto open = [&](const Vector &to) {
+		Vector a = pev->origin, b = to;
+		a.z = feet + StepHeight + 19.0f;
+		b.z = to.z + StepHeight + 19.0f;
+		TraceResult tr;
+		UTIL_TraceHull(a, b, ignore_monsters, head_hull, edict(), &tr);
+		return tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z >= 0.5f || !(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0));
+	};
+	if (!open(*point))
+	{
+		int first = Q_max(1, Q_min(m_pathIndex, m_pathLength - 1));
+		for (int j = Q_min(index, m_pathLength - 1); j >= first; j--)
+		{
+			if (m_path[j].ladder)
+				continue;
+			if (j == first || open(m_path[j].pos))
+			{
+				*point = m_path[j].pos;
+				// (right at it: a little on into its area, not stopped on the line)
+				if ((*point - pev->origin).Make2D().IsLengthLessThan(24.0f))
+				{
+					Vector c = *m_path[j].area->GetCenter() - *point;
+					c.z = 0.0f;
+					if (c.IsLengthGreaterThan(8.0f))
+						*point = *point + c.Normalize() * Q_min(60.0f, float(c.Length()));
+				}
+				index = Q_min(index, j);
+				break;
+			}
 		}
 	}
 	return index;
@@ -4468,8 +4599,68 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 // Two humans in the escape's ride pass through each other, as Zombie Escape servers' semiclip has it: the engine moves a
 // train's riders one by one, and one carried into the next stops the train for good (ze_jurassicpark4's heli hung by its
 // pad with eleven aboard). People and bots alike; zombies still block, and are blocked
+// Zombie Escape's humans walk through each other, as ZE servers' semiclip has it: one stopped in a single-file way (a ramp,
+// a beam) held up everyone behind it - ze_dustwood_lb's first ramp, whose lane a human standing beside it blocks, caught the
+// whole pack in most rounds. Two caught inside each other as one turns walk out of each other
+bool LsZePass(edict_t *pA, edict_t *pB)
+{
+	if (!s_zeOn || cv_bot_ls_ze_pass.value <= 0.0f || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))
+		return false;
+	if (pA->v.deadflag != DEAD_NO || pB->v.deadflag != DEAD_NO)
+		return false;
+	int sa = LsZpSide(ENTINDEX(pA)), sb = LsZpSide(ENTINDEX(pB));
+	if (sa == LS_ZP_HUMAN && sb == LS_ZP_HUMAN)
+		return true;
+	return pA->v.absmin.x + 3.0f < pB->v.absmax.x - 3.0f && pA->v.absmax.x - 3.0f > pB->v.absmin.x + 3.0f
+		&& pA->v.absmin.y + 3.0f < pB->v.absmax.y - 3.0f && pA->v.absmax.y - 3.0f > pB->v.absmin.y + 3.0f
+		&& pA->v.absmin.z + 3.0f < pB->v.absmax.z - 3.0f && pA->v.absmax.z - 3.0f > pB->v.absmin.z + 3.0f;
+}
+
+bool LsZeWalksThrough(CBasePlayer *p)
+{
+	return s_zeOn && cv_bot_ls_ze_pass.value > 0.0f && LsZpSide(p->entindex()) == LS_ZP_HUMAN;
+}
+
+// for one player's move (the engine asks nothing about players in it): the ones it walks through, not solid meanwhile
+static int s_zePassed[MAX_CLIENTS + 1];
+void LsZePassEnd()
+{
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+		if (s_zePassed[i])
+		{
+			edict_t *e = INDEXENT(i);
+			if (e && e->v.solid == SOLID_NOT && e->v.deadflag == DEAD_NO)
+				e->v.solid = s_zePassed[i];
+			s_zePassed[i] = 0;
+		}
+}
+
+void LsZePassBegin(edict_t *pPlayer)
+{
+	LsZePassEnd();
+	if (!s_zeOn || !pPlayer)
+		return;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || p->pev->solid == SOLID_NOT || !LsZePass(pPlayer, p->edict()))
+			continue;
+		s_zePassed[i] = p->pev->solid;
+		p->pev->solid = SOLID_NOT;
+	}
+}
+
 bool LsZeRidersPass(edict_t *pA, edict_t *pB)
 {
+	// (two humans side by side on a platform, walking through each other: carried into each other they'd stop it -
+	// ze_dustwood_lb's ferry stood a minute with six aboard)
+	if (LsZePass(pA, pB) && (pA->v.origin - pB->v.origin).Make2D().IsLengthLessThan(64.0f) && Q_fabs(pA->v.origin.z - pB->v.origin.z) < 90.0f)
+	{
+		CBaseEntity *pOn = pA->v.groundentity ? CBaseEntity::Instance(pA->v.groundentity) : nullptr;
+		CBaseEntity *pOn2 = pB->v.groundentity ? CBaseEntity::Instance(pB->v.groundentity) : nullptr;
+		if ((pOn && pOn->pev->movetype == MOVETYPE_PUSH) || (pOn2 && pOn2->pev->movetype == MOVETYPE_PUSH))
+			return true;
+	}
 	if (!s_zeOn || s_zeRide < 0 || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))
 		return false;
 	int a = ENTINDEX(pA), b = ENTINDEX(pB);
@@ -4805,8 +4996,9 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		return false;
 	Vector target;
 	bool toPack = false;
+	float mineLeft = -1.0f;
 	// (the run goal is only refreshed while it isn't fighting - LsZeHumanTick waits for it: the run it was on, kept)
-	bool onRun = now < m_lsZeRunUntil + 30.0f && m_lsZeHoldFor == 0;
+	bool onRun = now < m_lsZeRunUntil + 120.0f && m_lsZeHoldFor == 0;
 	if (onRun)
 	{
 		Vector toGoal = m_lsZeRunGoal - pev->origin;
@@ -4814,6 +5006,13 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		if (toGoal.IsLengthLessThan(150.0f))
 			return false;
 		float ahead = DotProduct(toGoal.Normalize(), toEnemy.Normalize());
+		// (by the walk left, where that's known: a route doubles back - ze_dustwood_lb's goes south, up and round - and the
+		// zombie on its heels was "ahead" as the crow flies: the whole pack stood and fought at the top of the first ramp)
+		ZeLeftEnsure(m_lsZeRunGoal);
+		mineLeft = ZeLeftOf(pev->origin);
+		float foeLeft = ZeLeftOf(pEnemy->pev->origin);
+		if (mineLeft >= 0.0f && foeLeft >= 0.0f)
+			ahead = foeLeft < mineLeft - 60.0f ? 1.0f : -1.0f;
 		if (ahead > 0.5f && toEnemy.IsLengthLessThan(500.0f))
 		{
 			if (crowd)
@@ -4827,6 +5026,16 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 		toPack = true;
 	if (infectedNear && !crowd)
 		toPack = true;
+	// (the others further back than it: on, not back into what's chasing them)
+	if (toPack && onRun && mineLeft >= 0.0f)
+	{
+		float packLeft = ZeLeftOf(pack);
+		if (packLeft < 0.0f || packLeft > mineLeft + 150.0f)
+		{
+			toPack = false;
+			target = m_lsZeRunGoal;
+		}
+	}
 	if (toPack)
 	{
 		// (back to the others - not when it's with them already, or alone)
@@ -4841,6 +5050,20 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	}
 	if (!HasPath())
 		return false;
+	if (cv_bot_ls_trace.value > 0.0f)
+	{
+		static float s_noteAt[MAX_CLIENTS + 1];
+		int ni = entindex();
+		if (ni >= 1 && ni <= MAX_CLIENTS && (now - s_noteAt[ni] > 1.0f || now < s_noteAt[ni]))
+		{
+			s_noteAt[ni] = now;
+			char note[128];
+			int k = Q_min(m_pathIndex, m_pathLength - 1);
+			Q_snprintf(note, sizeof(note), "zerun: pack %d run %d left %.0f foe %.0f path %d/%d next %.0f %.0f %.0f at %.0f %.0f", int(toPack), int(onRun), mineLeft, ZeLeftOf(pEnemy->pev->origin),
+				m_pathIndex, m_pathLength, m_path[k].pos.x, m_path[k].pos.y, m_path[k].pos.z, m_goalPosition.x, m_goalPosition.y);
+			LsTraceNote(note);
+		}
+	}
 	Run();
 	if (UpdatePathMovement(NO_SPEED_CHANGE) != PROGRESSING)
 		DestroyPath();
