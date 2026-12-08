@@ -216,6 +216,7 @@ struct LsPlans
 	static Plan *Match(int team, const char *words);
 	static Throw *FindThrow(int id);
 
+	static const char *WhyNot(int team);
 	static bool Usable(int team);
 	static bool Fits(const Plan &p, int kind);
 	static float Weight(const Plan &p, int kind);
@@ -903,22 +904,36 @@ void P::Load()
 
 // ---- the pick ------------------------------------------------------------------------------
 
-bool P::Usable(int team)
+// Why a side can't play a plan now (null: it can)
+const char *P::WhyNot(int team)
 {
+	if (s_plans.empty())
+		return "no plans on this map";
+	if (!TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
+		return "no bot navigation";
+	if (!LsFight())
+		return "bot_ls_fight is 0";
 	int kind = ModeKind();
-	if (kind == MK_NONE || s_plans.empty() || !LsFight() || !TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
-		return false;
+	if (kind == MK_NONE)
+		return "a mode that plays its own way";
 	// (a mode's posts: the side that holds them)
 	if (kind == MK_POSTS)
-		return team == CT;
+		return team == CT ? nullptr : "only the CTs hold posts in this mode";
 	if (LsSolo())
-		return false;
+		return "a deathmatch";
 	int sc = TheCSBots()->GetScenario();
 	if (sc != CCSBotManager::SCENARIO_DEFUSE_BOMB && sc != CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
-		return false;
+		return "no bomb or hostages to play for";
 	if (team == CT ? CSGameRules()->m_bCTCantBuy : CSGameRules()->m_bTCantBuy)
-		return false;
-	return !LsModeActs() && !LsZpOn() && !LsZeOn() && !LsDrOn() && !LsSjOn() && !LsLastStand() && !LsRaceOn();
+		return "no buying on this map";
+	if (LsZpOn() || LsZeOn() || LsDrOn() || LsSjOn() || LsLastStand() || LsRaceOn() || LsModeActs())
+		return "a scripted mode";
+	return nullptr;
+}
+
+bool P::Usable(int team)
+{
+	return !WhyNot(team);
 }
 
 // everyone on the side who's alive, people too
@@ -2606,6 +2621,9 @@ void P::Arrive(CCSBot *me, Bot *b)
 bool P::Busy(CCSBot *me)
 {
 	float now = gpGlobals->time;
+	// (something a plugin or a mode has it doing)
+	if (me->LsModeGoalNow() && ModeKind() != MK_POSTS)
+		return true;
 	if (me->IsAttacking() || me->IsEnemyVisible() || me->IsBlind() || me->IsOnLadder() || me->IsUsingLadder() || me->IsBuying()
 		|| me->IsEscapingFromBomb() || me->IsDefusingBomb() || me->GetHostageEscortCount() > 0
 		|| me->m_state == &me->m_plantBombState || me->m_state == &me->m_fetchBombState)
@@ -3628,6 +3646,9 @@ void Bot_LsPlanCommand()
 		for (const P::Plan &p : s_plans)
 			CONSOLE_ECHO("%s  %s  (%d groups, %s%s)\n", P::TeamName(p.team), p.name.c_str(), (int)p.groups.size(),
 				p.when == PW_PISTOL ? "pistol rounds" : p.when == PW_BROKE ? "when broke" : "any round", p.often == 0 ? ", only when asked" : "");
+		for (int k = 0; k < 2 && !s_plans.empty(); k++)
+			if (const char *why = P::WhyNot(P::TeamOf(k)))
+				CONSOLE_ECHO("%s can't use plans now: %s\n", P::TeamName(P::TeamOf(k)), why);
 		CONSOLE_ECHO("%d plans. Now: T %s, CT %s\n", (int)s_plans.size(), s_side[0].on ? s_side[0].plan.name.c_str() : "none", s_side[1].on ? s_side[1].plan.name.c_str() : "none");
 		return;
 	}
