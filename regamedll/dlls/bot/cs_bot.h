@@ -2203,6 +2203,7 @@ Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *s
 void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
 void Bot_LsPlanCommand();				// ls_plan
 int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke
+void LsModeWake();						// the bots' mode goals are looked at from now on
 bool LsModeActs();						// a scripted mode has the bots doing something
 void LsTSiteSet(int zone);				// the Ts' site this round, set
 float LsHintAreaCost(const CNavArea *area, int team);

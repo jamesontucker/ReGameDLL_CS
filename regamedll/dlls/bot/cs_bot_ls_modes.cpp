@@ -454,6 +454,12 @@ void LsModeMapStart()
 	s_lsTargetsAt = 0.0f;
 }
 
+// (the bots have goals to see to: a plan's posts)
+void LsModeWake()
+{
+	s_lsModeOn = true;
+}
+
 bool LsModeActs()
 {
 	return s_lsModeOn;

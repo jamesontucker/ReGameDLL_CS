@@ -228,6 +228,7 @@ struct LsPlans
 	static void Balance(int team);
 	static void Reserve(int team);
 	static void PassOn(int team);
+	static void Join(int team);
 	static bool Post(int team);
 	static bool Ifs(int team, CCSBot **bots, int n);
 	static bool SwitchTo(int team, const std::string &name, const char *why);
@@ -399,8 +400,29 @@ static bool InList(const std::string &list, const char *word)
 	return word[0] && (("," + list + ",").find(want) != std::string::npos);
 }
 
+// How a plan is carried out in the game mode that's on (gm_tactics says which: ls_plan_mode): as a normal
+// round; as a post to hold, through the mode's own goals (the mode comes first); not at all
+enum { MK_NORMAL, MK_POSTS, MK_NONE };
+static int ModeKind()
+{
+	const char *id = cv_ls_plan_mode.string ? cv_ls_plan_mode.string : "";
+	static const char *const posts[] = { "laststand", "hns", "jailbreak" };
+	static const char *const none[] = { "ze", "zombie", "zp5", "deathrun", "soccerjam", "surf", "kreedz", "race", "csdm", "csdm_ffa", "gungame",
+		"gungame_solo", "gungame_team", "knife", "grenadewar", "fun", "paintball", "basebuilder", "br", "br_duo", "br_squads" };
+	for (const char *m : posts)
+		if (!Q_stricmp(id, m))
+			return MK_POSTS;
+	for (const char *m : none)
+		if (!Q_stricmp(id, m))
+			return MK_NONE;
+	return MK_NORMAL;
+}
+
 static int TeamWord(const char *s)
 {
+	// (a mode's own name for a side: the side it plays on)
+	if (!Q_stricmp(s, "defenders") || !Q_stricmp(s, "guards") || !Q_stricmp(s, "seekers"))
+		return CT;
 	return !Q_stricmp(s, "t") ? TERRORIST : !Q_stricmp(s, "ct") ? CT : 0;
 }
 
@@ -880,7 +902,13 @@ void P::Load()
 
 bool P::Usable(int team)
 {
-	if (s_plans.empty() || !LsFight() || LsSolo() || !TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
+	int kind = ModeKind();
+	if (kind == MK_NONE || s_plans.empty() || !LsFight() || !TheCSBots() || !CSGameRules() || TheNavAreaList.empty())
+		return false;
+	// (a mode's posts: the side that holds them)
+	if (kind == MK_POSTS)
+		return team == CT;
+	if (LsSolo())
 		return false;
 	int sc = TheCSBots()->GetScenario();
 	if (sc != CCSBotManager::SCENARIO_DEFUSE_BOMB && sc != CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
@@ -923,6 +951,9 @@ static int NearSite(const Vector &at, float within)
 static bool Allowed(const P::Plan &p)
 {
 	if (P::Heads(p.team) < p.least)
+		return false;
+	// (a mode of its own: only plans made for it)
+	if (p.modes.empty() && ModeKind() != MK_NORMAL)
 		return false;
 	if (!p.modes.empty() && !InList(p.modes, cv_ls_plan_mode.string ? cv_ls_plan_mode.string : ""))
 		return false;
@@ -1691,6 +1722,47 @@ void P::PassOn(int team)
 	}
 }
 
+// A mode where people come in late or come back: into the group that's shortest
+void P::Join(int team)
+{
+	Side &s = s_side[Slot(team)];
+	CCSBot *bots[MAX_CLIENTS];
+	int n = Members(team, bots, MAX_CLIENTS), ng = (int)s.plan.groups.size();
+	int live[MAX_GROUPS] = {};
+	for (int i = 0; i < n; i++)
+		if (Bot *b = Of(bots[i]))
+			live[b->group]++;
+	for (int i = 0; i < n; i++)
+	{
+		if (Of(bots[i]) || bots[i]->LsOrderActive())
+			continue;
+		int best = -1;
+		float bestShort = 0.0f;
+		for (int g = 0; g < ng; g++)
+		{
+			float gap = float(s.plan.groups[g].count - live[g]) / float(s.plan.groups[g].count);
+			if (gap > bestShort)
+			{
+				bestShort = gap;
+				best = g;
+			}
+		}
+		if (best < 0)
+			return;
+		Bot &b = s_bots[bots[i]->entindex()];
+		b = Bot();
+		b.uid = Uid(bots[i]);
+		b.team = team;
+		b.round = LsRoundSerial();
+		b.phase = PH_GO;
+		b.group = best;
+		b.slot = live[best]++;
+		b.stop = s.plan.groups[best].stops.size() > 1 ? 1 : 0;
+		b.dest = Spread(s.plan.groups[best].stops[b.stop].at, b.slot);
+		Note("joined team=%s bot=\"%s\" group=%d", TeamName(team), STRING(bots[i]->pev->netname), best);
+	}
+}
+
 // The bomb's down: the plan's spots for after it (Ts hold them; CTs meet there, then go together)
 bool P::Post(int team)
 {
@@ -1979,6 +2051,13 @@ void P::SideStep(int team)
 	if (TheCSBots()->IsRoundOver())
 		return;
 	float now = gpGlobals->time;
+	if (ModeKind() == MK_POSTS)
+	{
+		Join(team);
+		Meetings(team);
+		PassOn(team);
+		return;
+	}
 	// (they've met the other side)
 	CCSBot *bots[MAX_CLIENTS];
 	int n = Members(team, bots, MAX_CLIENTS);
@@ -2293,8 +2372,23 @@ void P::Out(CCSBot *me, Bot *b, const char *why)
 	Note("out team=%s bot=\"%s\" why=\"%s\" time=%.1f", TeamName(me->m_iTeam), STRING(me->pev->netname), why, RoundTime());
 }
 
+// A mode's own way of sending a bot somewhere and keeping it there: a goal, which its fights, revives and
+// errands come before (it runs out by itself, and is given again while the plan's on)
+static bool PostGoal(CCSBot *me, P::Bot *b, bool hold)
+{
+	if (ModeKind() != MK_POSTS)
+		return false;
+	me->LsModeSetGoal(hold ? LS_GOAL_DEFEND : LS_GOAL_HOLD, b->dest, hold ? 140.0f : 96.0f, 0, 58, 8.0f, 0.2f);
+	LsModeWake();
+	b->stamp = -1.0f;
+	b->nextTry = gpGlobals->time + 4.0f;
+	return true;
+}
+
 void P::SendGo(CCSBot *me, Bot *b)
 {
+	if (PostGoal(me, b, false))
+		return;
 	Side &s = s_side[Slot(me->m_iTeam)];
 	const Group &g = s.plan.groups[b->group];
 	bool last = b->stop + 1 >= (int)g.stops.size();
@@ -2333,6 +2427,8 @@ void P::Next(CCSBot *me, Bot *b)
 
 void P::Wait(CCSBot *me, Bot *b)
 {
+	if (PostGoal(me, b, true))
+		return;
 	me->SetTask(CCSBot::HOLD_POSITION);
 	// (where it is: each came to a spot of its own)
 	Vector here = OnNav(me->pev->origin);
@@ -2346,6 +2442,8 @@ void P::Wait(CCSBot *me, Bot *b)
 // Holding a stop, its eyes on the way the other side comes
 void P::Hold(CCSBot *me, Bot *b)
 {
+	if (PostGoal(me, b, true))
+		return;
 	Side &s = s_side[Slot(me->m_iTeam)];
 	Stop &st = s.plan.groups[b->group].stops[b->stop];
 	if (!st.hasYaw)
@@ -2562,7 +2660,7 @@ bool P::Drive(CCSBot *me, Bot *b)
 		if (!(mine && me->IsHiding()) && now >= b->nextTry)
 		{
 			// (no way to hold there: it plays on as it likes)
-			if (++b->tries > 8)
+			if (++b->tries > 8 && ModeKind() == MK_NORMAL)
 				b->phase = PH_DONE;
 			else
 				Hold(me, b);
@@ -2949,6 +3047,8 @@ void CCSBot::LsPlanTick()
 	if (LsOrderActive() || LsStuntActive() || m_lsPlantOrderRound == round || m_lsCallRound == round || m_lsGiveTo.IsValid()
 		|| (FStrEq(m_lsPuppet.holdTag, "bc") && now < m_lsPuppet.holdUntil))
 		why = "order";
+	else if (ModeKind() == MK_POSTS)
+		why = nullptr;
 	else if (IsFollowing())
 		why = "following";
 	else if (m_lsSaving)
@@ -2999,6 +3099,9 @@ void CCSBot::LsPlanGun()
 bool CCSBot::LsPlanIdle()
 {
 	if (!LsPlanOn() || CSGameRules()->IsFreezePeriod() || LsOrderActive())
+		return false;
+	// (a mode's goals do the moving)
+	if (ModeKind() == MK_POSTS)
 		return false;
 	return P::Drive(this, P::Of(this));
 }
