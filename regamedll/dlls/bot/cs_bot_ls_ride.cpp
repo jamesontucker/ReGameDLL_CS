@@ -744,6 +744,17 @@ static void BuildLinks()
 		for (int i = 0; i < n; i++)
 			if (m.stops[i].rest)
 				rests.push_back(i);
+		// (a ferry: a slow platform going to and fro over a gap, never waiting - ze_dustwood_lb's two over its pit)
+		if (rests.size() < 2 && m.kind == K_TRAIN && m.loop && n == 2 && m.speed <= 120.0f && !m.stops[0].board.empty() && !m.stops[1].board.empty())
+		{
+			Vector leg = m.stops[1].origin - m.stops[0].origin;
+			if (Q_fabs(leg.z) < 8.0f && leg.IsLengthGreaterThan(250.0f) && leg.IsLengthLessThan(1200.0f))
+			{
+				rests.clear();
+				rests.push_back(0);
+				rests.push_back(1);
+			}
+		}
 		for (size_t k = 0; k < rests.size(); k++)
 		{
 			int from = rests[k];
