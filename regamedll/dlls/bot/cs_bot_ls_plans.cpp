@@ -86,6 +86,8 @@ struct LsPlans
 		int orBits = 0;				// what else ends a wait
 		int meet = -1;				// which of the plan's meetings a wait is (the last stop's is none)
 		bool hasYaw = false, foundYaw = false;	// (found: worked out, not the plan's word)
+		bool hasLook = false;
+		Vector look;				// a hold: where they'd come from, the first place round the corner
 		float yaw = 0.0f;
 	};
 	struct Group
@@ -187,6 +189,8 @@ struct LsPlans
 		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f, svPickAt = 0.0f;
 		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
 		Vector svTo;
+		bool holdSpot = false;
+		Vector holdAt;				// a hold: its own spot
 		Throw thr;					// the throw itself: the saved one, or one worked out on the spot
 	};
 	// the last throw of each player
@@ -258,6 +262,7 @@ struct LsPlans
 	static void Arrive(CCSBot *me, Bot *b);
 	static void Wait(CCSBot *me, Bot *b);
 	static void Hold(CCSBot *me, Bot *b);
+	static Vector CrossfireSpot(CCSBot *me, Bot *b, const Stop &st);
 	static bool Drive(CCSBot *me, Bot *b);
 	static bool ClaimThrow(CCSBot *me, Bot *b);
 	static bool ThrowTick(CCSBot *me, Bot *b);
@@ -2520,6 +2525,7 @@ void P::Next(CCSBot *me, Bot *b)
 		return;
 	}
 	b->stop++;
+	b->holdSpot = false;
 	b->phase = PH_GO;
 	b->tries = 0;
 	b->best = 1e9f;
@@ -2543,6 +2549,57 @@ void P::Wait(CCSBot *me, Bot *b)
 }
 
 // Holding a stop, its eyes on the way the other side comes
+// A spot near a hold's stop: sees where they'd come from, 200+ from where its group's others hold, and onto it
+// from a different side (30 degrees at least); the nearer the stop the better. None: the stop
+Vector P::CrossfireSpot(CCSBot *me, Bot *b, const Stop &st)
+{
+	Vector stop = OnNav(st.at);
+	if (!st.hasLook)
+		return stop;
+	std::vector<Vector> mates;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		const Bot *o = (p && p != me && p->IsBot() && p->m_iTeam == me->m_iTeam) ? Of(static_cast<CCSBot *>(p)) : nullptr;
+		if (o && o->group == b->group && o->stop == b->stop && o->holdSpot)
+			mates.push_back(o->holdAt);
+	}
+	Vector best = stop;
+	float bestScore = -1e9f;
+	auto consider = [&](const Vector &at) {
+		float fromStop = float((at - stop).Length2D());
+		if (fromStop > 450.0f || Q_fabs(at.z - stop.z) > 120.0f)
+			return;
+		TraceResult tr;
+		UTIL_TraceLine(at + Vector(0, 0, 54.0f), st.look, ignore_monsters, ignore_glass, nullptr, &tr);
+		if (tr.flFraction < 1.0f)
+			return;
+		float score = -fromStop - 0.3f * float((at - st.look).Length2D()) + RANDOM_FLOAT(0.0f, 60.0f);
+		Vector2D mine = (st.look - at).Make2D();
+		mine.NormalizeInPlace();
+		for (const Vector &m : mates)
+		{
+			if ((m - at).Make2D().IsLengthLessThan(200.0f))
+				return;
+			Vector2D theirs = (st.look - m).Make2D();
+			theirs.NormalizeInPlace();
+			if (DotProduct(mine, theirs) > 0.866f)
+				score -= 400.0f;
+		}
+		if (score > bestScore)
+		{
+			bestScore = score;
+			best = at;
+		}
+	};
+	for (HidingSpotList::iterator it = TheHidingSpotList.begin(); it != TheHidingSpotList.end(); it++)
+		consider(*(*it)->GetPosition());
+	for (auto area : TheNavAreaList)
+		if ((*area->GetCenter() - stop).Make2D().IsLengthLessThan(450.0f))
+			consider(*area->GetCenter());
+	return best;
+}
+
 void P::Hold(CCSBot *me, Bot *b)
 {
 	if (PostGoal(me, b, true))
@@ -2550,9 +2607,9 @@ void P::Hold(CCSBot *me, Bot *b)
 	Side &s = s_side[Slot(me->m_iTeam)];
 	Stop &st = s.plan.groups[b->group].stops[b->stop];
 	bool told = st.hasYaw && !st.foundYaw;
-	if (!st.hasYaw)
+	if (!st.hasLook)
 	{
-		st.hasYaw = st.foundYaw = true;
+		st.hasLook = true;
 		Vector here = OnNav(st.at);
 		const Vector *from = LsEnemySpawn(me->m_iTeam);
 		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&here);
@@ -2573,18 +2630,25 @@ void P::Hold(CCSBot *me, Bot *b)
 				look = c;
 			}
 		}
-		st.yaw = UTIL_VecToYaw(look - here);
+		st.look = look;
+		if (!st.hasYaw)
+		{
+			st.hasYaw = st.foundYaw = true;
+			st.yaw = UTIL_VecToYaw(look - here);
+		}
 	}
 	bool last = b->stop + 1 >= (int)s.plan.groups[b->group].stops.size();
 	float secs = last ? clamp(LsTimeLeft() + 10.0f, 10.0f, 180.0f) : Q_max(2.0f, b->until - gpGlobals->time);
 	bool bombCt = me->m_iTeam == CT && TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB;
 	me->SetTask(bombCt ? CCSBot::GUARD_BOMB_ZONE : CCSBot::HOLD_POSITION);
-	// (in cover by the stop, each a spot of its own; right on it when the plan says which way to look)
-	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&st.at);
-	if (!area || (b->slot == 0 && told))
-		me->Hide(&b->dest, secs, true);
-	else
-		me->Hide(area, secs, 350.0f, true);
+	// (each a spot of its own that sees the way in, apart from the others' and at another angle onto it: a
+	// crossfire - whoever comes round the corner is seen by two; the stop itself when the plan says how to look)
+	if (!b->holdSpot)
+	{
+		b->holdSpot = true;
+		b->holdAt = (b->slot == 0 && told) ? OnNav(st.at) : CrossfireSpot(me, b, st);
+	}
+	me->Hide(&b->holdAt, secs, true);
 	me->SetDisposition(CCSBot::OPPORTUNITY_FIRE);
 	b->stamp = me->GetStateTimestamp();
 	b->nextTry = gpGlobals->time + 3.0f;
@@ -3349,6 +3413,12 @@ bool CCSBot::LsPlanHoldYaw(float *yaw) const
 	if (!b || b->phase != PH_HOLD)
 		return false;
 	const P::Stop &st = s_side[P::Slot(m_iTeam)].plan.groups[b->group].stops[b->stop];
+	// (from its own spot onto the way in)
+	if (st.hasLook && b->holdSpot && !(st.hasYaw && !st.foundYaw))
+	{
+		*yaw = UTIL_VecToYaw(st.look - b->holdAt);
+		return true;
+	}
 	*yaw = st.yaw;
 	return st.hasYaw;
 }
