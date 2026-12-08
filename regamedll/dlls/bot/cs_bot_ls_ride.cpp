@@ -1334,6 +1334,8 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 // A Zombie Escape human's ferry that only goes back the way it came: ze_dustwood_lb's humans, over the pit with a path left
 // from before, took it back to the zombies
 bool LsZeEscapeAt(Vector *at);
+bool LsZeRideCalled(int mover);
+bool LsZeRideGo(int mover);
 static int s_offMover[MAX_CLIENTS + 1];
 static float s_offAt[MAX_CLIENTS + 1];
 static bool GoesBack(CCSBot *me, int k)
@@ -3051,7 +3053,7 @@ void CCSBot::LsRideTick()
 			float waited = now - b.startedAt;
 			int si = StarterInReach(m, EyePosition(), 150.0f);
 			// (none in reach: the one aboard nearest a starter off to press it, once it's time)
-			if (si < 0 && TimeToGo(m, waited) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
+			if (si < 0 && TimeToGo(m, waited) && LsZeRideGo(b.mover) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
 			{
 				int bestSi = -1;
 				float bestD = 3000.0f;
@@ -3072,7 +3074,8 @@ void CCSBot::LsRideTick()
 				for (int i = 1; i <= gpGlobals->maxClients && bestSi >= 0; i++)
 				{
 					CBasePlayer *p2 = UTIL_PlayerByIndex(i);
-					if (!p2 || !p2->IsBot() || !p2->IsAlive() || s_bot[i].phase != P_NONE || static_cast<CCSBot *>(p2)->IsAttacking())
+					if (!p2 || !p2->IsBot() || !p2->IsAlive() || s_bot[i].phase != P_NONE || static_cast<CCSBot *>(p2)->IsAttacking()
+						|| (LsZeOn() && LsZpSide(i) != LsZpSide(me)))
 						continue;
 					float d = (s_switches[bestSi].at - p2->pev->origin).Length();
 					if (d < helperD)
@@ -3636,7 +3639,7 @@ void CCSBot::LsRideTick()
 	{
 		CBaseEntity *pDoor = b.pressDoor;
 		bool doorOpen = pDoor && static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_BOTTOM;
-		if (b.press < 0 || b.press >= int(s_switches.size()) || !AtStop(m, b.from, 48.0f) || now - b.since > 25.0f || doorOpen)
+		if (b.press < 0 || b.press >= int(s_switches.size()) || !AtStop(m, b.from, 48.0f) || now - b.since > 25.0f || doorOpen || LsZeRideCalled(b.mover))
 		{
 			b.pressDoor = nullptr;
 			if (m.pressBy == me)

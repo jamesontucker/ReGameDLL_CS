@@ -3318,7 +3318,7 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 			coming++;
 		// (and close by as the crow flies, no walk known - over a pit a ferry crosses: waited for a while. The first over
 		// ze_dustwood_lb's pit sent its heli off, the other nine at the edge)
-		else if (l < 0.0f && (p->pev->origin - at).IsLengthLessThan(2600.0f) && (p->pev->origin - at).IsLengthGreaterThan(reach)
+		else if ((l < 0.0f || l >= 6000.0f) && (p->pev->origin - at).IsLengthLessThan(2600.0f) && (p->pev->origin - at).IsLengthGreaterThan(reach)
 			&& (s_zeRideNearSince < 0.0f || now - s_zeRideNearSince < 75.0f))
 			coming++;
 		// (and the ones a short run off: worth waiting for)
@@ -4399,6 +4399,26 @@ static void ZeLeftEnsure(const Vector &goal)
 static float ZeLeftOf(const Vector &pos)
 {
 	return ZeLeft(pos);
+}
+
+// The ride that's the escape, called: it goes in a while
+bool LsZeRideCalled(int mover)
+{
+	return s_zeOn && s_zeRide >= 0 && mover == s_zeRide && gpGlobals->time - s_zeRideCalledAt < 60.0f && gpGlobals->time >= s_zeRideCalledAt;
+}
+
+// (a ride's starter pressed for its riders: the escape's only when it's time, and not called yet)
+bool LsZeRideGo(int mover)
+{
+	CBaseEntity *pRide = s_zeOn && s_zeRide >= 0 && mover == s_zeRide ? LsRideEntity(s_zeRide) : nullptr;
+	if (!pRide || FStringNull(pRide->pev->targetname))
+		return true;
+	if (LsZeRideCalled(mover))
+		return false;
+	for (size_t i = 0; i < s_zeSw.size(); i++)
+		if (s_zeSw[i].ent && ZeReaches(s_zeSw[i], pRide->pev->targetname))
+			return ZeRideGoTime(int(i), pRide);
+	return true;
 }
 
 // Where the ride that's the escape is got on
