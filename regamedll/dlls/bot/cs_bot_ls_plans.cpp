@@ -243,6 +243,7 @@ struct LsPlans
 	static void NewRound();
 	static void EndRound(int winner);
 	static void Step();
+	static void NewMap();
 	static void Flights();
 	static bool LastRound();
 
@@ -2348,11 +2349,10 @@ void P::Flights()
 	s_flying = flying;
 }
 
-void P::Step()
+// Another map: everything from the last one goes (asked by the commands too, which can come before the first
+// bot's here)
+void P::NewMap()
 {
-	if (!gpGlobals->mapname || !TheCSBots() || !CSGameRules())
-		return;
-	float now = gpGlobals->time;
 	if (Q_strcmp(s_map, STRING(gpGlobals->mapname)) != 0)
 	{
 		Q_strlcpy(s_map, STRING(gpGlobals->mapname));
@@ -2379,6 +2379,14 @@ void P::Step()
 			s_thrown[i] = Thrown();
 		}
 	}
+}
+
+void P::Step()
+{
+	if (!gpGlobals->mapname || !TheCSBots() || !CSGameRules())
+		return;
+	float now = gpGlobals->time;
+	NewMap();
 	if (s_flying)
 		Flights();
 	if (s_nextStep > now + 1.0f)
@@ -3610,8 +3618,9 @@ void P::CmdDelete()
 void Bot_LsPlanCommand()
 {
 	const char *what = CMD_ARGV(1);
-	if (!TheCSBots() || !CSGameRules())
+	if (!TheCSBots() || !CSGameRules() || !gpGlobals->mapname)
 		return;
+	P::NewMap();
 	if (FStrEq(what, "list"))
 	{
 		P::Load();
