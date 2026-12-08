@@ -3127,6 +3127,12 @@ void CCSBot::LsRideTick()
 		b.spot = close;
 		b.move = true;
 		b.jump = false;
+		// (off one that won't wait: at a run, over the last of the gap)
+		if (m.ferry)
+		{
+			b.walk = false;
+			b.jump = on && Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) < 64.0f && Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) > 20.0f;
+		}
 		if (!on && (pev->flags & FL_ONGROUND))
 		{
 			bool right = Dist2D(pev->origin, s_areas[ea]->GetExtent()->lo, s_areas[ea]->GetExtent()->hi) < 48.0f;
