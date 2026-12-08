@@ -391,7 +391,8 @@ static void ZeRead()
 						if (pNext && pCur)
 						{
 							Vector d = pNext->pev->origin - pCur->origin;
-							if (d.Length() >= 16.0f && d.Length() <= 256.0f)
+							// (sliding across, not up or down: a hold-out's wall that drops to open the way ahead is its opener's)
+							if (d.Length() >= 16.0f && d.Length() <= 256.0f && Q_fabs(d.z) < 8.0f)
 							{
 								sw.behind = pT;
 								sw.train = true;
@@ -3284,7 +3285,7 @@ bool CCSBot::LsZePress(int si)
 	// ze_armyescape_b10_v2's bridge was blown with the humans on it)
 	// (a door's switch can open the way ahead too - ze_armyescape_b10_v2's first hold-out: its button shuts one door behind
 	// and opens the next; a bridge's only drops it)
-	if (sw.behind && sw.drops && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
+	if (sw.behind && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
 		return false;
 	float now = gpGlobals->time;
 	int me = entindex();
