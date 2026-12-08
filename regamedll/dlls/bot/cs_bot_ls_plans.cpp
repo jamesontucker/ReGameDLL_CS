@@ -179,7 +179,7 @@ struct LsPlans
 		int uid = 0, round = -1, team = 0, phase = PH_NONE;
 		int group = 0, slot = 0, stop = 0, tries = 0;
 		Vector dest;
-		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, progAt = 0.0f, helpAt = 0.0f;
+		float startAt = 0.0f, nextTry = 0.0f, until = 0.0f, best = 1e9f, hereAt = 0.0f, progAt = 0.0f, helpAt = 0.0f, tradeUntil = 0.0f;
 		int forgot = -1;			// (a stop whose throw it didn't think of)
 		int reserve = 0;			// (a group's gun wish: the group + 1)
 		float stamp = -1.0f;		// the state it was put in (its time): still in it?
@@ -269,6 +269,7 @@ struct LsPlans
 	static void ThrowEnd(CCSBot *me, Bot *b, const char *how);
 	static bool StretchTarget(CCSBot *me, const Stop &from, const Stop *to, float frac, Vector *out);
 	static bool Busy(CCSBot *me);
+	static void Trade(CBasePlayer *victim, CBasePlayer *killer);
 
 	static void CmdSave();
 	static void CmdDelete();
@@ -2724,9 +2725,55 @@ void P::Arrive(CCSBot *me, Bot *b)
 }
 
 // Something that comes before any plan
+// A teammate on the plan just died: the ones close by and free go for the killer, a step behind - from their
+// own angle, while he's still where he shot from (a person's trade). The better and the bolder are quicker to
+// it; a careful one holds the angle on him instead. A few seconds, then back to the plan
+void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
+{
+	float now = gpGlobals->time;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!OnTeam(p, victim->m_iTeam) || p == victim || !p->IsBot())
+			continue;
+		CCSBot *me = static_cast<CCSBot *>(p);
+		Bot *b = Of(me);
+		float d = float((me->pev->origin - victim->pev->origin).Length());
+		if (!b || b->phase >= PH_DONE || d > 1100.0f || me->IsAttacking() || me->IsEnemyVisible() || b->sv != SV_NONE)
+			continue;
+		float skill = me->LsSkill();
+		// (a newer one doesn't always take it in)
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill)
+			continue;
+		Vector at = killer->pev->origin + Vector(0, 0, HalfHumanHeight);
+		b->tradeUntil = now + RANDOM_FLOAT(3.0f, 5.0f);
+		int style = me->LsStyle();
+		bool careful = style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER;
+		if (careful || me->LsAggro() < 0.35f)
+		{
+			me->ClearLookAt();
+			me->SetLookAt("Loner-Strike: trading the angle", &at, PRIORITY_HIGH, b->tradeUntil - now);
+		}
+		else
+		{
+			Vector to = killer->pev->origin;
+			me->SetTask(CCSBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION, killer);
+			me->MoveTo(&to, FASTEST_ROUTE);
+			me->Run();
+			b->stamp = -1.0f;
+		}
+		me->LsWhy("plan: trading");
+		Note("trade team=%s bot=\"%s\" for=\"%s\" dist=%.0f %s", TeamName(me->m_iTeam), STRING(me->pev->netname), STRING(victim->pev->netname), d, careful ? "hold" : "go");
+	}
+}
+
 bool P::Busy(CCSBot *me)
 {
 	float now = gpGlobals->time;
+	// (trading a teammate)
+	if (const Bot *b = Of(me))
+		if (now < b->tradeUntil)
+			return true;
 	// (something a plugin or a mode has it doing)
 	if (me->LsModeGoalNow() && ModeKind() != MK_POSTS)
 		return true;
@@ -3526,6 +3573,10 @@ void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther
 			s.deathAt = p->pev->origin;
 			s.deathTime = P::RoundTime();
 		}
+		// (the ones near on its side trade it: the killer's just shown where he is)
+		CBasePlayer *k = (pOther && pOther->IsPlayer()) ? static_cast<CBasePlayer *>(pOther) : nullptr;
+		if (k && k->IsAlive() && k->m_iTeam != p->m_iTeam && s.on)
+			P::Trade(p, k);
 		break;
 	}
 	default:
