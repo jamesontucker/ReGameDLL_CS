@@ -101,7 +101,8 @@ struct ZeSwitch
 	float waitLast = -100.0f;				// (last waited for then)
 	float sidesRound = -100.0f;				// (a door's two sides on the nav, read then)
 	int sidesNav = -1;
-	std::set<CNavArea *> near, far;
+	bool sidesOk = false;
+	std::map<CNavArea *, float> near, far;	// (walk from the switch's side, from the far side)
 };
 static std::vector<ZeSwitch> s_zeSw;
 
@@ -5363,26 +5364,36 @@ bool CCSBot::LsZeShutBehind()
 			sw.sidesNav = g_lsNavLoads;
 			sw.near.clear();
 			sw.far.clear();
-			Vector slo = pB->pev->absmin + sw.shift - Vector(16, 16, 0), shi = pB->pev->absmax + sw.shift + Vector(16, 16, 0);
-			// (nor through anything standing shut: a breakable a trigger breaks, a wall a door - ze_armyescape_b10_v2's start gate
-			// has a second gate beside it that only the zombies' button breaks)
+			// (the door where it shuts: a plane across its thin side, its span along it)
+			Vector slo = pB->pev->absmin + sw.shift, shi = pB->pev->absmax + sw.shift;
+			int ax = (shi.x - slo.x) < (shi.y - slo.y) ? 0 : 1, al = 1 - ax;
+			float pl = (slo[ax] + shi[ax]) * 0.5f, sgn = swAt[ax] > pl ? 1.0f : -1.0f;
+			// (and anything else standing shut: a breakable a trigger breaks - ze_armyescape_b10_v2's start gate has a second
+			// gate beside it that only the zombies' button breaks)
 			std::vector<std::pair<Vector, Vector>> shut(1, std::make_pair(slo, shi));
 			for (CBaseEntity *pE = nullptr; (pE = UTIL_FindEntityByClassname(pE, "func_breakable")) != nullptr;)
 				if (pE->pev->solid != SOLID_NOT && pE->pev->health > 0.0f && (pE->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
-					shut.push_back(std::make_pair(pE->pev->absmin - Vector(16, 16, 0), pE->pev->absmax + Vector(16, 16, 0)));
-			auto inDoor = [&](CNavArea *a) {
-				const Extent *e = a->GetExtent();
-				float z = a->GetCenter()->z;
-				for (auto &b : shut)
-					if (e->lo.x < b.second.x && e->hi.x > b.first.x && e->lo.y < b.second.y && e->hi.y > b.first.y && z > b.first.z - 80.0f && z < b.second.z)
+					shut.push_back(std::make_pair(pE->pev->absmin, pE->pev->absmax));
+			// (a step from one area's middle to the next's through one of those)
+			auto through = [&](const Vector &a, const Vector &b) {
+				for (auto &w : shut)
+				{
+					int wx = (w.second.x - w.first.x) < (w.second.y - w.first.y) ? 0 : 1, wl = 1 - wx;
+					float wp = (w.first[wx] + w.second[wx]) * 0.5f;
+					float da = a[wx] - wp, db = b[wx] - wp;
+					if (da * db > 0.0f)
+						continue;
+					float t = Q_fabs(da) / Q_max(0.01f, Q_fabs(da) + Q_fabs(db));
+					float c = a[wl] + (b[wl] - a[wl]) * t, z = a.z + (b.z - a.z) * t;
+					if (c > w.first[wl] - 16.0f && c < w.second[wl] + 16.0f && z > w.first.z - 80.0f && z < w.second.z)
 						return true;
+				}
 				return false;
 			};
-			auto flood = [&](std::vector<CNavArea *> seeds, std::set<CNavArea *> &out, float range) {
-				std::map<CNavArea *, float> dist;
+			auto flood = [&](std::vector<CNavArea *> seeds, std::map<CNavArea *, float> &dist, float range) {
 				std::vector<CNavArea *> q;
 				for (CNavArea *a : seeds)
-					if (a && !inDoor(a))
+					if (a)
 					{
 						dist[a] = 0.0f;
 						q.push_back(a);
@@ -5390,12 +5401,11 @@ bool CCSBot::LsZeShutBehind()
 				for (size_t h = 0; h < q.size(); h++)
 				{
 					CNavArea *a = q[h];
-					out.insert(a);
 					for (int d = 0; d < NUM_DIRECTIONS; d++)
 						for (int k = 0; k < a->GetAdjacentCount((NavDirType)d); k++)
 						{
 							CNavArea *b = a->GetAdjacentArea((NavDirType)d, k);
-							if (!b || inDoor(b))
+							if (!b || through(*a->GetCenter(), *b->GetCenter()))
 								continue;
 							float nd = dist[a] + (*b->GetCenter() - *a->GetCenter()).Length();
 							if (nd > range || (dist.count(b) && dist[b] <= nd))
@@ -5405,29 +5415,33 @@ bool CCSBot::LsZeShutBehind()
 						}
 				}
 			};
-			Vector sp = swAt;
-			CNavArea *swArea = TheNavAreaGrid.GetNearestNavArea(&sp);
-			flood(std::vector<CNavArea *>(1, swArea), sw.near, 1200.0f);
-			// (the far side: areas by the door, not on the switch's side)
-			std::vector<CNavArea *> seeds;
+			// (the two sides: the areas by the door, each side of its plane)
+			std::vector<CNavArea *> mine, other;
 			for (CNavArea *a : TheNavAreaList)
 			{
+				const Vector &c = *a->GetCenter();
 				const Extent *e = a->GetExtent();
-				if (e->lo.x < shi.x + 48.0f && e->hi.x > slo.x - 48.0f && e->lo.y < shi.y + 48.0f && e->hi.y > slo.y - 48.0f
-					&& a->GetCenter()->z > slo.z - 80.0f && a->GetCenter()->z < shi.z && !inDoor(a) && !sw.near.count(a))
-					seeds.push_back(a);
+				if (e->lo[al] > shi[al] + 48.0f || e->hi[al] < slo[al] - 48.0f || c.z < slo.z - 80.0f || c.z > shi.z || Q_fabs(c[ax] - pl) > 250.0f)
+					continue;
+				((c[ax] - pl) * sgn > 0.0f ? mine : other).push_back(a);
 			}
-			flood(seeds, sw.far, 4000.0f);
+			flood(mine, sw.near, 4000.0f);
+			flood(other, sw.far, 4000.0f);
+			sw.sidesOk = !mine.empty() && !other.empty() && Q_fabs(swAt[ax] - pl) > 16.0f;
+			CONSOLE_ECHO("ls_mode ze: %s's two sides: %d areas walked from its switch's side, %d from the other (%d, %d by it) - %s\n", STRING(pB->pev->targetname),
+				int(sw.near.size()), int(sw.far.size()), int(mine.size()), int(other.size()), sw.sidesOk ? "used" : "not used");
 		}
 		// (1 past, -1 not, 0 no telling this way)
 		auto side = [&](const Vector &o) -> int {
-			if (sw.drops)
+			if (sw.drops || !sw.sidesOk)
 				return 0;
 			Vector op = o;
 			CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&op);
-			bool n = a && sw.near.count(a), f = a && sw.far.count(a);
-			// (on neither side's walk: far ahead - the far side's walk takes in the whole way back to it)
-			return n && !f ? 1 : f && !n ? -1 : (!n && !f && a) ? 1 : 0;
+			// (the side it's the shorter walk from - a way round the door counts as long as it is)
+			float dn = a && sw.near.count(a) ? sw.near[a] : 1.0e9f, df = a && sw.far.count(a) ? sw.far[a] : 1.0e9f;
+			if (dn > 1.0e8f && df > 1.0e8f)
+				return 0;
+			return dn < df - 150.0f ? 1 : df < dn - 150.0f ? -1 : 0;
 		};
 		int mySide = side(pev->origin);
 		bool mePast = mySide > 0 || (mySide == 0 && at >= 0.0f && mine >= 0.0f && mine < at - 60.0f);
