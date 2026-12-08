@@ -57,6 +57,12 @@ float StayOnLadderLine(CCSBot *me, const CNavLadder *ladder)
 void CCSBot::UpdateLookAngles()
 {
 	LS_PROF("UpdateLookAngles");
+	// Loner-Strike: on a strafe jump the view flies it (cs_bot_ls_airmove.cpp)
+	if (LsAirView(this))
+	{
+		m_lookYawVel = m_lookPitchVel = 0.0f;
+		return;
+	}
 	const float deltaT = g_flBotCommandInterval;
 	float maxAccel;
 	float stiffness;
