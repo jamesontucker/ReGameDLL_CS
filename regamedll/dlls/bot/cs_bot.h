@@ -1218,6 +1218,7 @@ public:
 	void LsTremorTick();							// a hand's tremor on the aim
 	void LsSeedAs(const char *name) { if (!FStrEq(name, m_lsSeedAs)) { Q_strlcpy(m_lsSeedAs, name); m_lsSeedName = 0; } }	// (gm_people's persona comes as the bot joins, before its habits are used)
 	void LsSniperStep();							// after a sniper shot: a step aside while the zoom comes back							// flashed: its own way of coping (true: dealt with this frame)
+	bool LsKnifeChase() const;					// the brain's knife chase: its fight on, or a Hide and Seek seeker (cs_bot_ls_melee.cpp)
 	bool LsRunningOff(CBasePlayer *pEnemy);		// running away from it, its back turned (cs_bot_ls_melee.cpp)
 	bool LsKnifeOnly() const { return !m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] && !m_rgpPlayerItems[PISTOL_SLOT]; }	// a knife and nothing else to shoot with
 	bool LsTossing() const { return m_isWaitingToTossGrenade; }
@@ -2155,6 +2156,7 @@ extern cvar_t cv_bot_ls_trace;
 extern const char LS_STEP_OUT[];				// the look-at of a stepping-out check
 extern const char LS_PEEK[];					// the look-at of a corner peek
 bool LsFight();
+bool LsHnsOn();							// Hide and Seek is the mode (ls_plan_mode, gm_tactics)
 bool LsSpotCrowded(CBaseEntity *me, const Vector *pos);	// a teammate at or heading to somewhere right by it
 bool LsBulletGetsThrough(CBasePlayer *shooter, int weaponId, const Vector &from, const Vector &to, TraceResult *first);	// by the game's penetration rule
 // Loner-Strike: what's known about each map (cs_bot_ls.cpp, "map knowledge"), worked out a

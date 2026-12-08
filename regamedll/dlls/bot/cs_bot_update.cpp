@@ -604,7 +604,8 @@ void CCSBot::Update()
 			{
 				if (!GetEnemy() || threat != GetEnemy() || !IsAttacking())
 				{
-					if (IsUsingKnife() && IsHiding())
+					// (Loner-Strike: not a Hide and Seek seeker - it's the one looking)
+					if (IsUsingKnife() && IsHiding() && !(LsHnsOn() && m_iTeam == CT))
 					{
 						// if hiding with a knife, wait until threat is close
 						const float knifeAttackRange = 250.0f;

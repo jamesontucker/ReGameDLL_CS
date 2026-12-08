@@ -46,7 +46,7 @@ void AttackState::OnEnter(CCSBot *me)
 
 	// if we are using a knife, try to sneak up on the enemy
 	// (Loner-Strike: not on one running off: after him)
-	if (pEnemy && me->IsUsingKnife() && !me->IsPlayerFacingMe(pEnemy) && !(LsFight() && me->LsRunningOff(pEnemy)))
+	if (pEnemy && me->IsUsingKnife() && !me->IsPlayerFacingMe(pEnemy) && !(me->LsKnifeChase() && me->LsRunningOff(pEnemy)))
 		me->Walk();
 	else
 		me->Run();
@@ -277,8 +277,9 @@ void AttackState::OnUpdate(CCSBot *me)
 	// zombie - it goes round instead, LsZpCorridorCheck - nor a human with a zombie close: it
 	// backs off facing it, LsZpBackOff, never turning its back to run)
 	// (nor with a knife after one running off, or knife against knife: Hide and Seek's seekers turned and
-	// walked away from the hiders they'd found, "outnumbered" by people who can't hurt them)
-	bool lsKnives = LsFight() && me->IsUsingKnife() && pEnemy && (me->LsRunningOff(pEnemy)
+	// walked away from the hiders they'd found, "outnumbered" by people who can't hurt them - a seeker never
+	// backs off a hider)
+	bool lsKnives = me->LsKnifeChase() && me->IsUsingKnife() && pEnemy && (me->LsRunningOff(pEnemy) || LsHnsOn()
 		|| (pEnemy->m_pActiveItem && static_cast<CBasePlayerItem *>(pEnemy->m_pActiveItem)->m_iId == WEAPON_KNIFE));
 	if (m_retreatTimer.IsElapsed() && !lsKnives && !(LsFight() && (me->LsHoldsPost() || me->LsMeleeOn(pEnemy) || me->LsZpZombie() || me->LsZpFacing(pEnemy))))
 	{
@@ -363,7 +364,7 @@ void AttackState::OnUpdate(CCSBot *me)
 
 		// (Loner-Strike: one running off with his back to it: no creeping up nor knife dance - after him
 		// at a run, at where he's going)
-		bool runningOff = LsFight() && me->LsRunningOff(pEnemy);
+		bool runningOff = me->LsKnifeChase() && me->LsRunningOff(pEnemy);
 
 		// (Loner-Strike: knife against knife, the way people fight on knife arenas - strafing in,
 		// jump-knifing, the stab timed against their health; cs_bot_ls_melee.cpp)
@@ -406,7 +407,7 @@ void AttackState::OnUpdate(CCSBot *me)
 		if (repath && m_repathTimer.IsElapsed())
 		{
 			// (Loner-Strike: someone out of sight: to where it last saw them)
-			const Vector *to = (LsFight() && !me->IsEnemyVisible()) ? &me->GetLastKnownEnemyPosition() : &pEnemy->pev->origin;
+			const Vector *to = (me->LsKnifeChase() && !me->IsEnemyVisible()) ? &me->GetLastKnownEnemyPosition() : &pEnemy->pev->origin;
 			// (a runner: a little ahead of him, the better ones further - cutting the corner he takes)
 			Vector lead;
 			if (runningOff && me->IsEnemyVisible())
@@ -430,6 +431,13 @@ void AttackState::OnUpdate(CCSBot *me)
 		if (me->UpdatePathMovement(NO_SPEED_CHANGE) != CCSBot::PROGRESSING)
 		{
 			me->DestroyPath();
+			// (Loner-Strike: a Hide and Seek seeker at where it last saw him, still not seeing him: the
+			// fight's over - gm_botnav looks round there and goes on with the search)
+			if (LsHnsOn() && me->m_iTeam == CT && !me->IsEnemyVisible() && me->GetTimeSinceLastSawEnemy() > 0.5f)
+			{
+				me->LsWhy("hns: lost him");
+				StopAttacking(me);
+			}
 		}
 
 		return;
