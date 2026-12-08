@@ -1547,8 +1547,7 @@ void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
 		m_lsThrowUntil = 0.0f;
 		m_lsThrowUrgentUntil = urgent ? gpGlobals->time + 6.0f : 0.0f;
 		m_lsNadeBurst = at;
-		LsNadeStart(id, at, 3.0f);
-		m_lsNadeAsked = true;
+		LsNadeStart(id, at, 3.0f, true);
 		return;
 	}
 	SelectItem(item);

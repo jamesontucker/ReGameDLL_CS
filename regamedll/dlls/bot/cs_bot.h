@@ -1202,7 +1202,7 @@ public:
 	bool LsHasNade(int id);
 	void LsNadeUpdate();							// grenades with a purpose (instead of the stock end-of-safe-time toss)
 	bool LsNadeGunUp();								// an enemy turned up with a flash or smoke in hand: the gun instead
-	void LsNadeStart(int id, const Vector &aim, float pause);
+	void LsNadeStart(int id, const Vector &aim, float pause, bool asked = false);	// asked: a person wants it thrown (ls_bot throw)
 	void LsNadeStop();
 	void LsStartOver();
 	bool LsOverwhelmed();							// several facing it at once: the less bold back off (once a fight, by its roll)
@@ -2408,6 +2408,7 @@ CBasePlayer *LsApiForcedEnemy(const CBasePlayer *me);	// the enemy a plugin set 
 int LsApiThreat(const CBasePlayer *me, const CBasePlayer *pPlayer);	// 0 as usual, 1 left alone, 2 the plugin's enemy
 bool LsApiNoPickup(const CBasePlayer *me);				// touches no weapon (player.cpp)
 bool LsApiNoReload(const CBasePlayer *me);
+bool LsApiNoNades(const CBasePlayer *me);	// a plugin has it keep its grenades ("save your nades")
 bool LsApiKnifeOnly(const CBasePlayer *me);			// the knife out, even in a fight
 
 // Inlines
