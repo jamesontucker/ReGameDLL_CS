@@ -5417,7 +5417,9 @@ bool CCSBot::LsZeShutBehind()
 			// (waited for: by one, at the switch, 25 s at a time - a new wait once nobody's waited for a while)
 			if (nearestPastI != entindex())
 				continue;
-			if (sw.waitRound != s_zeRoundAt || now - sw.waitLast > 12.0f || now < sw.waitLast)
+			// (one wait a round: waited out, it's not waited again - a fresh wait each time a new one came by held the run up
+			// till the clock ran out)
+			if (sw.waitRound != s_zeRoundAt)
 			{
 				sw.waitRound = s_zeRoundAt;
 				sw.waitSince = now;
