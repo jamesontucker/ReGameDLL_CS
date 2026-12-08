@@ -357,6 +357,10 @@ void AttackState::OnUpdate(CCSBot *me)
 		// can't crouch and hold with a knife
 		m_crouchAndHold = false;
 		me->StandUp();
+		// (Loner-Strike: down to one crouched right by it - a stab from standing went over a hider tucked in
+		// a corner or a crouch hole, two seekers stood on top of him for seconds)
+		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f))
+			me->Crouch();
 
 		// Loner-Strike: a zombie's run at them - where they're running to, not where they were
 		if (LsFight() && me->LsZpChase(pEnemy))
