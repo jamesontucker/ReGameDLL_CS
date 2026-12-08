@@ -554,6 +554,13 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 		return;
 	}
 
+	// (Loner-Strike: flying at somebody with the knife, cs_bot_ls_airmove.cpp)
+	if (LsAirKnife(this))
+	{
+		EquipKnife();
+		return;
+	}
+
 	// throttle how often equipping is allowed
 	// (Loner-Strike: caught with a knife or grenade out near an enemy, the gun comes out fast)
 	float interval = (LsFight() && (IsUsingKnife() || IsUsingGrenade()) && GetTimeSinceLastSawEnemy() < 5.0f) ? 0.5f : minEquipInterval;
