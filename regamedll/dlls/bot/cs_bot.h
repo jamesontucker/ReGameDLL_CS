@@ -1312,6 +1312,11 @@ public:
 	bool LsCalm(bool pluginLooks = true) const;		// nothing has startled it lately (calm looks turn slower)
 	bool LsPuppetLooking() const { return gpGlobals->time < m_lsPuppet.lookUntil; }	// a plugin has it looking somewhere
 	bool LsStuck() const { return m_isStuck; }
+	// (Loner-Strike: the modes' own steering - a jump's landing, a teleport's trigger - over the path's: let go the next
+	// think unless steered again, UpdatePathMovement)
+	void LsSteer(const Vector &to) { m_goalPosition = to; m_lsSteer = to; m_lsSteered = true; }
+	Vector m_lsSteer;
+	bool m_lsSteered = false;
 	// (end moves)
 	// Loner-Strike (cs_bot_ls.cpp): each bot keeps to itself and moves like a person
 	unsigned int LsSeed();
@@ -1988,6 +1993,7 @@ public:
 	// terrorist works the trap buttons as a player does. Nothing unless it's on, on a deathrun map
 	bool LsDrTick();								// each think (cs_bot_update.cpp): true while it's standing still on purpose
 	void LsDrPostUpdate();							// after the state machine: waiting, stepping up to a button, pressing it
+	void LsDrDumpPath();							// ls_dr path: its path, the jump armed, where it's steering
 	void LsDrPathTick();							// in path movement: a gap to jump, a teleport, a floor not there yet
 	bool LsDrJumpArmed() const;						// the deathrun brain has a gap jump armed (stock early jumps wait)
 	bool LsDrRunner() const;						// a runner (deathrun players pass through each other: no queueing)

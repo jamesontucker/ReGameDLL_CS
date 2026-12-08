@@ -1478,6 +1478,9 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *c
 // The flood itself, from every spawn: each spot (a player's origin standing there, or crouched) and the spot it
 // was reached from (-1: a start). Doors, breakables and toggled walls counted open; ladders climbed. Also the
 // learner's (bot_ls_nav_drop set): where it reaches and the nav walk didn't, it seeds (cs_bot_ls_deathrun.cpp)
+// (a spot the flood goes no further from - deathrun's learner: lava and hurt pits are reached, not crossed)
+bool (*g_lsBodyFloodStop)(const Vector &feet) = nullptr;
+bool g_lsBodyFloodSlant = false;	// (and running jumps at a slant too, corner to corner: deathrun's learner)
 void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from)
 {
 	bool boostWas = s_floodBoost;
@@ -1544,6 +1547,8 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 	{
 		int ip = int(head++);
 		Vector p = cells[ip];
+		if (g_lsBodyFloodStop && g_lsBodyFloodStop(p - Vector(0, 0, crouch[ip] ? 18.0f : HalfHumanHeight)))
+			continue;
 		for (int d = 0; d < 8; d++)
 		{
 			static const float dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
@@ -1573,11 +1578,11 @@ void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vect
 			}
 			// (a running jump across a gap: 2-8 steps on, a little up at most, where there's no floor between - a
 			// platformer's way across)
-			if (d < 4)
-				for (int k = 2; k <= 8; k++)
+			if (d < 4 || g_lsBodyFloodSlant)
+				for (int k = 2; k <= (d < 4 ? 8 : 5); k++)
 				{
 					Vector far(p.x + dx[d] * G * k, p.y + dy[d] * G * k, p.z);
-					float rise = k <= 4 ? 40.0f : 20.0f;
+					float rise = (d < 4 ? k : 1.4142f * k) <= 4.0f ? 40.0f : 20.0f;
 					TraceResult tj;
 					Vector up = p + Vector(0, 0, rise + 8.0f);
 					UTIL_TraceHull(p, up, ignore_monsters, human_hull, nullptr, &tj);

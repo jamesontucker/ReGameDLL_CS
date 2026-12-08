@@ -40,6 +40,8 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 CNavNode *LsIoSeedSearch(std::vector<int> &seeded);
 void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from);	// (cs_bot_ls_ze.cpp)
 bool LsBodyFloodMove(const Vector &from, const Vector &to, Vector *out, bool *crouch);
+extern bool (*g_lsBodyFloodStop)(const Vector &feet);
+extern bool g_lsBodyFloodSlant;
 extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
 
 // A deathrun map by its name (the plugins' own test: "deathrun" anywhere, or a dr_ prefix)
@@ -466,6 +468,16 @@ void LsCourseLearnStart()
 				pEnt->Use(nullptr, nullptr, USE_OFF, 0.0f);
 				opened++;
 			}
+		// (and a train the map sets going - a trap's roller parked across the way at the start: dojo's rolls along the
+		// first lava strips into a pit when the terrorist sends it, and until then stands across their far end - out of
+		// the way, so the floor under it and on past it is learned; runners wait for it at run time like any trap)
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
+			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->solid != SOLID_NOT)
+			{
+				pEnt->pev->solid = SOLID_NOT;
+				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
+				opened++;
+			}
 		if (opened)
 			CONSOLE_ECHO("Loner-Strike nav learning: %d gates the map opens opened first\n", opened);
 	}
@@ -635,13 +647,23 @@ CNavNode *LsCourseSeedSearch()
 	// (Zombie Escape learning, bot_ls_nav_drop set: where a player's body gets from the spawns - a flood with the
 	// player's own hull, ladders climbed, what the map opens counted open - and the nav's walk didn't, a seed, linked
 	// from the spot it was reached from (both ways when the way back is a move too). The catch-all for what the walk
-	// misses: grates, clip ramps, steps over sills, gaps the gap search doesn't try)
-	if (cv_bot_ls_nav_drop.value > 0.0f)
+	// misses: grates, clip ramps, steps over sills, gaps the gap search doesn't try.
+	// Deathrun courses too, the flood stopping at deadly floor: deathrun_dojo's way on from its first lava strips is
+	// a jump up round a wall's end onto a narrow walkway that runs off at a slant - the walk's grid never stood on it)
+	bool drCourse = LsDrMapName() && cv_bot_ls_nav_course.value >= 1.0f;
+	if (cv_bot_ls_nav_drop.value > 0.0f || drCourse)
 	{
 		if (!s_bodyDone)
 		{
 			s_bodyDone = true;
+			if (drCourse)
+			{
+				g_lsBodyFloodStop = [](const Vector &feet) -> bool { return DeadlyAt(s_learnHurts, feet); };
+				g_lsBodyFloodSlant = true;
+			}
 			LsBodyFlood(s_body, s_bodyFrom, s_bodyCrouch, 90000, nullptr);
+			g_lsBodyFloodStop = nullptr;
+			g_lsBodyFloodSlant = false;
 			s_bodyAt = 0;
 		}
 		// (the nodes there are, by grid spot)
@@ -780,7 +802,7 @@ struct Tele { int from, to; Vector at; };
 
 // A door between two learned floors (nav generation doesn't connect through a closed door): linked,
 // and the button that opens it (a trap whose wiring moves it), if a runner can get to that button
-struct DoorLink { int from, to; EntityHandle<CBaseEntity> door; Vector at; int trap = -1; };
+struct DoorLink { int from, to; EntityHandle<CBaseEntity> door; Vector at; int trap = -1; int trapT = -1; };	// (trapT: an opener only the terrorist gets to)
 
 struct Death { Vector at; int count; bool trap; float when; };
 
@@ -1445,6 +1467,32 @@ static void Build()
 			t.mid = sum / float(t.partCount);
 			// where it's pressed from: the floor nearest it
 			CNavArea *pressArea = TheNavAreaGrid.GetNearestNavArea(&t.btn, true);
+			// (a button set in a wall has two sides: the floor on the terrorist's side of it, in sight of its face, over
+			// the nearest floor - dojo's buttons sit in the T platform's rim, a lava strip's ledge just as near outside,
+			// and he "couldn't get to" any of its 21)
+			{
+				CNavArea *bestT = nullptr;
+				float bestD = 1e9f;
+				for (size_t i = 0; i < s_areas.size(); i++)
+				{
+					if (s_progT[i] < 0.0f)
+						continue;
+					CNavArea *A = s_areas[i];
+					Vector c;
+					A->GetClosestPointOnArea(&t.btn, &c);
+					float d = (c - t.btn).Make2D().Length();
+					if (d > 120.0f || Q_fabs(c.z + HumanHeight * 0.75f - t.btn.z) > 90.0f || d >= bestD)
+						continue;
+					TraceResult tr;
+					UTIL_TraceLine(c + Vector(0, 0, HumanHeight * 0.75f), t.btn, ignore_monsters, nullptr, &tr);
+					if (tr.flFraction < 1.0f && tr.pHit != pBtn->edict())
+						continue;
+					bestD = d;
+					bestT = A;
+				}
+				if (bestT)
+					pressArea = bestT;
+			}
 			if (pressArea)
 			{
 				pressArea->GetClosestPointOnArea(&t.btn, &t.spot);
@@ -1477,13 +1525,23 @@ static void Build()
 		if (!pDoor)
 			continue;
 		Vector dm = (pDoor->pev->absmin + pDoor->pev->absmax) * 0.5f;
-		float bestD = 1e9f;
+		float bestD = 1e9f, bestT = 1e9f;
 		for (size_t ti = 0; ti < s_traps.size(); ti++)
 		{
 			const Trap &t = s_traps[ti];
-			if (t.spotIdx < 0 || s_prog[t.spotIdx] < 0.0f || !InTrap(t, dm, 4.0f))
+			if (t.spotIdx < 0 || !InTrap(t, dm, 4.0f))
 				continue;
 			float d = (t.btn - dl.at).Length();
+			if (s_prog[t.spotIdx] < 0.0f)
+			{
+				// (on the terrorist's side only: his to open - LsDrActivatorTick)
+				if (t.reachT && d < bestT)
+				{
+					bestT = d;
+					dl.trapT = int(ti);
+				}
+				continue;
+			}
 			if (d < bestD)
 			{
 				bestD = d;
@@ -1584,6 +1642,11 @@ struct Runner
 	bool lastGroundSet = false;
 	bool alive = false;
 	float lastNavAt = 0.0f;
+	float brakeUntil = 0.0f;		// down from a hop onto a small block: stopping on it
+	float hopTaken = 0.0f;			// the pace of the jump it's on (0: a full one)
+	bool wasAir = false;
+	const char *goalBy = "";		// (ls_dr path: what last set its steering, and when)
+	float goalByAt = 0.0f;
 };
 
 struct Activator
@@ -1601,6 +1664,9 @@ struct Activator
 	Vector moveTo;
 	bool fighting = false;			// gave up the traps for the round
 	float decideFightAt = 0.0f;
+	int gateDoor = -1;				// a shut door only it can open, runners stood at it (s_doorLinks), since then
+	float gateSince = 0.0f, gateAfter = 0.0f;
+	bool gate = false;				// working that door's button: pressed when there, not timed as a trap
 };
 
 static Runner s_run[MAX_CLIENTS + 1];
@@ -2249,12 +2315,60 @@ bool CCSBot::LsDrActivatorTick()
 	if (!count)
 		return false;
 
+	// a gate only it can open - a shut door between runners and the rest of the course, its button on its side - with
+	// runners stood at it: opened for them after a moment, as the rules of the game have it (the round goes nowhere
+	// else). Temple's second gate in the top corridor kept its runners there for whole rounds
+	{
+		int gateDoor = -1;
+		for (size_t k = 0; k < s_doorLinks.size() && gateDoor < 0; k++)
+		{
+			const DoorLink &dl = s_doorLinks[k];
+			int opener = dl.trap >= 0 ? -1 : dl.trapT;	// (one the runners get to, they open)
+			if (opener < 0 || size_t(opener) >= s_traps.size() || !DoorShut(dl))
+				continue;
+			const Trap &t = s_traps[opener];
+			if (!t.reachT || !t.button || !ButtonReady(t))
+				continue;
+			for (int c = 0; c < count && gateDoor < 0; c++)
+			{
+				CBasePlayer *p = runners[c];
+				// (stood by it, not passing: a runner that can get to the button itself opens it)
+				if ((p->pev->origin - dl.at).Make2D().IsLengthLessThan(260.0f) && !p->pev->velocity.Make2D().IsLengthGreaterThan(120.0f)
+					&& (p->pev->origin - t.spot).IsLengthGreaterThan(200.0f))
+					gateDoor = int(k);
+			}
+		}
+		if (gateDoor != a.gateDoor)
+		{
+			a.gateDoor = gateDoor;
+			a.gateSince = now;
+			a.gateAfter = RANDOM_FLOAT(1.5f, 4.0f) + 3.0f * float(a.greed) / 70.0f;
+		}
+		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate)
+		{
+			a.gate = true;
+			a.target = s_doorLinks[gateDoor].trapT;
+			a.pickAt = now + 30.0f;
+			a.seenAt = 0.0f;
+			a.saving = false;
+			a.pressAt = -1.0f;
+			a.fighting = false;
+			LsWhy("deathrun: opens the gate for them");
+		}
+		if (a.gate && (gateDoor < 0 || a.target < 0))
+		{
+			a.gate = false;
+			a.target = -1;
+			a.pickAt = now;
+		}
+	}
+
 	// nearly through, or nothing left ahead of them: now and then it leaves the buttons to fight
 	bool anyAhead = false;
 	for (const Trap &t : s_traps)
 		if (!t.usedThisRound && t.reachT && t.progress >= 0.0f && t.progress > rear - 100.0f)
 			anyAhead = true;
-	if ((lead > 0.85f * s_course || !anyAhead) && now >= a.decideFightAt)
+	if ((lead > 0.85f * s_course || !anyAhead) && now >= a.decideFightAt && !a.gate)
 	{
 		a.decideFightAt = now + 3.0f;
 		if (!anyAhead || RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + 0.5f * LsAggro())
@@ -2348,7 +2462,15 @@ bool CCSBot::LsDrActivatorTick()
 		}
 		return true;
 	}
-	if (now < a.nextPressAt || !ButtonReady(t))
+	if (!ButtonReady(t))
+		return true;
+	if (a.gate)
+	{
+		a.pressAt = now;
+		LsWhy("deathrun: opens the gate");
+		return true;
+	}
+	if (now < a.nextPressAt)
 		return true;
 
 	const float radius = 48.0f;
@@ -2614,7 +2736,8 @@ void CCSBot::LsDrPathTick()
 	// (in the air on a jump: keep steering for the landing)
 	if (r.gapArmed && !(pev->flags & FL_ONGROUND) && now - r.jumpedAt < 1.5f)
 	{
-		m_goalPosition = r.landing;
+		LsSteer(r.landing);
+		r.goalBy = "in the air"; r.goalByAt = now;
 		return;
 	}
 	if (LsAirJumping(idx) && !(pev->flags & FL_ONGROUND))
@@ -2667,7 +2790,7 @@ void CCSBot::LsDrPathTick()
 			if (tl.from == ia && tl.to == ib)
 			{
 				r.tele = true;
-				m_goalPosition = tl.at;
+				LsSteer(tl.at);
 				// (one at a time: Deathrun Manager's semiclip makes runners within 128 units of each other
 				// not solid, and what isn't solid doesn't touch triggers - two together in a teleport stay
 				// put. The one nearer it goes; the others keep their distance till it's gone)
@@ -2693,7 +2816,7 @@ void CCSBot::LsDrPathTick()
 						Vector back = m_path[Q_max(0, m_pathIndex - 1)].pos;
 						if ((back - pev->origin).Make2D().IsLengthLessThan(40.0f) && m_pathIndex >= 2)
 							back = m_path[m_pathIndex - 2].pos;
-						m_goalPosition = back;
+						LsSteer(back);
 						r.holdLook = tl.at;
 						r.teleWaitSince = 0.0f;
 						LsWhy("deathrun: lets one through the teleport");
@@ -2746,6 +2869,30 @@ void CCSBot::LsDrPathTick()
 		land.x += d.x * 24.0f;
 		land.y += d.y * 24.0f;
 		land.z = B->GetZ(&land);
+		// (a jump at a slant, corner to corner - the far floor off to the side of this one's edge, as from temple's top
+		// corridor's last platform round the corner onto the walkway down the right: along the line it really flies)
+		{
+			const Extent *eb = B->GetExtent();
+			bool aside = (to.how == NORTH || to.how == SOUTH) ? (eb->hi.x < e->lo.x || eb->lo.x > e->hi.x) : (eb->hi.y < e->lo.y || eb->lo.y > e->hi.y);
+			if (aside)
+			{
+				Vector cb = *B->GetCenter(), ta, lb;
+				A->GetClosestPointOnArea(&cb, &ta);
+				B->GetClosestPointOnArea(&ta, &lb);
+				Vector2D s = (lb - ta).Make2D();
+				float sl = s.Length();
+				if (sl > 1.0f)
+				{
+					d = s / sl;
+					takeoff = ta;
+					edgeAlong = DotProduct(ta.Make2D(), d);
+					land = lb;
+					land.x += d.x * 24.0f;
+					land.y += d.y * 24.0f;
+					land.z = B->GetZ(&land);
+				}
+			}
+		}
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
@@ -2819,14 +2966,15 @@ void CCSBot::LsDrPathTick()
 			if (air > 0)
 			{
 				r.armedAt = r.airAt = now;
-				m_goalPosition = land;
+				LsSteer(land);
+				r.goalBy = "strafe link"; r.goalByAt = now;
 				if (LsAirJumping(idx))
 				{
 					LsWhy("deathrun: a strafe jump");
 					ResetStuckMonitor();
 				}
 				else
-					m_goalPosition = takeoff - Vector(d.x * 40.0f, d.y * 40.0f, 0.0f);	// (lines up first)
+					LsSteer(takeoff - Vector(d.x * 40.0f, d.y * 40.0f, 0.0f));	// (lines up first)
 				return;
 			}
 		}
@@ -2839,7 +2987,8 @@ void CCSBot::LsDrPathTick()
 		r.gapDir = d;
 		r.edge = edgeAlong;
 		r.duckJump = land.z > A->GetZ(&takeoff) + 12.0f;
-		m_goalPosition = land;
+		LsSteer(land);
+		r.goalBy = "gap armed"; r.goalByAt = now;
 		SetLookAt("Loner-Strike: the jump", &land, PRIORITY_HIGH, 0.3f);
 		return;
 	}
@@ -2951,7 +3100,8 @@ bool CCSBot::LsDrJumpGap(int i)
 		r.gapDir = d;
 		r.edge = DotProduct(pev->origin.Make2D(), d) + edge - 4.0f;
 		r.duckJump = land.z > feet + 12.0f;
-		m_goalPosition = land;
+		LsSteer(land);
+		r.goalBy = "jump gap"; r.goalByAt = now;
 		SetLookAt("Loner-Strike: the jump", &land, PRIORITY_HIGH, 0.3f);
 		if (!s_jumpRelaxed)
 			LsWhy(hop > 0.0f ? "deathrun: hops the gap" : "deathrun: jumps the gap");	// (no other way: the caller says so)
@@ -3073,13 +3223,63 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
 	Runner &r = s_run[idx];
+	float now = gpGlobals->time;
+	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	// (down from a hop: on a small block - a hole within a short step ahead - it stops on it, as people do, rather than
+	// running on off its far side; the next hop goes from there. Temple's broken strip: runners hopped the first hole
+	// onto the block between, ran on and fell into the second)
+	if (ground && r.wasAir && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && cv_bot_ls_trace.value > 0.0f)
+	{
+		char note[96];
+		Q_snprintf(note, sizeof(note), "deathrun: down at %.0f %.0f %.0f, %.0f u/s", bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.Make2D().Length());
+		static_cast<CCSBot *>(bot)->LsTraceNote(note);
+	}
+	if (ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT)
+	{
+		Vector2D v = bot->pev->velocity.Make2D();
+		float sp = v.Length();
+		if (sp > 40.0f)
+		{
+			Vector2D u = v / sp;
+			for (float a : { 24.0f, 48.0f })
+			{
+				float z;
+				Vector n;
+				Vector q(bot->pev->origin.x + u.x * a, bot->pev->origin.y + u.y * a, bot->pev->origin.z);
+				if (!GroundBelow(q, 80.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+				{
+					r.brakeUntil = now + 0.4f;
+					break;
+				}
+			}
+		}
+	}
+	r.wasAir = !ground;
+	if (ground && now < r.brakeUntil && bot->m_iTeam == CT)
+	{
+		Vector2D v = bot->pev->velocity.Make2D();
+		float sp = v.Length();
+		if (sp < 25.0f)
+			r.brakeUntil = 0.0f;
+		else
+		{
+			// (the keys against the way it's sliding)
+			Vector2D w = -(v / sp);
+			float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+			float c = cosf(yaw), sn = sinf(yaw);
+			*forward = 250.0f * (w.x * c + w.y * sn);
+			*strafe = 250.0f * (w.x * sn - w.y * c);
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
+			if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+			return;
+		}
+	}
 	if (!r.gapArmed || (!LsDrJumps() && !s_drTest))
 		return;
 	if (LsAirJumping(idx) && !s_drTest)
 		return;	// (a strafe jump's keys: cs_bot_ls_airmove.cpp)
 	CCSBot *me = static_cast<CCSBot *>(bot);
-	float now = gpGlobals->time;
-	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	// (only while the path keeps arming it, or in the air on the jump; not in a fight)
 	bool fresh = now - r.armedAt < 0.35f || (!ground && now - r.jumpedAt < 1.5f);
 	if (!fresh || (bot->m_iTeam != CT && !s_drTest) || me->IsAttacking() || me->IsOnLadder())
@@ -3110,7 +3310,8 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
 			TraceResult tb;
 			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
-			if (LsZeOn() && (tb.fStartSolid || tb.flFraction >= 1.0f))
+			// (and deathrun's small blocks: backing off one for a run-up is backing into the hole behind it)
+			if (tb.fStartSolid || tb.flFraction >= 1.0f)
 				r.backUntil = 0.0f;
 		}
 		else
@@ -3132,13 +3333,32 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				// (a full jump: fast enough for the gap it is - air time about two thirds of a second - not always a full run;
 				// a short gap off a narrow catwalk has no room for the run)
 				float needSpeed = LsZeOn() ? Q_max(120.0f, Q_min(200.0f, need / 0.6f)) : 200.0f;	// (Zombie Escape only: deathrun's courses keep the full run)
-				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < 1.35f * r.hopSpeed) : speed > needSpeed;
+				// (a hop's pace held close: a third too fast carried runners past temple's small blocks - and with no floor
+				// behind to back up onto for a run at it, what pace there is)
+				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < 1.15f * r.hopSpeed) : speed > needSpeed;
+				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < 1.15f * r.hopSpeed && toEdge < 6.0f)
+				{
+					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
+					TraceResult tb;
+					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
+					paced = tb.fStartSolid || tb.flFraction >= 1.0f;
+				}
 				if (paced)
 				{
 					if (me->IsCrouching())
 						me->StandUp();
 					if (me->Jump(MUST_JUMP))
+					{
 						r.jumpedAt = now;
+						r.hopTaken = r.hopSpeed;
+						if (cv_bot_ls_trace.value > 0.0f)
+						{
+							char note[160];
+							Q_snprintf(note, sizeof(note), "deathrun: jump from %.0f %.0f at %.0f (pace %.0f) for %.0f %.0f %.0f, edge %.1f", bot->pev->origin.x, bot->pev->origin.y,
+								speed, r.hopSpeed, r.landing.x, r.landing.y, r.landing.z, toEdge);
+							me->LsTraceNote(note);
+						}
+					}
 				}
 				else if (toEdge < 6.0f)
 					r.backUntil = now + 0.45f;
@@ -3224,6 +3444,17 @@ void LsDrCommand()
 		}
 		return;
 	}
+	// ls_dr path: every runner's path near it, the jump armed and where it's steering
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "path"))
+	{
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && p->IsBot() && p->IsAlive())
+				static_cast<CCSBot *>(p)->LsDrDumpPath();
+		}
+		return;
+	}
 	// ls_dr ents <x> <y> <z> <r>: entities round a spot, their solid type and box (a trigger's state)
 	if (CMD_ARGC() >= 6 && FStrEq(CMD_ARGV(1), "ents"))
 	{
@@ -3269,4 +3500,24 @@ void LsDrCommand()
 	}
 	for (const Death &d : s_deaths)
 		CONSOLE_ECHO("  death x%d at %.0f %.0f %.0f (%s)\n", d.count, d.at.x, d.at.y, d.at.z, d.trap ? "trap" : "fall/hazard");
+}
+
+void CCSBot::LsDrDumpPath()
+{
+	int idx = entindex();
+	const Runner &r = s_run[idx];
+	CONSOLE_ECHO("#%d %s team %d at %.0f %.0f %.0f vel %.0f %.0f %.0f %s area #%d state %s why '%s' stuck %d goal %.0f %.0f %.0f\n", idx, STRING(pev->netname), m_iTeam,
+		pev->origin.x, pev->origin.y, pev->origin.z, pev->velocity.x, pev->velocity.y, pev->velocity.z, (pev->flags & FL_ONGROUND) ? "ground" : "air",
+		m_lastKnownArea ? m_lastKnownArea->GetID() : -1, m_state ? m_state->GetName() : "-", m_lsWhy ? m_lsWhy : "", m_isStuck ? 1 : 0,
+		m_goalPosition.x, m_goalPosition.y, m_goalPosition.z);
+	CONSOLE_ECHO("   armed %d takeoff %.0f %.0f landing %.0f %.0f %.0f edge %.0f hop %.0f climb %d tele %d back %.1f floorWait %.1f gaveUp #%d noWayJump %.1f waypoint %d\n",
+		r.gapArmed ? 1 : 0, r.takeoff.x, r.takeoff.y, r.landing.x, r.landing.y, r.landing.z, r.edge, r.hopSpeed, r.climb ? 1 : 0, r.tele ? 1 : 0,
+		Q_max(0.0f, r.backUntil - gpGlobals->time), r.floorWaitSince > 0.0f ? gpGlobals->time - r.floorWaitSince : 0.0f, r.gaveUpArea,
+		Q_max(0.0f, r.noWayJumpUntil - gpGlobals->time), r.waypoint);
+	CONSOLE_ECHO("   t %.2f armedAgo %.2f jumpedAgo %.2f hold %.2f airJump %d pathIndex %d/%d goalBy '%s' %.2f ago jumping %d\n", gpGlobals->time,
+		gpGlobals->time - r.armedAt, gpGlobals->time - r.jumpedAt, Q_max(0.0f, r.holdUntil - gpGlobals->time), LsAirJumping(idx) ? 1 : 0,
+		m_pathIndex, m_pathLength, r.goalBy, gpGlobals->time - r.goalByAt, IsJumping() ? 1 : 0);
+	for (int k = Q_max(0, m_pathIndex - 2); k < m_pathLength && k <= m_pathIndex + 5; k++)
+		CONSOLE_ECHO("   %s%d: #%d how %d pos %.0f %.0f %.0f%s\n", k == m_pathIndex ? ">" : " ", k, m_path[k].area ? m_path[k].area->GetID() : -1, int(m_path[k].how),
+			m_path[k].pos.x, m_path[k].pos.y, m_path[k].pos.z, m_path[k].ladder ? " ladder" : "");
 }

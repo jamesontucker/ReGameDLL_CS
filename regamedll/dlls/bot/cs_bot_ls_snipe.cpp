@@ -146,7 +146,10 @@ void CCSBot::LsUnstackTick()
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time;
 	bool in = false;
-	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && !pev->velocity.IsLengthGreaterThan(40.0f))
+	// (still across the floor - the fall speed of one wedged on another's head never settles: deathrun_temple's runners
+	// piled into the spawn corner three deep, each "falling" at 280 units a second, for whole rounds)
+	bool still = !pev->velocity.IsLengthGreaterThan(40.0f) || ((pev->flags & FL_ONGROUND) && !pev->velocity.Make2D().IsLengthGreaterThan(40.0f));
+	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && still)
 	{
 		for (int i = 1; i <= gpGlobals->maxClients && !in; i++)
 		{

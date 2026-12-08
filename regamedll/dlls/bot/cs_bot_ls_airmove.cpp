@@ -1579,7 +1579,7 @@ void CCSBot::LsAirPathTick()
 		else if (air > 0)
 		{
 			// (on it: the jump's keys; not yet: lines up behind the edge)
-			m_goalPosition = LsAirJumping(entindex()) ? l->g.land : l->g.edge - Vector(d.x * 60.0f, d.y * 60.0f, 0.0f);
+			LsSteer(LsAirJumping(entindex()) ? l->g.land : l->g.edge - Vector(d.x * 60.0f, d.y * 60.0f, 0.0f));
 			ResetStuckMonitor();
 		}
 		return;
@@ -1823,6 +1823,14 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
 	if (!j.hop || (!ground && !j.chain && !LsAirShot(me)) || (!ground && j.zombie && !me->IsUsingKnife()))
 		*buttons &= ~(IN_ATTACK | IN_ATTACK2);
+	// (a knife rush: the slash comes as it drops in beside them, in reach on the way down - not after it's landed and
+	// stood, by when a scout's had its shot: 0 knife kills from the rushes that got there)
+	if (j.rush && !ground && me->IsUsingKnife())
+	{
+		CBasePlayer *pFoe = me->GetEnemy();
+		if (pFoe && pFoe->IsAlive() && (pFoe->pev->origin - bot->pev->origin).IsLengthLessThan(80.0f))
+			*buttons |= IN_ATTACK;
+	}
 	if (k.forward > 0.0f) *buttons |= IN_FORWARD;
 	if (k.forward < 0.0f) *buttons |= IN_BACK;
 	if (k.side > 0.0f) *buttons |= IN_MOVERIGHT;
