@@ -3131,12 +3131,20 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 		CCSBot *me = static_cast<CCSBot *>(p);
 		Bot *b = Of(me);
 		float d = float((me->pev->origin - victim->pev->origin).Length());
-		if (!b || b->phase >= PH_DONE || d > 1100.0f || me->IsAttacking() || me->IsEnemyVisible() || b->sv != SV_NONE)
+		if (d > 1100.0f || !me->IsAlive())
 			continue;
+		// (the ones near that don't: why, for the record)
+		const char *no = !b ? "not on the plan" : b->phase >= PH_DONE ? "done" : me->IsAttacking() ? "fighting" : me->IsEnemyVisible() ? "sees one"
+			: b->sv != SV_NONE ? "throwing" : nullptr;
 		float skill = me->LsSkill();
 		// (a newer one doesn't always take it in)
-		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill)
+		if (!no && RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill)
+			no = "missed it";
+		if (no)
+		{
+			Note("trade team=%s bot=\"%s\" for=\"%s\" dist=%.0f no (%s)", TeamName(me->m_iTeam), STRING(me->pev->netname), STRING(victim->pev->netname), d, no);
 			continue;
+		}
 		b->tradeUntil = now + RANDOM_FLOAT(3.0f, 4.5f);
 		b->swingAt = 0.0f;
 		int style = me->LsStyle();
