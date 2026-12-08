@@ -3483,7 +3483,7 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// (most of the ones that can come are here - and with time on the clock, most of all of them, or a minute and a half of
 	// waiting: ze_dustwood_lb's heli went with the three by it, the other six came by two minutes later and made the end's
 	// pad twenty seconds before the clock ran out)
-	bool most = near * 10 >= coming * 7 && (left < delay + 200.0f || near * 10 >= humans * 7 || now - s_zeRideNearSince > 90.0f || (LsZeOff() & 8388608));
+	bool most = near * 10 >= coming * 7 && (left < delay + 200.0f || near * 10 >= humans * 7 || now - s_zeRideNearSince > 90.0f);
 	return most || twoLong || noneSoon || left < delay + 40.0f;
 }
 
