@@ -34,6 +34,7 @@
 #include <map>
 #include <queue>
 #include <functional>
+bool LsNavStroll(class CNavArea *A, class CNavArea *B);	// (cs_bot_ls_deathrun.cpp)
 
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
@@ -1215,33 +1216,8 @@ static void ZeLinkAcross()
 					continue;
 				// (a few steps' walk gets there - on up a ramp, whose side this is: walked. ze_dustwood_lb's last ramp: its
 				// humans jumped at the deck beside it, over and over, and the heli went)
-				{
-					std::vector<std::pair<CNavArea *, int>> queue(1, std::make_pair(A, 0));
-					std::set<CNavArea *> seen;
-					seen.insert(A);
-					for (size_t q = 0; q < queue.size() && !seen.count(B); q++)
-					{
-						CNavArea *C = queue[q].first;
-						if (queue[q].second >= 12)
-							break;
-						for (int d2 = 0; d2 < NUM_DIRECTIONS; d2++)
-							for (int k2 = 0; k2 < C->GetAdjacentCount((NavDirType)d2); k2++)
-							{
-								CNavArea *D = C->GetAdjacentArea((NavDirType)d2, k2);
-								if (!D || seen.count(D))
-									continue;
-								Vector c1, c2;
-								C->GetClosestPointOnArea(D->GetCenter(), &c1);
-								D->GetClosestPointOnArea(&c1, &c2);
-								if (Q_fabs(c2.z - c1.z) > 26.0f)
-									continue;
-								seen.insert(D);
-								queue.push_back(std::make_pair(D, queue[q].second + 1));
-							}
-					}
-					if (seen.count(B))
-						continue;
-				}
+				if (LsNavStroll(A, B))
+					continue;
 				Vector d = (pb - pa).Make2D().IsLengthLessThan(1.0f) ? (*B->GetCenter() - *A->GetCenter()) : (pb - pa);
 				d.z = 0.0f;
 				d = d.Normalize();

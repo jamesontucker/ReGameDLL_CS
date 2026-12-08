@@ -64,6 +64,37 @@ bool LsNavCourse()
 }
 
 bool LsZeOn();	// (cs_bot_ls_ze.cpp)
+
+// B is a few level steps' walk from A
+bool LsNavStroll(CNavArea *A, CNavArea *B)
+{
+	std::vector<std::pair<CNavArea *, int>> queue(1, std::make_pair(A, 0));
+	std::set<CNavArea *> seen;
+	seen.insert(A);
+	for (size_t q = 0; q < queue.size(); q++)
+	{
+		CNavArea *C = queue[q].first;
+		if (queue[q].second >= 14)
+			break;
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < C->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *D = C->GetAdjacentArea((NavDirType)dir, k);
+				if (!D || seen.count(D))
+					continue;
+				Vector c1, c2;
+				C->GetClosestPointOnArea(D->GetCenter(), &c1);
+				D->GetClosestPointOnArea(&c1, &c2);
+				if (Q_fabs(c2.z - c1.z) > 26.0f)
+					continue;
+				if (D == B)
+					return true;
+				seen.insert(D);
+				queue.push_back(std::make_pair(D, queue[q].second + 1));
+			}
+	}
+	return false;
+}
 // The runner's jumps over the nav's gap links (LsDrPathTick, LsDrDrive): deathrun, and Zombie Escape's humans
 // on a nav its repairs indexed (a platformer's way across: ze_mario_tower_lg)
 static bool LsDrJumps();
@@ -1057,6 +1088,9 @@ static void RepairLinks(size_t n, const char *who)
 					}
 					continue;
 				}
+				// (Zombie Escape: a ramp's side - walked up, not jumped at)
+				if (LsZeOn() && LsNavStroll(A, B))
+					continue;
 				NavDirType dir = Q_fabs(dir2.x) > Q_fabs(dir2.y) ? (dir2.x > 0 ? EAST : WEST) : (dir2.y > 0 ? SOUTH : NORTH);
 				A->ConnectTo(B, dir);
 				s_out[i].push_back(int(j));
