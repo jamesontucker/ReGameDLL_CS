@@ -259,7 +259,9 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			CONSOLE_ECHO("  no room to stand at the takeoff\n");
 		return false;
 	}
-	if (!runup)
+	// (a full running jump wants its run-up; a hop at walking pace is had from a step or two - pillar to pillar, as on
+	// jigsaw2's walkway of drop-away floors, where the learner found no run-up on the 64-unit pillars and stopped)
+	if (!runup && s_jumpSpeed <= 0.0f)
 	{
 		if (say)
 			CONSOLE_ECHO("  no step behind to run up from\n");
@@ -1485,8 +1487,14 @@ static void Build()
 						continue;
 					TraceResult tr;
 					UTIL_TraceLine(c + Vector(0, 0, HumanHeight * 0.75f), t.btn, ignore_monsters, nullptr, &tr);
+					// (the line may stop on the wall the button's set in, at its face: that's in sight)
 					if (tr.flFraction < 1.0f && tr.pHit != pBtn->edict())
-						continue;
+					{
+						const Vector &lo = pBtn->pev->absmin, &hi = pBtn->pev->absmax, &e = tr.vecEndPos;
+						Vector gap(Q_max(Q_max(lo.x - e.x, 0.0f), e.x - hi.x), Q_max(Q_max(lo.y - e.y, 0.0f), e.y - hi.y), Q_max(Q_max(lo.z - e.z, 0.0f), e.z - hi.z));
+						if (gap.Length() > 10.0f)
+							continue;
+					}
 					bestD = d;
 					bestT = A;
 				}
@@ -2992,6 +3000,38 @@ void CCSBot::LsDrPathTick()
 		SetLookAt("Loner-Strike: the jump", &land, PRIORITY_HIGH, 0.3f);
 		return;
 	}
+	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
+	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
+	if ((pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
+	{
+		Vector2D d = (m_path[m_pathIndex].pos - pev->origin).Make2D();
+		float len = d.Length();
+		// (only a hole short of a next point that has floor: one where the point itself is missing is the stretch wait's below)
+		float pz;
+		Vector pn;
+		const Vector &np = m_path[m_pathIndex].pos;
+		bool pointFloor = GroundBelow(np + Vector(0, 0, HalfHumanHeight), 150.0f, &pz, &pn) && !DeadlyAt(s_hurts, Vector(np.x, np.y, pz));
+		if (len > 8.0f && pointFloor)
+		{
+			d = d / len;
+			for (float a = 16.0f; a <= Q_min(96.0f, len); a += 8.0f)
+			{
+				float z;
+				Vector n;
+				Vector q(pev->origin.x + d.x * a, pev->origin.y + d.y * a, pev->origin.z);
+				if (GroundBelow(q, 150.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+					continue;
+				if (r.floorWaitSince <= 0.0f)
+					r.floorWaitSince = now;
+				if (now - r.floorWaitSince > 0.3f + 1.2f * (1.0f - LsAggro()) && LsDrJumpGap(m_pathIndex - 1))
+					return;
+				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
+				r.holdLook = q;
+				LsWhy("deathrun: a hole ahead");
+				return;
+			}
+		}
+	}
 	// (the floor along the next stretch isn't there now: wait at the edge)
 	for (int i = m_pathIndex; i < m_pathLength && i <= m_pathIndex + 1; i++)
 	{
@@ -3335,14 +3375,29 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				float needSpeed = LsZeOn() ? Q_max(120.0f, Q_min(200.0f, need / 0.6f)) : 200.0f;	// (Zombie Escape only: deathrun's courses keep the full run)
 				// (a hop's pace held close: a third too fast carried runners past temple's small blocks - and with no floor
 				// behind to back up onto for a run at it, what pace there is)
-				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < 1.15f * r.hopSpeed) : speed > needSpeed;
-				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < 1.15f * r.hopSpeed && toEdge < 6.0f)
+				bool paced = r.hopSpeed > 0.0f ? (speed > 0.7f * r.hopSpeed && speed < 1.15f * r.hopSpeed) : speed > needSpeed;
+				if (!paced && r.hopSpeed > 0.0f && speed > 0.6f * r.hopSpeed && speed < 1.15f * r.hopSpeed && toEdge < 6.0f)
 				{
 					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
 					TraceResult tb;
 					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 					paced = tb.fStartSolid || tb.flFraction >= 1.0f;
 				}
+				// (not into a mate: one in the air over the gap or on the landing - temple's runners jumped into each
+				// other over its first gap and fell; the next goes when the way's clear)
+				bool mateInWay = false;
+				for (int c = 1; c <= gpGlobals->maxClients && !mateInWay; c++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(c);
+					if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
+						continue;
+					Vector2D rel = p->pev->origin.Make2D() - o;
+					float along = DotProduct(rel, r.gapDir);
+					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
+					mateInWay = along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (past the edge: over the gap or on the landing)
+				}
+				if (mateInWay)
+					paced = false;
 				if (paced)
 				{
 					if (me->IsCrouching())
@@ -3491,6 +3546,11 @@ void LsDrCommand()
 				bothSides++;
 		CONSOLE_ECHO("ls_dr: terrorist start %s from the runners' start; course end %.0f units from his side; %d areas both sides reach; %d deadly areas\n",
 			(s_tStartIdx >= 0 && s_prog[s_tStartIdx] >= 0.0f) ? "reached" : "not reached", nearT, bothSides, int(std::count(s_deadly.begin(), s_deadly.end(), 1)));
+		CONSOLE_ECHO("ls_dr: terrorist start area #%d, %d areas his side reaches\n", s_tStartIdx >= 0 ? s_areas[s_tStartIdx]->GetID() : -1,
+			int(std::count_if(s_progT.begin(), s_progT.end(), [](float v) { return v >= 0.0f; })));
+		for (size_t i = 0; i < s_traps.size() && i < 3; i++)
+			CONSOLE_ECHO("  trap %d spot %.0f %.0f %.0f area #%d (his side %d)\n", int(i), s_traps[i].spot.x, s_traps[i].spot.y, s_traps[i].spot.z,
+				s_traps[i].spotIdx >= 0 ? s_areas[s_traps[i].spotIdx]->GetID() : -1, s_traps[i].spotIdx >= 0 && s_progT[s_traps[i].spotIdx] >= 0.0f ? 1 : 0);
 	}
 	for (size_t i = 0; i < s_traps.size(); i++)
 	{
