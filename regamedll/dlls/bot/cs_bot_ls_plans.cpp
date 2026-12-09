@@ -70,6 +70,7 @@ static int s_callSerial = 0;
 // "<bot>\t<plan>\t<0-100>"; none, or a bot or plan not in it: as well as can be). Less known: a hand
 // further off on the plan's throws, less patience at its meetings, waits kept less exactly.
 cvar_t cv_bot_ls_knows = { "bot_ls_knows", "", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_dryrun = { "bot_ls_dryrun", "0", 0, 0.0f, nullptr };
 // (a round's practice record for plugins: "<serial> <meetings made> <timed out> <throws> <missed>")
 cvar_t cv_ls_plan_rec_t = { "ls_plan_rec_t", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_plan_rec_ct = { "ls_plan_rec_ct", "", 0, 0.0f, nullptr };
@@ -4325,6 +4326,7 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_plans_file);
 	CVAR_REGISTER(&cv_bot_ls_caller);
 	CVAR_REGISTER(&cv_bot_ls_knows);
+	CVAR_REGISTER(&cv_bot_ls_dryrun);
 	CVAR_REGISTER(&cv_ls_plan_rec_t);
 	CVAR_REGISTER(&cv_ls_plan_rec_ct);
 	CVAR_REGISTER(&cv_bot_ls_you_kind);
