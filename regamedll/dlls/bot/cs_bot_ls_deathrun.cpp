@@ -3152,7 +3152,10 @@ void CCSBot::LsDrPathTick()
 				for (size_t k = 0; k < s_doorLinks.size(); k++)
 				{
 					CBaseEntity *pDoor = s_doorLinks[k].door;
-					if (pDoor && pDoor->edict() == tr.pHit)
+					// (or another piece of the same door: starwars' start door is four func_doors by one name, and only one of
+					// them was linked - runners at another piece pushed on it, never waiting nor sending one to the button)
+					if (pDoor && (pDoor->edict() == tr.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(tr.pHit->v.targetname)
+						&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)))))
 					{
 						r.openDoor = int(k);
 						return;
