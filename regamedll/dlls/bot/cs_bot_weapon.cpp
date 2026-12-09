@@ -162,7 +162,7 @@ void CCSBot::FireWeaponAtEnemy()
 					bool lsPitchOk = Q_fabs(lsWantPitch - (pev->v_angle.x + pev->punchangle.x)) < 12.0f;
 					if (IsUsingKnife() && LsHnsOn() && m_iTeam == CT)
 					{
-						if (rangeToEnemy < 46.0f && lsPitchOk)
+						if (rangeToEnemy < 46.0f && (lsPitchOk || pEnemy->pev->velocity.Length2D() > 60.0f))
 						{
 							ForceRun(5.0f);
 							SecondaryAttack();
