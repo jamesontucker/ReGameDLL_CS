@@ -197,7 +197,9 @@ static bool DeadlyAt(const std::vector<Box> &boxes, const Vector &floor)
 {
 	for (const Box &b : boxes)
 	{
-		float pad = b.lo.z > floor.z + StepHeight ? 16.0f : 0.0f;
+		// (standing: from about the floor up into the body - not a pit's slab, whose top is the floor or under it; starwars'
+		// laser starts a unit above its floor)
+		float pad = (b.lo.z >= floor.z - 2.0f && b.hi.z > floor.z + StepHeight) ? 16.0f : 0.0f;
 		if (floor.x >= b.lo.x - pad && floor.x <= b.hi.x + pad && floor.y >= b.lo.y - pad && floor.y <= b.hi.y + pad && floor.z <= b.hi.z + 2.0f
 			&& floor.z + HumanHeight >= b.lo.z - 2.0f)
 			return true;
@@ -4569,7 +4571,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		Vector2D away(0, 0);
 		for (const Box &b : s_hurts)
 		{
-			if (b.lo.z <= feet + StepHeight || b.lo.z > feet + HumanHeight)
+			if (b.lo.z < feet - 2.0f || b.hi.z <= feet + StepHeight || b.lo.z > feet + HumanHeight)
 				continue;
 			float cx = Q_max(b.lo.x, Q_min(ahead.x, b.hi.x)), cy = Q_max(b.lo.y, Q_min(ahead.y, b.hi.y));
 			Vector2D off(ahead.x - cx, ahead.y - cy);
