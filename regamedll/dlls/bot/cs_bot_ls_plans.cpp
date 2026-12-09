@@ -66,6 +66,16 @@ cvar_t cv_ls_you_ct = { "ls_you_ct", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_call_t = { "ls_call_t", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_call_ct = { "ls_call_ct", "", 0, 0.0f, nullptr };
 static int s_callSerial = 0;
+// Career practice: how well each bot knows each plan (bot_ls_knows <name>: maps/<name>.knows, lines
+// "<bot>\t<plan>\t<0-100>"; none, or a bot or plan not in it: as well as can be). Less known: a hand
+// further off on the plan's throws, less patience at its meetings, waits kept less exactly.
+cvar_t cv_bot_ls_knows = { "bot_ls_knows", "", 0, 0.0f, nullptr };
+// (a round's practice record for plugins: "<serial> <meetings made> <timed out> <throws> <missed>")
+cvar_t cv_ls_plan_rec_t = { "ls_plan_rec_t", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_plan_rec_ct = { "ls_plan_rec_ct", "", 0, 0.0f, nullptr };
+static std::vector<std::pair<std::string, int>> s_knows;	// "<bot>\n<plan>" (lowercase), level
+static unsigned int s_knowsHash = 1;
+static int s_recSerial = 0;
 
 enum { PA_GO, PA_WAIT, PA_HOLD };							// what's done at a stop
 enum { PW_ANY, PW_PISTOL, PW_BROKE };						// when a plan is used
@@ -184,6 +194,7 @@ struct LsPlans
 		std::vector<Vector> deathSpots;
 		// a person's group (bot_ls_you_kind), where it goes, and whether they went (-1 not judged)
 		int you = -1, youUid = 0, youWent = -1, youSerial = 0;
+		int timeouts = 0;			// meetings given up on (the practice record)
 		std::string youPlace;
 	};
 	// what it remembers from round to round
@@ -629,6 +640,67 @@ static void Call(int slot, const char *caller, const char *call, const std::stri
 	char out[128];
 	Q_snprintf(out, sizeof(out), "%d %s|%s|%s", ++s_callSerial, caller, call, place.c_str());
 	CVAR_SET_STRING(slot ? "ls_call_ct" : "ls_call_t", out);
+}
+
+// Reads bot_ls_knows' file again when it changed (each round's start)
+static void LoadKnows()
+{
+	char name[40];
+	size_t n = 0;
+	for (const char *c = cv_bot_ls_knows.string; c && *c && n + 1 < sizeof(name) && n < 32; c++)
+		if (isalnum((unsigned char)*c) || *c == '_')
+			name[n++] = *c;
+	name[n] = '\0';
+	if (!name[0])
+	{
+		s_knows.clear();
+		s_knowsHash = 1;
+		return;
+	}
+	char rel[96];
+	Q_snprintf(rel, sizeof(rel), "maps/%s.knows", name);
+	int len = 0;
+	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	std::string text = data ? std::string((const char *)data, (size_t)Q_max(0, Q_min(len, 65536))) : "";
+	if (data)
+		FREE_FILE(data);
+	unsigned int h = 2166136261u;
+	for (char ch : text)
+		h = (h ^ (unsigned char)ch) * 16777619u;
+	if (h == s_knowsHash)
+		return;
+	s_knowsHash = h;
+	s_knows.clear();
+	size_t at = 0;
+	while (at < text.size() && s_knows.size() < 2048)
+	{
+		size_t end = text.find('\n', at);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string line = text.substr(at, end - at);
+		at = end + 1;
+		size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+		if (t2 == std::string::npos)
+			continue;
+		std::string key = line.substr(0, t1) + "\n" + line.substr(t1 + 1, t2 - t1 - 1);
+		for (char &ch : key)
+			ch = (char)tolower((unsigned char)ch);
+		s_knows.push_back({ key, clamp(atoi(line.c_str() + t2 + 1), 0, 100) });
+	}
+}
+
+// How well a bot knows a plan, 0-1 (1 when nobody said)
+static float Knows(CCSBot *b, const std::string &plan)
+{
+	if (s_knows.empty() || !b)
+		return 1.0f;
+	std::string key = std::string(STRING(b->pev->netname)) + "\n" + plan;
+	for (char &ch : key)
+		ch = (char)tolower((unsigned char)ch);
+	for (const auto &k : s_knows)
+		if (k.first == key)
+			return float(k.second) / 100.0f;
+	return 1.0f;
 }
 
 // ---- the file ------------------------------------------------------------------------------
@@ -1904,8 +1976,14 @@ bool P::WaitOver(CCSBot *me, Bot *b)
 		return s.meets > st.meet;
 	if (Ended(s, st.orBits, b->hereAt))
 		return true;
-	if (st.secs > 0.0f && now - b->hereAt >= st.secs)
-		return true;
+	// (a timed wait, kept as exactly as the plan is known: off by up to 40% when it isn't)
+	if (st.secs > 0.0f)
+	{
+		float k = Knows(me, s.plan.name);
+		float off = (1.0f - k) * 0.4f * (float((b->uid * 7 + b->stop * 13) % 21) / 10.0f - 1.0f);
+		if (now - b->hereAt >= st.secs * (1.0f + off))
+			return true;
+	}
 	if (st.until > 0.0f && RoundTime() >= st.until)
 		return true;
 	if (st.group >= 0)
@@ -2342,12 +2420,26 @@ void P::Meetings(int team)
 	// (how long it's worth waiting: as long as the last of those on their way needs to walk it, and a little;
 	// the ones in a fight aren't on their way, and nobody stands about for them for long)
 	if (s.meetUntil <= 0.0f)
-		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f));
+	{
+		// (a plan they don't know well: they don't wait for each other as long)
+		float k = 0.0f;
+		int kn = 0;
+		for (int i = 0; i < n; i++)
+			if (Of(bots[i]))
+			{
+				k += Knows(bots[i], s.plan.name);
+				kn++;
+			}
+		k = kn ? k / kn : 1.0f;
+		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f)) * (0.45f + 0.55f * k);
+	}
 	bool rest = need > there && there + fighting == need && there * 2 >= need && now - since > 4.0f;
 	bool early = Ended(s, bits, since);
 	if (there == need || early || rest || now >= s.meetUntil)
 	{
 		s.syncs.push_back(RoundTime());
+		if (!(there == need || early || rest))
+			s.timeouts++;
 		Note("sync team=%s plan=\"%s\" meet=%d there=%d of=%d%s time=%.1f", TeamName(team), s.plan.name.c_str(), k, there, need,
 			there == need ? "" : early ? " (early)" : rest ? " (the rest are fighting)" : " (timeout)", RoundTime());
 		s.meets++;
@@ -2648,6 +2740,7 @@ void P::NewRound()
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_bots[i] = Bot();
 	Load();
+	LoadKnows();
 	if (s_simWait)
 		s_simWait = false;
 }
@@ -2698,6 +2791,15 @@ void P::EndRound(int winner)
 		s_fought[2] = s_fought[1];
 		s_fought[1] = s_fought[0];
 		s_fought[0] = s_planted >= 0 ? s_planted : first.died ? NearSite(first.deathAt, 1500.0f) : -1;
+	}
+	for (int k = 0; k < 2; k++)
+	{
+		const Side &s = s_side[k];
+		if (s.first.empty())
+			continue;
+		char rec[96];
+		Q_snprintf(rec, sizeof(rec), "%d %d %d %d %d", ++s_recSerial, (int)s.syncs.size() - s.timeouts, s.timeouts, s.throws, s.missed);
+		CVAR_SET_STRING(k ? "ls_plan_rec_ct" : "ls_plan_rec_t", rec);
 	}
 	for (int k = 0; k < 2; k++)
 	{
@@ -3720,6 +3822,11 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	// (how well it throws: its hand is off by this much, the same way as any of its grenades)
 	float bad = Q_min(1.0f, (1.0f - skill) * (1.2f - me->LsTrait(42)));
 	bad = bad * bad * (LsMatch() ? 0.5f : 1.0f);
+	// (a plan it hasn't practised: further off; one it knows by heart: a little closer)
+	{
+		float k = Knows(me, s.plan.name);
+		bad = bad * (1.5f - 0.7f * k) + (1.0f - k) * 0.15f;
+	}
 	b->errYaw = RANDOM_FLOAT(-6.0f, 6.0f) * bad;
 	b->errPitch = RANDOM_FLOAT(-4.0f, 4.0f) * bad;
 	b->errSpeed = 1.0f + RANDOM_FLOAT(-0.05f, 0.05f) * bad;
@@ -4217,6 +4324,9 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
 	CVAR_REGISTER(&cv_bot_ls_plans_file);
 	CVAR_REGISTER(&cv_bot_ls_caller);
+	CVAR_REGISTER(&cv_bot_ls_knows);
+	CVAR_REGISTER(&cv_ls_plan_rec_t);
+	CVAR_REGISTER(&cv_ls_plan_rec_ct);
 	CVAR_REGISTER(&cv_bot_ls_you_kind);
 	CVAR_REGISTER(&cv_ls_you_t);
 	CVAR_REGISTER(&cv_ls_you_ct);
