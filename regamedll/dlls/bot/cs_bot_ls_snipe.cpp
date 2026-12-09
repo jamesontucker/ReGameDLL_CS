@@ -149,6 +149,9 @@ void CCSBot::LsUnstackTick()
 	// (still across the floor - the fall speed of one wedged on another's head never settles: deathrun_temple's runners
 	// piled into the spawn corner three deep, each "falling" at 280 units a second, for whole rounds)
 	bool still = !pev->velocity.IsLengthGreaterThan(40.0f) || ((pev->flags & FL_ONGROUND) && !pev->velocity.Make2D().IsLengthGreaterThan(40.0f));
+	extern cvar_t cv_bot_ls_drtest;
+	if (int(cv_bot_ls_drtest.value) & 4)
+		still = !pev->velocity.IsLengthGreaterThan(40.0f);
 	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && still)
 	{
 		for (int i = 1; i <= gpGlobals->maxClients && !in; i++)

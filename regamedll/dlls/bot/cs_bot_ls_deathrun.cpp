@@ -36,6 +36,10 @@
 
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
+// 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 256 brink back-off, 512 creep walk, 1024 rewired teleports)
+cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
+static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 
 CNavNode *LsIoSeedSearch(std::vector<int> &seeded);
 void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from);	// (cs_bot_ls_ze.cpp)
@@ -1315,7 +1319,7 @@ static void Build()
 	{
 		if (!FStringNull(pT->pev->target))
 			teleDests.push_back(std::make_pair(pT, pT->pev->target));
-		if (FStringNull(pT->pev->targetname))
+		if (FStringNull(pT->pev->targetname) || DrOff(1024))
 			continue;
 		for (CBaseEntity *pC = nullptr; (pC = UTIL_FindEntityByClassname(pC, "trigger_changetarget")) != nullptr;)
 		{
@@ -1540,7 +1544,7 @@ static void Build()
 					bestD = d;
 					bestT = A;
 				}
-				if (bestT)
+				if (bestT && !DrOff(16))
 					pressArea = bestT;
 			}
 			if (pressArea)
@@ -2408,7 +2412,7 @@ bool CCSBot::LsDrActivatorTick()
 			a.gateSince = now;
 			a.gateAfter = RANDOM_FLOAT(1.5f, 4.0f) + 3.0f * float(a.greed) / 70.0f;
 		}
-		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate)
+		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate && !DrOff(8))
 		{
 			a.gate = true;
 			a.target = s_doorLinks[gateDoor].trapT;
@@ -2607,7 +2611,7 @@ void CCSBot::LsDrPostUpdate()
 		// (a push trigger's shove isn't always in basevelocity when it looks: the creep itself, standing with no keys,
 		// is the drift - temple's spawn floor pushes toward the lava at 15, and runners waiting for the strip's trap at
 		// its edge crept off it, a third of all deaths there)
-		if (!drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
+		if (!DrOff(512) && !drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
 			drift = pev->velocity.Make2D();
 		if (drift.IsLengthGreaterThan(1.0f) && (pev->flags & FL_ONGROUND))
 		{
@@ -2618,7 +2622,7 @@ void CCSBot::LsDrPostUpdate()
 		// (not on the brink: a hole or a deadly drop just ahead toward what it's waiting for - back off to a step or so
 		// from it, where a shove from behind or the floor's push doesn't put it in; temple's runners waited for the
 		// strip's trap crowded at the first gap's edge, and a third of them went in)
-		if (pev->flags & FL_ONGROUND)
+		if ((pev->flags & FL_ONGROUND) && !DrOff(256))
 		{
 			Vector2D to = (r.holdLook - pev->origin).Make2D();
 			float len = to.Length();
@@ -2979,7 +2983,7 @@ void CCSBot::LsDrPathTick()
 			Vector2D toLand = (land - takeoff).Make2D();
 			float tl = toLand.Length();
 			bool skew = tl > 1.0f && DotProduct(toLand / tl, d) < 0.7f;
-			bool aside = (off > 48.0f || skew);
+			bool aside = (off > 48.0f || skew) && !DrOff(32);
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
@@ -3123,7 +3127,7 @@ void CCSBot::LsDrPathTick()
 	}
 	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
 	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
-	if ((pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
+	if (!DrOff(64) && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
 	{
 		Vector2D d = (m_path[m_pathIndex].pos - pev->origin).Make2D();
 		float len = d.Length();
@@ -3412,7 +3416,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	}
 	edict_t *gEnt = bot->pev->groundentity;
 	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
-	if (ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
+	if (!DrOff(1) && ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
 	{
 		Vector2D v = bot->pev->velocity.Make2D();
 		float sp = v.Length();
@@ -3522,7 +3526,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
-				if (!LsZeOn() && toEdge < 6.0f)
+				if (!LsZeOn() && toEdge < 6.0f && !DrOff(128))
 				{
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
 					{
@@ -3545,7 +3549,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				Vector hn;
 				Vector past(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
 				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
-				float top = smallBlock ? 1.15f : 1.35f;
+				float top = (smallBlock && !DrOff(2)) ? 1.15f : 1.35f;
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
 				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{

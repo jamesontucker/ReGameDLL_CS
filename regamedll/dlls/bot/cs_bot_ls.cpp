@@ -92,7 +92,7 @@ const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
-extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
+extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course, cv_bot_ls_drtest;	// bot/cs_bot_ls_deathrun.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
@@ -169,6 +169,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_snipe);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
+	CVAR_REGISTER(&cv_bot_ls_drtest);
 	CVAR_REGISTER(&cv_bot_ls_mapio);	// (cs_bot_ls_mapio.cpp)
 	CVAR_REGISTER(&cv_bot_ls_mapio_test);
 	CVAR_REGISTER(&cv_bot_ls_ride);	// (cs_bot_ls_ride.cpp)
