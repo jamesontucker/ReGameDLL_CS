@@ -37,7 +37,7 @@
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
-// 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 256 brink back-off, 512 creep walk, 1024 rewired teleports)
+// 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 
@@ -2910,34 +2910,6 @@ void CCSBot::LsDrPostUpdate()
 			Vector2D up = -drift.Normalize() * 48.0f;
 			Vector against(pev->origin.x + up.x, pev->origin.y + up.y, pev->origin.z);
 			MoveTowardsPosition(&against);
-		}
-		// (not on the brink: a hole or a deadly drop just ahead toward what it's waiting for - back off to a step or so
-		// from it, where a shove from behind or the floor's push doesn't put it in; temple's runners waited for the
-		// strip's trap crowded at the first gap's edge, and a third of them went in)
-		if ((pev->flags & FL_ONGROUND) && !DrOff(256))
-		{
-			Vector2D to = (r.holdLook - pev->origin).Make2D();
-			float len = to.Length();
-			if (len > 1.0f)
-			{
-				to = to / len;
-				for (float a = 16.0f; a <= 72.0f; a += 8.0f)
-				{
-					float z;
-					Vector n;
-					Vector q(pev->origin.x + to.x * a, pev->origin.y + to.y * a, pev->origin.z);
-					if (UTIL_PointContents(q) == CONTENTS_SOLID)
-						break;
-					if (GroundBelow(q, 120.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
-						continue;
-					Vector back(pev->origin.x - to.x * 48.0f, pev->origin.y - to.y * 48.0f, pev->origin.z);
-					float bz;
-					Vector bn;
-					if (GroundBelow(back, 80.0f, &bz, &bn) && !DeadlyAt(s_hurts, Vector(back.x, back.y, bz)))
-						MoveTowardsPosition(&back);
-					break;
-				}
-			}
 		}
 		ResetStuckMonitor();
 		SetLookAt("Loner-Strike: deathrun wait", &r.holdLook, PRIORITY_MEDIUM, 0.5f);
