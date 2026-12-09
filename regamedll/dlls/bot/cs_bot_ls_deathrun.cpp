@@ -230,7 +230,7 @@ static std::vector<Link> s_learnLinks;			// gaps found while learning (linked wh
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
 static std::vector<unsigned int> s_scannedSlant;	// ...and the slants between them
 static std::vector<unsigned char> s_scannedEdge;	// ...and jumps off its floor's edges (a small floor's)
-static int s_edgeSeeds = 0;
+static int s_edgeSeeds = 0, s_edgeScans = 0;
 static std::vector<Box> s_learnHurts;
 static std::vector<int> s_teleSeeded;			// trigger_teleports whose destination has been seeded
 static std::vector<int> s_ioSeeded;			// teleport destinations seeded for the map I/O (bot_ls_mapio)
@@ -815,7 +815,7 @@ void LsCourseLearnStart()
 	s_scanned.clear();
 	s_scannedSlant.clear();
 	s_scannedEdge.clear();
-	s_edgeSeeds = 0;
+	s_edgeSeeds = s_edgeScans = 0;
 	s_teleSeeded.clear();
 	s_ioSeeded.clear();
 	s_gapSeeds = s_teleSeeds = s_slideSeeds = s_bodySeeds = 0;
@@ -1156,12 +1156,26 @@ CNavNode *LsCourseSeedSearch()
 		// (small floors - no way on two or more ways: a block, a platform's corner - jumped from their edges every 11.25 degrees,
 		// from the very lip: deathrun_death's block past its pit platforms has one node, and the jump on goes off its far corner,
 		// past the spinning crusher's foot, onto the ledge - from the node every way fell short or met the crusher)
-		if (noWays >= 2 && !DeadlyAt(s_learnHurts, *node->GetPosition()) && !DrOff(4096))
+		// (and at least one of them open - a drop or something deadly, not a wall; at most 3000 small floors a map: crash_egypt's
+		// walls and pillars made thousands of corners and its learning ran for many minutes)
+		int openWays = 0;
+		for (int dd = 0; dd < NUM_DIRECTIONS && noWays >= 2; dd++)
+		{
+			if (!noWay(dd))
+				continue;
+			Vector2D u;
+			DirectionToVector2D((NavDirType)dd, &u);
+			const Vector &np = *node->GetPosition();
+			if (UTIL_PointContents(Vector(np.x + u.x * 20.0f, np.y + u.y * 20.0f, np.z + HalfHumanHeight)) != CONTENTS_SOLID)
+				openWays++;
+		}
+		if (noWays >= 2 && openWays >= 1 && s_edgeScans < 3000 && !DeadlyAt(s_learnHurts, *node->GetPosition()) && !DrOff(4096))
 		{
 			if (id >= s_scannedEdge.size())
 				s_scannedEdge.resize(id + 1024, 0);
 			if (!s_scannedEdge[id])
 			{
+				s_edgeScans++;
 				const Vector p0 = *node->GetPosition();
 				CNavNode *made = nullptr;
 				EdgeJumps(p0, [&](const Vector &land) -> bool {
