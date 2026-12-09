@@ -41,7 +41,9 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
 // 131072 returning crushers kept solid (opt-in), 262144 slants only from corners, 524288 small floor
 // areas only where no area at all under a link's end, 1048576 a link's end area not looked for at its own height,
-// 2097152 no lip run-up for edge jumps, 4194304 no hurt check along a jump's arc)
+// 2097152 no lip run-up for edge jumps, 4194304 no hurt check along a jump's arc, 8388608 rising lava/slime not kept off,
+// 16777216 a jump's landing below the far area still counts, 33554432 jumps/drops through a shut triggered door not kept off,
+// 67108864 a link's edge jump lands only inside the far area)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -739,6 +741,15 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 		p.z = A->GetZ(&p);
 		made = GapJumpVec(p, d, true, &l2, &n2, false);
 		s_jumpSpeed = 0.0f;
+		// (a landing down below the far area isn't it - starwars' slime dip: a hop at 150 came down in the dip, 48 under the
+		// far rim, and counted as made; the edge search's stone-to-stone jump was never looked for; drtest 16777216 off)
+		if (made && !DrOff(16777216))
+		{
+			Vector c;
+			B->GetClosestPointOnArea(&l2, &c);
+			if (l2.z < c.z - StepHeight)
+				made = false;
+		}
 		if (made)
 			break;
 	}
@@ -767,7 +778,15 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 			EdgeJumps(Vector(q.x, q.y, gz), [&](const Vector &land) -> bool {
 				Vector at = land + Vector(0, 0, 8.0f);
 				CNavArea *got = TheNavAreaGrid.GetNavArea(&at);
-				return got == B && Q_fabs(B->GetZ(&at) - land.z) < StepHeight + 8.0f;
+				if (got == B && Q_fabs(B->GetZ(&at) - land.z) < StepHeight + 8.0f)
+					return true;
+				// (or floor at the far area's height just short of it, that the nav left out - starwars' slime dip is crossed
+				// stone to stone, two small blocks either side the 25-grid areas don't cover; drtest 67108864 off)
+				if (DrOff(67108864) || DeadlyAt(hurts, land))
+					return false;
+				Vector c;
+				B->GetClosestPointOnArea(&land, &c);
+				return (land - c).Make2D().IsLengthLessThan(40.0f) && Q_fabs(land.z - c.z) < StepHeight;
 			}, [&](const EdgeJump &ej) -> bool {
 				lj.has = true;
 				lj.takeoff = ej.takeoff;
@@ -1558,6 +1577,11 @@ static std::vector<float> s_progT;			// ...from the T start
 static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
+// (lava or slime that rises on a timer - a named func_water door: the floors it can reach, and how deep it gets over each)
+struct Rising { EntityHandle<CBaseEntity> ent; Vector lo, hi; };
+static std::vector<Rising> s_floods;
+static std::vector<float> s_floodDepth;		// index -> how far over the area's floor the water can rise (0 none)
+static std::vector<int> s_floodBy;			// ...by which of s_floods
 static std::vector<Box> s_hurts;
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
@@ -2591,6 +2615,49 @@ static void Build()
 	for (size_t i = 0; i < n; i++)
 		s_deadly[i] = DeadlyAt(s_hurts, *s_areas[i]->GetCenter()) ? 1 : 0;
 
+	// (a rising lava/slime: starwars' start corridor fills with slime 11 s after the button - its dip first, the floors
+	// 48 up later; the dip is jumped, not walked down into, and nothing it covers is walked onto while it's up)
+	s_floods.clear();
+	s_floodDepth.assign(n, 0.0f);
+	s_floodBy.assign(n, -1);
+	if (!DrOff(8388608))
+	{
+		CBaseEntity *pW = nullptr;
+		while ((pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr)
+		{
+			if ((pW->pev->skin != CONTENTS_LAVA && pW->pev->skin != CONTENTS_SLIME) || FStringNull(pW->pev->targetname))
+				continue;
+			CBaseToggle *pT = static_cast<CBaseToggle *>(pW);
+			Vector mv = pT->m_vecPosition2 - pT->m_vecPosition1;
+			Rising f;
+			f.ent = pW;
+			f.lo = pW->pev->absmin + Vector(Q_min(0.0f, mv.x), Q_min(0.0f, mv.y), Q_min(0.0f, mv.z));
+			f.hi = pW->pev->absmax + Vector(Q_max(0.0f, mv.x), Q_max(0.0f, mv.y), Q_max(0.0f, mv.z));
+			s_floods.push_back(f);
+		}
+		int nf = 0;
+		for (size_t i = 0; i < n; i++)
+		{
+			const Extent *e = s_areas[i]->GetExtent();
+			float floor = Q_min(e->lo.z, e->hi.z);
+			for (size_t k = 0; k < s_floods.size(); k++)
+			{
+				const Rising &f = s_floods[k];
+				if (e->hi.x <= f.lo.x || e->lo.x >= f.hi.x || e->hi.y <= f.lo.y || e->lo.y >= f.hi.y || floor < f.lo.z - 1.0f || floor >= f.hi.z)
+					continue;
+				if (f.hi.z - floor > s_floodDepth[i])
+				{
+					s_floodDepth[i] = f.hi.z - floor;
+					s_floodBy[i] = int(k);
+				}
+			}
+			if (s_floodBy[i] >= 0)
+				nf++;
+		}
+		if (!s_floods.empty())
+			CONSOLE_ECHO("Loner-Strike deathrun: %d rising lava/slime, %d areas it can cover\n", int(s_floods.size()), nf);
+	}
+
 	CBaseEntity *pStart = UTIL_FindEntityByClassname(nullptr, "info_player_start");
 	CBaseEntity *pTStart = UTIL_FindEntityByClassname(nullptr, "info_player_deathmatch");
 	if (pStart)
@@ -3202,6 +3269,32 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 	for (const Tele &tl : s_teles)
 		if (tl.from == ia && tl.to == ib)
 			return 0.0f;
+	// (a jump or drop through a shut door that only a trigger opens - jigsaw2's puerta3: its south doorway drops into a shaft,
+	// open only the rounds its multi_manager fires; runners jumped at the shut door till the floor under them fell. No way
+	// while it's shut; drtest 33554432 off)
+	if (!DrOff(33554432))
+	{
+		bool doorLink = false;
+		for (const DoorLink &dl : s_doorLinks)
+			if (dl.from == ia && dl.to == ib)
+				doorLink = true;
+		if (!doorLink)
+		{
+			Vector bc = *area->GetCenter(), pa, pb;
+			fromArea->GetClosestPointOnArea(&bc, &pa);
+			area->GetClosestPointOnArea(&pa, &pb);
+			Vector a(pa.x, pa.y, pa.z + HalfHumanHeight), b(pb.x, pb.y, Q_max(pb.z, pa.z) + HalfHumanHeight);
+			TraceResult tr;
+			UTIL_TraceLine(a, b, ignore_monsters, nullptr, &tr);
+			if (tr.flFraction < 1.0f && tr.pHit && !FNullEnt(tr.pHit))
+			{
+				CBaseEntity *pDoor = CBaseEntity::Instance(tr.pHit);
+				if (pDoor && (FClassnameIs(pDoor->pev, "func_door") || FClassnameIs(pDoor->pev, "func_door_rotating")) && !FStringNull(pDoor->pev->targetname)
+					&& static_cast<CBaseToggle *>(pDoor)->m_toggle_state == TS_AT_BOTTOM)
+					return -1.0f;
+			}
+		}
+	}
 	return 250.0f + 2.0f * sep;
 }
 
@@ -3213,11 +3306,26 @@ float LsDrAreaCost(const CNavArea *area)
 		return 1.0f;
 	if (s_deadly[i])
 		return -1.0f;
+	float flood = 1.0f;
+	if (size_t(i) < s_floodBy.size() && s_floodBy[i] >= 0 && size_t(s_floodBy[i]) < s_floods.size())
+	{
+		CBaseEntity *pW = s_floods[s_floodBy[i]].ent;
+		const Extent *e = area->GetExtent();
+		float floor = Q_min(e->lo.z, e->hi.z);
+		if (pW && static_cast<CBaseToggle *>((CBaseEntity *)pW)->m_toggle_state != TS_AT_BOTTOM)
+		{
+			// (up now, or on its way up: soon over this floor - no way while it is)
+			float top = pW->pev->absmax.z + Q_max(0.0f, pW->pev->velocity.z) * 1.5f;
+			if (floor < top + 1.0f)
+				return -1.0f;
+		}
+		flood = 1.0f + Q_min(9.0f, s_floodDepth[i] / 6.0f);	// (the deeper it can get over a floor, the sooner: kept off)
+	}
 	if (s_deaths.empty())
-		return 1.0f;
+		return flood;
 	bool trap;
 	int n = DeathsNear(*area->GetCenter(), 100.0f, &trap);
-	return trap ? 1.0f : 1.0f + Q_min(19.0f, 1.5f * float(n));	// (a place people keep falling: well out of the way)
+	return flood * (trap ? 1.0f : 1.0f + Q_min(19.0f, 1.5f * float(n)));	// (a place people keep falling: well out of the way)
 }
 
 // ---- the bots -----------------------------------------------------------------------------------
@@ -4735,6 +4843,8 @@ void CCSBot::LsDrPathTick()
 				s_jumpSpeed = sp;
 				bool ok = GapJumpVec(Vector(takeoff.x - d.x * 12.0f, takeoff.y - d.y * 12.0f, A->GetZ(&takeoff)), d, true, &l2, &n2, false);
 				s_jumpSpeed = 0.0f;
+				if (ok && !DrOff(16777216) && l2.z < land.z - StepHeight)
+					ok = false;	// (came down below where it's going: not this pace)
 				if (ok)
 				{
 					r.paceCached = sp;

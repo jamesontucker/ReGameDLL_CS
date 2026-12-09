@@ -3156,7 +3156,10 @@ public:
 				float drCost = LsDrAreaCost(area);
 				if (drCost < 0.0f)
 					return -1.0f;
-				dist = dist * drCost + LsDrLinkCost(area, fromArea);
+				float drLink = LsDrLinkCost(area, fromArea);
+				if (drLink < 0.0f)
+					return -1.0f;	// (through a shut door)
+				dist = dist * drCost + drLink;
 			}
 			if (m_lsIo)
 			{
