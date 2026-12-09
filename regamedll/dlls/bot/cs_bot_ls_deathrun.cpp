@@ -4528,6 +4528,43 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			return;
 		}
 	}
+	// (the body kept off a deadly hurt standing up off the floor - a laser across a corridor - as a person edges past it:
+	// the path's corner points sat at an area's edge right beside starwars' 100-damage laser, and runners brushed it)
+	if (ground && bot->m_iTeam == CT && !r.gapArmed && !DrOff(1024))
+	{
+		float feet = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+		Vector2D v = bot->pev->velocity.Make2D();
+		Vector2D ahead = bot->pev->origin.Make2D() + v * 0.15f;
+		Vector2D away(0, 0);
+		for (const Box &b : s_hurts)
+		{
+			if (b.lo.z <= feet + StepHeight || b.lo.z > feet + HumanHeight)
+				continue;
+			float cx = Q_max(b.lo.x, Q_min(ahead.x, b.hi.x)), cy = Q_max(b.lo.y, Q_min(ahead.y, b.hi.y));
+			Vector2D off(ahead.x - cx, ahead.y - cy);
+			float dl = off.Length();
+			if (dl < 22.0f && dl > 0.01f)
+				away = away + off / dl * (22.0f - dl);
+		}
+		if (away.IsLengthGreaterThan(0.5f))
+		{
+			Vector2D a = away.Normalize();
+			float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+			float c = cosf(yaw), sn = sinf(yaw);
+			// (sideways off it, keeping the way it was going along the hurt's face)
+			Vector2D along = v.IsLengthGreaterThan(1.0f) ? v.Normalize() : Vector2D(c, sn);
+			along = along - a * DotProduct(along, a);
+			Vector2D wish = a + along;
+			float wl = wish.Length();
+			if (wl > 0.01f)
+				wish = wish / wl;
+			*forward = 250.0f * (wish.x * c + wish.y * sn);
+			*strafe = 250.0f * (wish.x * sn - wish.y * c);
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+			if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		}
+	}
 	if (!r.gapArmed || (!LsDrJumps() && !s_drTest))
 		return;
 	if (LsAirJumping(idx) && !s_drTest)
