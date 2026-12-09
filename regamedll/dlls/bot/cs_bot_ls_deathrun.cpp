@@ -3261,11 +3261,17 @@ bool CCSBot::LsDrActivatorTick()
 	}
 
 	// nearly through, or nothing left ahead of them: now and then it leaves the buttons to fight
-	bool anyAhead = false;
+	bool anyAhead = false, aheadOfLead = false;
 	for (const Trap &t : s_traps)
 		if (!t.usedThisRound && t.reachT && t.progress >= 0.0f && t.progress > rear - 100.0f)
+		{
 			anyAhead = true;
-	if ((lead > 0.85f * s_course || !anyAhead) && now >= a.decideFightAt && !a.gate)
+			if (t.progress > lead - 100.0f)
+				aheadOfLead = true;
+		}
+	// ("nearly through" only with no trap of his still ahead of the leader: deathrun_death's last traps sit at its course's
+	// very end, and leaving at 85% of the way he left them every round before anyone stepped in - not one press in 13 rounds)
+	if (((lead > 0.85f * s_course && !aheadOfLead) || !anyAhead) && now >= a.decideFightAt && !a.gate)
 	{
 		a.decideFightAt = now + 3.0f;
 		if (!anyAhead || RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + 0.5f * LsAggro())
