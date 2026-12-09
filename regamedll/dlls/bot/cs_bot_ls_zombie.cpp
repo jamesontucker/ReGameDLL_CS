@@ -454,7 +454,9 @@ static void LsZpFindSpots()
 // not one another group holds or is near (-1 none)
 bool LsPlanHoldouts(std::vector<Vector> *out);	// (cs_bot_ls_plans.cpp)
 
-static int LsZpPickSpot(const Vector &mid, int group)
+// (moving: the group's holdout fell and it moves on, zombies about - the run is where it gets caught: a
+// spot close by and not past the zombies, the plan's only when it's close too)
+static int LsZpPickSpot(const Vector &mid, int group, bool moving = false)
 {
 	int best = -1;
 	float bestScore = 0.0f;
@@ -473,17 +475,36 @@ static int LsZpPickSpot(const Vector &mid, int group)
 			continue;
 		// (near counts for a lot: the run there is where a group gets caught - people camp
 		// the good spot close by, not the best one across the map)
-		float score = s.score - LsZpDist2D(s.at, mid) / 700.0f - Q_fabs(s.at.z - mid.z) / 500.0f;
+		float far = LsZpDist2D(s.at, mid);
+		float score = s.score - far / (moving ? 350.0f : 700.0f) - Q_fabs(s.at.z - mid.z) / 500.0f;
 		for (const Vector &p : planned)
-			if (LsZpDist2D(p, s.at) < 500.0f && Q_fabs(p.z - s.at.z) < 150.0f)
+			if (LsZpDist2D(p, s.at) < 500.0f && Q_fabs(p.z - s.at.z) < 150.0f && (!moving || far < 1200.0f))
 				score += 3.0f;
 		bool overrun = false;
+		Vector2D way = (s.at - mid).Make2D();
+		float wayLen = way.Length();
+		if (wayLen > 1.0f)
+			way = way / wayLen;
 		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
 			float d = (pZombie->pev->origin - s.at).Length();
 			if (d < 400.0f)
 				overrun = true;
 			else if (d < 900.0f)
 				score -= 0.8f * (900.0f - d) / 900.0f;
+			// (one between the group and the spot: the run goes past him)
+			if (moving && wayLen > 1.0f)
+			{
+				Vector2D z = (pZombie->pev->origin - mid).Make2D();
+				float along = DotProduct(z, way);
+				if (along > 0.0f && along < wayLen)
+				{
+					float off = (z - way * along).Length();
+					if (off < 350.0f)
+						score -= 1.5f;
+					else if (off < 700.0f)
+						score -= 0.6f;
+				}
+			}
 		});
 		// (near one that fell: the same zombies are there)
 		for (int k = 0; k < s_zpSpotCount; k++)
@@ -769,7 +790,7 @@ static void LsZpBaseUpkeep()
 		if ((zombies >= 2 && zombies >= humans) || (zombies >= 1 && humans == 0))
 		{
 			s_zpSpot[grp.base].fallen = true;
-			LsZpSetBase(g, LsZpPickSpot(mid, g));
+			LsZpSetBase(g, LsZpPickSpot(mid, g, true));
 		}
 	}
 	LsZpCountGroups();
