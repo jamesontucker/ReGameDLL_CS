@@ -2467,7 +2467,6 @@ bool CCSBot::LsDrTick()
 		}
 		else
 		{
-			bool presser = false;
 			if (cv_bot_ls_trace.value > 0.0f && r.doorNoteAt + 5.0f < now)
 			{
 				r.doorNoteAt = now;
