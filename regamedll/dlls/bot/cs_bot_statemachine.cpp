@@ -497,6 +497,18 @@ void CCSBot::MoveTo(const Vector *pos, RouteType route)
 	LS_PROF("MoveTo");
 	m_moveToState.SetGoalPosition(*pos);
 	m_moveToState.SetRouteType(route);
+	m_moveToState.LsHonorRoute(false);
+	SetState(&m_moveToState);
+}
+
+// Loner-Strike: MoveTo by the route asked for. The stock MoveTo state takes the safest route for everything but the
+// bomb - the danger of where teammates died - and a plan's CTs on their way to B went round by mid doors and the
+// tunnels, through the Ts, once a couple had died at the B doors
+void CCSBot::LsMoveToRoute(const Vector *pos, RouteType route)
+{
+	m_moveToState.SetGoalPosition(*pos);
+	m_moveToState.SetRouteType(route);
+	m_moveToState.LsHonorRoute(true);
 	SetState(&m_moveToState);
 }
 
