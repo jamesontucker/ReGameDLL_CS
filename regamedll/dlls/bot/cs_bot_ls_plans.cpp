@@ -2859,7 +2859,8 @@ void P::SendGo(CCSBot *me, Bot *b)
 	else if (me->GetTask() != CCSBot::SEEK_AND_DESTROY)
 		me->SetTask(CCSBot::SEEK_AND_DESTROY);
 	me->SetDisposition(CCSBot::ENGAGE_AND_INVESTIGATE);
-	me->MoveTo(&b->dest, FASTEST_ROUTE);
+	// (the plan's way between its stops is the shortest: not round the danger of where teammates died - through them)
+	me->LsMoveToRoute(&b->dest, FASTEST_ROUTE);
 	me->Run();
 	b->stamp = me->GetStateTimestamp();
 	// (its path lost - a teammate in the way as they all leave the spawn: off again straight away)
@@ -3965,7 +3966,7 @@ void CCSBot::LsPlanRotate(int zone)
 	m_lsRotateZone = zone;
 	m_lsRotateZoneUntil = gpGlobals->time + 45.0f;
 	SetTask(SEEK_AND_DESTROY);
-	MoveTo(pos, FASTEST_ROUTE);
+	LsMoveToRoute(pos, FASTEST_ROUTE);
 	LsWhy("plan: rotating");
 }
 

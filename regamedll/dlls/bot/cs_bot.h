@@ -175,10 +175,12 @@ public:
 
 	void SetGoalPosition(const Vector &pos) { m_goalPosition = pos; }
 	void SetRouteType(RouteType route) { m_routeType = route; }
+	void LsHonorRoute(bool on) { m_lsHonorRoute = on; }	// (Loner-Strike: the route asked for, not the task's)
 
 private:
 	Vector m_goalPosition;
 	RouteType m_routeType;
+	bool m_lsHonorRoute = false;
 	bool m_radioedPlan;
 	bool m_askedForCover;
 };
@@ -376,6 +378,7 @@ public:
 	bool IsAttacking() const;							// returns true if bot is currently engaging a target
 
 	void MoveTo(const Vector *pos, RouteType route = SAFEST_ROUTE); // move to potentially distant position
+	void LsMoveToRoute(const Vector *pos, RouteType route);	// ...by the route asked for (stock MoveTo takes the safest unless it's after the bomb)
 	bool IsMovingTo() const;							// return true if we are in the MoveTo state
 
 	void PlantBomb();
