@@ -1991,6 +1991,7 @@ struct Runner
 	int openPiece = 0;				// (the piece of it in the way: entity index)
 	float shotAt = 0.0f;			// (a door button's last shot: a pistol fires once a press)
 	float duckUntil = 0.0f;			// (ducked through a low passage till then)
+	float doorNoteAt = -9.0f;
 	float pressSince = 0.0f;		// at that door's button since
 	int gaveUpArea = -1;			// the floor it last gave up on (another way) and when: back at it soon
 	float gaveUpAt = -99.0f;		// after means there is no other way
@@ -2466,6 +2467,15 @@ bool CCSBot::LsDrTick()
 		}
 		else
 		{
+			bool presser = false;
+			if (cv_bot_ls_trace.value > 0.0f && r.doorNoteAt + 5.0f < now)
+			{
+				r.doorNoteAt = now;
+				char note[128];
+				Q_snprintf(note, sizeof(note), "deathrun: door link %d (%d links), button trap %d, ready %d, owner %d", r.openDoor, int(s_doorLinks.size()), dl.trap,
+					dl.trap >= 0 ? int(ButtonReady(s_traps[dl.trap])) : -1, dl.trap >= 0 ? s_pressOwner[dl.trap] : -1);
+				LsTraceNote(note);
+			}
 			bool presser = false;
 			if (dl.trap >= 0 && ButtonReady(s_traps[dl.trap]))
 			{
