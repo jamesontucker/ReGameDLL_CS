@@ -228,7 +228,7 @@ static bool s_bodyDone = false;
 static int s_bodySeeds = 0;
 static std::vector<Link> s_learnLinks;			// gaps found while learning (linked when the areas are made)
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
-static std::vector<unsigned short> s_scannedSlant;	// ...and the slants between them
+static std::vector<unsigned int> s_scannedSlant;	// ...and the slants between them
 static std::vector<Box> s_learnHurts;
 static std::vector<int> s_teleSeeded;			// trigger_teleports whose destination has been seeded
 static std::vector<int> s_ioSeeded;			// teleport destinations seeded for the map I/O (bot_ls_mapio)
@@ -829,7 +829,7 @@ CNavNode *LsCourseSeedSearch()
 		unsigned int id = node->GetID();
 		if (id >= s_scanned.size())
 			s_scanned.resize(id + 1024, 0);
-		if (s_scanned[id] == 0x0f && id < s_scannedSlant.size() && s_scannedSlant[id] == 0x0fff)
+		if (s_scanned[id] == 0x0f && id < s_scannedSlant.size() && s_scannedSlant[id] == 0x0fffffff)
 			continue;
 		// (and the four slants from a corner with no way on either side of it: deathrun_death's way past its pit platforms is a
 		// jump off the second one's corner onto a block off to the side - looked at only straight ahead, the course ended there)
@@ -839,15 +839,22 @@ CNavNode *LsCourseSeedSearch()
 		};
 		if (id >= s_scannedSlant.size())
 			s_scannedSlant.resize(id + 1024, 0);
-		for (int slant = 0; slant < 12; slant++)
+		// (a node with no way on two or more ways - a small platform's corner - looks every 11.25 degrees, others every 22.5: a small
+		// block off to the side is missed between the coarser slants - deathrun_death's past its second pit platform was)
+		int noWays = 0;
+		for (int dd = 0; dd < NUM_DIRECTIONS; dd++)
+			noWays += noWay(dd) ? 1 : 0;
+		for (int slant = 0; slant < 28; slant++)
 		{
-			// (every 22.5 degrees but the four straight ways: 1-3 between east and south, 5-7 south-west, 9-11, 13-15)
-			int step = slant + 1 + slant / 3;
-			unsigned short bit = (unsigned short)(1 << slant);
+			// (every 11.25 degrees but the four straight ways: 1-7 between east and south, 9-15, 17-23, 25-31)
+			int step = slant + 1 + slant / 7;
+			if (noWays < 2 && (step & 1))
+				continue;	// (the finer ones only from a corner)
+			unsigned int bit = 1u << slant;
 			if (s_scannedSlant[id] & bit)
 				continue;
 			s_scannedSlant[id] |= bit;
-			float ang = float(step) * float(M_PI) / 8.0f;	// (0 = east, +y = south)
+			float ang = float(step) * float(M_PI) / 16.0f;	// (0 = east, +y = south)
 			Vector2D d(cosf(ang), sinf(ang));
 			// (the straight way it leans most toward has no way on)
 			int dom = Q_fabs(d.x) >= Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
