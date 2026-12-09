@@ -1482,6 +1482,31 @@ static void RepairLinks(size_t n, const char *who)
 	}
 }
 
+// (the course is judged as the map is once its crushers have rolled: a crushing train the map sends is out of the way
+// while it's worked out - dojo's log rests on the floor it rolls off, and the jump from there read "no room to stand")
+struct TrainsAside
+{
+	std::vector<CBaseEntity *> moved;
+	TrainsAside()
+	{
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
+			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->dmg >= 100.0f && pEnt->pev->solid == SOLID_BSP && pEnt->pev->velocity.IsLengthLessThan(1.0f))
+			{
+				pEnt->pev->solid = SOLID_NOT;
+				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
+				moved.push_back(pEnt);
+			}
+	}
+	~TrainsAside()
+	{
+		for (CBaseEntity *pEnt : moved)
+		{
+			pEnt->pev->solid = SOLID_BSP;
+			UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
+		}
+	}
+};
+
 static void Build()
 {
 	s_ready = false;
@@ -1501,30 +1526,7 @@ static void Build()
 	size_t n = IndexNav();
 	if (!n)
 		return;
-	// (the course is judged as the map is once its crushers have rolled: a crushing train the map sends is out of the way
-	// while it's worked out - dojo's log rests on the floor it rolls off, and the jump from there read "no room to stand")
-	struct TrainsAside
-	{
-		std::vector<CBaseEntity *> moved;
-		TrainsAside()
-		{
-			for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
-				if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->dmg >= 100.0f && pEnt->pev->solid == SOLID_BSP && pEnt->pev->velocity.IsLengthLessThan(1.0f))
-				{
-					pEnt->pev->solid = SOLID_NOT;
-					UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
-					moved.push_back(pEnt);
-				}
-		}
-		~TrainsAside()
-		{
-			for (CBaseEntity *pEnt : moved)
-			{
-				pEnt->pev->solid = SOLID_BSP;
-				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
-			}
-		}
-	} trainsAside;
+	TrainsAside trainsAside;	// (the course is judged as the map is once its crushers have rolled)
 
 	// teleports: from the areas under the trigger to where it sends you (a link in the nav too,
 	// so paths go through them)
@@ -3960,6 +3962,7 @@ void LsDrCommand()
 		if (GroundBelow(p + Vector(0, 0, 40.0f), 200.0f, &z, &n))
 			p.z = z;
 		DeadlyHurts(s_learnHurts);
+		TrainsAside trainsAside;
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
 		return;
