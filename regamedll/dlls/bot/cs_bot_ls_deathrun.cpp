@@ -502,6 +502,34 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 
 } // namespace LsDr
 
+// (doors where a round's restart sends them - every round from the first one on starts with each func_door back at its first
+// position; the learner runs at map load, before any restart: deathrun_death's pit platforms stood 122 up there, where nobody
+// ever sees them, and the course stopped at the pit's edge. Put back when the learning's done)
+static std::vector<std::pair<CBaseEntity *, Vector>> s_learnDoorsMoved;
+static void LearnDoorsToRest()
+{
+	s_learnDoorsMoved.clear();
+	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door")) != nullptr;)
+	{
+		CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+		if ((pEnt->pev->origin - pT->m_vecPosition1).IsLengthGreaterThan(1.0f) && pEnt->pev->velocity.IsLengthLessThan(1.0f))
+		{
+			s_learnDoorsMoved.push_back(std::make_pair(pEnt, pEnt->pev->origin));
+			UTIL_SetOrigin(pEnt->pev, pT->m_vecPosition1);
+		}
+	}
+	if (!s_learnDoorsMoved.empty())
+		CONSOLE_ECHO("Loner-Strike: course learning: %d doors set where a round starts them\n", int(s_learnDoorsMoved.size()));
+}
+
+static void LearnDoorsBack()
+{
+	for (auto &m : s_learnDoorsMoved)
+		if (m.first && m.first->pev->velocity.IsLengthLessThan(1.0f))
+			UTIL_SetOrigin(m.first->pev, m.second);
+	s_learnDoorsMoved.clear();
+}
+
 void LsCourseLearnStart()
 {
 	using namespace LsDr;
@@ -515,6 +543,8 @@ void LsCourseLearnStart()
 	s_body.clear();
 	s_bodyAt = 0;
 	s_lsCourseLearning = LsNavCourse();
+	if (s_lsCourseLearning && LsDrMapName())
+		LearnDoorsToRest();
 	if (s_lsCourseLearning)
 		DeadlyHurts(s_learnHurts);
 	// (the gates the map opens - a door a button opens, a wall a trigger breaks, a wall that toggles away - opened
@@ -941,6 +971,7 @@ void LsCourseLinkAreas()
 	if (!was)
 		return;
 	int made = 0, noArea = 0, same = 0, already = 0, small = 0;
+	struct DoorsBack { ~DoorsBack() { LearnDoorsBack(); } } doorsBack;	// (after the links are made: they're judged with the doors at rest too)
 	// (first the floors the links reach that the grid's areas missed: an area of their own)
 	DeadlyHurts(s_learnHurts);
 	for (const Link &l : s_learnLinks)
