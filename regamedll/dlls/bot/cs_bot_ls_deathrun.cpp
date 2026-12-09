@@ -398,6 +398,10 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			}
 			if (!solid && s_jumpRelaxed)
 				solid = true;	// (no other way: the near-edge landing will do, a person would try it)
+			// (learning: a little past a narrow floor is braked off in the air, as people do - deathrun_death's west room has a
+			// ledge 28 deep 112 across the lava from the last: a hop falls short of it, any run carries a little past)
+			if (!solid && s_lsCourseLearning && reach - L < 40.0f)
+				solid = true;
 			if (!solid)
 			{
 				if (say)
