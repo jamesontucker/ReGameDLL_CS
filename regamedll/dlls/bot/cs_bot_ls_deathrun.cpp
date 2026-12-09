@@ -1139,11 +1139,30 @@ CNavNode *LsCourseSeedSearch()
 					link.to = e.land;
 					link.dir = Q_fabs(e.d.x) >= Q_fabs(e.d.y) ? (e.d.x > 0 ? EAST : WEST) : (e.d.y > 0 ? SOUTH : NORTH);
 					s_learnLinks.push_back(link);
-					if (CNavNode::GetNode(&e.land) || TheNavAreaGrid.GetNavArea(&e.land, HumanHeight))
+					// (the seed on the walk's own grid where that's the same floor: one off it grows a second grid beside the first,
+					// the areas come out in slivers and the links find no area - deathrun_death's whole pit room was lost so)
+					Vector seed = e.land, sn = e.n;
+					float bestD = 1e9f;
+					for (int gx = 0; gx < 2; gx++)
+						for (int gy = 0; gy < 2; gy++)
+						{
+							Vector g((floorf(e.land.x / GenerationStepSize) + gx) * GenerationStepSize, (floorf(e.land.y / GenerationStepSize) + gy) * GenerationStepSize, e.land.z);
+							float gz;
+							Vector gn;
+							float dd = (g - e.land).Make2D().Length();
+							if (dd < bestD && GroundBelow(g + Vector(0, 0, StepHeight), 2.0f * StepHeight, &gz, &gn) && gn.z >= 0.7f && Q_fabs(gz - e.land.z) < 2.0f
+								&& !DeadlyAt(s_learnHurts, Vector(g.x, g.y, gz)))
+							{
+								bestD = dd;
+								seed = Vector(g.x, g.y, gz);
+								sn = gn;
+							}
+						}
+					if (CNavNode::GetNode(&seed) || TheNavAreaGrid.GetNavArea(&seed, HumanHeight))
 						return true;
 					s_gapSeeds++;
 					s_edgeSeeds++;
-					made = new CNavNode(&e.land, &e.n, nullptr);
+					made = new CNavNode(&seed, &sn, nullptr);
 					return false;
 				}, LearnWatch(p0), true);
 				if (made)
