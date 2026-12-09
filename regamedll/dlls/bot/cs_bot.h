@@ -2161,6 +2161,13 @@ public:
 	// that change where they go, where guns are handed out and taken away, arenas. Nothing unless it's on
 	void LsIoTick();								// each think (cs_bot_update.cpp): a gun, an arena, a button to press
 	void LsIoPostUpdate();							// after the state machine: pressing a button
+	const char *m_lsShotWhy = "";					// (trace: what pulled the trigger last, and when - each sniper shot's note)
+	float m_lsShotWhyAt = -999.0f;
+	int m_lsShotClip = -1, m_lsShotGun = 0, m_lsShotFoe = 0;
+	float m_lsShotFoeHp = 0.0f;
+	void LsShotTag(const char *why) { m_lsShotWhy = why; m_lsShotWhyAt = gpGlobals->time; }
+	void LsShotNote();
+	bool LsOpeningOffAngle(const Vector &threat, const char *how);	// the opening hold off their AWP's line (cs_bot_ls_snipe.cpp)
 	bool LsIoDropMeant() const;					// its path goes down here on purpose (a drop the nav means), not off an edge by mistake
 	bool LsHnsDropMeant() const;					// Hide and Seek's ledge guard: its path drops here - not down a ladder (cs_bot_ls_melee.cpp)
 	bool LsHnsLadderDown(float *forward, float *strafe);	// Hide and Seek: down the ladder its path takes off a roof, the ledge guard's way (cs_bot_ls_melee.cpp)

@@ -112,6 +112,7 @@ extern cvar_t cv_bot_ls_deathrace;	// bot/cs_bot_ls_deathrace.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
+extern cvar_t cv_bot_ls_snipe_trap, cv_bot_ls_snipe_edge;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_hurtzone, cv_bot_ls_hurtzone_rescue;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
@@ -205,6 +206,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_snipe);
 	CVAR_REGISTER(&cv_bot_ls_snipe_open);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
+	CVAR_REGISTER(&cv_bot_ls_snipe_trap);	// (cs_bot_ls_snipe.cpp)
+	CVAR_REGISTER(&cv_bot_ls_snipe_edge);
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
 	CVAR_REGISTER(&cv_bot_ls_drtest);
 	CVAR_REGISTER(&cv_bot_ls_drtest2);
@@ -3625,7 +3628,10 @@ bool CCSBot::LsBangTick()
 	// (a semi-automatic needs the trigger let go between shots)
 	bool semi = pWeapon->m_iId == WEAPON_DEAGLE || pWeapon->m_iId == WEAPON_AWP || pWeapon->m_iId == WEAPON_SCOUT;
 	if (DotProduct(gpGlobals->v_forward, dir) > 0.996f && (!semi || LsTriggerTap()))
+	{
+		LsShotTag("bang through");
 		PrimaryAttack();
+	}
 	return true;
 }
 

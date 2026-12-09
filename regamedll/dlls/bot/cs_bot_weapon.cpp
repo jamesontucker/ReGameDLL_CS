@@ -210,6 +210,7 @@ void CCSBot::FireWeaponAtEnemy()
 					}
 					else
 					{
+						LsShotTag("attack");
 						PrimaryAttack();
 						// (Loner-Strike bot_ls_human 32: the quick-switch after an AWP shot - LsHumanQuirks)
 						if (IsUsingAWP() && LsHuman(LSH_QUIRKS))

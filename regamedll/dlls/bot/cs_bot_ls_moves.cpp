@@ -567,7 +567,10 @@ static void LsPrefireTick(CCSBot *me, const Vector &at, float &until, float &fir
 	// (a pistol or a pump needs the trigger let go between shots)
 	bool semi = me->IsUsingPistol() || me->IsUsingShotgun();
 	if (!semi || me->LsTriggerTap())
+	{
+		me->LsShotTag("prefire");
 		me->PrimaryAttack();
+	}
 }
 
 // ---- falling back -----------------------------------------------------------------------
@@ -1049,7 +1052,10 @@ bool CCSBot::LsBlindTick()
 		Vector at = GetLastKnownEnemyPosition() + Vector(0, 0, HalfHumanHeight);
 		SetLookAt("Loner-Strike: spraying blind", &at, PRIORITY_HIGH, 0.3f);
 		if (!IsActiveWeaponClipEmpty() && (!(IsUsingPistol() || IsUsingSniperRifle()) || int(now * 6.0f) % 2 == 0))
+		{
+			LsShotTag("blind spray");
 			PrimaryAttack();
+		}
 	}
 	return true;
 }

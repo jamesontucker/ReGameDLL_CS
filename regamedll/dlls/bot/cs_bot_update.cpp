@@ -499,6 +499,7 @@ void CCSBot::Update()
 
 		if (m_blindFire)
 		{
+			LsShotTag("flashed");
 			PrimaryAttack();
 		}
 
@@ -1124,6 +1125,7 @@ void CCSBot::Update()
 	LsRidePostUpdate();	// Loner-Strike: riding something (bot_ls_ride)
 	LsSjPostUpdate();	// Loner-Strike: SoccerJam movement, look and kicks (bot_ls_soccer)
 	LsZeZombieQueue();	// Loner-Strike: Zombie Escape's zombies at a ladder (bot_ls_ze_ladder_queue)
+	LsShotNote();	// Loner-Strike: trace of each sniper shot (bot_ls_trace)
 	LsArrivalPostUpdate();	// Loner-Strike: a step off a teleport's landing pad (bot_ls_snipe)
 	LsScopeTick();	// Loner-Strike: what a sniper looks at down the scope (bot_ls_snipe)
 	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
