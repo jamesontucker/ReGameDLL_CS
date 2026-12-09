@@ -3015,7 +3015,7 @@ void CCSBot::LsDrPathTick()
 					break;
 				if (!GroundBelow(q, 60.0f, &z, &n) || z < az - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				{
-					if (k > 0.0f && !(DrTest() & 4))
+					if (k > 0.0f && (DrTest() & 4))	// (off: taking off further on cost deathrun_death half its finishes)
 					{
 						takeoff.x += d.x * (k - 4.0f);
 						takeoff.y += d.y * (k - 4.0f);
@@ -3137,7 +3137,8 @@ void CCSBot::LsDrPathTick()
 		bool pointFloor = GroundBelow(np + Vector(0, 0, HalfHumanHeight), 150.0f, &pz, &pn) && !DeadlyAt(s_hurts, Vector(np.x, np.y, pz));
 		// (and only on a plain walk - within one area, or into the next it touches: not a teleport, a ladder, a jump-down)
 		const ConnectInfo &nx = m_path[m_pathIndex];
-		bool walk = nx.area == m_lastKnownArea || (m_lastKnownArea && !nx.ladder && nx.how <= GO_WEST && !LsDrSeparated(m_lastKnownArea, nx.area));
+		// (inside the area it's on only: across into the next one it cost deathrun_death half its finishes)
+		bool walk = nx.area == m_lastKnownArea;
 		if (len > 8.0f && pointFloor && walk)
 		{
 			d = d / len;
