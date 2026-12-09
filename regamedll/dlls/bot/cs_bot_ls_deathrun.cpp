@@ -228,6 +228,7 @@ static bool s_bodyDone = false;
 static int s_bodySeeds = 0;
 static std::vector<Link> s_learnLinks;			// gaps found while learning (linked when the areas are made)
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
+static std::vector<unsigned short> s_scannedSlant;	// ...and the slants between them
 static std::vector<Box> s_learnHurts;
 static std::vector<int> s_teleSeeded;			// trigger_teleports whose destination has been seeded
 static std::vector<int> s_ioSeeded;			// teleport destinations seeded for the map I/O (bot_ls_mapio)
@@ -587,6 +588,7 @@ void LsCourseLearnStart()
 	using namespace LsDr;
 	s_learnLinks.clear();
 	s_scanned.clear();
+	s_scannedSlant.clear();
 	s_teleSeeded.clear();
 	s_ioSeeded.clear();
 	s_gapSeeds = s_teleSeeds = s_slideSeeds = s_bodySeeds = 0;
@@ -827,7 +829,7 @@ CNavNode *LsCourseSeedSearch()
 		unsigned int id = node->GetID();
 		if (id >= s_scanned.size())
 			s_scanned.resize(id + 1024, 0);
-		if (s_scanned[id] == 0xff)
+		if (s_scanned[id] == 0x0f && id < s_scannedSlant.size() && s_scannedSlant[id] == 0x0fff)
 			continue;
 		// (and the four slants from a corner with no way on either side of it: deathrun_death's way past its pit platforms is a
 		// jump off the second one's corner onto a block off to the side - looked at only straight ahead, the course ended there)
@@ -835,18 +837,22 @@ CNavNode *LsCourseSeedSearch()
 			const CNavNode *a = node->GetConnectedNode((NavDirType)dir);
 			return !a || a->GetPosition()->z <= node->GetPosition()->z - 60.0f || DeadlyAt(s_learnHurts, *a->GetPosition());
 		};
-		for (int slant = 0; slant < 4; slant++)
+		if (id >= s_scannedSlant.size())
+			s_scannedSlant.resize(id + 1024, 0);
+		for (int slant = 0; slant < 12; slant++)
 		{
-			int bit = 1 << (4 + slant);
-			if (s_scanned[id] & bit)
+			// (every 22.5 degrees but the four straight ways: 1-3 between east and south, 5-7 south-west, 9-11, 13-15)
+			int step = slant + 1 + slant / 3;
+			unsigned short bit = (unsigned short)(1 << slant);
+			if (s_scannedSlant[id] & bit)
 				continue;
-			s_scanned[id] |= bit;
-			// (NE, SE, SW, NW: north is -y)
-			static const int sx[4] = { 1, 1, -1, -1 }, sy[4] = { -1, 1, 1, -1 };
-			static const int dA[4] = { NORTH, SOUTH, SOUTH, NORTH }, dB[4] = { EAST, EAST, WEST, WEST };
-			if (!noWay(dA[slant]) || !noWay(dB[slant]) || DeadlyAt(s_learnHurts, *node->GetPosition()))
+			s_scannedSlant[id] |= bit;
+			float ang = float(step) * float(M_PI) / 8.0f;	// (0 = east, +y = south)
+			Vector2D d(cosf(ang), sinf(ang));
+			// (the straight way it leans most toward has no way on)
+			int dom = Q_fabs(d.x) >= Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+			if (!noWay(dom) || DeadlyAt(s_learnHurts, *node->GetPosition()))
 				continue;
-			Vector2D d(float(sx[slant]) * 0.7071f, float(sy[slant]) * 0.7071f);
 			const Vector &p = *node->GetPosition();
 			bool runup = RunupBehind(p, d);
 			Vector land, n;
@@ -864,7 +870,7 @@ CNavNode *LsCourseSeedSearch()
 			Link link;
 			link.from = p;
 			link.to = land;
-			link.dir = slant < 2 ? EAST : WEST;	// (by its side-on way: the connection's direction is only a hint)
+			link.dir = dom;
 			if (CNavNode::GetNode(&land) || TheNavAreaGrid.GetNavArea(&land, HumanHeight))
 			{
 				s_learnLinks.push_back(link);
@@ -1127,6 +1133,7 @@ void LsCourseLinkAreas()
 		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })));
 	s_learnLinks.clear();
 	s_scanned.clear();
+	s_scannedSlant.clear();
 }
 
 // ---- the course, the traps and what's been learned this map ------------------------------------
