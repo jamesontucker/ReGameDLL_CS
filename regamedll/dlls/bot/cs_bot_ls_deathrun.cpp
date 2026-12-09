@@ -520,6 +520,16 @@ void LsCourseLearnStart()
 				pEnt->Use(nullptr, nullptr, USE_OFF, 0.0f);
 				opened++;
 			}
+		// (a crusher the map sends - a named train that kills what it rolls into - out of the way where it waits: dojo's log
+		// rests across the far end of its strips until the terrorist rolls it, and the floor under it was never learned)
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
+			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->dmg >= 100.0f && pEnt->pev->solid != SOLID_NOT
+				&& pEnt->pev->velocity.IsLengthLessThan(1.0f))
+			{
+				pEnt->pev->solid = SOLID_NOT;
+				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
+				opened++;
+			}
 		if (opened)
 			CONSOLE_ECHO("Loner-Strike nav learning: %d gates the map opens opened first\n", opened);
 	}
@@ -1094,6 +1104,22 @@ static void Resolve(Trap &t, const char *name, int depth)
 		{
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
 			AddBox(t, lo, hi);
+			// (a train: the way it rolls too, corner to corner, as wide as it is - dojo's log sweeps its strip)
+			if (FClassnameIs(pEnt->pev, "func_train") && !FStringNull(pEnt->pev->target))
+			{
+				Vector half = (hi - lo) * 0.5f, at = (lo + hi) * 0.5f;
+				CBaseEntity *pC = UTIL_FindEntityByTargetname(nullptr, STRING(pEnt->pev->target));
+				for (int k = 0; pC && k < 8 && t.partCount < MAX_PARTS; k++)
+				{
+					Vector to = pC->pev->origin;
+					Vector a(Q_min(at.x, to.x), Q_min(at.y, to.y), Q_min(at.z, to.z)), b(Q_max(at.x, to.x), Q_max(at.y, to.y), Q_max(at.z, to.z));
+					AddBox(t, a - half, b + half);
+					at = to;
+					if (FStringNull(pC->pev->target) || (pC->pev->spawnflags & SF_CORNER_WAITFORTRIG))
+						break;
+					pC = UTIL_FindEntityByTargetname(nullptr, STRING(pC->pev->target));
+				}
+			}
 			// (a door: where it goes too)
 			if (FClassnameIs(pEnt->pev, "func_door") || FClassnameIs(pEnt->pev, "func_water"))
 			{
