@@ -864,7 +864,7 @@ void LsCourseLinkAreas()
 namespace LsDr
 {
 
-const int MAX_PARTS = 12;
+const int MAX_PARTS = 48;	// (starwars' start button sets off a dozen things before its door: at 12 the door was left out)
 
 struct Trap
 {
