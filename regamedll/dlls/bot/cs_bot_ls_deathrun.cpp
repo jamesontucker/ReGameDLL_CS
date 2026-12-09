@@ -3903,6 +3903,17 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 					paced = tb.fStartSolid || tb.flFraction >= 1.0f;
 				}
+				// (at the edge short of the pace but moving on too fast to stop on it - come in on a slant, the floor running on
+				// past the area's edge: deathrun_death's conveyor start - a jump at the speed it has, if that one lands)
+				if (!paced && toEdge < 6.0f && speed > 110.0f && bot->pev->velocity.Make2D().IsLengthGreaterThan(180.0f))
+				{
+					Vector l2, n2;
+					s_jumpSpeed = speed;
+					s_learnHurts = s_hurts;
+					Vector from(o.x, o.y, bot->pev->origin.z - HalfHumanHeight);
+					paced = GapJumpVec(from, r.gapDir, false, &l2, &n2, false) && (l2 - r.landing).Make2D().IsLengthLessThan(96.0f);
+					s_jumpSpeed = 0.0f;
+				}
 				// (no holding the jump for a mate over the gap: on deathrun_death the runners go pillar after pillar close
 				// behind each other, and holding for the one ahead let the stock jump go late: 47% -> 26% finished)
 				if (paced)
