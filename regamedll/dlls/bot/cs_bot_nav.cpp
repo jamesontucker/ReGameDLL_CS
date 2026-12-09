@@ -130,6 +130,12 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 	if (m_isJumpCrouching)
 		return false;
 
+	// (Loner-Strike: a deathrun gap jump armed is the gap code's to take - LsDrDrive lets go of this one on the ground, and
+	// having called it, the bot "was jumping" for a second and the gap code's own jump was refused: jigsaw2's runners came
+	// off the edge of the walkway before the first pillar without jumping, five in five)
+	if (m_iTeam == CT && LsDrJumpArmed() && (pev->flags & FL_ONGROUND))
+		return false;
+
 	real_t dz = ground - GetFeetZ();
 
 	if (dz > StepHeight && !onlyJumpDown)
@@ -137,10 +143,7 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 		// dont restrict jump time when going up
 		if (Jump(MUST_JUMP))
 		{
-			// (Loner-Strike: not with a deathrun gap jump armed - its drive lets go of this jump on the ground, and the tuck
-			// that follows crouched the runner at the edge: it walked off crouched and fell short of jigsaw2's first pillar)
-			if (!(m_iTeam == CT && LsDrJumpArmed()))
-				m_isJumpCrouching = true;
+			m_isJumpCrouching = true;
 			m_isJumpCrouched = false;
 
 			StandUp();
@@ -154,8 +157,7 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 	{
 		if (Jump(mustJump))
 		{
-			if (!(m_iTeam == CT && LsDrJumpArmed()))
-				m_isJumpCrouching = true;
+			m_isJumpCrouching = true;
 			m_isJumpCrouched = false;
 
 			StandUp();

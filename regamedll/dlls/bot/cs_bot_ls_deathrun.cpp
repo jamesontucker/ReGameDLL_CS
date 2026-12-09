@@ -4574,7 +4574,15 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				{
 					if (me->IsCrouching())
 						me->StandUp();
-					if (me->Jump(MUST_JUMP))
+					// (the key pressed even when the bot "was jumping" lately: down from the last jump less than a second ago
+					// - jigsaw2's pillar to pillar - the stock jump refused the next one and the runner ran off the pillar)
+					bool jumped = me->Jump(MUST_JUMP);
+					if (!jumped && ground)
+					{
+						*buttons |= IN_JUMP;
+						jumped = true;
+					}
+					if (jumped)
 					{
 						r.jumpedAt = now;
 						r.hopTaken = r.hopSpeed;
