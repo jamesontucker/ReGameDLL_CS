@@ -2533,6 +2533,17 @@ bool CCSBot::LsDrTick()
 						{
 							PrimaryAttack();
 							r.shotAt = now;
+							if (cv_bot_ls_trace.value > 0.0f)
+							{
+								// (what the shot's line meets: the button, or what's in front of it)
+								TraceResult st;
+								UTIL_TraceLine(eye, eye + gpGlobals->v_forward * 256.0f, dont_ignore_monsters, dont_ignore_glass, ENT(pev), &st);
+								char note[128];
+								Q_snprintf(note, sizeof(note), "deathrun: shot at the door's button: hits %s '%s' at %.0f %.0f %.0f; weapon %d clip %d", st.pHit ? STRING(st.pHit->v.classname) : "-",
+									st.pHit ? STRING(st.pHit->v.targetname) : "", st.vecEndPos.x, st.vecEndPos.y, st.vecEndPos.z, GetActiveWeapon() ? GetActiveWeapon()->m_iId : -1,
+									GetActiveWeapon() ? GetActiveWeapon()->m_iClip : -1);
+								LsTraceNote(note);
+							}
 						}
 						ClearMovement();
 						LsWhy("deathrun: shoots the door's button");
