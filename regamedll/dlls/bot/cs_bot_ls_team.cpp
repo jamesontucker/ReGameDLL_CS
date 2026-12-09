@@ -2170,6 +2170,12 @@ void CCSBot::LsPairTick()
 		if (IsHiding() && (pLead->pev->origin - m_lsPairSpot).IsLengthLessThan(550.0f))
 			return;
 		m_lsPairHolding = false;
+		if (IsHiding() && IsFollowing() && GetFollowLeader() == pLead)
+		{
+			ContinueFollowing();
+			LsWhy("pair: on with the entry");
+			return;
+		}
 	}
 	if (leadHolds && gap < 700.0f)
 	{
