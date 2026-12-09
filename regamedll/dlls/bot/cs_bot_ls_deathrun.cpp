@@ -511,17 +511,27 @@ static void LearnDoorsBack();
 static void LearnDoorsToRest()
 {
 	LearnDoorsBack();	// (a learning before that never finished: its doors back first)
+	int movedOnTheWay = 0;
 	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door")) != nullptr;)
 	{
 		CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
-		if ((pEnt->pev->origin - pT->m_vecPosition1).IsLengthGreaterThan(1.0f) && pEnt->pev->velocity.IsLengthLessThan(1.0f))
+		// (one on its way at load - the first round's restart sending it back - is put where it's going, and stays there: its own
+		// move ends there anyway; deathrun_death's pit platforms were still sliding down while the learner looked across the pit)
+		if (pEnt->pev->velocity.IsLengthGreaterThan(1.0f))
+		{
+			UTIL_SetOrigin(pEnt->pev, pT->m_vecFinalDest);
+			pEnt->pev->velocity = g_vecZero;
+			movedOnTheWay++;
+			continue;
+		}
+		if ((pEnt->pev->origin - pT->m_vecPosition1).IsLengthGreaterThan(1.0f))
 		{
 			s_learnDoorsMoved.push_back(std::make_pair(EntityHandle<CBaseEntity>(pEnt), pEnt->pev->origin));
 			UTIL_SetOrigin(pEnt->pev, pT->m_vecPosition1);
 		}
 	}
-	if (!s_learnDoorsMoved.empty())
-		CONSOLE_ECHO("Loner-Strike: course learning: %d doors set where a round starts them\n", int(s_learnDoorsMoved.size()));
+	if (!s_learnDoorsMoved.empty() || movedOnTheWay)
+		CONSOLE_ECHO("Loner-Strike: course learning: %d doors set where a round starts them, %d on their way put where they're going\n", int(s_learnDoorsMoved.size()), movedOnTheWay);
 }
 
 static void LearnDoorsBack()
