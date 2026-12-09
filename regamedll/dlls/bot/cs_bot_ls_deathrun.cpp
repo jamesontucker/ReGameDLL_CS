@@ -2976,7 +2976,13 @@ void CCSBot::LsDrPathTick()
 			// (only well off to the side - a real corner jump: a floor just past the end of this one's edge is jumped
 			// straight, as before; slanting those cost deathrun_death's runners half their finishes)
 			float off = (to.how == NORTH || to.how == SOUTH) ? Q_max(eb->lo.x - e->hi.x, e->lo.x - eb->hi.x) : Q_max(eb->lo.y - e->hi.y, e->lo.y - eb->hi.y);
-			bool aside = off > 48.0f && !(DrTest() & 512);
+			// (or wherever the landing isn't ahead along the link's compass direction at all - deathrun_death's link off its
+			// start floor reads west with the pillar to the north: everything steered or measured along that way, the
+			// line-up and the floor's end, sent runners off the floor's side)
+			Vector2D toLand = (land - takeoff).Make2D();
+			float tl = toLand.Length();
+			bool skew = tl > 1.0f && DotProduct(toLand / tl, d) < 0.7f;
+			bool aside = (off > 48.0f || skew) && !(DrTest() & 512);
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
