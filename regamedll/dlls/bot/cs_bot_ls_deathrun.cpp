@@ -310,7 +310,9 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	float edgeOut = 0.5f * GenerationStepSize;
 	if (s_lsCourseLearning)
 	{
-		for (float k = 2.0f; k <= GenerationStepSize; k += 2.0f)
+		// (out to four steps: a small floor reached by a seed has that one node, the floor runs on past it with no nodes - the
+		// jump on from deathrun_death's block goes from its far end)
+		for (float k = 2.0f; k <= 4.0f * GenerationStepSize; k += 2.0f)
 		{
 			float ez;
 			Vector en;
@@ -319,8 +321,10 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			edgeOut = Q_max(edgeOut, k);
 		}
 	}
-	for (float L = 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + 0.1f; L += GenerationStepSize)
+	for (float L = 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + edgeOut + 0.1f; L += GenerationStepSize)
 	{
+		if (L < edgeOut + 16.0f)
+			continue;	// (still its own floor)
 		Vector col(p.x + d.x * L, p.y + d.y * L, p.z + 64.0f);
 		float gz;
 		Vector n;
