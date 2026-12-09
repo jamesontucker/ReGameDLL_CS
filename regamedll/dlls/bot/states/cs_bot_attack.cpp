@@ -457,6 +457,11 @@ void AttackState::OnUpdate(CCSBot *me)
 				StopAttacking(me);
 			}
 		}
+		// (Loner-Strike: and still down to one crouched right by it - the path's step just stood it up again
+		// whenever no crouch area was coming: the crouch above never lasted to the next frame, and four
+		// seekers stood stabbing over a hider in a corner for seconds, the stab's line over his head)
+		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f))
+			me->Crouch();
 
 		return;
 	}
