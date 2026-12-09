@@ -2545,7 +2545,7 @@ bool CCSBot::LsDrTick()
 								LsTraceNote(note);
 							}
 						}
-						ClearMovement();
+						LsHoldStill();	// (not ClearMovement: that lets go of the trigger too - the gun never fired)
 						LsWhy("deathrun: shoots the door's button");
 						return true;
 					}
@@ -2649,7 +2649,7 @@ bool CCSBot::LsDrTick()
 						LsWhy("deathrun: opens the door");
 					}
 					if (!(closer && gap.Length() > 14.0f && gap.Length() <= 120.0f))
-						ClearMovement();
+						LsHoldStill();	// (keeps the use key)
 					return true;
 				}
 			}
@@ -3048,7 +3048,7 @@ void CCSBot::LsDrPostUpdate()
 		Runner &r = s_run[idx];
 		if (r.done || now >= r.holdUntil || m_isEnemyVisible)
 			return;
-		ClearMovement();
+		LsHoldStill();	// (a hold keeps its trigger and use keys: ClearMovement let go of them, door buttons were never shot)
 		// (waiting on a floor that carries you - a conveyor, a push, a moving platform's edge - isn't
 		// standing still: walk against the drift so the wait doesn't end in the pit it carries you to)
 		Vector2D drift = pev->basevelocity.Make2D();
