@@ -197,6 +197,7 @@ struct LsPlans
 		float swingAt = 0.0f, xfSince = 0.0f;
 		Vector swingTo, swingLook;
 		int xfFoe = 0;
+		int pathLogged = -1;		// (bot_ls_trace: the stop whose way there it logged)
 		Throw thr;					// the throw itself: the saved one, or one worked out on the spot
 	};
 	// the last throw of each player
@@ -2775,6 +2776,75 @@ static bool PostGoal(CCSBot *me, P::Bot *b, bool hold)
 	return true;
 }
 
+// (bot_ls_trace) its way to a stop against the shortest one: the places it goes through, and when it's a detour,
+// what made the shortest one dear for it - the steps of that one its own path cost charged most for
+static void LogWay(CCSBot *me, int group, int stop, const Vector &dest)
+{
+	int n = me->LsPathLength();
+	if (n < 2)
+		return;
+	float len = 0.0f;
+	std::string places;
+	Place last = UNDEFINED_PLACE;
+	for (int i = 0; i < n; i++)
+	{
+		if (i)
+			len += float((me->LsPathPos(i) - me->LsPathPos(i - 1)).Length());
+		CNavArea *a = me->LsPathArea(i);
+		Place pl = a ? a->GetPlace() : UNDEFINED_PLACE;
+		if (pl != UNDEFINED_PLACE && pl != last)
+		{
+			const char *nm = TheNavAreaGrid.IDToName(pl);
+			places += places.empty() ? "" : ">";
+			places += nm ? nm : "?";
+			last = pl;
+		}
+	}
+	CNavArea *from = me->LsPathArea(0), *to = me->LsPathArea(n - 1);
+	Vector goal = dest;
+	ShortestPathCost sc;
+	float shortest = -1.0f;
+	std::string why;
+	if (from && to && from != to && NavAreaBuildPath(from, to, &goal, sc))
+	{
+		std::vector<CNavArea *> way;
+		for (CNavArea *a = to; a; a = a->GetParent())
+			way.push_back(a);
+		std::reverse(way.begin(), way.end());
+		shortest = 0.0f;
+		for (size_t i = 1; i < way.size(); i++)
+			shortest += float((*way[i]->GetCenter() - *way[i - 1]->GetCenter()).Length());
+		if (len > 1.25f * shortest + 200.0f)
+		{
+			// (each step of the shortest way on its own: what the bot's cost adds over the walk)
+			PathCost pc(me, FASTEST_ROUTE, true);
+			struct Step { float extra; CNavArea *a; };
+			std::vector<Step> steps;
+			for (size_t i = 1; i < way.size(); i++)
+			{
+				float keep = way[i - 1]->GetCostSoFar();
+				way[i - 1]->SetCostSoFar(0.0f);
+				float c = pc(way[i], way[i - 1], nullptr);
+				way[i - 1]->SetCostSoFar(keep);
+				float walk = float((*way[i]->GetCenter() - *way[i - 1]->GetCenter()).Length());
+				steps.push_back({ c < 0.0f ? 1.0e6f : c - walk, way[i] });
+			}
+			std::sort(steps.begin(), steps.end(), [](const Step &x, const Step &y) { return x.extra > y.extra; });
+			for (size_t i = 0; i < steps.size() && i < 3; i++)
+			{
+				const CNavArea *a = steps[i].a;
+				char buf[160];
+				Q_snprintf(buf, sizeof(buf), " %u@%.0f,%.0f+%.0f(%s%s%s%s%s friends=%d)", a->GetID(), a->GetCenter()->x, a->GetCenter()->y, steps[i].extra,
+					me->LsBadArea(a) ? "bad " : "", LsHintAreaCost(a, me->m_iTeam) != 1.0f ? "hint " : "", (a->GetAttributes() & NAV_CROUCH) ? "crouch " : "",
+					(a->GetAttributes() & NAV_JUMP) ? "jump " : "", LsOverFragile(a) ? "fragile " : "", a->GetPlayerCount(me->m_iTeam, me));
+				why += buf;
+			}
+		}
+	}
+	UTIL_LogPrintf("LS_PLAN way team=%s bot=\"%s\" group=%d stop=%d len=%.0f shortest=%.0f places=%s%s%s\n", P::TeamName(me->m_iTeam), STRING(me->pev->netname),
+		group, stop, len, shortest, places.c_str(), why.empty() ? "" : " dear:", why.c_str());
+}
+
 void P::SendGo(CCSBot *me, Bot *b)
 {
 	if (PostGoal(me, b, false))
@@ -3383,6 +3453,12 @@ bool P::Drive(CCSBot *me, Bot *b)
 				return true;
 			}
 			SendGo(me, b);
+		}
+		else if (cv_bot_ls_trace.value > 0.0f && b->pathLogged != b->stop && mine && me->IsMovingTo() && me->LsPathLength() > 1
+			&& (me->LsPathPos(me->LsPathLength() - 1) - b->dest).IsLengthLessThan(200.0f))
+		{
+			b->pathLogged = b->stop;
+			LogWay(me, b->group, b->stop, b->dest);
 		}
 		// (quietly till they've met someone; the knife out to run, if asked)
 		if (s.contactAt < 0.0f)
