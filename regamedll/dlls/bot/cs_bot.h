@@ -2164,7 +2164,8 @@ public:
 	const char *m_lsShotWhy = "";					// (trace: what pulled the trigger last, and when - each sniper shot's note)
 	float m_lsShotWhyAt = -999.0f;
 	int m_lsShotClip = -1, m_lsShotGun = 0, m_lsShotFoe = 0;
-	float m_lsShotFoeHp = 0.0f;
+	float m_lsShotFoeHp = 0.0f, m_lsShotFoeRange = 0.0f;
+	int m_lsShotFoeShow = 0;
 	void LsShotTag(const char *why) { m_lsShotWhy = why; m_lsShotWhyAt = gpGlobals->time; }
 	void LsShotNote();
 	bool LsOpeningOffAngle(const Vector &threat, const char *how);	// the opening hold off their AWP's line (cs_bot_ls_snipe.cpp)

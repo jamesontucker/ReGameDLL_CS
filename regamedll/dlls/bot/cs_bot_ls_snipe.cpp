@@ -1903,17 +1903,14 @@ void CCSBot::LsShotNote()
 				best = p;
 			}
 		}
-		const char *showed = "nobody near the crosshair";
-		float range = 0.0f;
-		if (best)
-		{
-			Vector o = best->pev->origin;
-			range = float((o - eye).Length());
-			showed = Clear(eye, o) ? "chest" : Clear(eye, o + Vector(0, 0, 22.0f)) ? "head" : Clear(eye, o - Vector(0, 0, 26.0f)) ? "legs" : "none";
-		}
+		// (how much of them showed: judged a frame before the shot, on the one it was at - after it, a kill's gone)
+		static const char *const shows[] = { "nobody near the crosshair", "none", "legs", "head", "chest" };
+		const char *showed = shows[clamp(m_lsShotFoeShow, 0, 4)];
+		float range = m_lsShotFoeRange;
 		// (hit: the one nearest the crosshair a frame ago lost health)
 		CBasePlayer *prev = m_lsShotFoe ? UTIL_PlayerByIndex(m_lsShotFoe) : nullptr;
 		bool hit = prev && (!prev->IsAlive() || prev->pev->health < m_lsShotFoeHp);
+		best = m_lsShotFoe ? UTIL_PlayerByIndex(m_lsShotFoe) : nullptr;
 		LsTraceNote(UTIL_VarArgs("sniper shot: %s, %s %.0f, showed %s, %s, saw them %.1f s ago, %s", why, best ? "at" : "-", range, showed,
 			IsEnemyVisible() ? "enemy in view" : "enemy not in view", GetTimeSinceLastSawEnemy(), hit ? "hit" : "missed"));
 	}
@@ -1940,6 +1937,14 @@ void CCSBot::LsShotNote()
 				m_lsShotFoe = i;
 				m_lsShotFoeHp = p->pev->health;
 			}
+		}
+		m_lsShotFoeShow = 0;
+		CBasePlayer *foe = m_lsShotFoe ? UTIL_PlayerByIndex(m_lsShotFoe) : nullptr;
+		if (foe)
+		{
+			Vector o = foe->pev->origin;
+			m_lsShotFoeRange = float((o - eye).Length());
+			m_lsShotFoeShow = Clear(eye, o) ? 4 : Clear(eye, o + Vector(0, 0, 22.0f)) ? 3 : Clear(eye, o - Vector(0, 0, 26.0f)) ? 2 : 1;
 		}
 	}
 }
