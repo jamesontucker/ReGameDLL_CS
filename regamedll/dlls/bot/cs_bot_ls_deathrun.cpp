@@ -1198,6 +1198,55 @@ static size_t IndexNav()
 }
 
 // Links the nav generation left out: ledges a jump climbs, walkable seams, gaps a running jump clears
+// A low passage from an area's edge on to another area, ducked (a body can't stand somewhere along it): where it comes out
+static bool LsDrCrawl(const Vector &p, const Vector2D &dv, const CNavArea *area, CNavArea **out, bool say)
+{
+	float fz = p.z;
+	bool low = false;
+	*out = nullptr;
+	for (float a = 8.0f; a <= 128.0f; a += 8.0f)
+	{
+		Vector q(p.x + dv.x * a, p.y + dv.y * a, fz + 30.0f);
+		float gz;
+		Vector gn;
+		if (UTIL_PointContents(q) == CONTENTS_SOLID)
+		{
+			if (say) CONSOLE_ECHO("  %.0f: solid at %.0f %.0f %.0f\n", a, q.x, q.y, q.z);
+			return false;
+		}
+		if (!GroundBelow(q, 80.0f, &gz, &gn) || gn.z < 0.7f || Q_fabs(gz - fz) > StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+		{
+			if (say) CONSOLE_ECHO("  %.0f: no floor / step / deadly (floor was %.0f)\n", a, fz);
+			return false;
+		}
+		fz = gz;
+		TraceResult tr;
+		Vector body(q.x, q.y, gz + HalfHumanHeight + 1.0f), duck(q.x, q.y, gz + 18.0f + 1.0f);
+		UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
+		bool lowHere = tr.fStartSolid;
+		if (lowHere)
+		{
+			low = true;
+			UTIL_TraceHull(duck, duck, ignore_monsters, head_hull, nullptr, &tr);
+			if (tr.fStartSolid)
+			{
+				if (say) CONSOLE_ECHO("  %.0f: no room even ducked (floor %.0f, %s)\n", a, gz, tr.pHit ? STRING(tr.pHit->v.classname) : "-");
+				return false;
+			}
+		}
+		if (say) CONSOLE_ECHO("  %.0f: floor %.0f%s\n", a, gz, lowHere ? " (low)" : "");
+		Vector at(q.x, q.y, gz + 8.0f);
+		CNavArea *b = TheNavAreaGrid.GetNavArea(&at);
+		if (b && b != area && Q_fabs(b->GetZ(&at) - gz) < StepHeight)
+		{
+			*out = b;
+			if (say) CONSOLE_ECHO("  -> area #%d%s\n", b->GetID(), low ? " (a crawl)" : " (no low spot: not a crawl)");
+			return low;
+		}
+	}
+	return false;
+}
+
 static void RepairLinks(size_t n, const char *who)
 {
 	// ledges a jump climbs: touching areas the next one 20-56 units up (over a step, within a duck-jump),
@@ -1451,37 +1500,8 @@ static void RepairLinks(size_t n, const char *who)
 					p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x) - dv.x * 4.0f;
 					p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) - dv.y * 4.0f : t;
 					p.z = area->GetZ(&p);
-					float fz = p.z;
-					bool low = false, ok = false;
 					CNavArea *dest = nullptr;
-					for (float a = 8.0f; a <= 128.0f; a += 8.0f)
-					{
-						Vector q(p.x + dv.x * a, p.y + dv.y * a, fz + 30.0f);
-						float gz;
-						Vector gn;
-						if (UTIL_PointContents(q) == CONTENTS_SOLID || !GroundBelow(q, 80.0f, &gz, &gn) || gn.z < 0.7f || Q_fabs(gz - fz) > StepHeight
-							|| DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
-							break;
-						fz = gz;
-						TraceResult tr;
-						Vector body(q.x, q.y, gz + HalfHumanHeight + 1.0f), duck(q.x, q.y, gz + 18.0f + 1.0f);
-						UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
-						if (tr.fStartSolid)
-						{
-							low = true;
-							UTIL_TraceHull(duck, duck, ignore_monsters, head_hull, nullptr, &tr);
-							if (tr.fStartSolid)
-								break;
-						}
-						Vector at(q.x, q.y, gz + 8.0f);
-						CNavArea *b = TheNavAreaGrid.GetNavArea(&at);
-						if (b && b != area && Q_fabs(b->GetZ(&at) - gz) < StepHeight)
-						{
-							dest = b;
-							ok = low;
-							break;
-						}
-					}
+					bool ok = LsDrCrawl(p, dv, area, &dest, false);
 					if (!ok || !dest || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
 						continue;
 					area->ConnectTo(dest, (NavDirType)dir);
@@ -4170,6 +4190,19 @@ void LsDrCommand()
 		DeadlyHurts(s_learnHurts);
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
+		return;
+	}
+	// ls_dr crawl <x> <y> <z> <dir>: the low-passage check from a floor spot
+	if (CMD_ARGC() >= 6 && FStrEq(CMD_ARGV(1), "crawl"))
+	{
+		TrainsAside trainsAside;
+		Vector p(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)));
+		Vector2D d;
+		DirectionToVector2D((NavDirType)(Q_atoi(CMD_ARGV(5)) & 3), &d);
+		DeadlyHurts(s_hurts);
+		CNavArea *A = TheNavAreaGrid.GetNavArea(&p), *B = nullptr;
+		CONSOLE_ECHO("ls_dr crawl from %.0f %.0f %.0f:\n", p.x, p.y, p.z);
+		LsDrCrawl(p, d, A, &B, true);
 		return;
 	}
 	// ls_dr ledge <x> <y> <z>: every touching area 20-56 units above the area at a spot, and whether a
