@@ -38,7 +38,8 @@ cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullpt
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
-// and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds)
+// and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
+// 131072 returning crushers aside, 262144 slants only from corners)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -1104,6 +1105,9 @@ CNavNode *LsCourseSeedSearch()
 			int dom = Q_fabs(d.x) >= Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
 			if (!noWay(dom) || DeadlyAt(s_learnHurts, *node->GetPosition()))
 				continue;
+			// (drtest 262144: only from a corner - no way on both straight ways the slant lies between)
+			if (DrOff(262144) && (!noWay(d.x > 0 ? EAST : WEST) || !noWay(d.y > 0 ? SOUTH : NORTH)))
+				continue;
 			const Vector &p = *node->GetPosition();
 			bool runup = RunupBehind(p, d);
 			Vector land, n;
@@ -1128,6 +1132,13 @@ CNavNode *LsCourseSeedSearch()
 				continue;
 			}
 			s_learnLinks.push_back(link);
+			// (the seed on the walk's grid too, as the straight ones: off it a second grid grows beside the first)
+			if (!DrOff(65536))
+			{
+				SnapSeed(&land, &n);
+				if (CNavNode::GetNode(&land) || TheNavAreaGrid.GetNavArea(&land, HumanHeight))
+					continue;
+			}
 			s_gapSeeds++;
 			return new CNavNode(&land, &n, nullptr);
 		}
