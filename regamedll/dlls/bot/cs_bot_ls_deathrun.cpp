@@ -4922,6 +4922,9 @@ void LsDrCommand()
 	if (CMD_ARGC() >= 3 && FStrEq(CMD_ARGV(1), "learntest"))
 	{
 		LearnDoorsToRest();
+		// (none away from rest in play: a few taken as moved anyway, at where they are, so the test has entries to go through)
+		for (CBaseEntity *pEnt = nullptr; s_learnDoorsMoved.size() < 4 && (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door")) != nullptr;)
+			s_learnDoorsMoved.push_back(std::make_pair(EntityHandle<CBaseEntity>(pEnt), pEnt->pev->origin));
 		int moved = int(s_learnDoorsMoved.size());
 		if (Q_atoi(CMD_ARGV(2)) == 1)
 		{
