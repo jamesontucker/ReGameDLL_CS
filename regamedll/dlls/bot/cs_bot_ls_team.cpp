@@ -383,6 +383,8 @@ void CCSBot::LsTeamTick()
 		m_lsRotateZone = -1;
 		m_lsForTimeRoll = -1;
 	}
+	// (an entry and its trade partner: bot_ls_pairs)
+	LsPairTick();
 
 	// a site being hit (two teammates down by it within seconds, off the radar and the kill
 	// feed): a CT elsewhere goes over to help, or not, by who it is - team players and the
@@ -1837,9 +1839,11 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 		return false;
 	}
 	int style = LsStyle();
-	if (style == LS_STYLE_CAMPER || style == LS_STYLE_CAREFUL || style == LS_STYLE_AWPER)
+	// (its own entry down: the partner's whole job - a careful one peeks too)
+	bool mate = LsPairMate() && static_cast<CBasePlayer *>(m_lsPairLead) == pVictim;
+	if (style == LS_STYLE_CAMPER || (style == LS_STYLE_CAREFUL && !mate) || style == LS_STYLE_AWPER)
 	{
-		LsTradeLog(this, pVictim, "hold (style)");
+		LsTradeLog(this, pVictim, mate ? "hold (style, pair)" : "hold (style)");
 		return false;
 	}
 	float now = gpGlobals->time;
@@ -1869,9 +1873,11 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 		peek += 0.2f;
 	else if (style == LS_STYLE_LURKER || style == LS_STYLE_NINJA)
 		peek -= 0.1f;
+	if (mate)
+		peek += 0.35f;
 	if (RANDOM_FLOAT(0.0f, 1.0f) > peek)
 	{
-		LsTradeLog(this, pVictim, "hold (roll)");
+		LsTradeLog(this, pVictim, mate ? "hold (roll, pair)" : "hold (roll)");
 		return false;
 	}
 	// (how far a swing it takes: the bold a wide one, an average one a step out)
@@ -1919,7 +1925,7 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 	}
 	Hide(&here, go - now + 0.2f, true);
 	LsWhy(how);
-	LsTradeLog(this, pVictim, how);
+	LsTradeLog(this, pVictim, mate ? (bold ? "trade: swing (pair)" : "trade: peek (pair)") : how);
 	return true;
 }
 
@@ -1946,6 +1952,253 @@ void CCSBot::LsTradePeekTick()
 	Run();
 	m_lsTradeAt = now;
 	LsWhy("trade: going");
+}
+
+// Pairs (bot_ls_pairs): people don't spread out one to a lane - an entry goes with a trade partner a
+// step behind, so whoever kills the entry is seen by the partner a moment later; a lurker goes alone.
+// At the start of each round (no plan on that side) a team's bots that play together - by teamwork
+// and skill, the bold to lead, the team players to follow; lurkers, loners, the bomb, a team's AWPer
+// and anyone on an order or a plan left out - pair up, up to half the team. The partner follows its
+// entry (180-500 behind); when the entry holds still it takes a crossfire spot by him (200-450 off,
+// seeing him and where he looks, from another angle, not in front of him). Over at the plant, the
+// push into the site (the execute has its own trader), an order or a plan, or when the entry dies -
+// that's the trade (LsTradeReact, a partner peeks far more often)
+cvar_t cv_bot_ls_pairs = { "bot_ls_pairs", "1", FCVAR_SERVER, 1.0f, nullptr };	// entries with trade partners (0: everyone its own way, as before)
+
+static int s_pairFormed[2] = { -1, -1 };
+
+bool CCSBot::LsPairMate() const
+{
+	return m_lsPairRound == LsRoundSerial() && m_lsPairLead.IsValid();
+}
+
+void CCSBot::LsPairsForm(int team, int round)
+{
+	s_pairFormed[team == TERRORIST ? 0 : 1] = round;
+	struct C { CCSBot *b; float entry, team; bool leadOnly, used; };
+	std::vector<C> c;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || FNullEnt(p->pev) || !p->IsBot() || !p->IsAlive() || p->m_iTeam != team)
+			continue;
+		CCSBot *b = static_cast<CCSBot *>(p);
+		b->m_lsPairRound = -1;
+		b->m_lsPairLead = nullptr;
+		b->m_lsPairWaits = 0;
+		if (b->LsOrderActive() || b->LsPlanOn() || b->IsCarryingBomb() || b->LsLoner() || (team == TERRORIST && b->LsLurksOtherSite())
+			|| (LsGunClass(b) == LSG_SNIPER && !CCSBot::LsWeaponModeOn()))
+			continue;
+		// (who plays with someone: the team players and the better ones mostly, a newer or a lone
+		// one now and then)
+		float team_ = b->LsTeamwork(), skill = b->LsSkill();
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.15f + 0.6f * team_ + 0.25f * skill)
+			continue;
+		int style = b->LsStyle();
+		c.push_back({ b, b->LsEntryScore(), team_, style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER, false });
+	}
+	if (c.size() < 2)
+		return;
+	std::sort(c.begin(), c.end(), [](const C &a, const C &z) { return a.entry > z.entry; });
+	int pairs = 0, most = int(c.size()) / 2;
+	for (size_t l = 0; l < c.size() && pairs < most; l++)
+	{
+		if (c[l].used)
+			continue;
+		int best = -1;
+		float bestScore = -1e9f;
+		for (size_t m = 0; m < c.size(); m++)
+		{
+			if (m == l || c[m].used || c[m].leadOnly)
+				continue;
+			float d = float((c[m].b->pev->origin - c[l].b->pev->origin).Length2D());
+			float sc = c[m].team + 0.3f * c[m].b->LsSkill() - d / 3000.0f + RANDOM_FLOAT(0.0f, 0.15f);
+			if (sc > bestScore)
+			{
+				bestScore = sc;
+				best = int(m);
+			}
+		}
+		if (best < 0)
+			break;
+		c[l].used = c[best].used = true;
+		CCSBot *lead = c[l].b, *mate = c[best].b;
+		mate->m_lsPairLead = lead;
+		mate->m_lsPairRound = round;
+		mate->m_lsPairHolding = false;
+		mate->m_lsPairStillAt = 0.0f;
+		mate->m_lsPairCheckAt = 0.0f;
+		pairs++;
+		UTIL_LogPrintf("LS_PAIR team=%s lead=\"%s\" mate=\"%s\" lead_entry=%.2f mate_team=%.2f mate_skill=%.2f\n", team == TERRORIST ? "T" : "CT",
+			STRING(lead->pev->netname), STRING(mate->pev->netname), c[l].entry, c[best].team, mate->LsSkill());
+	}
+}
+
+// A spot for a trade partner by its entry who's holding: 200-450 from him on the same level, in his sight
+// and in sight of where he looks, from another angle (25 degrees on), not out in front of him. False: none
+static bool LsPairCrossSpot(CCSBot *me, CBasePlayer *pLead, Vector *out, Vector *look)
+{
+	Vector lead = pLead->pev->origin;
+	Vector leadEye = lead + pLead->pev->view_ofs;
+	UTIL_MakeVectors(Vector(0.0f, pLead->pev->v_angle.y, 0.0f));
+	Vector fwd = gpGlobals->v_forward;
+	TraceResult tr;
+	UTIL_TraceLine(leadEye, leadEye + fwd * 1200.0f, ignore_monsters, ignore_glass, pLead->edict(), &tr);
+	Vector at = tr.vecEndPos - fwd * 24.0f;
+	float reach = float((at - leadEye).Length2D());
+	if (reach < 250.0f)
+		return false;
+	const Vector eyeUp(0, 0, 54.0f);
+	auto clear = [&](const Vector &a, const Vector &z) {
+		UTIL_TraceLine(a, z, ignore_monsters, ignore_glass, nullptr, &tr);
+		return tr.flFraction >= 1.0f;
+	};
+	Vector2D leadDir = (at - lead).Make2D();
+	leadDir.NormalizeInPlace();
+	float floorZ = lead.z - (pLead->pev->flags & FL_DUCKING ? 18.0f : 36.0f);
+	Vector best;
+	float bestScore = -1e9f;
+	int traces = 0;
+	auto consider = [&](const Vector &c, bool cover) {
+		float d = float((c - lead).Length2D());
+		if (d < 200.0f || d > 450.0f || Q_fabs(c.z - floorZ) > 90.0f || traces > 240)
+			return;
+		// (not out in front of him: the first one seen)
+		if (DotProduct((c - lead).Make2D(), leadDir) > 80.0f)
+			return;
+		Vector2D mine = (at - c).Make2D();
+		mine.NormalizeInPlace();
+		if (DotProduct(mine, leadDir) > 0.906f)
+			return;
+		float sc = -Q_fabs(d - 300.0f) + (cover ? 80.0f : 0.0f) - 0.15f * float((c - me->pev->origin).Length2D()) + RANDOM_FLOAT(0.0f, 40.0f);
+		if (sc <= bestScore)
+			return;
+		traces++;
+		if (!clear(c + eyeUp, at) || !clear(c + eyeUp, leadEye) || LsSpotCrowded(me, &c))
+			return;
+		bestScore = sc;
+		best = c;
+	};
+	for (HidingSpotList::iterator it = TheHidingSpotList.begin(); it != TheHidingSpotList.end(); it++)
+		consider(*(*it)->GetPosition(), true);
+	for (auto area : TheNavAreaList)
+		if ((*area->GetCenter() - lead).Make2D().IsLengthLessThan(450.0f))
+			consider(*area->GetCenter(), false);
+	if (bestScore < -1e8f)
+		return false;
+	*out = best;
+	*look = at;
+	return true;
+}
+
+void CCSBot::LsPairTick()
+{
+	if (cv_bot_ls_pairs.value <= 0.0f || LsSolo() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver() || (m_iTeam != TERRORIST && m_iTeam != CT))
+		return;
+	int round = LsRoundSerial();
+	float now = gpGlobals->time;
+	if (s_pairFormed[m_iTeam == TERRORIST ? 0 : 1] != round && TheCSBots()->GetElapsedRoundTime() > 0.5f)
+		LsPairsForm(m_iTeam, round);
+
+	// an entry with a partner a long way behind (held up, a longer way round): a moment for him to catch
+	// up, now and then, early in the round, out of a fight
+	if (m_lsPairRound != round)
+	{
+		if (m_lsPairWaits < 3 && now >= m_lsPairCheckAt && !IsAttacking() && LsFree() && IsMovingTo() == false && m_state == &m_huntState
+			&& TheCSBots()->GetElapsedRoundTime() < 50.0f && GetTimeSinceLastSawEnemy() > 5.0f && !LsPuppetActive())
+		{
+			m_lsPairCheckAt = now + 1.0f;
+			CCSBot *pMate = nullptr;
+			LsForTeammates(this, [&](CBasePlayer *p) {
+				if (p->IsBot() && static_cast<CCSBot *>(p)->m_lsPairRound == round && static_cast<CBasePlayer *>(static_cast<CCSBot *>(p)->m_lsPairLead) == this)
+					pMate = static_cast<CCSBot *>(p);
+			});
+			if (pMate && (pMate->pev->origin - pev->origin).IsLengthGreaterThan(900.0f) && pMate->IsFollowing())
+			{
+				m_lsPairWaits++;
+				m_lsPuppet.any = true;
+				m_lsPuppet.holdUntil = now + RANDOM_FLOAT(1.0f, 2.0f);
+				Q_strlcpy(m_lsPuppet.holdTag, "ls");
+				LsWhy("pair: letting the partner catch up");
+			}
+		}
+		return;
+	}
+
+	CBasePlayer *pLead = m_lsPairLead;
+	auto end = [&](const char *why) {
+		m_lsPairRound = -1;
+		m_lsPairHolding = false;
+		if (IsFollowing() && GetFollowLeader() == pLead)
+		{
+			StopFollowing();
+			if (m_state == &m_followState && !IsAttacking())
+				Idle();
+		}
+		UTIL_LogPrintf("LS_PAIR end bot=\"%s\" %s\n", STRING(pev->netname), why);
+	};
+	if (!pLead || !pLead->IsAlive() || pLead->m_iTeam != m_iTeam)
+	{
+		m_lsPairRound = -1;
+		m_lsPairHolding = false;
+		return;
+	}
+	if (TheCSBots()->IsBombPlanted())
+		return end("planted");
+	if (LsOrderActive() || LsPlanOn() || m_lsCallRound == round)
+		return end("order");
+	if (IsCarryingBomb())
+		return end("bomb");
+	if (m_lsPushRound == round)
+		return end("push");
+	if (now < m_lsPairCheckAt)
+		return;
+	m_lsPairCheckAt = now + 0.4f;
+	if (IsAttacking() || !LsFree() || m_lsPeekAt > 0.0f || now - m_lsTradeAt < 4.0f || m_state == &m_investigateNoiseState || IsUsingGrenade()
+		|| m_state == &m_fetchBombState || m_lsSwapBox.IsValid() || m_isWaitingToTossGrenade)
+		return;
+	float leadSpeed = float(pLead->pev->velocity.Make2D().Length());
+	if (leadSpeed > 30.0f)
+		m_lsPairStillAt = 0.0f;
+	else if (m_lsPairStillAt <= 0.0f)
+		m_lsPairStillAt = now;
+	bool leadHolds = m_lsPairStillAt > 0.0f && now - m_lsPairStillAt > 1.5f;
+	float gap = float((pLead->pev->origin - pev->origin).Length());
+	if (m_lsPairHolding)
+	{
+		// (at its spot: there while he holds by it; he moves on, so does it)
+		if (IsHiding() && (pLead->pev->origin - m_lsPairSpot).IsLengthLessThan(550.0f))
+			return;
+		m_lsPairHolding = false;
+	}
+	if (leadHolds && gap < 700.0f)
+	{
+		Vector spot, look;
+		if (LsPairCrossSpot(this, pLead, &spot, &look))
+		{
+			m_lsPairHolding = true;
+			m_lsPairSpot = spot;
+			m_lsPairLook = look;
+			float secs = RANDOM_FLOAT(15.0f, 30.0f);
+			Hide(&spot, secs, true);
+			SetLookAt("Loner-Strike: the crossfire", &m_lsPairLook, PRIORITY_LOW, 3.0f);
+			LsWhy("pair: crossfire by the entry");
+			UTIL_LogPrintf("LS_PAIR cross bot=\"%s\" lead=\"%s\" dist=%.0f\n", STRING(pev->netname), STRING(pLead->pev->netname),
+				float((spot - pLead->pev->origin).Length2D()));
+			return;
+		}
+	}
+	// (with him: back on his heels after anything else it did)
+	if (!IsFollowing() || GetFollowLeader() != pLead)
+	{
+		Follow(pLead);
+		LsWhy("pair: with the entry");
+	}
+	else if (m_state != &m_followState && (m_state == &m_huntState || m_state == &m_idleState) && gap > 600.0f)
+	{
+		ContinueFollowing();
+		LsWhy("pair: back with the entry");
+	}
 }
 
 // A teammate went down to someone this bot can't see: it knows roughly where the shots came

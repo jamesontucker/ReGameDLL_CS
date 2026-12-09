@@ -1113,6 +1113,16 @@ public:
 	void LsAvenge(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a teammate killed by someone it can't see
 	bool LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vector &heard);	// ...the trade, by who it is (cs_bot_ls_team.cpp)
 	void LsTradePeekTick();							// ...the swing it decided on, when it's time
+	void LsPairTick();								// pairs: with its entry as his trade partner (bot_ls_pairs)
+	static void LsPairsForm(int team, int round);	// ...who goes with whom, at the start of a round
+	bool LsPairMate() const;						// someone's trade partner this round
+	EntityHandle<CBasePlayer> m_lsPairLead;			// (the one it goes with, this round)
+	int m_lsPairRound = -1;
+	float m_lsPairCheckAt = 0.0f;
+	float m_lsPairStillAt = 0.0f;					// (its entry has kept still since then)
+	bool m_lsPairHolding = false;					// (at a crossfire spot by him)
+	Vector m_lsPairSpot, m_lsPairLook;
+	int m_lsPairWaits = 0;							// an entry: times this round it let its partner catch up
 	float m_lsPeekAt = 0.0f, m_lsPeekUntil = 0.0f;	// (a trade's swing: when it goes, and till when it's on)
 	Vector m_lsPeekTo, m_lsPeekLook;
 	bool LsPlayForTime();							// a CT alone against several before the plant: fall back

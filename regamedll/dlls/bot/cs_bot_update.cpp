@@ -1017,7 +1017,8 @@ void CCSBot::Update()
 
 		// decide whether to continue following them
 		const float highTeamwork = 0.85f;
-		if (LsTeamwork() < highTeamwork)
+		// (Loner-Strike: a trade partner stays with its entry: LsPairTick says when it's over)
+		if (LsTeamwork() < highTeamwork && !LsPairMate())
 		{
 			float minFollowDuration = 15.0f;
 			if (GetFollowDuration() > minFollowDuration + 40.0f * LsTeamwork())
