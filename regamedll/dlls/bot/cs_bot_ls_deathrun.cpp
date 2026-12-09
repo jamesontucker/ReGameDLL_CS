@@ -39,7 +39,8 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
-// 131072 returning crushers aside, 262144 slants only from corners)
+// 131072 returning crushers aside, 262144 slants only from corners, 524288 small floor
+// areas only where no area at all under a link's end, 1048576 a link's end area not looked for at its own height)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -1403,7 +1404,7 @@ void LsCourseLinkAreas()
 		{
 			// (an area under it doesn't count - the pit's floor 112 below deathrun_death's block took its link)
 			CNavArea *under = TheNavAreaGrid.GetNavArea(&e);
-			bool have = under && Q_fabs(under->GetZ(&e) - (e.z - 8.0f)) < StepHeight + 8.0f;
+			bool have = under && (DrOff(524288) || Q_fabs(under->GetZ(&e) - (e.z - 8.0f)) < StepHeight + 8.0f);
 			if (!have && small < 64)
 			{
 				size_t before = TheNavAreaList.size();
@@ -1424,7 +1425,7 @@ void LsCourseLinkAreas()
 		CNavArea *from = TheNavAreaGrid.GetNavArea(&a);
 		CNavArea *to = TheNavAreaGrid.GetNavArea(&b);
 		// (one at the end's own height, not a floor far under it)
-		if (to && Q_fabs(to->GetZ(&b) - (b.z - 8.0f)) > StepHeight + 8.0f)
+		if (to && !DrOff(1048576) && Q_fabs(to->GetZ(&b) - (b.z - 8.0f)) > StepHeight + 8.0f)
 		{
 			CNavArea *near = nullptr;
 			float best = 1e9f;
