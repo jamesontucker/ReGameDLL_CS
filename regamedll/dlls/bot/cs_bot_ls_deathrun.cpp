@@ -2890,7 +2890,10 @@ void CCSBot::LsDrPathTick()
 		// corridor's last platform round the corner onto the walkway down the right: along the line it really flies)
 		{
 			const Extent *eb = B->GetExtent();
-			bool aside = (to.how == NORTH || to.how == SOUTH) ? (eb->hi.x < e->lo.x || eb->lo.x > e->hi.x) : (eb->hi.y < e->lo.y || eb->lo.y > e->hi.y);
+			// (only well off to the side - a real corner jump: a floor just past the end of this one's edge is jumped
+			// straight, as before; slanting those cost deathrun_death's runners half their finishes)
+			float off = (to.how == NORTH || to.how == SOUTH) ? Q_max(eb->lo.x - e->hi.x, e->lo.x - eb->hi.x) : Q_max(eb->lo.y - e->hi.y, e->lo.y - eb->hi.y);
+			bool aside = off > 48.0f;
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
@@ -3043,7 +3046,10 @@ void CCSBot::LsDrPathTick()
 		Vector pn;
 		const Vector &np = m_path[m_pathIndex].pos;
 		bool pointFloor = GroundBelow(np + Vector(0, 0, HalfHumanHeight), 150.0f, &pz, &pn) && !DeadlyAt(s_hurts, Vector(np.x, np.y, pz));
-		if (len > 8.0f && pointFloor)
+		// (and only on a plain walk - within one area, or into the next it touches: not a teleport, a ladder, a jump-down)
+		const ConnectInfo &nx = m_path[m_pathIndex];
+		bool walk = nx.area == m_lastKnownArea || (m_lastKnownArea && !nx.ladder && nx.how <= GO_WEST && !LsDrSeparated(m_lastKnownArea, nx.area));
+		if (len > 8.0f && pointFloor && walk)
 		{
 			d = d / len;
 			for (float a = 16.0f; a <= Q_min(96.0f, len); a += 8.0f)
@@ -3054,6 +3060,9 @@ void CCSBot::LsDrPathTick()
 				if (UTIL_PointContents(q) == CONTENTS_SOLID)
 					break;	// (a wall or a corner on the line: no hole this way - the spawn room's corner read as one)
 				if (GroundBelow(q, 150.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+					continue;
+				// (a hole: deadly at its bottom, or no bottom - a drop to a floor below is a way down, not a hole)
+				if (GroundBelow(q, 1200.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 					continue;
 				if (r.floorWaitSince <= 0.0f)
 					r.floorWaitSince = now;
@@ -3308,7 +3317,9 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		Q_snprintf(note, sizeof(note), "deathrun: down at %.0f %.0f %.0f, %.0f u/s", bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.Make2D().Length());
 		static_cast<CCSBot *>(bot)->LsTraceNote(note);
 	}
-	if (ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT)
+	edict_t *gEnt = bot->pev->groundentity;
+	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
+	if (ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
 	{
 		Vector2D v = bot->pev->velocity.Make2D();
 		float sp = v.Length();
@@ -3328,6 +3339,8 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			}
 		}
 	}
+	if (ground && r.wasAir)
+		r.hopTaken = 0.0f;	// (once per hop, on its own landing: not every landing after)
 	r.wasAir = !ground;
 	if (ground && now < r.brakeUntil && bot->m_iTeam == CT)
 	{
@@ -3385,7 +3398,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			TraceResult tb;
 			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 			// (and deathrun's small blocks: backing off one for a run-up is backing into the hole behind it)
-			if (tb.fStartSolid || tb.flFraction >= 1.0f)
+			if (LsZeOn() && (tb.fStartSolid || tb.flFraction >= 1.0f))
 				r.backUntil = 0.0f;
 		}
 		else
@@ -3413,11 +3426,36 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				// (fast enough for the gap it is, in every mode: a short one from a standing start at its very edge wants a step
 				// or two of run, not a full run from 40 units back - temple's runners, crowded at the edge of its first gap,
 				// couldn't back up for one, stood "stuck" and the stuck jump dropped them in)
-				float needSpeed = Q_max(120.0f, Q_min(200.0f, Q_max(0.0f, need + toEdge) / 0.6f));
+				float shortNeed = Q_max(120.0f, Q_min(200.0f, Q_max(0.0f, need + toEdge) / 0.6f));
+				float needSpeed = LsZeOn() ? shortNeed : 200.0f;
+				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
+				// right behind, as in temple's crowd at its first gap)
+				if (!LsZeOn() && toEdge < 6.0f)
+				{
+					for (int c = 1; c <= gpGlobals->maxClients; c++)
+					{
+						CBasePlayer *p = UTIL_PlayerByIndex(c);
+						if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
+							continue;
+						Vector2D rel = p->pev->origin.Make2D() - o;
+						if (DotProduct(rel, r.gapDir) < 0.0f && rel.IsLengthLessThan(48.0f))
+						{
+							needSpeed = shortNeed;
+							break;
+						}
+					}
+				}
 				// (a hop's pace held close: a third too fast carried runners past temple's small blocks - and with no floor
 				// behind to back up onto for a run at it, what pace there is)
-				bool paced = r.hopSpeed > 0.0f ? (speed > 0.7f * r.hopSpeed && speed < 1.15f * r.hopSpeed) : speed > needSpeed;
-				if (!paced && r.hopSpeed > 0.0f && speed > 0.6f * r.hopSpeed && speed < 1.15f * r.hopSpeed && toEdge < 6.0f)
+				// (a hop's pace held close where the landing's a small block - a hole just past it - else the old leeway:
+				// deathrun_death's hops onto its turning pillars want it)
+				float hz;
+				Vector hn;
+				Vector past(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
+				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
+				float top = smallBlock ? 1.15f : 1.35f;
+				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
+				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
 					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
 					TraceResult tb;
@@ -3437,7 +3475,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
 					mateInWay = along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (past the edge: over the gap or on the landing)
 				}
-				if (mateInWay || Q_fabs(lat) > 20.0f)
+				if (mateInWay || Q_fabs(lat) > 32.0f)
 					paced = false;
 				if (paced)
 				{
