@@ -2538,6 +2538,17 @@ bool CCSBot::LsDrTick()
 						LsWhy("deathrun: shoots the door's button");
 						return true;
 					}
+					// (and again whenever the path in hand isn't to it - the course's own path took over and walked the runner back
+					// to the door, where it stood "going to the button" for whole rounds)
+					{
+						Vector sz2 = pBtn->pev->absmax - pBtn->pev->absmin, f2 = aim;
+						if (sz2.x < sz2.y)
+							f2.x += (pev->origin.x >= aim.x ? 1.0f : -1.0f) * (0.5f * sz2.x + 20.0f);
+						else
+							f2.y += (pev->origin.y >= aim.y ? 1.0f : -1.0f) * (0.5f * sz2.y + 20.0f);
+						if (HasPath() && (GetPathEndpoint() - f2).Make2D().IsLengthGreaterThan(64.0f))
+							r.moveState = -1.0f;
+					}
 					if (r.moveState != m_stateTimestamp || !HasPath())
 					{
 						// (right up to its face, by the path: where it's seen from, or where walking up clears the way to it - starwars'
