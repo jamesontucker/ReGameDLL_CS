@@ -1876,20 +1876,22 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 	}
 	// (how far a swing it takes: the bold a wide one, an average one a step out)
 	bool bold = skill >= 0.55f && aggro >= 0.45f;
-	float most = bold ? 420.0f : 200.0f;
+	// (a trade's a swing off the angle it's on, not a run across the map: the 3 s it has are gone by the time
+	// a long run ends - the nearest spot that sees him, a little further only if there's none)
+	float most = bold ? 260.0f : 160.0f;
 	Vector spot;
-	if (!LsTradeSwingSpot(this, foe, pVictim->pev->origin, most, &spot))
+	if (!LsTradeSwingSpot(this, foe, pVictim->pev->origin, most, &spot) && !LsTradeSwingSpot(this, foe, pVictim->pev->origin, most * 1.7f, &spot))
 	{
 		LsTradeLog(this, pVictim, "no spot");
 		return false;
 	}
 	// (a person's reaction: the better ones quicker; an average one with a flash throws it first)
-	float react = 0.2f + 0.7f * (1.0f - skill) + RANDOM_FLOAT(0.0f, 0.3f);
+	float react = 0.1f + 0.45f * (1.0f - skill) + RANDOM_FLOAT(0.0f, 0.2f);
 	const char *how = bold ? "trade: swing" : "trade: peek";
 	if (!bold && (pev->weapons & (1 << WEAPON_FLASHBANG)) && !IsUsingGrenade() && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.3f * team)
 	{
 		LsNadeStart(WEAPON_FLASHBANG, heard, 0.0f);
-		react += 1.0f;
+		react += 0.7f;
 		how = "trade: flash, then the peek";
 	}
 	// (two going for the same man go together: the first one's moment, give or take)
