@@ -4237,7 +4237,13 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 	}
 	if (ground && r.wasAir)
+	{
 		r.landedAt = now;
+		// (down from a jump: its path's next look straight away - on a small pillar the next jump is due within a few frames,
+		// and the tenth of a second to the next full think ran jigsaw2's runners off its far side)
+		if (bot->m_iTeam == CT && now - r.jumpedAt < 1.5f)
+			static_cast<CCSBot *>(bot)->LsThinkSoon();
+	}
 	if (ground && r.wasAir)
 		r.hopTaken = 0.0f;	// (once per hop, on its own landing: not every landing after)
 	r.wasAir = !ground;

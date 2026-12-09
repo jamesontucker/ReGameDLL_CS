@@ -137,7 +137,10 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 		// dont restrict jump time when going up
 		if (Jump(MUST_JUMP))
 		{
-			m_isJumpCrouching = true;
+			// (Loner-Strike: not with a deathrun gap jump armed - its drive lets go of this jump on the ground, and the tuck
+			// that follows crouched the runner at the edge: it walked off crouched and fell short of jigsaw2's first pillar)
+			if (!(m_iTeam == CT && LsDrJumpArmed()))
+				m_isJumpCrouching = true;
 			m_isJumpCrouched = false;
 
 			StandUp();
@@ -151,7 +154,8 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 	{
 		if (Jump(mustJump))
 		{
-			m_isJumpCrouching = true;
+			if (!(m_iTeam == CT && LsDrJumpArmed()))
+				m_isJumpCrouching = true;
 			m_isJumpCrouched = false;
 
 			StandUp();

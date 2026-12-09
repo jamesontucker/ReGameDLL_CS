@@ -250,6 +250,10 @@ public:
 	};
 	BotRelationshipTeam BotRelationship(CBasePlayer *pTarget) const;
 
+	// Loner-Strike: the next full think on the next command, not up to a tenth of a second later (a deathrun runner just down
+	// on a pillar: the next jump is due within a few frames)
+	void LsThinkSoon() { m_flNextFullBotThink = 0.0f; }
+
 protected:
 #ifndef REGAMEDLL_FIXES
 	// Do a "client command" - useful for invoking menu choices, etc.
