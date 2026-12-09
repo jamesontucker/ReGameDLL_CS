@@ -512,6 +512,19 @@ static int LsZpPickSpot(const Vector &mid, int group, bool moving = false)
 				score -= 0.4f;
 		if (overrun)
 			continue;
+		// (in reach of another group's guns: a zombie on one is in the other's fire too - two camps
+		// across the map are two fights the zombies take one at a time)
+		float other = 1.0e9f;
+		for (int g = 0; g < s_zpGroups; g++)
+			if (g != group && s_zpGroup[g].base >= 0)
+				other = Q_min(other, LsZpDist2D(s_zpSpot[s_zpGroup[g].base].at, s.at));
+		if (other < 1.0e8f)
+		{
+			if (other >= 600.0f && other <= 1300.0f)
+				score += 0.6f;
+			else if (other > 2200.0f)
+				score -= 0.6f * Q_min(1.0f, (other - 2200.0f) / 1500.0f);
+		}
 		if (best < 0 || score > bestScore)
 		{
 			best = i;
@@ -729,7 +742,11 @@ static void LsZpBaseUpkeep()
 		}
 		else if (s_zpGroup[g].members == 1 && s_zpGroups > 1)
 		{
+			// (the last of its group goes over to another only when it's close: a run across the map
+			// alone is where they were caught - 357 lone switches on dust2, 150 of them 800+ away)
 			int to = LsZpNearestGroup(pHuman->pev->origin, g);
+			if (to >= 0 && s_zpGroup[to].base >= 0 && LsZpDist2D(s_zpSpot[s_zpGroup[to].base].at, pHuman->pev->origin) > 900.0f)
+				to = -1;
 			if (to >= 0)
 			{
 				s_zpGroupOf[i] = to;
