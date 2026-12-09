@@ -31,6 +31,8 @@ cvar_t cv_bot_ls_snipe = { "bot_ls_snipe", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_snipe_trap = { "bot_ls_snipe_trap", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (a long way off with only an edge of them showing: no shot yet; 0 the shot goes)
 cvar_t cv_bot_ls_snipe_edge = { "bot_ls_snipe_edge", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (the CTs' opening hold off the Ts' AWP's line once it's known; 0 stays)
+cvar_t cv_bot_ls_snipe_offangle = { "bot_ls_snipe_offangle", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 namespace
@@ -555,7 +557,7 @@ void CCSBot::LsOpeningTick()
 	}
 	// (their AWP on the line: seen with one, or hit by one - off its line, to where it still sees their ways in)
 	// (the CTs' hold: the Ts' AWP at mid is the one taking that fight; theirs stays on its line)
-	if (c.opening && c.openRound == round && IsAlive() && !c.openTried && m_iTeam == CT)
+	if (c.opening && c.openRound == round && IsAlive() && !c.openTried && m_iTeam == CT && cv_bot_ls_snipe_offangle.value > 0.0f)
 	{
 		CBasePlayer *awp = nullptr;
 		CBasePlayer *hitBy = GetAttacker();
@@ -743,7 +745,7 @@ void CCSBot::LsOpeningTick()
 	// there 4-8 s late without)
 	Hurry(way / OPEN_MY_SPEED + 1.5f);
 	// (their AWP held a line onto this spot in an earlier round: somewhere off it from the start)
-	if (s_open.awpKnown[side] && side == 1)
+	if (s_open.awpKnown[side] && side == 1 && cv_bot_ls_snipe_offangle.value > 0.0f)
 	{
 		Vector threat = s_open.awpAt[side] + Vector(0, 0, 17.0f);
 		if (Clear(threat, spot + Vector(0, 0, OPEN_CHEST)) || Clear(threat, spot + Vector(0, 0, OPEN_HEAD)))
