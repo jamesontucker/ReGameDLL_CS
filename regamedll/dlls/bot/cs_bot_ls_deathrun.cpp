@@ -3462,6 +3462,20 @@ bool CCSBot::LsDrTick()
 						MoveTo(&front, FASTEST_ROUTE);
 						r.moveState = m_stateTimestamp;
 					}
+					// (the last stretch by hand: the nav can end short of its face - jigsaw2's boton1 sits behind a wall that a trigger
+					// right in front of it takes away; the path stopped 78 short and the runner stood there for whole rounds)
+					{
+						Vector size = pBtn->pev->absmax - pBtn->pev->absmin, front = aim;
+						if (size.x < size.y)
+							front.x += (pev->origin.x >= aim.x ? 1.0f : -1.0f) * (0.5f * size.x + 20.0f);
+						else
+							front.y += (pev->origin.y >= aim.y ? 1.0f : -1.0f) * (0.5f * size.y + 20.0f);
+						Vector step(front.x, front.y, pev->origin.z);
+						float far2 = (step - pev->origin).Make2D().Length();
+						if (far2 > 6.0f && far2 < 200.0f && Q_fabs(front.z - pev->origin.z) < 80.0f
+							&& (!HasPath() || (GetPathEndpoint() - pev->origin).Make2D().IsLengthLessThan(48.0f)))
+							MoveTowardsPosition(&step);
+					}
 					if (r.pressSince <= 0.0f)
 						r.pressSince = now;
 					LsWhy("deathrun: to the door's button");
