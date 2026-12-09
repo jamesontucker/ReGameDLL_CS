@@ -41,7 +41,7 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
 // 131072 returning crushers kept solid (opt-in), 262144 slants only from corners, 524288 small floor
 // areas only where no area at all under a link's end, 1048576 a link's end area not looked for at its own height,
-// 2097152 no lip run-up for edge jumps)
+// 2097152 no lip run-up for edge jumps, 4194304 no hurt check along a jump's arc)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -462,7 +462,29 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 				zk = Q_max(zk, dz);
 			Vector cur(p.x + d.x * (edgeOut + vh * tk), p.y + d.y * (edgeOut + vh * tk), p.z + zk + centre);
 			UTIL_TraceHull(prev, cur, ignore_monsters, duck ? head_hull : human_hull, nullptr, &tr);
-			if (tr.fStartSolid || tr.flFraction < 1.0f)
+			// (through a hurt standing up off the floor - a laser across the way: deathrun_starwars' 100-damage laser had a gap link
+			// straight through it and runners died in the air by the dozen; drtest 4194304 off)
+			bool hurtArc = false;
+			if (!DrOff(4194304))
+				for (int h = 1; h <= 2 && !hurtArc; h++)
+				{
+					Vector q = prev + (cur - prev) * (0.5f * h);
+					q.z -= centre;
+					for (const Box &bx : s_learnHurts)
+						if (bx.hi.z - bx.lo.z > StepHeight && bx.lo.z > p.z + dz - 120.0f && q.x >= bx.lo.x - 16.0f && q.x <= bx.hi.x + 16.0f
+							&& q.y >= bx.lo.y - 16.0f && q.y <= bx.hi.y + 16.0f && q.z <= bx.hi.z && q.z + HumanHeight >= bx.lo.z)
+						{
+							hurtArc = true;
+							break;
+						}
+				}
+			if (hurtArc)
+			{
+				clear = false;
+				if (say)
+					CONSOLE_ECHO("  %.0f: the arc goes through a hurt at piece %d\n", L, k);
+			}
+			else if (tr.fStartSolid || tr.flFraction < 1.0f)
 			{
 				clear = false;
 				if (say)
