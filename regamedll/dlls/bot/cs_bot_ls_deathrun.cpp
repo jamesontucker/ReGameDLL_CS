@@ -326,7 +326,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			edgeOut = Q_max(edgeOut, k);
 		}
 	}
-	const float Lstep = s_takeoffExact ? 8.0f : GenerationStepSize;
+	const float Lstep = s_takeoffExact ? 8.0f : (s_lsCourseLearning ? 0.5f * GenerationStepSize : GenerationStepSize);
 	for (float L = s_takeoffExact ? 24.0f : 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + edgeOut + 0.1f; L += Lstep)
 	{
 		if (L < edgeOut + 16.0f)
@@ -360,7 +360,10 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			}
 		}
 		// flight: takes off at the node's edge (half a step out), lands a little way in
-		float flight = L - edgeOut + 8.0f;
+		// (learning: off the very lip, the body's side still on the floor, and down with its front over the far one - a person's
+		// reach across a gap is a body's width more than middle to middle: deathrun_death's diamond island to the ledge by the
+		// south wall is 160 edge to edge; the runtime takes these from the lip, LsDrLinkJump)
+		float flight = L - edgeOut + 8.0f - ((s_lsCourseLearning && !s_takeoffExact) ? 22.0f : 0.0f);
 		float t = flight / vh;
 		float zAt = vz * t - 0.5f * g * t * t;
 		bool duck = false;
