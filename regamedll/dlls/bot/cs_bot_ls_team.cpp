@@ -1995,9 +1995,11 @@ void CCSBot::LsPairsForm(int team, int round)
 		// a newer or a lone one less. Not the loner rule (teamwork under 0.35): a pub roster is mostly
 		// that, and with it out nobody paired at all)
 		float team_ = b->LsTeamwork(), skill = b->LsSkill();
-		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.35f + 0.4f * team_ + 0.25f * skill)
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.6f + 0.3f * team_ + 0.2f * skill)
 			continue;
-		c.push_back({ b, b->LsEntryScore(), team_, style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER, false });
+		// (a rusher goes first, never a step behind; a camper anchors - it holds its angle when the
+		// entry goes down, so it isn't anyone's trade partner, but it can be the one a partner joins)
+		c.push_back({ b, b->LsEntryScore(), team_, style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER || style == LS_STYLE_CAMPER, false });
 	}
 	if (c.size() < 2)
 		return;
