@@ -4759,8 +4759,16 @@ static void TrailLeg(const Vector &from, const Vector &to, std::vector<Vector> &
 		Vector c = *area->GetCenter();
 		if (how <= GO_WEST)
 		{
+			// (where along the edge: the nearest to the point after it, off the walls - a big area's edge
+			// middle zigzags)
 			float half;
 			prev->ComputePortal(area, (NavDirType)how, &c, &half);
+			float room = half > 24.0f ? half - 16.0f : 0.0f;
+			const Vector &after = back.back();
+			if (how == GO_NORTH || how == GO_SOUTH)
+				c.x = clamp(after.x, c.x - room, c.x + room);
+			else
+				c.y = clamp(after.y, c.y - room, c.y + room);
 			c = TrailFloor(prev, c);
 		}
 		back.push_back(c);
