@@ -190,11 +190,18 @@ static void DeadlyHurts(std::vector<Box> &out)
 
 // A player standing on this floor spot is in one (feet to head overlapping the trigger, as the
 // engine tests it: both boxes padded a unit, so a floor 2 units over a deadly trigger still touches it)
+// (one standing up off the floor - a laser across a corridor - is touched by the body beside it too, half a body's width
+// out: deathrun_starwars' channel has a 100-damage laser with a gap beside it narrower than a body, and the course ran
+// through the gap; a whole round's runners died on it)
 static bool DeadlyAt(const std::vector<Box> &boxes, const Vector &floor)
 {
 	for (const Box &b : boxes)
-		if (floor.x >= b.lo.x && floor.x <= b.hi.x && floor.y >= b.lo.y && floor.y <= b.hi.y && floor.z <= b.hi.z + 2.0f && floor.z + HumanHeight >= b.lo.z - 2.0f)
+	{
+		float pad = b.lo.z > floor.z + StepHeight ? 16.0f : 0.0f;
+		if (floor.x >= b.lo.x - pad && floor.x <= b.hi.x + pad && floor.y >= b.lo.y - pad && floor.y <= b.hi.y + pad && floor.z <= b.hi.z + 2.0f
+			&& floor.z + HumanHeight >= b.lo.z - 2.0f)
 			return true;
+	}
 	return false;
 }
 
@@ -2223,6 +2230,7 @@ struct Runner
 	float shotAt = 0.0f;			// (a door button's last shot: a pistol fires once a press)
 	float duckUntil = 0.0f;			// (ducked through a low passage till then)
 	Vector doorThrough;				// (a door's gap it's going through, and till when)
+	int doorLink = -1;
 	float doorThroughUntil = 0.0f;
 	bool doorDuck = false;
 	float doorNoteAt = -9.0f;
@@ -2730,6 +2738,7 @@ bool CCSBot::LsDrTick()
 		bool shut = !DoorGap(r.openDoor, pev->origin, &through, &duck);
 		if (!shut)
 		{
+			r.doorLink = r.openDoor;
 			r.openDoor = -1;
 			r.pressSince = 0.0f;
 			r.holdUntil = 0.0f;
@@ -3643,8 +3652,19 @@ void CCSBot::LsDrPathTick()
 			r.doorThroughUntil = 0.0f;
 		else
 		{
-			if (r.doorDuck && left.IsLengthLessThan(96.0f))
-				r.duckUntil = now + 0.4f;
+			// (ducked only while that's still all there's room for: the door goes on opening - standing as soon as it can)
+			if (r.doorDuck && r.doorLink >= 0 && left.IsLengthGreaterThan(40.0f))
+			{
+				Vector t2;
+				bool d2 = true;
+				if (DoorGap(r.doorLink, pev->origin, &t2, &d2) && !d2)
+				{
+					r.doorDuck = false;
+					r.doorThrough = t2;
+				}
+			}
+			if (r.doorDuck && left.IsLengthLessThan(80.0f))
+				r.duckUntil = now + 0.2f;
 			LsSteer(r.doorThrough);
 			r.goalBy = "through the door"; r.goalByAt = now;
 			return;
