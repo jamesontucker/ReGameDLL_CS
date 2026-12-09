@@ -303,6 +303,21 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	}
 
 	const float vh = s_jumpSpeed > 0.0f ? s_jumpSpeed : 240.0f, vz = 268.0f, g = 800.0f;
+	// (learning: the jump is taken from where the floor really ends ahead, not half a step out from the node - a node sits up
+	// to a step short of a small platform's edge; deathrun_death's pit has stepping platforms 156 apart, made only from their
+	// very edge at a full run, and judged from the node the jump fell short and the course stopped at the pit)
+	float edgeOut = 0.5f * GenerationStepSize;
+	if (s_lsCourseLearning)
+	{
+		for (float k = 2.0f; k <= GenerationStepSize; k += 2.0f)
+		{
+			float ez;
+			Vector en;
+			if (!GroundBelow(Vector(p.x + d.x * k, p.y + d.y * k, p.z + 24.0f), 24.0f + StepHeight, &ez, &en) || Q_fabs(ez - p.z) > StepHeight)
+				break;
+			edgeOut = Q_max(edgeOut, k);
+		}
+	}
 	for (float L = 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + 0.1f; L += GenerationStepSize)
 	{
 		Vector col(p.x + d.x * L, p.y + d.y * L, p.z + 64.0f);
@@ -329,7 +344,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			}
 		}
 		// flight: takes off at the node's edge (half a step out), lands a little way in
-		float flight = L - 0.5f * GenerationStepSize + 8.0f;
+		float flight = L - edgeOut + 8.0f;
 		float t = flight / vh;
 		float zAt = vz * t - 0.5f * g * t * t;
 		bool duck = false;
@@ -352,9 +367,10 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 		{
 			float disc = vz * vz - 2.0f * g * (dz - (duck ? 18.0f : 0.0f));
 			float tDown = disc > 0.0f ? (vz + sqrtf(disc)) / g : t;
-			float reach = 0.5f * GenerationStepSize + vh * tDown;
+			float reach = edgeOut + vh * tDown;
 			bool solid = true;
-			for (float off = -16.0f; off <= 16.0f && solid; off += 16.0f)
+			// (learning: a landing a little short on the far floor is held by the body's width - 8 short is room enough)
+			for (float off = s_lsCourseLearning ? -8.0f : -16.0f; off <= 16.0f && solid; off += (s_lsCourseLearning ? 12.0f : 16.0f))
 			{
 				float rz;
 				Vector rn;
@@ -392,7 +408,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 		bool clear = true;
 		// (the hull's centre is 37 above the feet either way: standing, or tucked 18 up in the short hull)
 		const float centre = HalfHumanHeight + 1.0f;
-		Vector prev(p.x + d.x * 0.5f * GenerationStepSize, p.y + d.y * 0.5f * GenerationStepSize, p.z + centre);
+		Vector prev(p.x + d.x * edgeOut, p.y + d.y * edgeOut, p.z + centre);
 		const int pieces = 6;
 		for (int k = 1; k <= pieces && clear; k++)
 		{
@@ -400,7 +416,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			float zk = vz * tk - 0.5f * g * tk * tk;
 			if (k == pieces)
 				zk = Q_max(zk, dz);
-			Vector cur(p.x + d.x * (0.5f * GenerationStepSize + vh * tk), p.y + d.y * (0.5f * GenerationStepSize + vh * tk), p.z + zk + centre);
+			Vector cur(p.x + d.x * (edgeOut + vh * tk), p.y + d.y * (edgeOut + vh * tk), p.z + zk + centre);
 			UTIL_TraceHull(prev, cur, ignore_monsters, duck ? head_hull : human_hull, nullptr, &tr);
 			if (tr.fStartSolid || tr.flFraction < 1.0f)
 			{
