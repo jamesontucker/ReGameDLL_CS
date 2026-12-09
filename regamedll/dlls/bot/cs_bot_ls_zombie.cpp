@@ -551,9 +551,17 @@ static int LsZpPickSpot(const Vector &mid, int group, bool moving = false)
 	return best;
 }
 
-static void LsZpSetBase(int g, int base)
+static void LsZpSetBase(int g, int base, const char *why = "start", int zombies = 0, int humans = 0)
 {
 	LsZpGroup &grp = s_zpGroup[g];
+	// (bot_ls_trace: each holdout pick in the log - why, from where to where - to see which moves get groups caught)
+	if (cv_bot_ls_trace.value > 0.0f)
+	{
+		Vector from = grp.base >= 0 ? s_zpSpot[grp.base].at : Vector(0, 0, 0);
+		Vector to = base >= 0 ? s_zpSpot[base].at : Vector(0, 0, 0);
+		UTIL_LogPrintf("LS_ZP base g=%d why=%s from=%.0f,%.0f to=%.0f,%.0f dist=%.0f zombies=%d humans=%d members=%d t=%.1f\n", g, why, from.x, from.y, to.x, to.y,
+			grp.base >= 0 && base >= 0 ? LsZpDist2D(from, to) : -1.0f, zombies, humans, grp.members, TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f);
+	}
 	grp.base = base;
 	grp.pickedAt = gpGlobals->time;
 	grp.serial = (s_zpSerial += 1.0f);
@@ -766,6 +774,10 @@ static void LsZpBaseUpkeep()
 				to = -1;
 			if (to >= 0)
 			{
+				if (cv_bot_ls_trace.value > 0.0f)
+					UTIL_LogPrintf("LS_ZP lone bot=\"%s\" from_g=%d to_g=%d dist=%.0f t=%.1f\n", STRING(pHuman->pev->netname), g, to,
+						s_zpGroup[to].base >= 0 ? LsZpDist2D(s_zpSpot[s_zpGroup[to].base].at, pHuman->pev->origin) : -1.0f,
+						TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f);
 				s_zpGroupOf[i] = to;
 				s_zpGroup[g].members--;
 				s_zpGroup[to].members++;
@@ -805,7 +817,7 @@ static void LsZpBaseUpkeep()
 		{
 			int base = LsZpPickSpot(mid, g);
 			if (base >= 0)
-				LsZpSetBase(g, base);
+				LsZpSetBase(g, base, "none yet");
 			continue;
 		}
 		if (now - grp.pickedAt < 6.0f)
@@ -824,7 +836,7 @@ static void LsZpBaseUpkeep()
 		if ((zombies >= 2 && zombies >= humans) || (zombies >= 1 && humans == 0))
 		{
 			s_zpSpot[grp.base].fallen = true;
-			LsZpSetBase(g, LsZpPickSpot(mid, g, true));
+			LsZpSetBase(g, LsZpPickSpot(mid, g, true), "fell", zombies, humans);
 		}
 	}
 	LsZpCountGroups();
