@@ -907,6 +907,7 @@ static std::vector<Box> s_hurts;
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
+static std::set<std::pair<unsigned int, unsigned int>> s_crouchLinks;	// (area pairs walked crouched)
 static int s_pressOwner[160];			// (the runner a door's button is left to, by trap, and when it last was)
 static float s_pressOwnerAt[160];
 static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pairs a running jump links: not strafe-only)
@@ -1424,6 +1425,79 @@ static void RepairLinks(size_t n, const char *who)
 			CONSOLE_ECHO("Loner-Strike deathrun: %d drops into water linked\n", made);
 	}
 
+	// (deathrun's: its runners duck through, LsDrDrive)
+	if (!Q_strcmp(who, "deathrun"))
+	// low passages walked crouched where the nav has no floor learned - a gap between two areas a body gets through only
+	// ducking: dojo's way on from under its log is a 50-unit crawl under the log's housing (ceiling ~44 over the floor)
+	// up onto the ledge beyond; the learner left it out, the course stopped under the log
+	{
+		int made = 0;
+		for (size_t i = 0; i < n && made < 200; i++)
+		{
+			CNavArea *area = s_areas[i];
+			if (DeadlyAt(s_hurts, *area->GetCenter()))
+				continue;
+			const Extent *e = area->GetExtent();
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			{
+				bool ns = dir == NORTH || dir == SOUTH;
+				Vector2D dv;
+				DirectionToVector2D((NavDirType)dir, &dv);
+				float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
+				CNavArea *lastTo = nullptr;
+				for (float t = from + 0.5f * GenerationStepSize; t < to; t += GenerationStepSize)
+				{
+					Vector p;
+					p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x) - dv.x * 4.0f;
+					p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) - dv.y * 4.0f : t;
+					p.z = area->GetZ(&p);
+					float fz = p.z;
+					bool low = false, ok = false;
+					CNavArea *dest = nullptr;
+					for (float a = 8.0f; a <= 128.0f; a += 8.0f)
+					{
+						Vector q(p.x + dv.x * a, p.y + dv.y * a, fz + 30.0f);
+						float gz;
+						Vector gn;
+						if (UTIL_PointContents(q) == CONTENTS_SOLID || !GroundBelow(q, 80.0f, &gz, &gn) || gn.z < 0.7f || Q_fabs(gz - fz) > StepHeight
+							|| DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+							break;
+						fz = gz;
+						TraceResult tr;
+						Vector body(q.x, q.y, gz + HalfHumanHeight + 1.0f), duck(q.x, q.y, gz + 18.0f + 1.0f);
+						UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
+						if (tr.fStartSolid)
+						{
+							low = true;
+							UTIL_TraceHull(duck, duck, ignore_monsters, head_hull, nullptr, &tr);
+							if (tr.fStartSolid)
+								break;
+						}
+						Vector at(q.x, q.y, gz + 8.0f);
+						CNavArea *b = TheNavAreaGrid.GetNavArea(&at);
+						if (b && b != area && Q_fabs(b->GetZ(&at) - gz) < StepHeight)
+						{
+							dest = b;
+							ok = low;
+							break;
+						}
+					}
+					if (!ok || !dest || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
+						continue;
+					area->ConnectTo(dest, (NavDirType)dir);
+					int j = Index(dest);
+					if (j >= 0)
+						s_out[i].push_back(j);
+					s_crouchLinks.insert(std::make_pair(area->GetID(), dest->GetID()));
+					lastTo = dest;
+					made++;
+				}
+			}
+		}
+		if (made)
+			CONSOLE_ECHO("Loner-Strike deathrun: %d low passages linked (crouched)\n", made);
+	}
+
 	// wider ones, a strafe or a long jump's (cs_bot_ls_airmove.cpp): for the bots who can make them
 	LsAirLinksClear();
 	{
@@ -1524,6 +1598,7 @@ static void Build()
 	s_teles.clear();
 	s_doorLinks.clear();
 	s_runJumps.clear();
+	s_crouchLinks.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
 	s_course = 0.0f;
 
@@ -1895,6 +1970,7 @@ struct Runner
 	int openDoor = -1;				// a shut door on its way (s_doorLinks): its button, or a wait
 	int openPiece = 0;				// (the piece of it in the way: entity index)
 	float shotAt = 0.0f;			// (a door button's last shot: a pistol fires once a press)
+	float duckUntil = 0.0f;			// (ducked through a low passage till then)
 	float pressSince = 0.0f;		// at that door's button since
 	int gaveUpArea = -1;			// the floor it last gave up on (another way) and when: back at it soon
 	float gaveUpAt = -99.0f;		// after means there is no other way
@@ -3198,6 +3274,24 @@ void CCSBot::LsDrPathTick()
 				}
 			}
 		}
+		// (a low passage: ducked through, walked straight - not a gap to jump)
+		if (s_crouchLinks.count(std::make_pair(A->GetID(), B->GetID())))
+		{
+			if ((pev->origin - *B->GetCenter()).Make2D().IsLengthLessThan(240.0f))
+			{
+				r.duckUntil = now + 0.6f;
+				Vector bp;
+				B->GetClosestPointOnArea(&pev->origin, &bp);
+				Vector2D dd = (bp - pev->origin).Make2D();
+				float dl = dd.Length();
+				if (dl > 1.0f)
+					bp = bp + Vector(dd.x / dl * 24.0f, dd.y / dl * 24.0f, 0.0f);
+				LsSteer(bp);
+				r.goalBy = "low passage"; r.goalByAt = now;
+				return;
+			}
+			continue;
+		}
 		// (a ledge a jump climbs: touching, but higher than a step - jumped like a gap, tucked)
 		bool climb = false;
 		if (!LsDrSeparated(A, B))
@@ -3777,6 +3871,8 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	Runner &r = s_run[idx];
 	float now = gpGlobals->time;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	if (now < r.duckUntil && bot->m_iTeam == CT)
+		*buttons |= IN_DUCK;
 	// (down from a hop: on a small block - a hole within a short step ahead - it stops on it, as people do, rather than
 	// running on off its far side; the next hop goes from there. Temple's broken strip: runners hopped the first hole
 	// onto the block between, ran on and fell into the second)
