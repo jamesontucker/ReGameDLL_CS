@@ -37,7 +37,8 @@
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
-// 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports)
+// 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
+// and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -326,7 +327,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			edgeOut = Q_max(edgeOut, k);
 		}
 	}
-	const float Lstep = s_takeoffExact ? 8.0f : (s_lsCourseLearning ? 0.5f * GenerationStepSize : GenerationStepSize);
+	const float Lstep = s_takeoffExact ? 8.0f : ((s_lsCourseLearning && !DrOff(16384)) ? 0.5f * GenerationStepSize : GenerationStepSize);
 	for (float L = s_takeoffExact ? 24.0f : 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + edgeOut + 0.1f; L += Lstep)
 	{
 		if (L < edgeOut + 16.0f)
@@ -363,7 +364,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 		// (learning: off the very lip, the body's side still on the floor, and down with its front over the far one - a person's
 		// reach across a gap is a body's width more than middle to middle: deathrun_death's diamond island to the ledge by the
 		// south wall is 160 edge to edge; the runtime takes these from the lip, LsDrLinkJump)
-		float flight = L - edgeOut + 8.0f - ((s_lsCourseLearning && !s_takeoffExact) ? 22.0f : 0.0f);
+		float flight = L - edgeOut + 8.0f - ((s_lsCourseLearning && !s_takeoffExact && !DrOff(8192)) ? 22.0f : 0.0f);
 		float t = flight / vh;
 		float zAt = vz * t - 0.5f * g * t * t;
 		bool duck = false;
@@ -403,7 +404,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 				solid = true;	// (no other way: the near-edge landing will do, a person would try it)
 			// (learning: a little past a narrow floor is braked off in the air, as people do - deathrun_death's west room has a
 			// ledge 28 deep 112 across the lava from the last: a hop falls short of it, any run carries a little past)
-			if (!solid && s_lsCourseLearning && reach - L < 40.0f)
+			if (!solid && s_lsCourseLearning && reach - L < 40.0f && !DrOff(32768))
 				solid = true;
 			if (!solid)
 			{
@@ -1148,9 +1149,12 @@ CNavNode *LsCourseSeedSearch()
 				continue;
 			s_learnLinks.push_back(link);
 			s_gapSeeds++;
-			SnapSeed(&land, &n);
-			if (CNavNode::GetNode(&land))
-				continue;
+			if (!DrOff(65536))
+			{
+				SnapSeed(&land, &n);
+				if (CNavNode::GetNode(&land))
+					continue;
+			}
 			return new CNavNode(&land, &n, nullptr);
 		}
 		// (small floors - no way on two or more ways: a block, a platform's corner - jumped from their edges every 11.25 degrees,
@@ -4029,6 +4033,26 @@ static bool LsDrFloorThere(const CNavArea *area, const Vector &nearPos, float st
 			float inner = 0.35f * Q_min(pv->size.x, pv->size.y) - 4.0f;	// (size may be its turning box: up to 1.41x)
 			if (yawOnly && inner > 8.0f && (spots[k] - pv->origin).Make2D().IsLengthLessThan(inner))
 				return true;
+			// (further out: floor there at every turn - the same radius, a little more, all the way round on the same thing - is
+			// floor all the time: a full square top's corner circle. deathrun_death's turning pillars: the learned landing 44 out
+			// on a 96 square read as gone and runners waited on the start platform for good)
+			if (yawOnly)
+			{
+				Vector2D off = (spots[k] - pv->origin).Make2D();
+				float rad = off.Length() + 6.0f;
+				bool all = rad < 0.75f * Q_max(pv->size.x, pv->size.y);
+				for (int a = 0; a < 16 && all; a++)
+				{
+					float ang = a * float(M_PI) / 8.0f;
+					Vector q(pv->origin.x + rad * cosf(ang), pv->origin.y + rad * sinf(ang), area->GetZ(&spots[k]) + 40.0f);
+					float qz;
+					Vector qn;
+					edict_t *qh = nullptr;
+					all = GroundBelow(q, 100.0f, &qz, &qn, &qh) && qh == hit && Q_fabs(qz - z) < 4.0f;
+				}
+				if (all)
+					return true;
+			}
 			continue;
 		}
 		if (pv->velocity.Length() < 1.0f)
