@@ -1,6 +1,7 @@
 /*
 *
 *   Loner-Strike: Tactics (maps/<map>.lsp) - plans people make for a map, that the bots carry out
+*   (bot_ls_plans_file <name>: maps/<map>.<name>.lsp instead, read only - Career's per-night file)
 *   (the app's Tactics page; docs/notes/Tactics.md). No file, or bot_ls_plans 0: the bots play as
 *   they always did.
 *
@@ -39,7 +40,10 @@
 #include <algorithm>
 
 cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
+cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };
+// (another plan file for this map: maps/<map>.<this>.lsp instead of maps/<map>.lsp, letters, digits and
+// underscores only; empty: the map's own. Career writes a night's two clans' plans there, one file a half)
+cvar_t cv_bot_ls_plans_file = { "bot_ls_plans_file", "", FCVAR_SERVER, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
 cvar_t cv_ls_plan_t = { "ls_plan_t", "", 0, 0.0f, nullptr };		// what each side is running ("!...": a person called it), for plugins
 cvar_t cv_ls_plan_ct = { "ls_plan_ct", "", 0, 0.0f, nullptr };
 // (a round over: "<serial> <1 won, 0 lost> <the plan it began with>", for gm_tactics' record)
@@ -568,10 +572,26 @@ static bool OnTeam(CBasePlayer *p, int team)
 
 // ---- the file ------------------------------------------------------------------------------
 
+// The other plan file's name from bot_ls_plans_file, cleaned ("" when it's unset or has nothing usable)
+static void OtherFile(char *out, size_t size)
+{
+	size_t n = 0;
+	for (const char *c = cv_bot_ls_plans_file.string; c && *c && n + 1 < size && n < 32; c++)
+	{
+		if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_')
+			out[n++] = *c;
+	}
+	out[n] = '\0';
+}
+
 bool P::ReadFile(std::string *out)
 {
-	char rel[128];
-	Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
+	char rel[128], other[40];
+	OtherFile(other, sizeof(other));
+	if (other[0])
+		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), other);
+	else
+		Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
 	int len = 0;
 	byte *data = LOAD_FILE_FOR_ME(rel, &len);
 	if (!data)
@@ -586,6 +606,12 @@ bool P::ReadFile(std::string *out)
 
 bool P::WriteFile(const std::string &text)
 {
+	// (another plan file is in use: written by the app for tonight, it isn't the map's to keep; a saved
+	// throw now would land in it and be lost, or worse, its text would go over the map's own file)
+	char other[40];
+	OtherFile(other, sizeof(other));
+	if (other[0])
+		return false;
 	char gd[64] = "", path[MAX_OSPATH], tmp[MAX_OSPATH];
 	GET_GAME_DIR(gd);
 	Q_snprintf(path, sizeof(path), "%s/maps/%s.lsp", gd, STRING(gpGlobals->mapname));
@@ -4045,6 +4071,7 @@ void LsPlansRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_plans);
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
+	CVAR_REGISTER(&cv_bot_ls_plans_file);
 	CVAR_REGISTER(&cv_ls_plan_ev);
 	CVAR_REGISTER(&cv_ls_plan_t);
 	CVAR_REGISTER(&cv_ls_plan_done_t);
