@@ -229,6 +229,8 @@ static int s_bodySeeds = 0;
 static std::vector<Link> s_learnLinks;			// gaps found while learning (linked when the areas are made)
 static std::vector<unsigned char> s_scanned;	// node id -> directions looked across for a gap
 static std::vector<unsigned int> s_scannedSlant;	// ...and the slants between them
+static std::vector<unsigned char> s_scannedEdge;	// ...and jumps off its floor's edges (a small floor's)
+static int s_edgeSeeds = 0;
 static std::vector<Box> s_learnHurts;
 static std::vector<int> s_teleSeeded;			// trigger_teleports whose destination has been seeded
 static std::vector<int> s_ioSeeded;			// teleport destinations seeded for the map I/O (bot_ls_mapio)
@@ -268,6 +270,9 @@ static bool GroundBelow(const Vector &from, float depth, float *z, Vector *norma
 static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Vector *landNormal, bool say);
 static bool s_jumpRelaxed = false;	// (a runner with no other way: the full running jump's landing isn't checked)
 static float s_jumpSpeed = 0.0f;		// (a hop at this speed along rather than a full running jump: 0 = full)
+// (the takeoff given is the floor's very edge - or a little past it, the body's side still on the floor: no half step out, no
+// look further along for where the floor ends, landings looked for every 8 units; the edge search round small floors)
+static bool s_takeoffExact = false;
 // (the paces a gap's judged at, in turn: a full running jump; a hop at walking pace where a full run carries past the
 // landing - temple's small blocks; then a short run, where a hop falls short and a full run carries past: jigsaw2's
 // walkway pillars, 120 units apart and 56 across)
@@ -307,8 +312,8 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	// (learning: the jump is taken from where the floor really ends ahead, not half a step out from the node - a node sits up
 	// to a step short of a small platform's edge; deathrun_death's pit has stepping platforms 156 apart, made only from their
 	// very edge at a full run, and judged from the node the jump fell short and the course stopped at the pit)
-	float edgeOut = 0.5f * GenerationStepSize;
-	if (s_lsCourseLearning)
+	float edgeOut = s_takeoffExact ? 0.0f : 0.5f * GenerationStepSize;
+	if (s_lsCourseLearning && !s_takeoffExact)
 	{
 		// (out to four steps: a small floor reached by a seed has that one node, the floor runs on past it with no nodes - the
 		// jump on from deathrun_death's block goes from its far end)
@@ -321,7 +326,8 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			edgeOut = Q_max(edgeOut, k);
 		}
 	}
-	for (float L = 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + edgeOut + 0.1f; L += GenerationStepSize)
+	const float Lstep = s_takeoffExact ? 8.0f : GenerationStepSize;
+	for (float L = s_takeoffExact ? 24.0f : 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + edgeOut + 0.1f; L += Lstep)
 	{
 		if (L < edgeOut + 16.0f)
 			continue;	// (still its own floor)
@@ -510,6 +516,105 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 	return false;
 }
 
+// A landing worth judging somewhere along d from p, whatever the pace: a floor not too far down nor too high, not deadly
+static bool AnyLandingAlong(const Vector &p, const Vector2D &d)
+{
+	for (float L = 24.0f; L <= 9.0f * GenerationStepSize + 0.1f; L += 8.0f)
+	{
+		float gz;
+		Vector n;
+		Vector col(p.x + d.x * L, p.y + d.y * L, p.z + 64.0f);
+		if (!GroundBelow(col, 64.0f + 200.0f, &gz, &n) || n.z < 0.7f)
+			continue;
+		float dz = gz - p.z;
+		if (dz < -180.0f || dz > 64.0f || DeadlyAt(s_learnHurts, Vector(col.x, col.y, gz)))
+			continue;
+		return true;
+	}
+	return false;
+}
+
+struct EdgeJump { Vector takeoff, land, n; Vector2D d; float pace; };
+
+// Jumps off a small floor from its edges: from p0 out each of 16 ways to where the floor ends (the body's middle still on it, up
+// to four steps), and from 14 past that (the body's side still on it - a person takes off from the very lip); from each, every
+// 11.25 degrees but back across the floor, every pace. accept() picks the landings wanted; each one found goes to found(), which
+// says whether to look on
+static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)> &accept, const std::function<bool(const EdgeJump &)> &found, bool say)
+{
+	struct Spot { Vector t; unsigned int dirs; };
+	std::vector<Spot> spots;
+	for (int i = 0; i < 16; i++)
+	{
+		float a = float(i) * float(M_PI) / 8.0f;
+		Vector2D u(cosf(a), sinf(a));
+		float last = 0.0f, lz = p0.z;
+		for (float k = 4.0f; k <= 4.0f * GenerationStepSize; k += 4.0f)
+		{
+			float z;
+			Vector n;
+			Vector q(p0.x + u.x * k, p0.y + u.y * k, p0.z + 24.0f);
+			if (!GroundBelow(q, 24.0f + StepHeight, &z, &n) || n.z < 0.7f || Q_fabs(z - p0.z) > StepHeight || DeadlyAt(s_learnHurts, Vector(q.x, q.y, z)))
+				break;
+			last = k;
+			lz = z;
+		}
+		// (the ways out of this spot: every 11.25 degrees not back across the floor)
+		unsigned int dirs = 0;
+		for (int j = 0; j < 32; j++)
+		{
+			float b = float(j) * float(M_PI) / 16.0f;
+			if (cosf(b) * u.x + sinf(b) * u.y >= 0.0f)
+				dirs |= 1u << j;
+		}
+		for (int over = 0; over < 2; over++)
+		{
+			Vector t(p0.x + u.x * (last + (over ? 14.0f : 0.0f)), p0.y + u.y * (last + (over ? 14.0f : 0.0f)), lz);
+			bool had = false;
+			for (Spot &sp : spots)
+				if ((sp.t - t).Make2D().IsLengthLessThan(2.0f))
+				{
+					sp.dirs |= dirs;
+					had = true;
+				}
+			if (!had)
+				spots.push_back(Spot{ t, dirs });
+		}
+	}
+	for (const Spot &sp : spots)
+	{
+		if (UTIL_PointContents(sp.t + Vector(0, 0, HalfHumanHeight)) == CONTENTS_SOLID)
+			continue;
+		for (int j = 0; j < 32; j++)
+		{
+			if (!(sp.dirs & (1u << j)))
+				continue;
+			float b = float(j) * float(M_PI) / 16.0f;
+			Vector2D d(cosf(b), sinf(b));
+			if (!AnyLandingAlong(sp.t, d))
+				continue;
+			bool runup = RunupBehind(sp.t, d);
+			if (say)
+				CONSOLE_ECHO("learn edge jump from %.0f %.0f %.0f at %.1f deg runup %d:\n", sp.t.x, sp.t.y, sp.t.z, float(j) * 11.25f, runup ? 1 : 0);
+			for (float pace : s_jumpPaces)
+			{
+				Vector land, n;
+				s_jumpSpeed = pace;
+				s_takeoffExact = true;
+				bool ok = GapJumpVec(sp.t, d, runup, &land, &n, say);
+				s_jumpSpeed = 0.0f;
+				s_takeoffExact = false;
+				if (!ok || !accept(land))
+					continue;
+				EdgeJump e{ sp.t, land, n, d, pace };
+				if (!found(e))
+					return;
+				break;
+			}
+		}
+	}
+}
+
 } // namespace LsDr
 
 // (doors where a round's restart sends them - every round from the first one on starts with each func_door back at its first
@@ -593,6 +698,8 @@ void LsCourseLearnStart()
 	s_learnLinks.clear();
 	s_scanned.clear();
 	s_scannedSlant.clear();
+	s_scannedEdge.clear();
+	s_edgeSeeds = 0;
 	s_teleSeeded.clear();
 	s_ioSeeded.clear();
 	s_gapSeeds = s_teleSeeds = s_slideSeeds = s_bodySeeds = 0;
@@ -833,7 +940,7 @@ CNavNode *LsCourseSeedSearch()
 		unsigned int id = node->GetID();
 		if (id >= s_scanned.size())
 			s_scanned.resize(id + 1024, 0);
-		if (s_scanned[id] == 0x0f && id < s_scannedSlant.size() && s_scannedSlant[id] == 0x0fffffff)
+		if (s_scanned[id] == 0x0f && id < s_scannedSlant.size() && s_scannedSlant[id] == 0x0fffffff && (DrOff(4096) || (id < s_scannedEdge.size() && s_scannedEdge[id])))
 			continue;
 		// (and the four slants from a corner with no way on either side of it: deathrun_death's way past its pit platforms is a
 		// jump off the second one's corner onto a block off to the side - looked at only straight ahead, the course ended there)
@@ -926,6 +1033,37 @@ CNavNode *LsCourseSeedSearch()
 			s_learnLinks.push_back(link);
 			s_gapSeeds++;
 			return new CNavNode(&land, &n, nullptr);
+		}
+		// (small floors - no way on two or more ways: a block, a platform's corner - jumped from their edges every 11.25 degrees,
+		// from the very lip: deathrun_death's block past its pit platforms has one node, and the jump on goes off its far corner,
+		// past the spinning crusher's foot, onto the ledge - from the node every way fell short or met the crusher)
+		if (noWays >= 2 && !DeadlyAt(s_learnHurts, *node->GetPosition()) && !DrOff(4096))
+		{
+			if (id >= s_scannedEdge.size())
+				s_scannedEdge.resize(id + 1024, 0);
+			if (!s_scannedEdge[id])
+			{
+				const Vector p0 = *node->GetPosition();
+				CNavNode *made = nullptr;
+				EdgeJumps(p0, [&](const Vector &land) -> bool {
+					return (land - p0).Make2D().IsLengthGreaterThan(40.0f);
+				}, [&](const EdgeJump &e) -> bool {
+					Link link;
+					link.from = p0;
+					link.to = e.land;
+					link.dir = Q_fabs(e.d.x) >= Q_fabs(e.d.y) ? (e.d.x > 0 ? EAST : WEST) : (e.d.y > 0 ? SOUTH : NORTH);
+					s_learnLinks.push_back(link);
+					if (CNavNode::GetNode(&e.land) || TheNavAreaGrid.GetNavArea(&e.land, HumanHeight))
+						return true;
+					s_gapSeeds++;
+					s_edgeSeeds++;
+					made = new CNavNode(&e.land, &e.n, nullptr);
+					return false;
+				}, LearnWatch(p0));
+				if (made)
+					return made;	// (looked at again next time round: more may lie past this one)
+				s_scannedEdge[id] = 1;
+			}
 		}
 	}
 
@@ -1164,11 +1302,12 @@ void LsCourseLinkAreas()
 		from->ConnectTo(to, (NavDirType)l.dir);
 		made++;
 	}
-	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across\n",
-		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })));
+	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across (%d past small floors' edges)\n",
+		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })), s_edgeSeeds);
 	s_learnLinks.clear();
 	s_scanned.clear();
 	s_scannedSlant.clear();
+	s_scannedEdge.clear();
 }
 
 // ---- the course, the traps and what's been learned this map ------------------------------------
