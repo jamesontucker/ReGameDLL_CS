@@ -3565,7 +3565,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					Vector2D rel = p->pev->origin.Make2D() - o;
 					float along = DotProduct(rel, r.gapDir);
 					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
-					mateInWay = along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (past the edge: over the gap or on the landing)
+					mateInWay = !(p->pev->flags & FL_ONGROUND) && along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (one in the air over it: a mate stood on the landing is no bar - deathrun_death's pillar crowds held the jump till the stock one went)	// (past the edge: over the gap or on the landing)
 				}
 				if (!(DrTest() & 2) && (mateInWay || Q_fabs(lat) > 32.0f))
 					paced = false;
