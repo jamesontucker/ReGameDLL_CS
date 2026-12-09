@@ -513,34 +513,42 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 // (by handle: a door removed meanwhile - or a new map's entities - is never touched through a stale pointer)
 static std::vector<std::pair<EntityHandle<CBaseEntity>, Vector>> s_learnDoorsMoved;
 static void LearnDoorsBack();
-static void LearnDoorsToRest()
+// (kept at rest through the whole learning, not only set there at its start: the learning bot, walked through every spot,
+// sets things off - deathrun_death's pit platforms rose to their crushing height partway through, the learner looked across
+// the pit with them up and the course stopped at its edge)
+static void LearnDoorsKeep(bool first)
 {
-	LearnDoorsBack();	// (a learning before that never finished: its doors back first)
-	int movedOnTheWay = 0;
+	int kept = 0;
 	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door")) != nullptr;)
 	{
 		CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
-		if (LsDr::LearnWatch((pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f))
+		if (first && LsDr::LearnWatch((pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f))
 			CONSOLE_ECHO("learn door '%s' box %.0f %.0f %.0f .. %.0f %.0f %.0f origin z %.0f pos1 z %.0f pos2 z %.0f vel %.0f state %d\n", STRING(pEnt->pev->targetname),
 				pEnt->pev->absmin.x, pEnt->pev->absmin.y, pEnt->pev->absmin.z, pEnt->pev->absmax.x, pEnt->pev->absmax.y, pEnt->pev->absmax.z,
 				pEnt->pev->origin.z, pT->m_vecPosition1.z, pT->m_vecPosition2.z, pEnt->pev->velocity.Length(), pT->m_toggle_state);
-		// (one on its way at load - the first round's restart sending it back - is put where it's going, and stays there: its own
-		// move ends there anyway; deathrun_death's pit platforms were still sliding down while the learner looked across the pit)
-		if (pEnt->pev->velocity.IsLengthGreaterThan(1.0f))
-		{
-			UTIL_SetOrigin(pEnt->pev, pT->m_vecFinalDest);
-			pEnt->pev->velocity = g_vecZero;
-			movedOnTheWay++;
+		if ((pEnt->pev->origin - pT->m_vecPosition1).IsLengthLessThan(1.0f) && pEnt->pev->velocity.IsLengthLessThan(1.0f))
 			continue;
-		}
-		if ((pEnt->pev->origin - pT->m_vecPosition1).IsLengthGreaterThan(1.0f))
-		{
-			s_learnDoorsMoved.push_back(std::make_pair(EntityHandle<CBaseEntity>(pEnt), pEnt->pev->origin));
-			UTIL_SetOrigin(pEnt->pev, pT->m_vecPosition1);
-		}
+		bool known = false;
+		for (auto &m : s_learnDoorsMoved)
+			if ((CBaseEntity *)m.first == pEnt)
+				known = true;
+		// (the place to put it back: where it stood still when first found; one found moving is left at rest after)
+		if (!known)
+			s_learnDoorsMoved.push_back(std::make_pair(EntityHandle<CBaseEntity>(pEnt), pEnt->pev->velocity.IsLengthLessThan(1.0f) ? pEnt->pev->origin : pT->m_vecPosition1));
+		pEnt->pev->velocity = g_vecZero;
+		pEnt->pev->nextthink = 0.0f;	// (its move stopped: it doesn't carry on to the far end)
+		pT->m_toggle_state = TS_AT_BOTTOM;
+		UTIL_SetOrigin(pEnt->pev, pT->m_vecPosition1);
+		kept++;
 	}
-	if (!s_learnDoorsMoved.empty() || movedOnTheWay)
-		CONSOLE_ECHO("Loner-Strike: course learning: %d doors set where a round starts them, %d on their way put where they're going\n", int(s_learnDoorsMoved.size()), movedOnTheWay);
+	if (kept && (first || cv_bot_ls_trace.value > 0.0f))
+		CONSOLE_ECHO("Loner-Strike: course learning: %d doors kept where a round starts them\n", kept);
+}
+
+static void LearnDoorsToRest()
+{
+	LearnDoorsBack();	// (a learning before that never finished: its doors back first)
+	LearnDoorsKeep(true);
 }
 
 static void LearnDoorsBack()
@@ -668,6 +676,8 @@ CNavNode *LsCourseSeedSearch()
 	using namespace LsDr;
 	if (!LsNavCourse())
 		return nullptr;
+	if (LsDrMapName())
+		LearnDoorsKeep(false);
 
 	// where each trigger_teleport sends you (once each)
 	CBaseEntity *pTele = nullptr;
