@@ -3263,6 +3263,7 @@ bool CCSBot::LsDrJumpGap(int i)
 		r.tele = false;
 		r.armedAt = now;
 		r.landing = land;
+		r.takeoff = take;
 		r.gapDir = d;
 		r.edge = DotProduct(pev->origin.Make2D(), d) + edge - 4.0f;
 		r.duckJump = land.z > feet + 12.0f;
@@ -3488,9 +3489,16 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		{
 			// (lined up first: on the line through the landing, square to the edge - from off to the side, a run at it
 			// slantwise came down off the side of temple's strip, a 128-wide walkway over lava)
-			Vector2D perp(-r.gapDir.y, r.gapDir.x);
+			// (the line is the jump's own - from where it takes off to where it lands - not the link's compass direction: on
+			// deathrun_death the link off the start floor points west while its pillar lies north, and lining up "square" to
+			// it walked runners off the floor's side; finishes 47% -> 16%)
+			Vector2D line = (r.landing - r.takeoff).Make2D();
+			float lineLen = line.Length();
+			line = lineLen > 1.0f ? line / lineLen : r.gapDir;
+			Vector2D perp(-line.y, line.x);
 			float lat = DotProduct(r.landing.Make2D() - o, perp);
-			wish = (DrTest() & 1) ? (r.landing.Make2D() - o) : r.gapDir * Q_max(toEdge, 16.0f) + perp * lat;
+			float toTake = DotProduct(r.takeoff.Make2D() - o, line);
+			wish = (DrTest() & 1) ? (r.landing.Make2D() - o) : line * Q_max(toTake, 16.0f) + perp * lat;
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
 			// (takes off as late as the jump needs: a long one - stepping stones near a running jump's
