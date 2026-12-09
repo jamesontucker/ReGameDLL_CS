@@ -827,8 +827,53 @@ CNavNode *LsCourseSeedSearch()
 		unsigned int id = node->GetID();
 		if (id >= s_scanned.size())
 			s_scanned.resize(id + 1024, 0);
-		if (s_scanned[id] == 0x0f)
+		if (s_scanned[id] == 0xff)
 			continue;
+		// (and the four slants from a corner with no way on either side of it: deathrun_death's way past its pit platforms is a
+		// jump off the second one's corner onto a block off to the side - looked at only straight ahead, the course ended there)
+		auto noWay = [&](int dir) -> bool {
+			const CNavNode *a = node->GetConnectedNode((NavDirType)dir);
+			return !a || a->GetPosition()->z <= node->GetPosition()->z - 60.0f || DeadlyAt(s_learnHurts, *a->GetPosition());
+		};
+		for (int slant = 0; slant < 4; slant++)
+		{
+			int bit = 1 << (4 + slant);
+			if (s_scanned[id] & bit)
+				continue;
+			s_scanned[id] |= bit;
+			// (NE, SE, SW, NW: north is -y)
+			static const int sx[4] = { 1, 1, -1, -1 }, sy[4] = { -1, 1, 1, -1 };
+			static const int dA[4] = { NORTH, SOUTH, SOUTH, NORTH }, dB[4] = { EAST, EAST, WEST, WEST };
+			if (!noWay(dA[slant]) || !noWay(dB[slant]) || DeadlyAt(s_learnHurts, *node->GetPosition()))
+				continue;
+			Vector2D d(float(sx[slant]) * 0.7071f, float(sy[slant]) * 0.7071f);
+			const Vector &p = *node->GetPosition();
+			bool runup = RunupBehind(p, d);
+			Vector land, n;
+			bool ok = false;
+			for (float pace : s_jumpPaces)
+			{
+				s_jumpSpeed = pace;
+				ok = GapJumpVec(p, d, runup, &land, &n, LearnWatch(p));
+				s_jumpSpeed = 0.0f;
+				if (ok)
+					break;
+			}
+			if (!ok)
+				continue;
+			Link link;
+			link.from = p;
+			link.to = land;
+			link.dir = slant < 2 ? EAST : WEST;	// (by its side-on way: the connection's direction is only a hint)
+			if (CNavNode::GetNode(&land) || TheNavAreaGrid.GetNavArea(&land, HumanHeight))
+			{
+				s_learnLinks.push_back(link);
+				continue;
+			}
+			s_learnLinks.push_back(link);
+			s_gapSeeds++;
+			return new CNavNode(&land, &n, nullptr);
+		}
 		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
 		{
 			if (s_scanned[id] & (1 << dir))
