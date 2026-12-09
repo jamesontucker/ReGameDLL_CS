@@ -150,9 +150,19 @@ void CCSBot::FireWeaponAtEnemy()
 					// slash away for a few rounds, making it a stab that doesn't reach, and a slash barely
 					// scratches a hider in armor - and only once it's close enough for one to land: a stab
 					// swung at 75 missed, and the second after it was his to run in)
+					// (and with the crosshair down on him, not only his way: the aim check is sideways only, and a stab
+					// started before the view came down to a hider crouched at its feet went over him - most of the
+					// stabs at one tucked in a corner missed)
+					Vector lsTo = pEnemy->pev->origin - GetGunPosition();
+					float lsWantPitch = -UTIL_VecToAngles(lsTo).x;
+					if (lsWantPitch < -180.0f)
+						lsWantPitch += 360.0f;
+					if (lsWantPitch > 180.0f)
+						lsWantPitch -= 360.0f;
+					bool lsPitchOk = Q_fabs(lsWantPitch - (pev->v_angle.x + pev->punchangle.x)) < 12.0f;
 					if (IsUsingKnife() && LsHnsOn() && m_iTeam == CT)
 					{
-						if (rangeToEnemy < 46.0f)
+						if (rangeToEnemy < 46.0f && lsPitchOk)
 						{
 							ForceRun(5.0f);
 							SecondaryAttack();
