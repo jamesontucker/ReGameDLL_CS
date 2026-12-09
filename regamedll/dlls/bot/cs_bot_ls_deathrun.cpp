@@ -2338,9 +2338,41 @@ bool CCSBot::LsDrTick()
 						LsWhy("deathrun: shoots the door's button");
 						return true;
 					}
+					// (close and still not in sight: right up to its face - starwars' button sits behind a wall that a trigger in
+					// front of it takes away, as a person walking up to it does)
+					{
+						Vector lo = pBtn->pev->absmin, hi = pBtn->pev->absmax, o = pev->origin;
+						Vector gap(Q_max(Q_max(lo.x - o.x, 0.0f), o.x - hi.x), Q_max(Q_max(lo.y - o.y, 0.0f), o.y - hi.y), 0.0f);
+						if (gap.Length() <= 160.0f && Q_fabs(aim.z - eye.z) < 120.0f)
+						{
+							Vector size = hi - lo, front = aim;
+							if (size.x < size.y)
+								front.x += (o.x >= aim.x ? 1.0f : -1.0f) * (0.5f * size.x + 20.0f);
+							else
+								front.y += (o.y >= aim.y ? 1.0f : -1.0f) * (0.5f * size.y + 20.0f);
+							Vector step(front.x, front.y, pev->origin.z);
+							SetLookAt("Loner-Strike: door button", &aim, PRIORITY_HIGH, 0.5f, false, 3.0f);
+							if ((step - pev->origin).Make2D().IsLengthGreaterThan(6.0f))
+								MoveTowardsPosition(&step);
+							LsWhy("deathrun: up to the door's button");
+							return true;
+						}
+					}
 					if (r.moveState != m_stateTimestamp || !HasPath())
 					{
-						MoveTo(&t.spot, FASTEST_ROUTE);
+						// (to its face: where it's seen from, or where walking up clears the way to it)
+						Vector size = pBtn->pev->absmax - pBtn->pev->absmin, front = aim;
+						if (size.x < size.y)
+							front.x += (pev->origin.x >= aim.x ? 1.0f : -1.0f) * (0.5f * size.x + 40.0f);
+						else
+							front.y += (pev->origin.y >= aim.y ? 1.0f : -1.0f) * (0.5f * size.y + 40.0f);
+						float fz;
+						Vector fn;
+						if (GroundBelow(front, 200.0f, &fz, &fn))
+							front.z = fz + HalfHumanHeight;
+						else
+							front = t.spot;
+						MoveTo(&front, FASTEST_ROUTE);
 						r.moveState = m_stateTimestamp;
 					}
 					LsWhy("deathrun: to the door's button");
