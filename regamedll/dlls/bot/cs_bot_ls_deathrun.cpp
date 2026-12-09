@@ -1123,6 +1123,21 @@ static bool DoorShut(const DoorLink &dl)
 // middle rises at 80, its top at 65, its sides sink at 33; a runner fits through the middle ducked half a second after it
 // starts, standing in a second - read shut till one piece was all the way up, the runners waited till the floor dropped).
 // Once a frame a door and side: where through (on the far side), and whether ducked
+// (a piece of the same door: by its name, and next to it - a map can give one name to doors far apart: jigsaw2 has two
+// 'door1's, one at the walkway and one 4000 units off, and the two read as one opening that never came open)
+static bool DoorPieceOf(CBaseEntity *pDoor, CBaseEntity *p)
+{
+	if (p == pDoor)
+		return true;
+	if (!FClassnameIs(p->pev, "func_door") && !FClassnameIs(p->pev, "func_door_rotating"))
+		return false;
+	const Vector &a0 = pDoor->pev->absmin, &a1 = pDoor->pev->absmax, &b0 = p->pev->absmin, &b1 = p->pev->absmax;
+	for (int k = 0; k < 3; k++)
+		if (b0[k] > a1[k] + 128.0f || a0[k] > b1[k] + 128.0f)
+			return false;
+	return true;
+}
+
 struct DoorGapSeen { float at = -1.0f; int side = 0; bool open = false, duck = false; Vector through; };
 static DoorGapSeen s_doorGap[64];
 static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
@@ -1148,7 +1163,7 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 	if (!FStringNull(pDoor->pev->targetname))
 	{
 		for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByTargetname(p, STRING(pDoor->pev->targetname))) != nullptr;)
-			if (FClassnameIs(p->pev, "func_door") || FClassnameIs(p->pev, "func_door_rotating"))
+			if (DoorPieceOf(pDoor, p))
 				add(p);
 	}
 	else
@@ -1217,7 +1232,7 @@ static Vector DoorWaitSpot(int link, const Vector &from)
 	Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
 	if (!FStringNull(pDoor->pev->targetname))
 		for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByTargetname(p, STRING(pDoor->pev->targetname))) != nullptr;)
-			if (FClassnameIs(p->pev, "func_door") || FClassnameIs(p->pev, "func_door_rotating"))
+			if (DoorPieceOf(pDoor, p))
 				for (int k = 0; k < 3; k++)
 				{
 					lo[k] = Q_min(lo[k], p->pev->absmin[k]);
