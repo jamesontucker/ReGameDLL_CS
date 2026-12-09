@@ -540,10 +540,11 @@ struct EdgeJump { Vector takeoff, land, n; Vector2D d; float pace; };
 // to four steps), and from 14 past that (the body's side still on it - a person takes off from the very lip); from each, every
 // 11.25 degrees but back across the floor, every pace. accept() picks the landings wanted; each one found goes to found(), which
 // says whether to look on
-static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)> &accept, const std::function<bool(const EdgeJump &)> &found, bool say)
+static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)> &accept, const std::function<bool(const EdgeJump &)> &found, bool say, bool smallOnly = false)
 {
 	struct Spot { Vector t; unsigned int dirs; };
 	std::vector<Spot> spots;
+	int far = 0;
 	for (int i = 0; i < 16; i++)
 	{
 		float a = float(i) * float(M_PI) / 8.0f;
@@ -559,6 +560,8 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 			last = k;
 			lz = z;
 		}
+		if (last >= 4.0f * GenerationStepSize)
+			far++;
 		// (the ways out of this spot: every 11.25 degrees not back across the floor)
 		unsigned int dirs = 0;
 		for (int j = 0; j < 32; j++)
@@ -581,6 +584,10 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 				spots.push_back(Spot{ t, dirs });
 		}
 	}
+	// (learning: only a small floor's - a big one's edges are the grid's own, looked across from its nodes; a floor running on four
+	// steps or more five ways out of sixteen is no small floor)
+	if (smallOnly && far >= 5)
+		return;
 	for (const Spot &sp : spots)
 	{
 		if (UTIL_PointContents(sp.t + Vector(0, 0, HalfHumanHeight)) == CONTENTS_SOLID)
@@ -1138,7 +1145,7 @@ CNavNode *LsCourseSeedSearch()
 					s_edgeSeeds++;
 					made = new CNavNode(&e.land, &e.n, nullptr);
 					return false;
-				}, LearnWatch(p0));
+				}, LearnWatch(p0), true);
 				if (made)
 					return made;	// (looked at again next time round: more may lie past this one)
 				s_scannedEdge[id] = 1;
