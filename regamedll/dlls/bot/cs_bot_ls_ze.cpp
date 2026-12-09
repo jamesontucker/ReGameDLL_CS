@@ -40,6 +40,22 @@ bool LsNavStroll(class CNavArea *A, class CNavArea *B);	// (cs_bot_ls_deathrun.c
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
 cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
+// the boost queue (bot_ls_ze_boostq): a second base starts beside the first once two wait on it, and a base that has put
+// someone up swaps with the next to come - it climbs, the newcomer holds (0: one base per ledge, staying). Off by default: not
+// shown to help - ze_moon_palace_b3 escaped 1 in 3 with it, 2 in 3 without (39 climbs against 68), ze_safe_base4 0 in 3 both ways
+cvar_t cv_bot_ls_ze_boostq = { "bot_ls_ze_boostq", "0", FCVAR_SERVER, 0.0f, nullptr };
+// boosts over a thin wall (a fence, a parapet: 64 to 132 high, nothing to stand on at its top) - the base by the wall, a teammate
+// off its head over and down the far side (0: only ledges are boosted onto)
+// Off by default: no map needs it yet - ze_nuke_v1's wall, the one it was made for, has a player clip over it to the sky (refused,
+// rightly, as "something above the wall"); bot_ls_trace 2 lists what it tries
+cvar_t cv_bot_ls_ze_wallboost = { "bot_ls_ze_wallboost", "0", FCVAR_SERVER, 0.0f, nullptr };
+// the escape's jobs given out as people do: when its button is due, the one nearest it (not in a fight at knife range) goes and
+// presses it, the others cover; once it's called, everyone who can make it gets on. Neither drops the job for a zombie further
+// off than a knife's reach - no ducking into cover, no turning to one running up (0: the old way, each fights where it is).
+// Off by default: on, ze_dustwood_lb's heli was called more often (3 rounds in 4, 1 off) but the escapes came out worse - 14 in
+// 28 rounds on dustwood, jurassicpark4 and armyescape with it, 18 in 28 without (the last 12 each, with the presser never taken
+// from the water: 7 against 9)
+cvar_t cv_bot_ls_ze_commit = { "bot_ls_ze_commit", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_ze_shut = { "bot_ls_ze_shut", "1", FCVAR_SERVER, 1.0f, nullptr };	// the way shut behind the humans (a door closed, a bridge blown)
 cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr };	// humans walk through each other
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
@@ -61,6 +77,10 @@ static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 static bool s_zeOn = false;
 static bool s_zeEnd = false;
 static float s_zeRideCalledAt = -100.0f;
+static float s_zeCallStart = -100.0f;			// (when the current call was made)
+static int s_zePresser = 0;					// (bot_ls_ze_commit: who goes to press the escape's button, for which switch, since)
+static int s_zePresserSi = -1;
+static float s_zePresserAt = -100.0f;
 static float s_zeRideNearSince = -1.0f;	// (the escape ride's button pressed then: not again for a while)
 static float s_zeRoundAt = -2.0f;		// the round the map's reading is for (its start)
 static int s_zeNavFor = -1;				// ...and the nav
@@ -1434,6 +1454,7 @@ static bool ZeInZone(const Vector &pos)
 	return false;
 }
 
+static void ZeBoostRead();
 // Once a moment: a new round reads the map again (its entities are new), a new nav too
 static void ZeUpkeep()
 {
@@ -1451,11 +1472,15 @@ static void ZeUpkeep()
 			ZeLadderMend();
 			ZeClipDearRead();
 			ZeCutClimbs();
+			ZeBoostRead();	// (its links over thin walls in before any walk is worked out)
 			ZeHopsFromSpawn();
 			LsIoNavChanged();	// (the teleports' ways on looked at again with the new links)
 		}
 		s_zeRoundAt = roundAt;
 		s_zeRideCalledAt = -100.0f;
+		s_zeCallStart = -100.0f;
+		s_zePresser = 0;
+		s_zePresserSi = -1;
 		s_zeRideNearSince = -1.0f;
 		s_zeNavFor = g_lsNavLoads;
 		s_zeEnd = false;
@@ -2000,7 +2025,7 @@ static void ZeFlood(const Vector &target, int maxCells, const Vector *from = nul
 // A nav link up more than a crouch-jump (learned where a player's body gets with a boost: bot_ls_nav_boost) is
 // a boost link. At its foot the first human there crouches as the base; the next walks on, jumps onto its head
 // and crouch-jumps up. The base stays (someone has to). ze_moon_palace_b3's spawn hall is left this way
-struct ZeBoost { unsigned int from, to; Vector foot, land; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; int climber = 0; float climberSince = -1.0f; };
+struct ZeBoost { unsigned int from, to; Vector foot, land; bool over = false; Vector across; float top = 0.0f; int served = 0; int base = 0; float baseSince = -1.0f; float lastUse = -1.0f; int climber = 0; float climberSince = -1.0f; };
 static std::vector<ZeBoost> s_zeBoosts;
 static int s_zeBoostFor = -1;
 struct ZeBoostBot { int link = -1; int role = 0; float since = 0.0f; float jumpedAt = -1.0f; int skipLink = -1; float skipUntil = 0.0f; float backUntil = 0.0f; float queuedAt = -1.0f; };	// role 1 base, 2 climber
@@ -2273,6 +2298,112 @@ static void ZeBoostRead()
 				}
 				s_zeBoosts.push_back(zb);
 			}
+	// (over a thin wall: two areas a short gap apart, about level, a wall between them a jump can't clear and a boost can,
+	// nothing above it in the way - ze_nuke_v1's 128-unit wall between the spawns and the way to the train, 8 thick, and no
+	// link either way: the whole far side, the tunnel and its button were out of every path)
+	int overs = 0;
+	static int s_wbDbg;
+	s_wbDbg = 0;
+	if (cv_bot_ls_ze_wallboost.value > 0.0f)
+	{
+		std::vector<CNavArea *> all(TheNavAreaList.begin(), TheNavAreaList.end());
+		std::vector<std::pair<CNavArea *, CNavArea *>> made;
+		for (CNavArea *A : all)
+		{
+			const Extent *ea = A->GetExtent();
+			for (CNavArea *C : all)
+			{
+				if (C == A)
+					continue;
+				const Extent *ec = C->GetExtent();
+				float sx = Q_max(ec->lo.x - ea->hi.x, ea->lo.x - ec->hi.x), sy = Q_max(ec->lo.y - ea->hi.y, ea->lo.y - ec->hi.y);
+				if (sx > 64.0f || sy > 64.0f || A->IsConnected(C, NUM_DIRECTIONS))
+					continue;
+				Vector pa, pc;
+				A->GetClosestPointOnArea(C->GetCenter(), &pa);
+				C->GetClosestPointOnArea(&pa, &pc);
+				A->GetClosestPointOnArea(&pc, &pa);
+				Vector d = pc - pa;
+				d.z = 0.0f;
+				float gap = d.Length();
+				if (gap < 4.0f || gap > 64.0f || pc.z > pa.z + StepHeight || pc.z < pa.z - 64.0f)
+					continue;
+				d = d * (1.0f / gap);
+				bool dbg = cv_bot_ls_trace.value > 1.0f && s_wbDbg < 400;
+				auto why = [&](const char *r) {
+					if (dbg && strcmp(r, "no wall") != 0 && strcmp(r, "no top found") != 0 && strcmp(r, "start solid at standing height") != 0)
+					{
+						s_wbDbg++;
+						CONSOLE_ECHO("ls_mode ze wallboost: %d->%d at %.0f %.0f %.0f gap %.0f: %s\n", int(A->GetID()), int(C->GetID()), pa.x, pa.y, pa.z, gap, r);
+					}
+				};
+				// (a wall across the way at standing height)
+				TraceResult tr;
+				Vector sa = pa + Vector(0, 0, HalfHumanHeight + 2.0f), sc = pc + Vector(0, 0, HalfHumanHeight + 2.0f);
+				UTIL_TraceHull(sa - d * 16.0f, sc + d * 16.0f, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction >= 1.0f)
+				{
+					why(tr.fStartSolid ? "start solid at standing height" : "no wall");
+					continue;
+				}
+				// (its top: the highest along the gap, looked at from above - the wall is a few units thick, anywhere in it)
+				float top = -1.0e9f;
+				for (int t = 0; t <= 16; t++)
+				{
+					Vector q = pa + (pc - pa) * (float(t) / 16.0f);
+					// (from just over the highest boost: from higher up the line can start inside a ceiling or a beam over the wall)
+					UTIL_TraceLine(Vector(q.x, q.y, pa.z + 136.0f), Vector(q.x, q.y, pa.z + 4.0f), ignore_monsters, nullptr, &tr);
+					if (tr.fStartSolid)
+						top = Q_max(top, pa.z + 999.0f);	// (solid all the way up there: too tall)
+					else if (tr.flFraction < 1.0f)
+						top = Q_max(top, tr.vecEndPos.z);
+				}
+				if (top - pa.z <= JumpCrouchHeight + 4.0f || top - pa.z > 132.0f)
+				{
+					why(top < -1.0e8f ? "no top found" : top - pa.z > 132.0f ? "too tall" : "low enough to jump");
+					continue;
+				}
+				// (over it a body goes, from the near side's air to the far side's, and room to climb at the foot)
+				Vector over = Vector(0, 0, top - pa.z + HalfHumanHeight + 4.0f);
+				// (at the foot, a body's width back from the wall - the area's edge runs along its face)
+				Vector foot = pa - d * 18.0f;
+				UTIL_TraceHull(foot + Vector(0, 0, HalfHumanHeight + 2.0f), foot + over, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+				{
+					why("no room to climb at the foot");
+					continue;
+				}
+				UTIL_TraceHull(pa + over - d * 16.0f, pc + Vector(0, 0, over.z - (pc.z - pa.z)) + d * 16.0f, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+				{
+					why("something above the wall");
+					continue;
+				}
+				why("made");
+				made.push_back(std::make_pair(A, C));
+				ZeBoost zb;
+				zb.from = A->GetID();
+				zb.to = C->GetID();
+				zb.over = true;
+				zb.across = d;
+				zb.top = top;
+				zb.foot = pa - d * 18.0f;
+				zb.foot.z = A->GetZ(&zb.foot);
+				zb.land = pc + d * 24.0f;
+				zb.land.z = C->GetZ(&zb.land);
+				s_zeBoosts.push_back(zb);
+				overs++;
+			}
+		}
+		for (auto &m : made)
+		{
+			Vector d = *m.second->GetCenter() - *m.first->GetCenter();
+			NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0.0f ? EAST : WEST) : (d.y > 0.0f ? SOUTH : NORTH);
+			m.first->ConnectTo(m.second, dir);
+		}
+		if (overs)
+			CONSOLE_ECHO("ls_mode ze: %d boost links over thin walls\n", overs);
+	}
 	if (!s_zeBoosts.empty() || steps || detours || stepLinks || lows)
 		CONSOLE_ECHO("ls_mode ze: %d boost links (a ledge one human climbs off another), %d more climbed alone in steps, %d straight up a stair cut (its step's area the way), %d step links added, %d low gaps marked crouch\n",
 			int(s_zeBoosts.size()), steps, detours, stepLinks, lows);
@@ -2493,11 +2624,15 @@ void CCSBot::LsZeBoostTick()
 	if (zb.link >= 0 && zb.link < int(s_zeBoosts.size()))
 	{
 		ZeBoost &b = s_zeBoosts[zb.link];
-		if (zb.role == 2 && (pev->origin.z - HalfHumanHeight > b.land.z - 12.0f) && (pev->flags & FL_ONGROUND) && (pev->origin - b.land).Make2D().IsLengthLessThan(140.0f))
+		// (over a wall: down on its far side - the far floor is about level with the foot, so past the wall, not up, is done)
+		bool over = b.over && (pev->flags & FL_ONGROUND) && DotProduct((pev->origin - b.land).Make2D(), b.across.Make2D()) > -20.0f
+			&& (pev->origin - b.land).Make2D().IsLengthLessThan(140.0f) && Q_fabs(pev->origin.z - HalfHumanHeight - b.land.z) < 40.0f;
+		if (zb.role == 2 && (over || (!b.over && (pev->origin.z - HalfHumanHeight > b.land.z - 12.0f) && (pev->flags & FL_ONGROUND) && (pev->origin - b.land).Make2D().IsLengthLessThan(140.0f))))
 		{
 			LsWhy("ze: up, off the boost");
 			if (b.climber == me)
 				b.climber = 0;
+			b.served++;
 			zb = ZeBoostBot();
 			return;
 		}
@@ -2582,10 +2717,68 @@ void CCSBot::LsZeBoostTick()
 				}
 			}
 		}
+		// (two or more already waiting on that base: a second base on the same ledge, a stride or more along - moon_palace's
+		// spawn hall had one base working, the rest of the pack queued behind it till the zombies came)
+		if (cv_bot_ls_ze_boostq.value > 0.0f && baseOkAt(s_zeBoosts[k]))
+		{
+			int waiting = 0;
+			for (int i = 1; i <= MAX_CLIENTS; i++)
+				if (s_zeBoostBot[i].link == k && s_zeBoostBot[i].role == 2)
+					waiting++;
+			if (waiting >= 2)
+			{
+				int best = -1;
+				float bestD = 400.0f;
+				for (size_t j = 0; j < s_zeBoosts.size(); j++)
+				{
+					const ZeBoost &o = s_zeBoosts[j];
+					if (int(j) == k || baseOkAt(o) || Q_fabs(o.land.z - s_zeBoosts[k].land.z) > 40.0f)
+						continue;
+					float d = (o.foot - s_zeBoosts[k].foot).Length();
+					bool clear = true;
+					for (size_t q = 0; q < s_zeBoosts.size() && clear; q++)
+						if (baseOkAt(s_zeBoosts[q]) && (s_zeBoosts[q].foot - o.foot).IsLengthLessThan(96.0f))
+							clear = false;
+					float dm = (o.foot - pev->origin).Length();
+					if (clear && d < bestD && dm < 500.0f)
+					{
+						bestD = d;
+						best = int(j);
+					}
+				}
+				if (best >= 0)
+					k = best;
+			}
+		}
 		ZeBoost &b = s_zeBoosts[k];
 		bool baseOk = baseOkAt(b);
 		zb.link = k;
 		zb.since = now;
+		// (a base that's put someone up and has nobody on its head or next in line: the newcomer takes its place and it climbs
+		// - pairs taking turns, as people do, not one left behind holding)
+		if (baseOk && cv_bot_ls_ze_boostq.value > 0.0f && b.served > 0 && b.base != me && b.base >= 1 && b.base <= MAX_CLIENTS
+			&& UTIL_PlayerByIndex(b.base) && UTIL_PlayerByIndex(b.base)->IsBot() && (!b.climber || now - b.climberSince > 6.0f))
+		{
+			bool queued = false;
+			for (int i = 1; i <= MAX_CLIENTS && !queued; i++)
+				queued = i != me && s_zeBoostBot[i].link == k && s_zeBoostBot[i].role == 2;
+			if (!queued)
+			{
+				ZeBoostBot &old = s_zeBoostBot[b.base];
+				old.role = 2;
+				old.since = now;
+				old.queuedAt = -1.0f;
+				b.climber = b.base;
+				b.climberSince = now;
+				b.base = me;
+				b.baseSince = now;
+				b.lastUse = now;
+				b.served = 0;
+				zb.role = 1;
+				LsWhy("ze: the base for a boost, its turn up");
+				return;
+			}
+		}
 		if (!baseOk)
 		{
 			b.base = me;
@@ -2629,7 +2822,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	// (a ledge higher than a climber gets off a crouched base, 94: the base stands up under it once it's on -
 	// the boost players do, crouch, the other jumps on, stand. Always crouched, ze_safe_base4's 128-unit blocks
 	// were never climbed: 400 tries, 1 up)
-	bool tall = b.land.z - b.foot.z > 100.0f;	// (never, with boosts to 100: kept for a stack of three)
+	bool tall = (b.over ? b.top : b.land.z) - b.foot.z > 100.0f;	// (never, with boosts to 100: kept for a stack of three)
 	if (zb.role == 1)
 	{
 		Vector2D to = (b.foot - bot->pev->origin).Make2D();
@@ -3306,6 +3499,64 @@ static bool ZeBehindOpen(const ZeSwitch &sw)
 	float floor = a->GetZ(&mid);
 	return pB->pev->absmin.z > floor + 60.0f || pB->pev->absmax.z < floor + 8.0f;
 }
+// The escape's button: who goes to press it (bot_ls_ze_commit) - the human bot nearest it by the walk with no zombie at knife
+// range, kept while it stays fit for it
+static bool ZeZombieWithin(const Vector &at, float d)
+{
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_ZOMBIE && (p->pev->origin - at).IsLengthLessThan(d))
+			return true;
+	}
+	return false;
+}
+static float ZeLeft(const Vector &pos);
+static void ZeLeftEnsure(const Vector &goal);
+bool LsZeRideCalled(int mover);
+static int ZePresser(int si)
+{
+	float now = gpGlobals->time;
+	if (s_zePresserSi == si && now >= s_zePresserAt && now - s_zePresserAt < 0.2f)
+		return s_zePresser;
+	Vector at = ZeSwitchAt(s_zeSw[si]);
+	CBasePlayer *pCur = s_zePresser && s_zePresserSi == si ? UTIL_PlayerByIndex(s_zePresser) : nullptr;
+	bool keep = pCur && UTIL_IsValidPlayer(pCur) && pCur->IsAlive() && pCur->IsBot() && LsZpSide(s_zePresser) == LS_ZP_HUMAN
+		&& !ZeZombieWithin(pCur->pev->origin, 120.0f) && pCur->pev->waterlevel < 2 && now - s_zePresserAt < 5.0f;
+	if (!keep)
+	{
+		ZeLeftEnsure(at);
+		int best = 0;
+		float bestD = 1.0e9f;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			// (not one in the water - ze_jurassicpark4's presser was the one stuck in the lake under the pad, nearest by the walk)
+			if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || !p->IsBot() || LsZpSide(i) != LS_ZP_HUMAN || ZeZombieWithin(p->pev->origin, 150.0f)
+				|| p->pev->waterlevel >= 2)
+				continue;
+			float l = ZeLeft(p->pev->origin);
+			float d = l >= 0.0f ? l : 1.5f * (p->pev->origin - at).Length() + 2000.0f;
+			if (d < bestD)
+			{
+				bestD = d;
+				best = i;
+			}
+		}
+		s_zePresser = best;
+	}
+	s_zePresserSi = si;
+	s_zePresserAt = now;
+	return s_zePresser;
+}
+
+bool CCSBot::LsZeCommitted(const Vector *threat)
+{
+	if (!s_zeOn || cv_bot_ls_ze_commit.value <= 0.0f || gpGlobals->time >= m_lsZeTaskUntil || LsZpSide(entindex()) != LS_ZP_HUMAN)
+		return false;
+	return !threat || (*threat - pev->origin).IsLengthGreaterThan(120.0f);
+}
+
 bool CCSBot::LsZePress(int si)
 {
 	ZeSwitch &sw = s_zeSw[si];
@@ -3324,7 +3575,9 @@ bool CCSBot::LsZePress(int si)
 	float dist = (at - pev->origin).Length();
 	if (sw.claim && sw.claim != me && now < sw.claimUntil)
 		return false;
-	if (sw.claim != me && ZeSomeoneCloser(this, at, dist))
+	// (the one sent to it doesn't wait on others nearer - they cover, or are on their way elsewhere)
+	bool sent = cv_bot_ls_ze_commit.value > 0.0f && s_zePresser == me && s_zePresserSi == si;
+	if (sw.claim != me && !sent && ZeSomeoneCloser(this, at, dist))
 		return false;
 	if (sw.claim != me || sw.since < 0.0f)
 		sw.since = now;
@@ -4105,6 +4358,9 @@ bool CCSBot::LsZeHumanTick()
 		}
 		if (pressed)
 		{
+			// (a new call: when it was made, for who can still make it on)
+			if (now - s_zeRideCalledAt > 3.0f || now < s_zeRideCalledAt)
+				s_zeCallStart = now;
 			s_zeRideCalledAt = now;
 			// (and done pressing: the goal to use it ran its 20 s, its presser stood there and the ride went without it)
 			for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -4130,6 +4386,27 @@ bool CCSBot::LsZeHumanTick()
 				m_lsZeWaitAgainAt = now + 60.0f;
 			}
 		}
+		// (one goes and presses it; the rest cover where they are. Once on its way it sees it through - 25 s - though the count
+		// by the ride shifts as people move: on ze_dustwood_lb the one sent turned back half way, twice, and the heli never went)
+		else if (si >= 0 && cv_bot_ls_ze_commit.value > 0.0f
+			&& ((s_zePresser == entindex() && s_zePresserSi == si && m_lsZeTaskKind == 1 && now < m_lsZeTaskUntil + 0.5f && now - m_lsZeTaskSince < 25.0f)
+				|| ZeRideGoTime(si, pRide)))
+		{
+			if (ZePresser(si) == entindex())
+			{
+				if (m_lsZeTaskKind != 1 || now > m_lsZeTaskUntil + 0.5f)
+					m_lsZeTaskSince = now;
+				CBaseEntity *pOn = pev->groundentity ? CBaseEntity::Instance(pev->groundentity) : nullptr;
+				bool moving = pOn && pOn->pev->velocity.IsLengthGreaterThan(20.0f);
+				m_lsZeTaskKind = 1;
+				m_lsZeTaskAt = ZeSwitchAt(s_zeSw[si]);
+				m_lsZeTaskUntil = now + 1.5f;
+				if (LsRidePhase(this) >= 1 && !moving)
+					LsRideLeave(this, 25.0f);
+				if (LsRidePhase(this) == 0 && LsZePress(si))
+					return true;
+			}
+		}
 		else if (si >= 0 && ZeRideGoTime(si, pRide))
 		{
 			Vector at = ZeSwitchAt(s_zeSw[si]);
@@ -4143,6 +4420,32 @@ bool CCSBot::LsZeHumanTick()
 				LsRideLeave(this, far ? 25.0f : 8.0f);
 			if (LsRidePhase(this) == 0 && LsZePress(si))
 				return true;
+		}
+	}
+	// (called: everyone who can still make it on before it goes gets on, fighting on the way only what's at knife range)
+	if (s_zeRide >= 0 && m_lsZeRodeFor != s_zeRoundAt && cv_bot_ls_ze_commit.value > 0.0f && LsZeRideCalled(s_zeRide) && s_zeCallStart >= s_zeRoundAt)
+	{
+		CBaseEntity *pRide = LsRideEntity(s_zeRide);
+		float delay = 0.0f;
+		for (size_t i = 0; pRide && !FStringNull(pRide->pev->targetname) && i < s_zeSw.size(); i++)
+			if (s_zeSw[i].ent && ZeReaches(s_zeSw[i], pRide->pev->targetname))
+				delay = Q_max(delay, ZeStarterDelay(s_zeSw[i], pRide->pev->targetname));
+		float leftT = delay - (now - s_zeCallStart);
+		if (pRide && leftT > -2.0f)
+		{
+			Vector board = (pRide->pev->absmin + pRide->pev->absmax) * 0.5f;
+			board.z = pRide->pev->absmax.z + HalfHumanHeight;
+			LsRidePad(s_zeRide, s_zeRideBoard, &board);
+			ZeLeftEnsure(board);
+			float l = ZeLeft(pev->origin);
+			if (l >= 0.0f && l / 240.0f < leftT + 3.0f)
+			{
+				if (m_lsZeTaskKind != 2 || now > m_lsZeTaskUntil + 0.5f)
+					m_lsZeTaskSince = now;
+				m_lsZeTaskKind = 2;
+				m_lsZeTaskAt = board;
+				m_lsZeTaskUntil = now + 1.5f;
+			}
 		}
 	}
 	if (s_zeRide >= 0 && m_lsZeRodeFor != s_zeRoundAt && LsRideJoin(this, s_zeRide, s_zeRideBoard))
@@ -5324,6 +5627,30 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	float now = gpGlobals->time;
 	if (!s_zeOn || !pEnemy || IsOnLadder())
 		return false;
+	// (on the escape's job: kept to - shooting as it goes - unless the zombie is at knife range)
+	if (LsZeCommitted(&pEnemy->pev->origin))
+	{
+		if (m_lsZeTaskKind == 2 && LsRidePhase(this) != 0)
+			return true;	// (the ride's own moves get it on)
+		Vector target = m_lsZeTaskAt;
+		if (!HasPath() || now >= m_lsZeFightPathAt || (m_goalPosition - target).IsLengthGreaterThan(100.0f))
+		{
+			m_lsZeFightPathAt = now + 1.0f;
+			ComputePath(TheNavAreaGrid.GetNearestNavArea(&target), &target, FASTEST_ROUTE);
+		}
+		if (HasPath())
+		{
+			Run();
+			if (UpdatePathMovement(NO_SPEED_CHANGE) != PROGRESSING)
+				DestroyPath();
+			if (m_lsZeWhy != 6)
+			{
+				m_lsZeWhy = 6;
+				LsWhy(m_lsZeTaskKind == 1 ? "ze: to the button, shooting on the way" : "ze: getting on, shooting on the way");
+			}
+			return true;
+		}
+	}
 	// (not on a ride, nor at its stop - on the way to a far one, yes)
 	Vector rideAt;
 	int phase = LsRidePhase(this);

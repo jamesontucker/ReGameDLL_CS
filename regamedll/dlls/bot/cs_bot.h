@@ -2002,6 +2002,11 @@ public:
 	int m_lsZeWhy = 0;
 	int m_lsZePressSi = -1;						// the switch it went to press (kept to, not dropped for the run each think)
 	float m_lsZePressUntil = 0.0f;
+	float m_lsZeTaskUntil = 0.0f;					// given the escape's job till then (bot_ls_ze_commit): 1 press its button, 2 get on it
+	int m_lsZeTaskKind = 0;
+	float m_lsZeTaskSince = -100.0f;					// (on that job since)
+	Vector m_lsZeTaskAt;
+	bool LsZeCommitted(const Vector *threat = nullptr);	// on that job, and no zombie at knife range (that one is fought)
 	Vector m_lsZeRunGoal;							// on its way to the escape (no hold, no press, no ride): there, kept to mid-fight
 	float m_lsZeRunUntil = 0.0f;
 	float m_lsZeFightPathAt = 0.0f;

@@ -98,6 +98,9 @@ extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
 extern cvar_t cv_bot_ls_ze_pass;
 extern cvar_t cv_bot_ls_ze_shut;
+extern cvar_t cv_bot_ls_ze_commit;
+extern cvar_t cv_bot_ls_ze_wallboost;
+extern cvar_t cv_bot_ls_ze_boostq;
 extern cvar_t cv_bot_ls_swim;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
@@ -177,6 +180,9 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
 	CVAR_REGISTER(&cv_bot_ls_ze_pass);
 	CVAR_REGISTER(&cv_bot_ls_ze_shut);
+	CVAR_REGISTER(&cv_bot_ls_ze_commit);
+	CVAR_REGISTER(&cv_bot_ls_ze_wallboost);
+	CVAR_REGISTER(&cv_bot_ls_ze_boostq);
 	CVAR_REGISTER(&cv_bot_ls_swim);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
@@ -3641,7 +3647,7 @@ void CCSBot::LsHeard(GameEventType event, CBasePlayer *pPlayer, float dist)
 		Vector vel = pPlayer->pev->velocity;
 		Vector toMe = pev->origin - pPlayer->pev->origin;
 		if (vel.Length2D() > 180.0f && vel.x * toMe.x + vel.y * toMe.y > 0.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.1f + 0.85f * skill
-			&& !IsVisible(pPlayer, true))
+			&& !IsVisible(pPlayer, true) && !LsZeCommitted(&pPlayer->pev->origin))
 		{
 			// (only if the runner gets there first, or the one in front isn't looking its way;
 			// never turning away from one nearly dead in front of it)
@@ -6576,6 +6582,9 @@ bool CCSBot::LsRushed(const Vector *threat)
 {
 	float now = gpGlobals->time;
 	if (!LsFight() || LsSolo() || now < m_lsRushCheckAt || now - m_lsRushedAt < 6.0f || IsUsingLadder() || IsBlind() || LsRushing())
+		return false;
+	// (Zombie Escape: on the escape's job - its button, getting on - nothing short of knife range sends it to cover)
+	if (LsZeCommitted(threat))
 		return false;
 	m_lsRushCheckAt = now + 0.4f;
 	if (m_state == &m_plantBombState || m_state == &m_defuseBombState || IsEscapingFromBomb())
