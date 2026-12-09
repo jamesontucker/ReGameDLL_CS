@@ -878,6 +878,7 @@ static std::vector<Box> s_hurts;
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
+static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pairs a running jump links: not strafe-only)
 
 // A ledge a jump climbs from A onto B (touching areas): 0 if it does, else which check fails
 // (1 not side by side, 2 not 20-56 up, 3 already linked, 4 deadly on top, 5 no room on top, 6 the way up blocked);
@@ -1274,6 +1275,7 @@ static void RepairLinks(size_t n, const char *who)
 					int j = Index(dest);
 					if (j >= 0)
 						s_out[i].push_back(j);
+					s_runJumps.insert(std::make_pair(area->GetID(), dest->GetID()));
 					lastTo = dest;
 					made++;
 				}
@@ -1402,6 +1404,12 @@ static void RepairLinks(size_t n, const char *who)
 					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
 					if (!dest || dest == area || dest == lastTo || DeadlyAt(s_hurts, *dest->GetCenter()) || Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
 						continue;
+					if (s_runJumps.count(std::make_pair(area->GetID(), dest->GetID())))
+					{
+						lastTo = dest;
+						continue;	// (a running jump makes it from somewhere along this edge: everybody's, not a strafe jump's -
+									// dojo's runners were turned back from the crossing out of their building as "can't make that jump")
+					}
 					if (area->IsConnected(dest, NUM_DIRECTIONS))
 					{
 						// (linked already - learned with the strafe jumps on: still only for those who make it)
@@ -1441,6 +1449,7 @@ static void Build()
 	s_traps.clear();
 	s_teles.clear();
 	s_doorLinks.clear();
+	s_runJumps.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
 	s_course = 0.0f;
 
@@ -2076,6 +2085,14 @@ void LsDrStep()
 			bool byPlayer = infl && !FNullEnt(infl) && (infl->v.flags & FL_CLIENT) && infl != p->edict();
 			if (!byPlayer)
 				NoteDeath(r.lastGround, gpGlobals->time - s_lastPressAt < 5.0f);
+			if (p->IsBot() && cv_bot_ls_trace.value > 0.0f)
+			{
+				// (where it really died - the half-second rows miss a fall - and from where)
+				char note[160];
+				Q_snprintf(note, sizeof(note), "deathrun: died at %.0f %.0f %.0f from %.0f %.0f %.0f, jumped %.1f s ago, press %.1f s ago%s", p->pev->origin.x, p->pev->origin.y,
+					p->pev->origin.z, r.lastGround.x, r.lastGround.y, r.lastGround.z, gpGlobals->time - r.jumpedAt, gpGlobals->time - s_lastPressAt, byPlayer ? ", by a player" : "");
+				static_cast<CCSBot *>(p)->LsTraceNote(note);
+			}
 		}
 		r.alive = alive;
 		if (!alive)
@@ -2277,6 +2294,37 @@ bool CCSBot::LsDrTick()
 					CBasePlayer *p = UTIL_PlayerByIndex(c);
 					if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - t.spot).Length() < mine - 1.0f)
 						presser = false;
+				}
+				// (a button that's shot - health on it, deathrun_starwars' start button on its spawn room's wall: shot from
+				// wherever it's in sight, as people do from the spawn; walked toward only till it is - the walk to the door
+				// first and the shots from out of sight below its dropped floor left every round's door shut)
+				if (presser && t.button->pev->takedamage != DAMAGE_NO && t.button->pev->health > 0.0f)
+				{
+					CBaseEntity *pBtn = t.button;
+					Vector aim = (pBtn->pev->absmin + pBtn->pev->absmax) * 0.5f;
+					Vector eye = pev->origin + pev->view_ofs;
+					TraceResult vt;
+					UTIL_TraceLine(eye, aim, ignore_monsters, dont_ignore_glass, ENT(pev), &vt);
+					bool seen = vt.flFraction >= 1.0f || vt.pHit == pBtn->edict();
+					if (seen && (aim - eye).IsLengthLessThan(1600.0f))
+					{
+						if (IsUsingKnife() || IsUsingGrenade())
+							EquipPistol();
+						SetLookAt("Loner-Strike: door button", &aim, PRIORITY_HIGH, 0.5f, false, 3.0f);
+						UTIL_MakeVectors(pev->v_angle);
+						if (DotProduct((aim - eye).Normalize(), gpGlobals->v_forward) > 0.985f && !IsUsingKnife())
+							PrimaryAttack();
+						ClearMovement();
+						LsWhy("deathrun: shoots the door's button");
+						return true;
+					}
+					if (r.moveState != m_stateTimestamp || !HasPath())
+					{
+						MoveTo(&t.spot, FASTEST_ROUTE);
+						r.moveState = m_stateTimestamp;
+					}
+					LsWhy("deathrun: to the door's button");
+					return false;
 				}
 				if (presser)
 				{
