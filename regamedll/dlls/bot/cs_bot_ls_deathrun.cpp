@@ -241,6 +241,10 @@ static bool GroundBelow(const Vector &from, float depth, float *z, Vector *norma
 static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Vector *landNormal, bool say);
 static bool s_jumpRelaxed = false;	// (a runner with no other way: the full running jump's landing isn't checked)
 static float s_jumpSpeed = 0.0f;		// (a hop at this speed along rather than a full running jump: 0 = full)
+// (the paces a gap's judged at, in turn: a full running jump; a hop at walking pace where a full run carries past the
+// landing - temple's small blocks; then a short run, where a hop falls short and a full run carries past: jigsaw2's
+// walkway pillars, 120 units apart and 56 across)
+static const float s_jumpPaces[] = { 0.0f, 150.0f, 130.0f, 110.0f, 180.0f, 210.0f };
 
 static bool GapJumpAt(const Vector &p, int dir, bool runup, Vector *land, Vector *landNormal, bool say)
 {
@@ -391,6 +395,23 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	return false;
 }
 
+// A straight run-up behind a takeoff spot: floor two steps back at about its height, nothing deadly, room to run
+static bool RunupBehind(const Vector &p, const Vector2D &d)
+{
+	for (float k = 1.0f; k <= 2.0f; k += 1.0f)
+	{
+		float gz;
+		Vector n;
+		Vector q(p.x - d.x * k * GenerationStepSize, p.y - d.y * k * GenerationStepSize, p.z + 24.0f);
+		if (!GroundBelow(q, 24.0f + 30.0f, &gz, &n) || n.z < 0.7f || Q_fabs(gz - p.z) > StepHeight || DeadlyAt(s_learnHurts, Vector(q.x, q.y, gz)))
+			return false;
+	}
+	TraceResult tr;
+	Vector a(p.x - d.x * 2.0f * GenerationStepSize, p.y - d.y * 2.0f * GenerationStepSize, p.z + HalfHumanHeight + StepHeight), b(p.x, p.y, p.z + HalfHumanHeight + StepHeight);
+	UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &tr);
+	return !tr.fStartSolid && tr.flFraction >= 1.0f;
+}
+
 static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNormal)
 {
 	// (a run-up: two steps behind it, straight)
@@ -398,8 +419,7 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 	bool runup = back && back->GetConnectedNode(OppositeDirection((NavDirType)dir)) != nullptr;
 	// (a full running jump, or a hop at walking pace where a full one carries past the landing - a
 	// ledge or a lip just across, lava beyond: the runner hops it the same way)
-	static const float paces[] = { 0.0f, 150.0f, 130.0f, 110.0f };
-	for (float pace : paces)
+	for (float pace : s_jumpPaces)
 	{
 		s_jumpSpeed = pace;
 		bool ok = GapJumpAt(*node->GetPosition(), dir, runup, land, landNormal, false);
@@ -1191,10 +1211,11 @@ static void RepairLinks(size_t n, const char *who)
 			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
 			{
 				bool ns = dir == NORTH || dir == SOUTH;
-				// (a run-up: the area's depth that way)
+				// (a run-up: the area's depth that way - or, on a narrow lip at the gap's edge, the floor behind it: dojo's
+				// strips have a 25-unit lip at the pit, the takeoff for its 175-unit duck-jump; from the strip itself, a lip
+				// further back, it's 200 and only a strafe jump's)
 				float depth = ns ? e->hi.y - e->lo.y : e->hi.x - e->lo.x;
-				if (depth < 2.0f * GenerationStepSize - 1.0f)
-					continue;
+				bool narrow = depth < 2.0f * GenerationStepSize - 1.0f;
 				float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
 				CNavArea *lastTo = nullptr;
 				for (float t = from + 0.5f * GenerationStepSize; t < to; t += GenerationStepSize)
@@ -1211,10 +1232,37 @@ static void RepairLinks(size_t n, const char *who)
 					Vector past(p.x + dv.x * GenerationStepSize, p.y + dv.y * GenerationStepSize, p.z + 24.0f);
 					if (GroundBelow(past, 84.0f, &gz, &nrm) && !DeadlyAt(s_hurts, Vector(past.x, past.y, gz)))
 						continue;
-					if (!GapJumpAt(p, dir, true, &land, &nrm, false))
+					// (from the floor itself: an area's height can sit a few units off it - dojo's lip reads 4 below its top, and
+					// the jump check found no room to stand there)
+					{
+						float fz;
+						Vector fn;
+						if (GroundBelow(Vector(p.x, p.y, p.z + 40.0f), 80.0f, &fz, &fn))
+							p.z = fz;
+					}
+					// (every pace the learner judges at - a hop from a narrow pillar wants no run-up; a full jump does, from the
+					// floor behind a narrow lip)
+					bool runup = !narrow || RunupBehind(p, dv), jumped = false;
+					for (float sp : s_jumpPaces)
+					{
+						s_jumpSpeed = sp;
+						jumped = GapJumpAt(p, dir, runup, &land, &nrm, false);
+						s_jumpSpeed = 0.0f;
+						if (jumped)
+							break;
+					}
+					if (!jumped)
 						continue;
-					Vector at = land + Vector(0, 0, 8.0f);
-					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+					// (the landing's checked out to where a running jump really comes down: a near-edge landing just short of
+					// the far area's first step is on it a moment later)
+					CNavArea *dest = nullptr;
+					for (float on = 0.0f; on <= GenerationStepSize + 0.1f && !dest; on += 0.5f * GenerationStepSize)
+					{
+						Vector at(land.x + dv.x * on, land.y + dv.y * on, land.z + 8.0f);
+						dest = TheNavAreaGrid.GetNavArea(&at);
+						if (dest && Q_fabs(dest->GetZ(&at) - land.z) > StepHeight)
+							dest = nullptr;
+					}
 					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
 						continue;
 					// (only across a real gap: the areas don't touch)
@@ -1233,6 +1281,96 @@ static void RepairLinks(size_t n, const char *who)
 		}
 		if (made)
 			CONSOLE_ECHO("Loner-Strike deathrun: %d gap links made on this nav\n", made);
+	}
+
+	// drops a player lives through: into water, which takes the fall (no fall damage landing in it), down through a
+	// floor that breaks when it's landed on - deathrun_starwars' way on is a pane at the end of its channel, a shaft behind
+	// it through a glass floor into a pool 750 units down; the course stopped at the pane
+	{
+		std::vector<Box> pools;
+		for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr;)
+			if (pW->pev->skin == CONTENTS_WATER && pW->pev->dmg <= 0.0f)
+			{
+				Box b;
+				b.lo = pW->pev->absmin;
+				b.hi = pW->pev->absmax;
+				pools.push_back(b);
+			}
+		int made = 0;
+		for (size_t i = 0; i < n && !pools.empty() && made < 200; i++)
+		{
+			CNavArea *area = s_areas[i];
+			if (DeadlyAt(s_hurts, *area->GetCenter()))
+				continue;
+			const Extent *e = area->GetExtent();
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			{
+				bool ns = dir == NORTH || dir == SOUTH;
+				Vector2D dv;
+				DirectionToVector2D((NavDirType)dir, &dv);
+				float from = ns ? e->lo.x : e->lo.y, to = ns ? e->hi.x : e->hi.y;
+				CNavArea *lastTo = nullptr;
+				for (float t = from + 0.5f * GenerationStepSize; t < to; t += GenerationStepSize)
+				{
+					Vector p;
+					p.x = ns ? t : (dir == EAST ? e->hi.x : e->lo.x);
+					p.y = ns ? (dir == SOUTH ? e->hi.y : e->lo.y) : t;
+					p.z = area->GetZ(&p);
+					// (the shaft's middle, a step past the edge: open, no floor near)
+					Vector q(p.x + dv.x * GenerationStepSize, p.y + dv.y * GenerationStepSize, p.z + HalfHumanHeight);
+					float gz;
+					Vector nrm;
+					if (GroundBelow(q, HalfHumanHeight + 84.0f, &gz, &nrm))
+						continue;
+					if (UTIL_PointContents(q) == CONTENTS_SOLID)
+						continue;
+					TraceResult tr;
+					// (down, through what breaks when landed on)
+					Vector start = q, down(q.x, q.y, q.z - 4096.0f);
+					edict_t *ignore = nullptr;
+					bool hit = false;
+					for (int tries = 0; tries < 4 && !hit; tries++)
+					{
+						UTIL_TraceLine(start, down, ignore_monsters, dont_ignore_glass, ignore, &tr);
+						if (tr.fStartSolid || tr.flFraction >= 1.0f)
+							break;
+						CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+						if (pHit && FClassnameIs(pHit->pev, "func_breakable") && pHit->pev->takedamage != DAMAGE_NO
+							&& (pHit->pev->spawnflags & (SF_BREAK_TOUCH | SF_BREAK_PRESSURE)))
+						{
+							ignore = tr.pHit;
+							start = tr.vecEndPos - Vector(0, 0, 1.0f);
+							continue;
+						}
+						hit = true;
+					}
+					if (!hit || tr.vecPlaneNormal.z < 0.7f)
+						continue;
+					Vector land = tr.vecEndPos;
+					if (p.z - land.z <= DeathDrop || DeadlyAt(s_hurts, land))
+						continue;	// (a short drop: the nav's own; a deadly floor: no)
+					bool wet = false;
+					for (const Box &b : pools)
+						if (land.x > b.lo.x && land.x < b.hi.x && land.y > b.lo.y && land.y < b.hi.y && land.z + 1.0f < b.hi.z && land.z + 8.0f > b.lo.z)
+							wet = true;
+					if (!wet)
+						continue;
+					Vector at = land + Vector(0, 0, 8.0f);
+					CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter())
+						|| Q_fabs(dest->GetZ(&at) - land.z) > StepHeight)
+						continue;
+					area->ConnectTo(dest, (NavDirType)dir);
+					int j = Index(dest);
+					if (j >= 0)
+						s_out[i].push_back(j);
+					lastTo = dest;
+					made++;
+				}
+			}
+		}
+		if (made)
+			CONSOLE_ECHO("Loner-Strike deathrun: %d drops into water linked\n", made);
 	}
 
 	// wider ones, a strafe or a long jump's (cs_bot_ls_airmove.cpp): for the bots who can make them
@@ -2822,6 +2960,29 @@ static bool LsDrFloorMoving(const CNavArea *area)
 	return VARS(hit)->velocity.Length() > 1.0f || VARS(hit)->avelocity.Length() > 1.0f;
 }
 
+// Floor all along the straight line from a runner toward a point (the jump's landing), up to the gap's edge (along d, at edgeAlong): no hole, no
+// deadly floor, no drop on the way
+static bool LsDrFloorAlong(const Vector &from, const Vector &to, const Vector2D &d, float edgeAlong)
+{
+	Vector2D line = (to - from).Make2D();
+	float len = line.Length();
+	if (len < 1.0f)
+		return true;
+	line = line / len;
+	float feet = from.z - HalfHumanHeight;
+	for (float a = 16.0f; a < len; a += 16.0f)
+	{
+		Vector q(from.x + line.x * a, from.y + line.y * a, from.z);
+		if (DotProduct(q.Make2D(), d) > edgeAlong - 8.0f)
+			break;	// (at the edge: the jump's own business from there)
+		float z;
+		Vector n;
+		if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &z, &n) || z < feet - StepHeight - 4.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+			return false;
+	}
+	return true;
+}
+
 void CCSBot::LsDrPathTick()
 {
 	int idx = entindex();
@@ -3026,6 +3187,12 @@ void CCSBot::LsDrPathTick()
 				}
 			}
 		}
+		// (not armed from round a corner: steered straight at the landing from a floor short of the takeoff's, the line can
+		// cross a hole on the way - temple's top corridor starts off the strip's head, and runners armed for its first gap
+		// from there ran the diagonal over the lava beside the corridor; every one of them that got that far, 24 of 24.
+		// Until the way to the edge is straight floor, the path walks it; on the takeoff's floor it always is)
+		if (m_lastKnownArea != A && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
+			break;
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
@@ -3064,10 +3231,9 @@ void CCSBot::LsDrPathTick()
 		{
 			r.paceFor = land;
 			r.paceCached = 0.0f;
-			static const float paces[] = { 0.0f, 150.0f, 130.0f, 110.0f };
 			Vector l2, n2;
 			s_learnHurts = s_hurts;
-			for (float sp : paces)
+			for (float sp : s_jumpPaces)
 			{
 				s_jumpSpeed = sp;
 				bool ok = GapJumpVec(Vector(takeoff.x - d.x * 12.0f, takeoff.y - d.y * 12.0f, A->GetZ(&takeoff)), d, true, &l2, &n2, false);
@@ -3252,9 +3418,8 @@ bool CCSBot::LsDrJumpGap(int i)
 		s_learnHurts = s_hurts;
 		// a full running jump, or else a hop at walking pace: small blocks with gaps between them (temple's
 		// strip) are hopped one at a time - a full run carries past them into the next hole
-		static const float speeds[] = { 0.0f, 150.0f, 130.0f, 110.0f };
 		float hop = -1.0f;
-		for (float sp : speeds)
+		for (float sp : s_jumpPaces)
 		{
 			s_jumpSpeed = sp;
 			bool ok = GapJumpVec(take, d, true, &land, &n, false);
@@ -3686,6 +3851,26 @@ void LsDrCommand()
 	if (!Ready())
 	{
 		CONSOLE_ECHO("ls_dr: no course (bot_ls_deathrun %s, deathrun map %d, nav areas %d)\n", cv_bot_ls_deathrun.string, LsDrMapName() ? 1 : 0, int(TheNavAreaList.size()));
+		return;
+	}
+	// ls_dr at <x> <y> <z>...: the area at each spot - the course's distance to it (-1: not reached), deadly, where it leads
+	if (CMD_ARGC() >= 5 && FStrEq(CMD_ARGV(1), "at"))
+	{
+		for (int k = 2; k + 2 < CMD_ARGC(); k += 3)
+		{
+			Vector p(Q_atof(CMD_ARGV(k)), Q_atof(CMD_ARGV(k + 1)), Q_atof(CMD_ARGV(k + 2)));
+			CNavArea *A = TheNavAreaGrid.GetNavArea(&p);
+			int i = Index(A);
+			if (i < 0)
+			{
+				CONSOLE_ECHO("ls_dr at %.0f %.0f %.0f: no area\n", p.x, p.y, p.z);
+				continue;
+			}
+			CONSOLE_ECHO("ls_dr at %.0f %.0f %.0f: area #%d prog %.0f (T side %.0f) deadly %d, leads to", p.x, p.y, p.z, A->GetID(), s_prog[i], s_progT[i], int(s_deadly[i]));
+			for (int j : s_out[i])
+				CONSOLE_ECHO(" #%d(%.0f)", s_areas[j]->GetID(), s_prog[j]);
+			CONSOLE_ECHO("\n");
+		}
 		return;
 	}
 	CONSOLE_ECHO("ls_dr: course end %.0f %.0f %.0f at %.0f units, %d areas reached of %d, %d teleport links, %d deaths remembered\n",
