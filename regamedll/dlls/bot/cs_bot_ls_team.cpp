@@ -1948,7 +1948,7 @@ void CCSBot::LsTradePeekTick()
 	SetLookAt("Loner-Strike: the trade", &m_lsPeekLook, PRIORITY_HIGH, Q_max(1.0f, m_lsPeekUntil - now));
 	SetTask(SEEK_AND_DESTROY);
 	SetDisposition(ENGAGE_AND_INVESTIGATE);
-	MoveTo(&m_lsPeekTo, FASTEST_ROUTE);
+	LsMoveToRoute(&m_lsPeekTo, FASTEST_ROUTE);
 	Run();
 	m_lsTradeAt = now;
 	LsWhy("trade: going");
