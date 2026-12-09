@@ -281,6 +281,14 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 				jumped = DiscontinuityJump(ground, ONLY_JUMP_DOWN, MUST_JUMP);
 			}
 		}
+		// (a deathrun runner's jump by the stock look-ahead, not the gap code's: in the trace, to tell the two apart)
+		if (jumped && m_iTeam == CT && cv_bot_ls_trace.value > 0.0f && LsDrRunner())
+		{
+			char note[128];
+			Q_snprintf(note, sizeof(note), "deathrun: stock jump from %.0f %.0f at %.0f, armed %d", pev->origin.x, pev->origin.y,
+				float(pev->velocity.Length2D()), drRunner ? 1 : 0);
+			LsTraceNote(note);
+		}
 	}
 
 	// compute our current forward and lateral vectors

@@ -39,6 +39,10 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
+// whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
+cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
+void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 
 CNavNode *LsIoSeedSearch(std::vector<int> &seeded);
@@ -164,6 +168,19 @@ static void DeadlyHurts(std::vector<Box> &out)
 		if (pEnt->pev->dmg < 50.0f || (pEnt->pev->spawnflags & 2) || !FStringNull(pEnt->pev->targetname))
 			continue;
 		// (its own box: absmin/absmax are padded a unit all round, and on a floor a unit decides)
+		Box b;
+		b.lo = pEnt->pev->origin + pEnt->pev->mins;
+		b.hi = pEnt->pev->origin + pEnt->pev->maxs;
+		out.push_back(b);
+	}
+	// (and lava or slime that's always there: the engine burns a player in it every frame - jigsaw2's pit under its walkway
+	// of dropping floors is a lava func_water, its floor read as plain ground: the course ran down into it from the first
+	// pillar and up again onto a floor 192 above, and runners waited "for the door" on the pillar till it dropped)
+	pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_water")) != nullptr)
+	{
+		if ((pEnt->pev->skin != CONTENTS_LAVA && pEnt->pev->skin != CONTENTS_SLIME) || !FStringNull(pEnt->pev->targetname))
+			continue;
 		Box b;
 		b.lo = pEnt->pev->origin + pEnt->pev->mins;
 		b.hi = pEnt->pev->origin + pEnt->pev->maxs;
@@ -412,17 +429,28 @@ static bool RunupBehind(const Vector &p, const Vector2D &d)
 	return !tr.fStartSolid && tr.flFraction >= 1.0f;
 }
 
+// (bot_ls_drwatch "x y z r": the learner's look across gaps from nodes round there, said in the console)
+static bool LearnWatch(const Vector &p)
+{
+	Vector c;
+	float rad = 0.0f;
+	return cv_bot_ls_drwatch.string[0] && sscanf(cv_bot_ls_drwatch.string, "%f %f %f %f", &c.x, &c.y, &c.z, &rad) == 4 && (p - c).IsLengthLessThan(rad);
+}
+
 static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNormal)
 {
 	// (a run-up: two steps behind it, straight)
 	const CNavNode *back = node->GetConnectedNode(OppositeDirection((NavDirType)dir));
 	bool runup = back && back->GetConnectedNode(OppositeDirection((NavDirType)dir)) != nullptr;
+	bool say = LearnWatch(*node->GetPosition());
 	// (a full running jump, or a hop at walking pace where a full one carries past the landing - a
 	// ledge or a lip just across, lava beyond: the runner hops it the same way)
 	for (float pace : s_jumpPaces)
 	{
 		s_jumpSpeed = pace;
-		bool ok = GapJumpAt(*node->GetPosition(), dir, runup, land, landNormal, false);
+		if (say)
+			CONSOLE_ECHO("learn gap from node %.0f %.0f %.0f dir %d runup %d pace %.0f:\n", node->GetPosition()->x, node->GetPosition()->y, node->GetPosition()->z, dir, runup ? 1 : 0, pace);
+		bool ok = GapJumpAt(*node->GetPosition(), dir, runup, land, landNormal, say);
 		s_jumpSpeed = 0.0f;
 		if (ok)
 			return true;
@@ -700,6 +728,9 @@ CNavNode *LsCourseSeedSearch()
 			// (a step onto deadly floor - lava, a hurt pit level with the walkway - is no way on either:
 			// on such maps the walkways' edges only ever led into it, and no jump was looked for)
 			const CNavNode *adj = node->GetConnectedNode((NavDirType)dir);
+			if (LearnWatch(*node->GetPosition()))
+				CONSOLE_ECHO("learn node %.0f %.0f %.0f dir %d: next node %s%s\n", node->GetPosition()->x, node->GetPosition()->y, node->GetPosition()->z, dir,
+					adj ? "there" : "none", adj && !(adj->GetPosition()->z > node->GetPosition()->z - 60.0f && !DeadlyAt(s_learnHurts, *adj->GetPosition())) ? " (a drop or deadly)" : "");
 			if (adj && adj->GetPosition()->z > node->GetPosition()->z - 60.0f && !DeadlyAt(s_learnHurts, *adj->GetPosition()))
 				continue;
 			if (DeadlyAt(s_learnHurts, *node->GetPosition()))
@@ -810,6 +841,73 @@ CNavNode *LsCourseSeedSearch()
 
 // The areas are made: the gaps found link the areas on both sides (one way: the jump back is
 // found on its own, if there is one)
+// A floor too small or too oddly turned for the grid's areas - two by two nodes 25 apart, all on it - gets one of its own,
+// as big a square as fits on it (8 to 25 across), centred on its middle: jigsaw2's second pillar is a square turned on its
+// corner, 40 a side - the jump onto it was found, its nodes were made, but no 2x2 of them was all on it, so no area, and the
+// link went to the nearest area instead: the lava pit's floor beside it. The course ended at the first pillar
+static CNavArea *LsSmallFloorArea(const Vector &at)
+{
+	using namespace LsDr;
+	float z0;
+	Vector n;
+	if (!GroundBelow(at + Vector(0, 0, 24.0f), 48.0f, &z0, &n) || n.z < 0.7f || DeadlyAt(s_learnHurts, Vector(at.x, at.y, z0)))
+		return nullptr;
+	auto floorAt = [&](float x, float y) -> bool {
+		float z;
+		Vector nn;
+		return GroundBelow(Vector(x, y, z0 + 24.0f), 40.0f, &z, &nn) && nn.z >= 0.7f && Q_fabs(z - z0) < 2.0f && !DeadlyAt(s_learnHurts, Vector(x, y, z));
+	};
+	// (its middle: the floor's run through the spot each way, a unit at a time, out to 48)
+	float c[2] = { at.x, at.y };
+	for (int axis = 0; axis < 2; axis++)
+	{
+		float lo = 0.0f, hi = 0.0f;
+		for (float k = 1.0f; k <= 48.0f; k += 1.0f)
+		{
+			if (!floorAt(axis == 0 ? at.x - k : at.x, axis == 1 ? at.y - k : at.y))
+				break;
+			lo = k;
+		}
+		for (float k = 1.0f; k <= 48.0f; k += 1.0f)
+		{
+			if (!floorAt(axis == 0 ? at.x + k : at.x, axis == 1 ? at.y + k : at.y))
+				break;
+			hi = k;
+		}
+		c[axis] += 0.5f * (hi - lo);
+	}
+	for (float side = 25.0f; side >= 8.0f; side -= 1.0f)
+	{
+		float h = 0.5f * side;
+		for (float ox = -3.0f; ox <= 3.0f; ox += 1.0f)
+			for (float oy = -3.0f; oy <= 3.0f; oy += 1.0f)
+			{
+				float x = c[0] + ox, y = c[1] + oy;
+				bool ok = true;
+				for (int i = -1; i <= 1 && ok; i++)
+					for (int j = -1; j <= 1 && ok; j++)
+						ok = floorAt(x + i * h, y + j * h);
+				if (!ok)
+					continue;
+				// (an area already on it - made for another link's end a moment ago, or the grid's own reaching onto part of it: that one)
+				for (int i = -1; i <= 1; i++)
+					for (int j = -1; j <= 1; j++)
+					{
+						Vector q(x + i * h, y + j * h, z0 + 8.0f);
+						if (CNavArea *had = TheNavAreaGrid.GetNavArea(&q))
+							if (Q_fabs(had->GetZ(&q) - z0) < StepHeight)
+								return had;
+					}
+				Vector nw(x - h, y - h, z0), se(x + h, y + h, z0);
+				CNavArea *area = new CNavArea(&nw, &se);
+				TheNavAreaList.push_back(area);
+				TheNavAreaGrid.AddNavArea(area);
+				return area;
+			}
+	}
+	return nullptr;
+}
+
 void LsCourseLinkAreas()
 {
 	using namespace LsDr;
@@ -817,7 +915,24 @@ void LsCourseLinkAreas()
 	s_lsCourseLearning = false;
 	if (!was)
 		return;
-	int made = 0, noArea = 0, same = 0, already = 0;
+	int made = 0, noArea = 0, same = 0, already = 0, small = 0;
+	// (first the floors the links reach that the grid's areas missed: an area of their own)
+	DeadlyHurts(s_learnHurts);
+	for (const Link &l : s_learnLinks)
+	{
+		Vector2D d;
+		DirectionToVector2D((NavDirType)l.dir, &d);
+		Vector ends[2] = { l.from + Vector(-d.x * 6.0f, -d.y * 6.0f, 8.0f), l.to + Vector(d.x * 6.0f, d.y * 6.0f, 8.0f) };
+		for (const Vector &e : ends)
+			if (!TheNavAreaGrid.GetNavArea(&e) && small < 64)
+			{
+				size_t before = TheNavAreaList.size();
+				if (LsSmallFloorArea(e - Vector(0, 0, 8.0f)) && TheNavAreaList.size() > before)
+					small++;
+			}
+	}
+	if (small)
+		CONSOLE_ECHO("Loner-Strike: course learning: %d small floors given an area of their own\n", small);
 	for (const Link &l : s_learnLinks)
 	{
 		// (looked up a little way in from each end: a node on an area's edge can fall in the grid
@@ -1999,6 +2114,7 @@ struct Runner
 	float noWayLogAt = -99.0f;
 	float noWayTryAt = -99.0f;
 	float noWayJumpUntil = 0.0f;		// a no-other-way jump armed: kept armed till then
+	float noArmNoteAt = -9.0f;		// (trace: why the gap ahead isn't armed, now and then)
 	// a jump across a gap, armed by the path
 	bool gapArmed = false;
 	Vector takeoff, landing;
@@ -2234,9 +2350,49 @@ void LsDrStep()
 	using namespace LsDr;
 	if (!LsDrOn() || !Ready())
 		return;
+	if (cv_bot_ls_drwatch.string[0] && cv_bot_ls_trace.value > 0.0f)
+	{
+		// (bot_ls_drwatch: the doors round a spot, a line whenever one moves or changes state)
+		static float lastBox[2048][7];
+		Vector c;
+		float rad = 0.0f;
+		if (sscanf(cv_bot_ls_drwatch.string, "%f %f %f %f", &c.x, &c.y, &c.z, &rad) == 4)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityInSphere(pEnt, c, rad)) != nullptr)
+			{
+				int ei = pEnt->entindex();
+				if (ei <= 0 || ei >= 2048)
+					continue;
+				bool door = FClassnameIs(pEnt->pev, "func_door") || FClassnameIs(pEnt->pev, "func_door_rotating");
+				if (!door && !FClassnameIs(pEnt->pev, "func_wall_toggle") && !FClassnameIs(pEnt->pev, "func_breakable") && !FClassnameIs(pEnt->pev, "func_water"))
+					continue;
+				float st = door ? float(static_cast<CBaseToggle *>(pEnt)->m_toggle_state) : float(pEnt->pev->solid);
+				float now7[7] = { pEnt->pev->absmin.x, pEnt->pev->absmin.y, pEnt->pev->absmin.z, pEnt->pev->absmax.x, pEnt->pev->absmax.y, pEnt->pev->absmax.z, st };
+				bool same = true;
+				for (int k = 0; k < 7; k++)
+					if (Q_fabs(now7[k] - lastBox[ei][k]) > 0.9f)
+						same = false;
+				if (same)
+					continue;
+				for (int k = 0; k < 7; k++)
+					lastBox[ei][k] = now7[k];
+				char line[200];
+				Q_snprintf(line, sizeof(line), "#ent,%.2f,%d,%s,%s,state %.0f solid %d,%.0f %.0f %.0f,%.0f %.0f %.0f", gpGlobals->time, ei, STRING(pEnt->pev->classname),
+					STRING(pEnt->pev->targetname), st, pEnt->pev->solid, now7[0], now7[1], now7[2], now7[3], now7[4], now7[5]);
+				LsTraceLine(line);
+			}
+		}
+	}
 	for (size_t i = 0; i < s_traps.size() && i < 160; i++)
 	{
 		bool down = !ButtonReady(s_traps[i]);
+		if (down && !s_btnDown[i] && cv_bot_ls_drwatch.string[0] && cv_bot_ls_trace.value > 0.0f)
+		{
+			char line[160];
+			Q_snprintf(line, sizeof(line), "#ent,%.2f,press,trap %d,%.0f %.0f %.0f", gpGlobals->time, int(i), s_traps[i].btn.x, s_traps[i].btn.y, s_traps[i].btn.z);
+			LsTraceLine(line);
+		}
 		if (down && !s_btnDown[i])
 			s_lastPressAt = gpGlobals->time;
 		s_btnDown[i] = down;
@@ -3289,6 +3445,22 @@ static bool LsDrFloorAlong(const Vector &from, const Vector &to, const Vector2D 
 	return true;
 }
 
+// (trace: why a gap link close ahead isn't armed - a few times a second, to tell a missed arming from a stock jump)
+static void LsDrNoArm(CCSBot *bot, Runner &r, const char *why, const CNavArea *A, const CNavArea *B)
+{
+	float now = gpGlobals->time;
+	if (cv_bot_ls_trace.value <= 0.0f || now - r.noArmNoteAt < 0.25f)
+		return;
+	Vector bp;
+	B->GetClosestPointOnArea(&bot->pev->origin, &bp);
+	if ((bp - bot->pev->origin).Make2D().IsLengthGreaterThan(260.0f))
+		return;
+	r.noArmNoteAt = now;
+	char note[160];
+	Q_snprintf(note, sizeof(note), "deathrun: not armed (%s) link %d -> %d, %.0f u/s", why, A->GetID(), B->GetID(), float(bot->pev->velocity.Length2D()));
+	bot->LsTraceNote(note);
+}
+
 void CCSBot::LsDrPathTick()
 {
 	int idx = entindex();
@@ -3365,6 +3537,7 @@ void CCSBot::LsDrPathTick()
 					{
 						r.openDoor = LsDrDoorLinkFor(tr.pHit);
 						r.openPiece = ENTINDEX(tr.pHit);
+						LsDrNoArm(this, r, "a door between", A, B);
 						return;
 					}
 				}
@@ -3561,7 +3734,10 @@ void CCSBot::LsDrPathTick()
 			{
 				LsSteer(spot3);
 				r.goalBy = "in line for the jump"; r.goalByAt = now;
+				LsDrNoArm(this, r, "not on its floor, the line not floor: in line", A, B);
 			}
+			else
+				LsDrNoArm(this, r, "not on its floor, the line not floor", A, B);
 			break;
 		}
 		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
@@ -3587,6 +3763,13 @@ void CCSBot::LsDrPathTick()
 				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 				r.holdLook = land;
 				LsWhy("deathrun: waits for the door");
+				if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 0.25f)
+				{
+					r.noArmNoteAt = now;
+					char note[160];
+					Q_snprintf(note, sizeof(note), "deathrun: gap's door: '%s' #%d across link %d -> %d", STRING(pIn->pev->targetname), pIn->entindex(), A->GetID(), B->GetID());
+					LsTraceNote(note);
+				}
 				return;
 			}
 		}
@@ -3606,7 +3789,10 @@ void CCSBot::LsDrPathTick()
 					floorAll = false;
 			}
 			if (floorAll && tlen > 1.0f)
+			{
+				LsDrNoArm(this, r, "floor all across", A, B);
 				continue;
+			}
 		}
 		// (a crack narrower than a body, at about the same height - a doorway's threshold between two floors: walked over, not
 		// jumped - jigsaw2's door1 sits on one, and runners jumped into its lintel over and over)
@@ -3615,7 +3801,10 @@ void CCSBot::LsDrPathTick()
 			B->GetClosestPointOnArea(&takeoff, &bp);
 			float gl = DotProduct((bp - takeoff).Make2D(), d);
 			if (!climb && gl < 20.0f && Q_fabs(bp.z - A->GetZ(&takeoff)) < StepHeight)
+			{
+				LsDrNoArm(this, r, "a crack", A, B);
 				continue;
+			}
 		}
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
@@ -3691,6 +3880,7 @@ void CCSBot::LsDrPathTick()
 				r.armedAt = r.airAt = now;
 				LsSteer(land);
 				r.goalBy = "strafe link"; r.goalByAt = now;
+				LsDrNoArm(this, r, "a strafe link", A, B);
 				if (LsAirJumping(idx))
 				{
 					LsWhy("deathrun: a strafe jump");
@@ -4267,6 +4457,42 @@ void LsDrCommand()
 		DeadlyHurts(s_learnHurts);
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
+		return;
+	}
+	// ls_dr floor <x0> <y0> <x1> <y1> <z> [step]: the floor along a line, by the learner's ground search from z down 400 (runs of
+	// one height and what they are)
+	if (CMD_ARGC() >= 7 && FStrEq(CMD_ARGV(1), "floor"))
+	{
+		Vector a(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(6))), b(Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)), Q_atof(CMD_ARGV(6)));
+		float step = CMD_ARGC() >= 8 ? Q_max(1.0f, float(Q_atof(CMD_ARGV(7)))) : 4.0f;
+		DeadlyHurts(s_learnHurts);
+		bool was = s_lsCourseLearning;
+		s_lsCourseLearning = true;
+		float len = (b - a).Make2D().Length();
+		float runZ = -99999.0f, runFrom = 0.0f;
+		const char *runWhat = "";
+		bool runDeadly = false;
+		for (float t = 0.0f; t <= len + 0.01f; t += step)
+		{
+			Vector q = a + (b - a) * (len > 0.0f ? t / len : 0.0f);
+			float z = -99999.0f;
+			Vector n;
+			edict_t *hit = nullptr;
+			bool g = GroundBelow(q, 400.0f, &z, &n, &hit);
+			const char *what = g ? (hit ? STRING(hit->v.targetname)[0] ? STRING(hit->v.targetname) : STRING(hit->v.classname) : "?") : "none";
+			bool dl = g && DeadlyAt(s_learnHurts, Vector(q.x, q.y, z));
+			if (t == 0.0f || Q_fabs(z - runZ) > 0.5f || Q_strcmp(what, runWhat) || dl != runDeadly)
+			{
+				if (t > 0.0f)
+					CONSOLE_ECHO("  %.0f..%.0f: z %.0f %s%s\n", runFrom, t - step, runZ, runWhat, runDeadly ? " (deadly)" : "");
+				runFrom = t;
+				runZ = z;
+				runWhat = what;
+				runDeadly = dl;
+			}
+		}
+		CONSOLE_ECHO("  %.0f..%.0f: z %.0f %s%s (line %.0f %.0f -> %.0f %.0f)\n", runFrom, len, runZ, runWhat, runDeadly ? " (deadly)" : "", a.x, a.y, b.x, b.y);
+		s_lsCourseLearning = was;
 		return;
 	}
 	// ls_dr crawl <x> <y> <z> <dir>: the low-passage check from a floor spot
