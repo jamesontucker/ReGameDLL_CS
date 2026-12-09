@@ -1561,6 +1561,18 @@ static bool InTrap(const Trap &t, const Vector &p, float pad)
 	return false;
 }
 
+// (a death down under a trap - the floor it opened, the pit or lava below it: over its parts, down to 600 under them)
+static bool UnderTrap(const Trap &t, const Vector &p, float pad)
+{
+	for (int i = 0; i < t.partCount; i++)
+	{
+		const Box &b = t.parts[i];
+		if (p.x >= b.lo.x - pad && p.x <= b.hi.x + pad && p.y >= b.lo.y - pad && p.y <= b.hi.y + pad && p.z >= b.lo.z - 600.0f && p.z <= b.hi.z + 100.0f)
+			return true;
+	}
+	return false;
+}
+
 static bool s_btnDown[160];
 static int s_lastPressTrap = -1;
 static void ResetBots();
@@ -2766,7 +2778,7 @@ void LsDrStep()
 				// (where it really died - the half-second rows miss a fall - and from where)
 				char note[160];
 				bool inTrap = s_lastPressTrap >= 0 && size_t(s_lastPressTrap) < s_traps.size() && gpGlobals->time - s_lastPressAt < 6.0f
-					&& (InTrap(s_traps[s_lastPressTrap], r.lastGround, 32.0f) || InTrap(s_traps[s_lastPressTrap], p->pev->origin, 32.0f));
+					&& (UnderTrap(s_traps[s_lastPressTrap], r.lastGround, 32.0f) || UnderTrap(s_traps[s_lastPressTrap], p->pev->origin, 32.0f));
 				Q_snprintf(note, sizeof(note), "deathrun: died at %.0f %.0f %.0f from %.0f %.0f %.0f, jumped %.1f s ago, press %.1f s ago%s%s", p->pev->origin.x, p->pev->origin.y,
 					p->pev->origin.z, r.lastGround.x, r.lastGround.y, r.lastGround.z, gpGlobals->time - r.jumpedAt, gpGlobals->time - s_lastPressAt, byPlayer ? ", by a player" : "",
 					inTrap ? ", in the trap" : "");
@@ -3309,7 +3321,8 @@ bool CCSBot::LsDrActivatorTick()
 		a = Activator();
 		a.roundStart = rs;
 		float skill = LsSkill();
-		a.react = RANDOM_FLOAT(0.55f, 0.9f) - 0.3f * skill;
+		// (a person's reaction at a trap button: about a fifth to two fifths of a second, slower now and then)
+		a.react = RANDOM_FLOAT(0.2f, 0.4f) + (RANDOM_LONG(1, 100) <= 15 ? RANDOM_FLOAT(0.2f, 0.5f) : 0.0f) - 0.05f * skill;
 		float centre = RANDOM_FLOAT(0.25f, 0.55f);
 		float spread = 0.35f - 0.2f * skill;
 		a.leadLo = Q_max(0.05f, centre - spread * 0.5f);
@@ -3574,6 +3587,9 @@ bool CCSBot::LsDrActivatorTick()
 		a.seenAt = now;
 		return true;
 	}
+	// (now and then a press a little early - the runner a step short of it, the trap goes off in front of him - or late)
+	if (RANDOM_LONG(1, 100) <= 8)
+		a.react += RANDOM_FLOAT(0.3f, 0.6f);
 	a.pressAt = now;
 	LsWhy("deathrun: presses");
 	return true;
