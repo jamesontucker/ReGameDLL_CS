@@ -2298,9 +2298,10 @@ bool CCSBot::LsDrTick()
 				// (a button that's shot - health on it, deathrun_starwars' start button on its spawn room's wall: shot from
 				// wherever it's in sight, as people do from the spawn; walked toward only till it is - the walk to the door
 				// first and the shots from out of sight below its dropped floor left every round's door shut)
-				if (presser && t.button->pev->takedamage != DAMAGE_NO && t.button->pev->health > 0.0f)
+				CBaseEntity *pShot = presser ? (CBaseEntity *)s_traps[dl.trap].button : nullptr;
+				if (pShot && pShot->pev->takedamage != DAMAGE_NO && pShot->pev->health > 0.0f)
 				{
-					CBaseEntity *pBtn = t.button;
+					CBaseEntity *pBtn = pShot;
 					Vector aim = (pBtn->pev->absmin + pBtn->pev->absmax) * 0.5f;
 					Vector eye = pev->origin + pev->view_ofs;
 					TraceResult vt;
