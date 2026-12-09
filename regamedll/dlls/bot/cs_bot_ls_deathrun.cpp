@@ -475,6 +475,25 @@ void LsCourseLearnStart()
 			Vector sz = pEnt->pev->absmax - pEnt->pev->absmin;
 			if (pEnt->pev->solid == SOLID_NOT || Q_min(sz.x, sz.y) > sz.z)
 				continue;
+			// (nor a block whose top is a floor along with the floor beside it - a walkway's piece, however deep it goes:
+			// jigsaw2's second walkway floor is a breakable block 192 tall, broken for the learning, and the walkway was learned
+			// with a hole in it)
+			{
+				const Vector &lo = pEnt->pev->absmin, &hi = pEnt->pev->absmax;
+				Vector mid = (lo + hi) * 0.5f;
+				Vector side[4] = { Vector(lo.x - 16.0f, mid.y, hi.z + 24.0f), Vector(hi.x + 16.0f, mid.y, hi.z + 24.0f),
+					Vector(mid.x, lo.y - 16.0f, hi.z + 24.0f), Vector(mid.x, hi.y + 16.0f, hi.z + 24.0f) };
+				bool floorTop = false;
+				for (const Vector &q : side)
+				{
+					float gz;
+					Vector gn;
+					if (GroundBelow(q, 48.0f, &gz, &gn) && gn.z >= 0.7f && Q_fabs(gz - hi.z) <= StepHeight)
+						floorTop = true;
+				}
+				if (floorTop)
+					continue;
+			}
 			pEnt->Use(nullptr, nullptr, USE_TOGGLE, 0.0f);
 			if (pEnt->pev->solid != SOLID_NOT && pEnt->pev->takedamage != DAMAGE_NO)
 				pEnt->TakeDamage(VARS(INDEXENT(0)), VARS(INDEXENT(0)), 100000.0f, DMG_GENERIC);
