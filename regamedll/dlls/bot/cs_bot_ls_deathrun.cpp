@@ -4048,6 +4048,19 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 					paced = tb.fStartSolid || tb.flFraction >= 1.0f;
 				}
+				// (not into a shut door: a jump whose way a door stands across - jigsaw2's door1, met by its walkway's first
+				// gap from the start side - waits for the door instead)
+				if (paced)
+				{
+					TraceResult dt;
+					Vector a = bot->pev->origin, b(a.x + r.gapDir.x * 64.0f, a.y + r.gapDir.y * 64.0f, a.z);
+					UTIL_TraceHull(a, b, ignore_monsters, human_hull, bot->edict(), &dt);
+					if (dt.flFraction < 1.0f && dt.pHit && (FClassnameIs(VARS(dt.pHit), "func_door") || FClassnameIs(VARS(dt.pHit), "func_door_rotating")))
+					{
+						paced = false;
+						r.brakeUntil = Q_max(r.brakeUntil, now + 0.3f);
+					}
+				}
 				// (no holding the jump for a mate over the gap: on deathrun_death the runners go pillar after pillar close
 				// behind each other, and holding for the one ahead let the stock jump go late: 47% -> 26% finished)
 				if (paced)
