@@ -1986,15 +1986,17 @@ void CCSBot::LsPairsForm(int team, int round)
 		b->m_lsPairRound = -1;
 		b->m_lsPairLead = nullptr;
 		b->m_lsPairWaits = 0;
-		if (b->LsOrderActive() || b->LsPlanOn() || b->IsCarryingBomb() || b->LsLoner() || (team == TERRORIST && b->LsLurksOtherSite())
-			|| (LsGunClass(b) == LSG_SNIPER && !CCSBot::LsWeaponModeOn()))
-			continue;
-		// (who plays with someone: the team players and the better ones mostly, a newer or a lone
-		// one now and then)
-		float team_ = b->LsTeamwork(), skill = b->LsSkill();
-		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.15f + 0.6f * team_ + 0.25f * skill)
-			continue;
 		int style = b->LsStyle();
+		if (b->LsOrderActive() || b->LsPlanOn() || b->IsCarryingBomb() || style == LS_STYLE_LURKER || style == LS_STYLE_NINJA
+			|| (team == TERRORIST && b->LsLurksOtherSite()) || (LsGunClass(b) == LSG_SNIPER && !CCSBot::LsWeaponModeOn()))
+			continue;
+		// (who plays with someone: on a pub too most people go the way someone else is going - the
+		// popular route, a step behind whoever went first - the team players and the better ones more,
+		// a newer or a lone one less. Not the loner rule (teamwork under 0.35): a pub roster is mostly
+		// that, and with it out nobody paired at all)
+		float team_ = b->LsTeamwork(), skill = b->LsSkill();
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.35f + 0.4f * team_ + 0.25f * skill)
+			continue;
 		c.push_back({ b, b->LsEntryScore(), team_, style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER, false });
 	}
 	if (c.size() < 2)
