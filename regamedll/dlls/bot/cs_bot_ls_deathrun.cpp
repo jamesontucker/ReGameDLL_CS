@@ -2136,6 +2136,7 @@ struct Runner
 	float brakeUntil = 0.0f;		// down from a hop onto a small block: stopping on it
 	float hopTaken = 0.0f;			// the pace of the jump it's on (0: a full one)
 	bool wasAir = false;
+	float landedAt = -9.0f;			// (down on the ground again after being in the air)
 	const char *goalBy = "";		// (ls_dr path: what last set its steering, and when)
 	float goalByAt = 0.0f;
 };
@@ -3516,8 +3517,26 @@ void CCSBot::LsDrPathTick()
 		const CNavArea *A = m_path[i - 1].area, *B = to.area;
 		if (to.ladder || to.how > GO_WEST || A == B)
 			continue;
-		if (m_lastKnownArea == B)
-			break;
+		// (a link it's already across - on its far floor - is behind it: the next ones are looked at. Stopping here left the gap
+		// after it unarmed whenever the path's next point ran ahead past it: jigsaw2's runners on the last stretch of floor before
+		// the first pillar took the stock look-ahead jump 80 units short of the edge and fell, four in five)
+		// (on a floor bigger than its area - jigsaw2's round pillar, 58 across, its area 25: landed off the area, the last area
+		// it was over stayed the one it jumped from - by where it really stands: the nearer of the two, on its height)
+		bool onA = m_lastKnownArea == A, onB = m_lastKnownArea == B;
+		if (pev->flags & FL_ONGROUND)
+		{
+			Vector pa, pb;
+			A->GetClosestPointOnArea(&pev->origin, &pa);
+			B->GetClosestPointOnArea(&pev->origin, &pb);
+			float dA = (pa - pev->origin).Make2D().Length(), dB = (pb - pev->origin).Make2D().Length();
+			float feet = GetFeetZ();
+			if (dB < 40.0f && dB <= dA && Q_fabs(pb.z - feet) < StepHeight)
+				onB = true, onA = false;
+			else if (dA < 40.0f && dA < dB && Q_fabs(pa.z - feet) < StepHeight)
+				onA = true;
+		}
+		if (onB)
+			continue;
 		// a door between the two (a linked door, whichever pair of areas the path crosses it by): shut, its
 		// button or a wait (LsDrTick)
 		if (!s_doorLinks.empty() && (pev->origin - *B->GetCenter()).Make2D().IsLengthLessThan(400.0f))
@@ -3718,7 +3737,7 @@ void CCSBot::LsDrPathTick()
 		// cross a hole on the way - temple's top corridor starts off the strip's head, and runners armed for its first gap
 		// from there ran the diagonal over the lava beside the corridor; every one of them that got that far, 24 of 24.
 		// Until the way to the edge is straight floor, the path walks it; on the takeoff's floor it always is)
-		if (m_lastKnownArea != A && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
+		if (!onA && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
 		{
 			// (to a spot on the jump's own line a few steps short of the edge, where the way there is floor: from the side at
 			// full speed, deathrun_death's runners came across its narrow takeoff strip too late to turn and ran on off the
@@ -4218,6 +4237,8 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 	}
 	if (ground && r.wasAir)
+		r.landedAt = now;
+	if (ground && r.wasAir)
 		r.hopTaken = 0.0f;	// (once per hop, on its own landing: not every landing after)
 	r.wasAir = !ground;
 	if (ground && now < r.brakeUntil && bot->m_iTeam == CT)
@@ -4316,7 +4337,9 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			float early = Q_min(14.0f + 0.06f * Q_max(0.0f, speed), Q_max(3.0f, 0.5f * slack));
 			if (r.climb)
 				early = 6.0f;	// (up onto a ledge: from its foot, or the jump meets the wall on the way up)
-			if (toEdge < early && toEdge > -20.0f && now - r.jumpedAt > 0.8f)
+			// (not twice off one takeoff - but down from the last jump, the next goes as soon as it's due: jigsaw2's first pillar
+			// is 58 across, the runner lands on it at a run and is off its far side before 0.8 s from the last jump are up)
+			if (toEdge < early && toEdge > -20.0f && (now - r.jumpedAt > 0.8f || r.landedAt > r.jumpedAt))
 			{
 				// (a full jump wants a run at it; a hop its own pace, give or take)
 				// (a full jump: fast enough for the gap it is - air time about two thirds of a second - not always a full run;
