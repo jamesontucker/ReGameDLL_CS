@@ -523,6 +523,29 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 	return false;
 }
 
+// A seed on the walk's own grid where that's the same floor: one off it grows a second grid beside the first, the areas come
+// out in slivers and the links find no area - deathrun_death's whole pit room was lost so
+static void SnapSeed(Vector *land, Vector *n)
+{
+	Vector at = *land;
+	float bestD = 1e9f;
+	for (int gx = 0; gx < 2; gx++)
+		for (int gy = 0; gy < 2; gy++)
+		{
+			Vector g((floorf(at.x / GenerationStepSize) + gx) * GenerationStepSize, (floorf(at.y / GenerationStepSize) + gy) * GenerationStepSize, at.z);
+			float gz;
+			Vector gn;
+			float dd = (g - at).Make2D().Length();
+			if (dd < bestD && GroundBelow(g + Vector(0, 0, StepHeight), 2.0f * StepHeight, &gz, &gn) && gn.z >= 0.7f && Q_fabs(gz - at.z) < 2.0f
+				&& !DeadlyAt(s_learnHurts, Vector(g.x, g.y, gz)))
+			{
+				bestD = dd;
+				*land = Vector(g.x, g.y, gz);
+				*n = gn;
+			}
+		}
+}
+
 // A landing worth judging somewhere along d from p, whatever the pace: a floor not too far down nor too high, not deadly
 static bool AnyLandingAlong(const Vector &p, const Vector2D &d)
 {
@@ -1125,6 +1148,9 @@ CNavNode *LsCourseSeedSearch()
 				continue;
 			s_learnLinks.push_back(link);
 			s_gapSeeds++;
+			SnapSeed(&land, &n);
+			if (CNavNode::GetNode(&land))
+				continue;
 			return new CNavNode(&land, &n, nullptr);
 		}
 		// (small floors - no way on two or more ways: a block, a platform's corner - jumped from their edges every 11.25 degrees,
@@ -1146,25 +1172,8 @@ CNavNode *LsCourseSeedSearch()
 					link.to = e.land;
 					link.dir = Q_fabs(e.d.x) >= Q_fabs(e.d.y) ? (e.d.x > 0 ? EAST : WEST) : (e.d.y > 0 ? SOUTH : NORTH);
 					s_learnLinks.push_back(link);
-					// (the seed on the walk's own grid where that's the same floor: one off it grows a second grid beside the first,
-					// the areas come out in slivers and the links find no area - deathrun_death's whole pit room was lost so)
 					Vector seed = e.land, sn = e.n;
-					float bestD = 1e9f;
-					for (int gx = 0; gx < 2; gx++)
-						for (int gy = 0; gy < 2; gy++)
-						{
-							Vector g((floorf(e.land.x / GenerationStepSize) + gx) * GenerationStepSize, (floorf(e.land.y / GenerationStepSize) + gy) * GenerationStepSize, e.land.z);
-							float gz;
-							Vector gn;
-							float dd = (g - e.land).Make2D().Length();
-							if (dd < bestD && GroundBelow(g + Vector(0, 0, StepHeight), 2.0f * StepHeight, &gz, &gn) && gn.z >= 0.7f && Q_fabs(gz - e.land.z) < 2.0f
-								&& !DeadlyAt(s_learnHurts, Vector(g.x, g.y, gz)))
-							{
-								bestD = dd;
-								seed = Vector(g.x, g.y, gz);
-								sn = gn;
-							}
-						}
+					SnapSeed(&seed, &sn);
 					if (CNavNode::GetNode(&seed) || TheNavAreaGrid.GetNavArea(&seed, HumanHeight))
 						return true;
 					s_gapSeeds++;
