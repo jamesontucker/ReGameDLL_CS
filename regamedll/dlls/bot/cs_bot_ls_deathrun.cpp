@@ -851,9 +851,6 @@ static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
 static std::vector<Box> s_hurts;
-// (bisect switches, LS_DRTEST env bits; temporary)
-static int DrTest() { static int v = -1; if (v < 0) { const char *e = getenv("LS_DRTEST"); v = e ? atoi(e) : 0; } return v; }
-
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
@@ -1543,7 +1540,7 @@ static void Build()
 					bestD = d;
 					bestT = A;
 				}
-				if (bestT && !(DrTest() & 256))
+				if (bestT)
 					pressArea = bestT;
 			}
 			if (pressArea)
@@ -2411,7 +2408,7 @@ bool CCSBot::LsDrActivatorTick()
 			a.gateSince = now;
 			a.gateAfter = RANDOM_FLOAT(1.5f, 4.0f) + 3.0f * float(a.greed) / 70.0f;
 		}
-		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate && !(DrTest() & 4096))
+		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate)
 		{
 			a.gate = true;
 			a.target = s_doorLinks[gateDoor].trapT;
@@ -2610,7 +2607,7 @@ void CCSBot::LsDrPostUpdate()
 		// (a push trigger's shove isn't always in basevelocity when it looks: the creep itself, standing with no keys,
 		// is the drift - temple's spawn floor pushes toward the lava at 15, and runners waiting for the strip's trap at
 		// its edge crept off it, a third of all deaths there)
-		if (!(DrTest() & 64) && !drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
+		if (!drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
 			drift = pev->velocity.Make2D();
 		if (drift.IsLengthGreaterThan(1.0f) && (pev->flags & FL_ONGROUND))
 		{
@@ -2621,7 +2618,7 @@ void CCSBot::LsDrPostUpdate()
 		// (not on the brink: a hole or a deadly drop just ahead toward what it's waiting for - back off to a step or so
 		// from it, where a shove from behind or the floor's push doesn't put it in; temple's runners waited for the
 		// strip's trap crowded at the first gap's edge, and a third of them went in)
-		if ((pev->flags & FL_ONGROUND) && !(DrTest() & 32))
+		if (pev->flags & FL_ONGROUND)
 		{
 			Vector2D to = (r.holdLook - pev->origin).Make2D();
 			float len = to.Length();
@@ -2982,7 +2979,7 @@ void CCSBot::LsDrPathTick()
 			Vector2D toLand = (land - takeoff).Make2D();
 			float tl = toLand.Length();
 			bool skew = tl > 1.0f && DotProduct(toLand / tl, d) < 0.7f;
-			bool aside = (off > 48.0f || skew) && !(DrTest() & 512);
+			bool aside = (off > 48.0f || skew);
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
@@ -3015,7 +3012,7 @@ void CCSBot::LsDrPathTick()
 					break;
 				if (!GroundBelow(q, 60.0f, &z, &n) || z < az - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				{
-					if (k > 0.0f && (DrTest() & 4))	// (off: taking off further on cost deathrun_death half its finishes)
+					if (false && k > 0.0f)	// (off: taking off further on cost deathrun_death half its finishes)
 					{
 						takeoff.x += d.x * (k - 4.0f);
 						takeoff.y += d.y * (k - 4.0f);
@@ -3126,7 +3123,7 @@ void CCSBot::LsDrPathTick()
 	}
 	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
 	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
-	if (!(DrTest() & 8) && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
+	if ((pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
 	{
 		Vector2D d = (m_path[m_pathIndex].pos - pev->origin).Make2D();
 		float len = d.Length();
@@ -3410,7 +3407,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	}
 	edict_t *gEnt = bot->pev->groundentity;
 	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
-	if (!(DrTest() & 128) && ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
+	if (ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
 	{
 		Vector2D v = bot->pev->velocity.Make2D();
 		float sp = v.Length();
@@ -3494,20 +3491,9 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 		else
 		{
-			// (lined up first: on the line through the landing, square to the edge - from off to the side, a run at it
-			// slantwise came down off the side of temple's strip, a 128-wide walkway over lava)
-			// (the line is the jump's own - from where it takes off to where it lands - not the link's compass direction: on
-			// deathrun_death the link off the start floor points west while its pillar lies north, and lining up "square" to
-			// it walked runners off the floor's side; finishes 47% -> 16%)
-			Vector2D line = (r.landing - r.takeoff).Make2D();
-			float lineLen = line.Length();
-			line = lineLen > 1.0f ? line / lineLen : r.gapDir;
-			Vector2D perp(-line.y, line.x);
-			float lat = DotProduct(r.landing.Make2D() - o, perp);
-			float toTake = DotProduct(r.takeoff.Make2D() - o, line);
-			// (straight at the landing, as before: lining up square first, even along the jump's own line, cost
-			// deathrun_death half its finishes and more - left off)
-			wish = (DrTest() & 1) ? line * Q_max(toTake, 16.0f) + perp * lat : (r.landing.Make2D() - o);
+			// (straight at the landing: lining up square to the edge first, even along the jump's own line, cost deathrun_death
+			// half its finishes and more - tried and left off)
+			wish = (r.landing.Make2D() - o);
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
 			// (takes off as late as the jump needs: a long one - stepping stones near a running jump's
@@ -3528,7 +3514,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				// couldn't back up for one, stood "stuck" and the stuck jump dropped them in)
 				float shortNeed = Q_max(120.0f, Q_min(200.0f, Q_max(0.0f, need + toEdge) / 0.6f));
 				float needSpeed = LsZeOn() ? shortNeed : 200.0f;
-				if (DrTest() & 16) shortNeed = 200.0f;
+				
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
 				if (!LsZeOn() && toEdge < 6.0f)
@@ -3554,7 +3540,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				Vector hn;
 				Vector past(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
 				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
-				float top = (smallBlock && !(DrTest() & 2048)) ? 1.15f : 1.35f;
+				float top = smallBlock ? 1.15f : 1.35f;
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
 				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
@@ -3563,21 +3549,8 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 					paced = tb.fStartSolid || tb.flFraction >= 1.0f;
 				}
-				// (not into a mate: one in the air over the gap or on the landing - temple's runners jumped into each
-				// other over its first gap and fell; the next goes when the way's clear)
-				bool mateInWay = false;
-				for (int c = 1; c <= gpGlobals->maxClients && !mateInWay; c++)
-				{
-					CBasePlayer *p = UTIL_PlayerByIndex(c);
-					if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
-						continue;
-					Vector2D rel = p->pev->origin.Make2D() - o;
-					float along = DotProduct(rel, r.gapDir);
-					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
-					mateInWay = !(p->pev->flags & FL_ONGROUND) && along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (one in the air over it: a mate stood on the landing is no bar - deathrun_death's pillar crowds held the jump till the stock one went)	// (past the edge: over the gap or on the landing)
-				}
-				if (!(DrTest() & 2) && mateInWay)
-					paced = false;
+				// (no holding the jump for a mate over the gap: on deathrun_death the runners go pillar after pillar close
+				// behind each other, and holding for the one ahead let the stock jump go late: 47% -> 26% finished)
 				if (paced)
 				{
 					if (me->IsCrouching())
