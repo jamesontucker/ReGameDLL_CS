@@ -40,7 +40,8 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
 // 131072 returning crushers aside, 262144 slants only from corners, 524288 small floor
-// areas only where no area at all under a link's end, 1048576 a link's end area not looked for at its own height)
+// areas only where no area at all under a link's end, 1048576 a link's end area not looked for at its own height,
+// 2097152 no lip run-up for edge jumps)
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -488,7 +489,18 @@ static bool RunupBehind(const Vector &p, const Vector2D &d)
 		Vector n;
 		Vector q(p.x - d.x * k * GenerationStepSize, p.y - d.y * k * GenerationStepSize, p.z + 24.0f);
 		if (!GroundBelow(q, 24.0f + 30.0f, &gz, &n) || n.z < 0.7f || Q_fabs(gz - p.z) > StepHeight || DeadlyAt(s_learnHurts, Vector(q.x, q.y, gz)))
-			return false;
+		{
+			// (an edge jump's run-up along the lip, the body half over the drop and its feet on the edge - a person runs a narrow
+			// ledge so: deathrun_death's jump round the crusher at the end of the west ledge goes off its east lip from a run along it)
+			if (!s_takeoffExact || DrOff(2097152))
+				return false;
+			TraceResult hd;
+			Vector hs(q.x, q.y, p.z + HalfHumanHeight + StepHeight);
+			UTIL_TraceHull(hs, hs - Vector(0, 0, StepHeight + 30.0f), ignore_monsters, human_hull, nullptr, &hd);
+			if (hd.fStartSolid || hd.flFraction >= 1.0f || hd.vecPlaneNormal.z < 0.7f || Q_fabs(hd.vecEndPos.z - HalfHumanHeight - p.z) > StepHeight + 2.0f
+				|| DeadlyAt(s_learnHurts, Vector(q.x, q.y, p.z)))
+				return false;
+		}
 	}
 	TraceResult tr;
 	Vector a(p.x - d.x * 2.0f * GenerationStepSize, p.y - d.y * 2.0f * GenerationStepSize, p.z + HalfHumanHeight + StepHeight), b(p.x, p.y, p.z + HalfHumanHeight + StepHeight);
@@ -649,7 +661,9 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 			Vector2D d(cosf(b), sinf(b));
 			if (!AnyLandingAlong(sp.t, d))
 				continue;
+			s_takeoffExact = true;
 			bool runup = RunupBehind(sp.t, d);
+			s_takeoffExact = false;
 			if (say)
 				CONSOLE_ECHO("learn edge jump from %.0f %.0f %.0f at %.1f deg runup %d:\n", sp.t.x, sp.t.y, sp.t.z, float(j) * 11.25f, runup ? 1 : 0);
 			for (float pace : s_jumpPaces)
