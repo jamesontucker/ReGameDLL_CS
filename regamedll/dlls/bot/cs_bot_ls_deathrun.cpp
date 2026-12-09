@@ -3559,6 +3559,15 @@ void CCSBot::LsDrPathTick()
 				return;
 			}
 		}
+		// (a crack narrower than a body, at about the same height - a doorway's threshold between two floors: walked over, not
+		// jumped - jigsaw2's door1 sits on one, and runners jumped into its lintel over and over)
+		{
+			Vector bp;
+			B->GetClosestPointOnArea(&takeoff, &bp);
+			float gl = DotProduct((bp - takeoff).Make2D(), d);
+			if (!climb && gl < 20.0f && Q_fabs(bp.z - A->GetZ(&takeoff)) < StepHeight)
+				continue;
+		}
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
