@@ -3361,18 +3361,7 @@ void CCSBot::LsDrPathTick()
 		// from there ran the diagonal over the lava beside the corridor; every one of them that got that far, 24 of 24.
 		// Until the way to the edge is straight floor, the path walks it; on the takeoff's floor it always is)
 		if (m_lastKnownArea != A && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
-		{
-			// (to the takeoff, then, where the straight way there is floor - left to the path's points, a runner crossed the
-			// takeoff's narrow strip on a slant toward the far floor and the stock jump took it off the side: deathrun_death's
-			// start, a third of its lives)
-			Vector toff(takeoff.x - d.x * 16.0f, takeoff.y - d.y * 16.0f, takeoff.z);
-			if (LsDrFloorAlong(pev->origin, toff, d, edgeAlong + 16.0f))
-			{
-				LsSteer(toff);
-				r.goalBy = "to the takeoff"; r.goalByAt = now;
-			}
 			break;
-		}
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
@@ -3953,10 +3942,6 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		*buttons |= IN_MOVERIGHT;
 	else if (*strafe < -1.0f)
 		*buttons |= IN_MOVELEFT;
-	// (on the ground with this gap armed, the jump is this code's alone: the path's own jump at the edge went off on a
-	// slant, unpaced, while this one waited for the pace - deathrun_death's start platform, a third of its deaths)
-	if (ground && !r.tele && now - r.jumpedAt > 0.05f)
-		*buttons &= ~IN_JUMP;
 }
 
 // ---- ls_dr ------------------------------------------------------------------------------------
