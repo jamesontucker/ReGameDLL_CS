@@ -2074,10 +2074,7 @@ bool CCSBot::LsZpBackOff(CBasePlayer *pEnemy)
 	{
 		Vector want = away;
 		float mine = LsZpDist2D(pev->origin, spot->at);
-		// (or it can't shoot - reloading, the gun dry - with one close: out of its reach along the fallback
-		// while the reload runs, the way people back off to reload, not stood in the spot to be bitten)
-		bool cantShoot = (IsActiveWeaponReloading() || IsActiveWeaponClipEmpty()) && (pEnemy->pev->origin - pev->origin).IsLengthLessThan(400.0f);
-		if (LsZpDist2D(pEnemy->pev->origin, spot->at) < 0.8f * grp->r || cantShoot)
+		if (LsZpDist2D(pEnemy->pev->origin, spot->at) < 0.8f * grp->r)
 		{
 			Vector fallback;
 			float bestScore = -1.0e9f;
