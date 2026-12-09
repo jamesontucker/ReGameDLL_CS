@@ -2372,8 +2372,9 @@ bool CCSBot::LsDrTick()
 				for (int c = 1; c <= gpGlobals->maxClients && presser; c++)
 				{
 					CBasePlayer *p = UTIL_PlayerByIndex(c);
-					if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - t.spot).Length() < mine - 1.0f)
-						presser = false;
+					if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - t.spot).Length() < mine - (r.pressSince > 0.0f ? 96.0f : 1.0f))
+						presser = false;	// (the one already on its way keeps it: two about as near took turns every think, jigsaw2's
+										// runners for whole rounds, and neither got there)
 				}
 				// (a button that's shot - health on it, deathrun_starwars' start button on its spawn room's wall: shot from
 				// wherever it's in sight, as people do from the spawn; walked toward only till it is - the walk to the door
@@ -2440,6 +2441,8 @@ bool CCSBot::LsDrTick()
 						MoveTo(&front, FASTEST_ROUTE);
 						r.moveState = m_stateTimestamp;
 					}
+					if (r.pressSince <= 0.0f)
+						r.pressSince = now;
 					LsWhy("deathrun: to the door's button");
 					return false;
 				}
