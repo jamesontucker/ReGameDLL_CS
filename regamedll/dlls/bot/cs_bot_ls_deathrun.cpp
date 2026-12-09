@@ -851,8 +851,6 @@ static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
 static std::vector<Box> s_hurts;
-// (temporary bisect switches, LS_DRTEST env bits: 1 skew slant off, 2 crowd short run off, 4 brink back-off off, 8 hole-ahead off)
-static int DrTest() { static int v = -1; if (v < 0) { const char *e = getenv("LS_DRTEST"); v = e ? atoi(e) : 0; } return v; }
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
@@ -2620,7 +2618,7 @@ void CCSBot::LsDrPostUpdate()
 		// (not on the brink: a hole or a deadly drop just ahead toward what it's waiting for - back off to a step or so
 		// from it, where a shove from behind or the floor's push doesn't put it in; temple's runners waited for the
 		// strip's trap crowded at the first gap's edge, and a third of them went in)
-		if ((pev->flags & FL_ONGROUND) && !(DrTest() & 4))
+		if (pev->flags & FL_ONGROUND)
 		{
 			Vector2D to = (r.holdLook - pev->origin).Make2D();
 			float len = to.Length();
@@ -2981,7 +2979,7 @@ void CCSBot::LsDrPathTick()
 			Vector2D toLand = (land - takeoff).Make2D();
 			float tl = toLand.Length();
 			bool skew = tl > 1.0f && DotProduct(toLand / tl, d) < 0.7f;
-			bool aside = (off > 48.0f || (skew && !(DrTest() & 1)));
+			bool aside = (off > 48.0f || skew);
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
@@ -3125,7 +3123,7 @@ void CCSBot::LsDrPathTick()
 	}
 	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
 	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
-	if (!(DrTest() & 8) && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
+	if ((pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
 	{
 		Vector2D d = (m_path[m_pathIndex].pos - pev->origin).Make2D();
 		float len = d.Length();
@@ -3524,7 +3522,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
-				if (!LsZeOn() && toEdge < 6.0f && !(DrTest() & 2))
+				if (!LsZeOn() && toEdge < 6.0f)
 				{
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
 					{
