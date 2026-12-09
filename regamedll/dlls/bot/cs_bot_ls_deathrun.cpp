@@ -3795,11 +3795,33 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 		else
 		{
-			// (straight at the landing: lining up square to the edge first, even along the jump's own line, cost deathrun_death
-			// half its finishes and more - tried and left off)
+			// (straight at the landing, once on its line: the old line-up - square to the link's compass way, backed off to - cost
+			// deathrun_death half its finishes while that way was wrong for its start; squaring onto the real line is below)
 			wish = (r.landing.Make2D() - o);
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
+			// (onto the jump's own line while there's room before the edge, as a person squares up: come in on a slant from a
+			// wide floor - deathrun_death's start, its spawn far off to the side of the narrow takeoff strip - the speed along
+			// the jump fell short of the pace, the runner held off at the strip's edge and ran on off the floor beyond it, or
+			// the path's own jump took it off on the slant. Only onto floor: the point steered for must have ground)
+			{
+				Vector2D rel = o - r.landing.Make2D();
+				float lat = rel.x * r.gapDir.y - rel.y * r.gapDir.x;
+				float toEdgeNow = r.edge - DotProduct(o, r.gapDir);
+				if (Q_fabs(lat) > 16.0f && toEdgeNow > 24.0f && !r.climb)
+				{
+					float ahead = DotProduct(o, r.gapDir) + Q_min(48.0f, toEdgeNow - 16.0f);
+					Vector2D onLine = r.landing.Make2D() + r.gapDir * (ahead - DotProduct(r.landing.Make2D(), r.gapDir));
+					float gz;
+					Vector gn;
+					if (GroundBelow(Vector(onLine.x, onLine.y, bot->pev->origin.z), 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(onLine.x, onLine.y, gz)))
+					{
+						wish = onLine - o;
+						float wl = wish.Length();
+						wish = wl > 1.0f ? wish / wl : r.gapDir;
+					}
+				}
+			}
 			// (takes off as late as the jump needs: a long one - stepping stones near a running jump's
 			// limit - from the very edge; a short one may go early, with room to spare)
 			float pace = r.hopSpeed > 0.0f ? r.hopSpeed : 250.0f;
