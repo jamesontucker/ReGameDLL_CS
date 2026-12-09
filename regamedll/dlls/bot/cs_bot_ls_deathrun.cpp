@@ -615,6 +615,85 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 	}
 }
 
+// A gap link's jump as the edge search finds it, where the jump the areas' edges give isn't made at any pace: from the lip of a
+// small floor, at a slant round what stands in the way (deathrun_death's block onto the ledge past the crusher's foot). Worked
+// out once a link and nav; none: the areas' own jump, as before
+struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; };
+static std::vector<LinkJump> s_linkJumps;
+static int s_linkJumpsFor = -1;
+static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const Vector &takeoff, const Vector2D &d)
+{
+	if (s_linkJumpsFor != g_lsNavLoads)
+	{
+		s_linkJumps.clear();
+		s_linkJumpsFor = g_lsNavLoads;
+	}
+	for (const LinkJump &l : s_linkJumps)
+		if (l.from == A->GetID() && l.to == B->GetID())
+			return l.has ? &l : nullptr;
+	LinkJump lj;
+	lj.from = A->GetID();
+	lj.to = B->GetID();
+	lj.has = false;
+	lj.pace = 0.0f;
+	s_learnHurts = s_hurts;
+	bool made = false;
+	for (float sp : s_jumpPaces)
+	{
+		Vector l2, n2;
+		s_jumpSpeed = sp;
+		Vector p(takeoff.x - d.x * 12.0f, takeoff.y - d.y * 12.0f, 0.0f);
+		p.z = A->GetZ(&p);
+		made = GapJumpVec(p, d, true, &l2, &n2, false);
+		s_jumpSpeed = 0.0f;
+		if (made)
+			break;
+	}
+	if (!made && s_linkJumps.size() < 512)
+	{
+		// (from the area's middle, its corners and its edges' middles, a little way in; the nearest to the far area first)
+		const Extent *e = A->GetExtent();
+		std::vector<Vector> seeds;
+		float in = 12.0f;
+		float xs[3] = { e->lo.x + in, 0.5f * (e->lo.x + e->hi.x), e->hi.x - in }, ys[3] = { e->lo.y + in, 0.5f * (e->lo.y + e->hi.y), e->hi.y - in };
+		for (float x : xs)
+			for (float y : ys)
+			{
+				Vector q(x, y, 0.0f);
+				q.z = A->GetZ(&q);
+				seeds.push_back(q);
+			}
+		Vector bc = *B->GetCenter();
+		std::sort(seeds.begin(), seeds.end(), [&](const Vector &a, const Vector &b) { return (a - bc).Make2D().LengthSquared() < (b - bc).Make2D().LengthSquared(); });
+		for (const Vector &q : seeds)
+		{
+			float gz;
+			Vector gn;
+			if (!GroundBelow(q + Vector(0, 0, 24.0f), 24.0f + StepHeight, &gz, &gn))
+				continue;
+			EdgeJumps(Vector(q.x, q.y, gz), [&](const Vector &land) -> bool {
+				Vector at = land + Vector(0, 0, 8.0f);
+				CNavArea *got = TheNavAreaGrid.GetNavArea(&at);
+				return got == B && Q_fabs(B->GetZ(&at) - land.z) < StepHeight + 8.0f;
+			}, [&](const EdgeJump &ej) -> bool {
+				lj.has = true;
+				lj.takeoff = ej.takeoff;
+				lj.land = ej.land;
+				lj.d = ej.d;
+				lj.pace = ej.pace;
+				return false;
+			}, false);
+			if (lj.has)
+				break;
+		}
+		if (cv_bot_ls_trace.value > 0.0f || cv_bot_ls_drwatch.string[0])
+			CONSOLE_ECHO("Loner-Strike: deathrun link #%d -> #%d: %s %.0f %.0f %.0f -> %.0f %.0f %.0f pace %.0f\n", lj.from, lj.to, lj.has ? "edge jump" : "no edge jump either",
+				lj.takeoff.x, lj.takeoff.y, lj.takeoff.z, lj.land.x, lj.land.y, lj.land.z, lj.pace);
+	}
+	s_linkJumps.push_back(lj);
+	return lj.has ? &s_linkJumps.back() : nullptr;
+}
+
 } // namespace LsDr
 
 // (doors where a round's restart sends them - every round from the first one on starts with each func_door back at its first
@@ -4316,6 +4395,15 @@ void CCSBot::LsDrPathTick()
 				}
 			}
 		}
+		// (a jump the areas' edges don't give at any pace, found from a small floor's lip instead: that one, exactly)
+		const LinkJump *lj = (!climb && !DrOff(4096)) ? LsDrLinkJump(A, B, takeoff, d) : nullptr;
+		if (lj)
+		{
+			takeoff = lj->takeoff;
+			land = lj->land;
+			d = lj->d;
+			edgeAlong = DotProduct(takeoff.Make2D(), d);
+		}
 		// (the edge where the floor really ends, not the area's: temple's spawn floor runs 34 units past its area toward
 		// the strip, runners stood "past the edge" there, backing up and creeping, and walked off it)
 		{
@@ -4495,6 +4583,8 @@ void CCSBot::LsDrPathTick()
 			}
 			// (a lintel over the jump - jigsaw2's last jump goes through puerta2's doorway, 96 high: standing, the head meets it on
 			// the way up; with the feet tucked the body clears it, as people jump through a low doorway)
+			if (lj)
+				r.paceCached = lj->pace;
 			r.tuckCached = false;
 			{
 				float vh = r.paceCached > 0.0f ? r.paceCached : 240.0f, az = A->GetZ(&takeoff);
