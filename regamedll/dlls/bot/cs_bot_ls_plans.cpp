@@ -52,6 +52,20 @@ cvar_t cv_ls_plan_done_ct = { "ls_plan_done_ct", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_plan_route = { "ls_plan_route", "", 0, 0.0f, nullptr };	// ls_plan route's answer (longer than ls_plan_ev's)
 cvar_t cv_ls_plan_mode = { "ls_plan_mode", "", 0, 0.0f, nullptr };	// the game mode's id (gm_tactics): plans made for some modes only
 cvar_t cv_ls_plan_ev = { "ls_plan_ev", "", 0, 0.0f, nullptr };
+// Career's caller and the person's spot (gm_scrim sets them on a Career night):
+// bot_ls_caller: the callers' names, comma-separated (one a team): the one who picks the finish and
+// says the calls; empty, the best mix of skill and teamwork as before.
+// bot_ls_you_kind: the person's starting position (awp, entry, support, lurk, anchor): a plan's group
+// of that kind is theirs and the bots fill the rest; empty, a person's just counted where they are.
+cvar_t cv_bot_ls_caller = { "bot_ls_caller", "", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_you_kind = { "bot_ls_you_kind", "", 0, 0.0f, nullptr };
+// (for plugins: "<serial> <group> <place>" the person's group this round and the place it goes to;
+// "<serial> <caller>|<call>|<place>" a call the caller makes mid-round: rotate, save, plant)
+cvar_t cv_ls_you_t = { "ls_you_t", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_you_ct = { "ls_you_ct", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_call_t = { "ls_call_t", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_call_ct = { "ls_call_ct", "", 0, 0.0f, nullptr };
+static int s_callSerial = 0;
 
 enum { PA_GO, PA_WAIT, PA_HOLD };							// what's done at a stop
 enum { PW_ANY, PW_PISTOL, PW_BROKE };						// when a plan is used
@@ -168,6 +182,9 @@ struct LsPlans
 		float dropTime = 0.0f;
 		Vector dropAt;
 		std::vector<Vector> deathSpots;
+		// a person's group (bot_ls_you_kind), where it goes, and whether they went (-1 not judged)
+		int you = -1, youUid = 0, youWent = -1, youSerial = 0;
+		std::string youPlace;
 	};
 	// what it remembers from round to round
 	struct Memory
@@ -568,6 +585,50 @@ static int Uid(CBasePlayer *p)
 static bool OnTeam(CBasePlayer *p, int team)
 {
 	return p && !FNullEnt(p->pev) && p->m_iTeam == team && p->IsAlive();
+}
+
+// The nav's place name at a spot ("BombsiteA", "MiddleDoors"; "" none), letters and digits only
+static std::string PlaceName(const Vector &at)
+{
+	Vector p = at;
+	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&p);
+	if (!a || !a->GetPlace())
+		return "";
+	const char *name = TheBotPhrases ? TheBotPhrases->IDToName(a->GetPlace()) : nullptr;
+	if (!name)
+		name = TheNavAreaGrid.IDToName(a->GetPlace());
+	std::string out;
+	for (const char *c = name; c && *c && out.size() < 40; c++)
+		if (isalnum((unsigned char)*c))
+			out += *c;
+	return out;
+}
+
+// Whether a bot is one of bot_ls_caller's names
+static bool NamedCaller(CCSBot *b)
+{
+	if (!b || !cv_bot_ls_caller.string[0])
+		return false;
+	std::string list = cv_bot_ls_caller.string, me = STRING(b->pev->netname);
+	size_t at = 0;
+	while (at <= list.size())
+	{
+		size_t end = list.find(',', at);
+		if (end == std::string::npos)
+			end = list.size();
+		if (!Q_stricmp(list.substr(at, end - at).c_str(), me.c_str()))
+			return true;
+		at = end + 1;
+	}
+	return false;
+}
+
+// A call for the plugins to say (the caller's name, the call, where)
+static void Call(int slot, const char *caller, const char *call, const std::string &place)
+{
+	char out[128];
+	Q_snprintf(out, sizeof(out), "%d %s|%s|%s", ++s_callSerial, caller, call, place.c_str());
+	CVAR_SET_STRING(slot ? "ls_call_ct" : "ls_call_t", out);
 }
 
 // ---- the file ------------------------------------------------------------------------------
@@ -1470,6 +1531,57 @@ void P::Assign(int team, bool midRound)
 	}
 	for (int k = 0; left > 0; k = (k + 1) % ng, left--)
 		room[order[k]]++;
+	// a person with a starting position (Career): one of the groups is theirs, a bot fewer goes there
+	s.you = -1;
+	s.youWent = -1;
+	if (!midRound && cv_bot_ls_you_kind.string[0] && ng > 0)
+	{
+		CBasePlayer *person = nullptr;
+		for (int i = 1; i <= gpGlobals->maxClients && !person; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (OnTeam(p, team) && !p->IsBot())
+				person = p;
+		}
+		int kind = WORD_IN(cv_bot_ls_you_kind.string, s_kindName);
+		if (person && kind > 0)
+		{
+			int g = -1;
+			for (int k = 0; k < ng && g < 0; k++)
+				if (gs[order[k]].kind == kind && gs[order[k]].who.empty())
+					g = order[k];
+			// (no group of that kind: the biggest, where one more is least missed)
+			for (int k = 0; k < ng && g < 0; k++)
+				if (gs[order[k]].who.empty() && (g < 0 || gs[order[k]].count > gs[g].count))
+					g = order[k];
+			if (g >= 0)
+			{
+				s.you = g;
+				s.youUid = Uid(person);
+				const std::vector<Stop> &st = gs[g].stops;
+				s.youPlace = st.empty() ? "" : PlaceName(st.back().at);
+				if (room[g] > 0)
+				{
+					room[g]--;
+					// (that bot goes to the next group by the plan's order)
+					for (int k = 0; k < ng; k++)
+						if (order[k] != g)
+						{
+							room[order[k]]++;
+							break;
+						}
+					if (ng == 1)
+						room[g]++;
+				}
+				char out[96];
+				static int s_youSerial = 0;
+				s.youSerial = ++s_youSerial;
+				Q_snprintf(out, sizeof(out), "%d %d %s -1", s.youSerial, g, s.youPlace.empty() ? "-" : s.youPlace.c_str());
+				CVAR_SET_STRING(Slot(team) ? "ls_you_ct" : "ls_you_t", out);
+				Note("you team=%s group=%d place=%s kind=%s", TeamName(team), g, s.youPlace.c_str(), cv_bot_ls_you_kind.string);
+			}
+		}
+	}
 
 	int put[MAX_CLIENTS];
 	int taken[MAX_GROUPS] = {};
@@ -1911,6 +2023,15 @@ void P::Rotate(CCSBot **bots, int n)
 		return;
 	s.rotated = true;
 	Note("hit team=CT site=%d seen=%d score=%.1f ts=%d time=%.1f", hot, seen[hot], score[hot], count[hot], RoundTime());
+	{
+		// (the caller says it: "rotate B")
+		CCSBot *caller = nullptr;
+		for (int i = 0; i < n && !caller; i++)
+			if (NamedCaller(bots[i]))
+				caller = bots[i];
+		if (caller)
+			Call(1, STRING(caller->pev->netname), "rotate", PlaceName(TheCSBots()->GetZone(hot)->m_center));
+	}
 	// (one stays on each other site: a bot told to stay, or the first of the ones there)
 	bool kept[CCSBotManager::MAX_ZONES] = {};
 	for (int i = 0; i < n; i++)
@@ -2252,7 +2373,7 @@ void P::Finish(int team, bool must)
 		in++;
 		if (b->phase == PH_DONE || (b->phase == PH_HOLD && b->stop + 1 >= (int)s.plan.groups[b->group].stops.size()))
 			there++;
-		float c = 0.5f * bots[i]->LsSkill() + bots[i]->LsTeamwork();
+		float c = 0.5f * bots[i]->LsSkill() + bots[i]->LsTeamwork() + (NamedCaller(bots[i]) ? 100.0f : 0.0f);
 		if (c > bestCall)
 		{
 			bestCall = c;
@@ -2381,6 +2502,24 @@ void P::SideStep(int team)
 		return;
 	if (!s.assigned)
 		Assign(team, false);
+	// did the person go to their group's spot? (judged 20 s in, while they're alive)
+	if (s.you >= 0 && s.youWent < 0 && RoundTime() > 20.0f && s.you < (int)s.plan.groups.size() && !s.plan.groups[s.you].stops.empty())
+	{
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!OnTeam(p, team) || p->IsBot() || Uid(p) != s.youUid)
+				continue;
+			const Vector &to = s.plan.groups[s.you].stops.back().at;
+			// (on the way counts: within reach of the spot, or past half the way there)
+			float d = float((p->pev->origin - to).Length2D());
+			s.youWent = d < 700.0f ? 1 : 0;
+			Note("you went=%d team=%s dist=%.0f", s.youWent, TeamName(team), d);
+			char out[96];
+			Q_snprintf(out, sizeof(out), "%d %d %s %d", s.youSerial, s.you, s.youPlace.empty() ? "-" : s.youPlace.c_str(), s.youWent);
+			CVAR_SET_STRING(Slot(team) ? "ls_you_ct" : "ls_you_t", out);
+		}
+	}
 	int alive = 0;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 		if (OnTeam(UTIL_PlayerByIndex(i), team))
@@ -2529,6 +2668,11 @@ static std::string Json(const P::Side &s)
 	}
 	Q_snprintf(buf, sizeof(buf), "],\"throws\":%d,\"missed\":%d,\"deaths\":%d", s.throws, s.missed, s.deaths);
 	out += buf;
+	if (s.you >= 0)
+	{
+		Q_snprintf(buf, sizeof(buf), ",\"you\":{\"group\":%d,\"place\":\"%s\",\"went\":%d}", s.you, s.youPlace.c_str(), s.youWent);
+		out += buf;
+	}
 	if (s.died)
 	{
 		Q_snprintf(buf, sizeof(buf), ",\"first_death\":[%.0f,%.0f,%.0f],\"first_death_at\":%.1f", s.deathAt.x, s.deathAt.y, s.deathAt.z, s.deathTime);
@@ -4072,6 +4216,12 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_plans);
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
 	CVAR_REGISTER(&cv_bot_ls_plans_file);
+	CVAR_REGISTER(&cv_bot_ls_caller);
+	CVAR_REGISTER(&cv_bot_ls_you_kind);
+	CVAR_REGISTER(&cv_ls_you_t);
+	CVAR_REGISTER(&cv_ls_you_ct);
+	CVAR_REGISTER(&cv_ls_call_t);
+	CVAR_REGISTER(&cv_ls_call_ct);
 	CVAR_REGISTER(&cv_ls_plan_ev);
 	CVAR_REGISTER(&cv_ls_plan_t);
 	CVAR_REGISTER(&cv_ls_plan_done_t);
