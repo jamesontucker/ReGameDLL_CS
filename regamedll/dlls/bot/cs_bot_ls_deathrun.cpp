@@ -3341,7 +3341,24 @@ void CCSBot::LsDrPathTick()
 		// from there ran the diagonal over the lava beside the corridor; every one of them that got that far, 24 of 24.
 		// Until the way to the edge is straight floor, the path walks it; on the takeoff's floor it always is)
 		if (m_lastKnownArea != A && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
+		{
+			// (to a spot on the jump's own line a few steps short of the edge, where the way there is floor: from the side at
+			// full speed, deathrun_death's runners came across its narrow takeoff strip too late to turn and ran on off the
+			// platform beside it - a person heads for the spot in line with the jump first)
+			Vector2D l2 = land.Make2D();
+			float back = DotProduct(l2, d) - (edgeAlong - 64.0f);
+			Vector2D spot = l2 - d * back;
+			float gz;
+			Vector gn;
+			Vector spot3(spot.x, spot.y, pev->origin.z);
+			if ((spot3 - pev->origin).Make2D().IsLengthGreaterThan(24.0f) && GroundBelow(spot3, 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(spot.x, spot.y, gz))
+				&& LsDrFloorAlong(pev->origin, spot3, d, edgeAlong))
+			{
+				LsSteer(spot3);
+				r.goalBy = "in line for the jump"; r.goalByAt = now;
+			}
 			break;
+		}
 		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
 		// door1: runners jumped into the shut door again and again. Its button or a wait, as for any door on the way)
 		{
