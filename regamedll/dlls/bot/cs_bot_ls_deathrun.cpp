@@ -326,7 +326,12 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 		if (!GroundBelow(col, 64.0f + 200.0f, &gz, &n) || n.z < 0.7f)
 		{
 			if (say)
-				CONSOLE_ECHO("  %.0f: no floor\n", L);
+			{
+				TraceResult dt;
+				UTIL_TraceLine(col, col - Vector(0, 0, 264.0f), ignore_monsters, dont_ignore_glass, nullptr, &dt);
+				CONSOLE_ECHO("  %.0f: no floor (a line from %.0f %.0f %.0f: start solid %d, frac %.2f, hit %s '%s' at z %.0f, normal %.2f)\n", L, col.x, col.y, col.z,
+					int(dt.fStartSolid), dt.flFraction, dt.pHit ? STRING(dt.pHit->v.classname) : "-", dt.pHit ? STRING(dt.pHit->v.targetname) : "", dt.vecEndPos.z, dt.vecPlaneNormal.z);
+			}
 			continue;
 		}
 		float dz = gz - p.z;
