@@ -907,6 +907,8 @@ static std::vector<Box> s_hurts;
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
+static int s_pressOwner[160];			// (the runner a door's button is left to, by trap, and when it last was)
+static float s_pressOwnerAt[160];
 static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pairs a running jump links: not strafe-only)
 
 // A ledge a jump climbs from A onto B (touching areas): 0 if it does, else which check fails
@@ -2371,14 +2373,31 @@ bool CCSBot::LsDrTick()
 			if (dl.trap >= 0 && ButtonReady(s_traps[dl.trap]))
 			{
 				const Trap &t = s_traps[dl.trap];
-				float mine = (pev->origin - t.spot).Length();
-				presser = true;
-				for (int c = 1; c <= gpGlobals->maxClients && presser; c++)
+				// (one runner a button, by name: the one already on its way keeps it while it's alive and at it; else the nearest
+				// takes it - by distance alone, two about as near took turns every think, and later several held it at once and
+				// all walked off to it: jigsaw2's runners for whole rounds)
+				int &owner = s_pressOwner[dl.trap];
+				float &ownerAt = s_pressOwnerAt[dl.trap];
+				CBasePlayer *pOwner = owner > 0 ? UTIL_PlayerByIndex(owner) : nullptr;
+				bool ownerOk = pOwner && pOwner != this && pOwner->IsAlive() && pOwner->m_iTeam == CT && now - ownerAt < 1.0f;
+				if (ownerOk)
+					presser = false;
+				else
 				{
-					CBasePlayer *p = UTIL_PlayerByIndex(c);
-					if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - t.spot).Length() < mine - (r.pressSince > 0.0f ? 96.0f : 1.0f))
-						presser = false;	// (the one already on its way keeps it: two about as near took turns every think, jigsaw2's
-										// runners for whole rounds, and neither got there)
+					float mine = (pev->origin - t.spot).Length();
+					presser = true;
+					if (owner != idx)
+						for (int c = 1; c <= gpGlobals->maxClients && presser; c++)
+						{
+							CBasePlayer *p = UTIL_PlayerByIndex(c);
+							if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - t.spot).Length() < mine - 1.0f)
+								presser = false;
+						}
+					if (presser)
+					{
+						owner = idx;
+						ownerAt = now;
+					}
 				}
 				// (a button that's shot - health on it, deathrun_starwars' start button on its spawn room's wall: shot from
 				// wherever it's in sight, as people do from the spawn; walked toward only till it is - the walk to the door
@@ -3323,6 +3342,32 @@ void CCSBot::LsDrPathTick()
 		// Until the way to the edge is straight floor, the path walks it; on the takeoff's floor it always is)
 		if (m_lastKnownArea != A && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
 			break;
+		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
+		// door1: runners jumped into the shut door again and again. Its button or a wait, as for any door on the way)
+		{
+			TraceResult dt;
+			Vector a(takeoff.x, takeoff.y, A->GetZ(&takeoff) + HalfHumanHeight + 4.0f), b(land.x, land.y, land.z + HalfHumanHeight + 4.0f);
+			UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &dt);
+			CBaseEntity *pIn = dt.flFraction < 1.0f && dt.pHit ? CBaseEntity::Instance(dt.pHit) : nullptr;
+			if (pIn && (FClassnameIs(pIn->pev, "func_door") || FClassnameIs(pIn->pev, "func_door_rotating")))
+			{
+				for (size_t k = 0; k < s_doorLinks.size(); k++)
+				{
+					CBaseEntity *pDoor = s_doorLinks[k].door;
+					if (pDoor && (pDoor == pIn || (!FStringNull(pDoor->pev->targetname) && !FStringNull(pIn->pev->targetname)
+						&& FStrEq(STRING(pDoor->pev->targetname), STRING(pIn->pev->targetname)))))
+					{
+						r.openDoor = int(k);
+						r.openPiece = pIn->entindex();
+						return;
+					}
+				}
+				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
+				r.holdLook = land;
+				LsWhy("deathrun: waits for the door");
+				return;
+			}
+		}
 		// (the floor over there isn't there right now - a platform away, a trap floor open: wait)
 		bool there = LsDrFloorThere(B, land);
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
