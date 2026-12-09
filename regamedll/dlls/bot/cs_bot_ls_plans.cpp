@@ -3364,7 +3364,7 @@ static void LsSwingTick(CCSBot *me, P::Bot *b)
 	me->SetLookAt("Loner-Strike: the peek", &b->swingLook, PRIORITY_HIGH, Q_max(1.0f, b->tradeUntil - now));
 	me->SetTask(CCSBot::SEEK_AND_DESTROY);
 	me->SetDisposition(CCSBot::ENGAGE_AND_INVESTIGATE);
-	me->MoveTo(&b->swingTo, FASTEST_ROUTE);
+	me->LsMoveToRoute(&b->swingTo, FASTEST_ROUTE);
 	me->Run();
 	b->stamp = -1.0f;
 }
