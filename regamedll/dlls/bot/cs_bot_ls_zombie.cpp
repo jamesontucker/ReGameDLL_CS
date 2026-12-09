@@ -463,21 +463,6 @@ static int LsZpPickSpot(const Vector &mid, int group, bool moving = false)
 	// (the map's plan for the humans, if there's one this round: the holdouts it names come first)
 	std::vector<Vector> planned;
 	LsPlanHoldouts(&planned);
-	// (before anyone has turned: only as far as they can run before the first one does - on dust2 at the
-	// turn half the humans were still on their way, a median 440-500 from the holdout, the first zombie
-	// among them in the open; on the small maps they're there in time)
-	int zombies = 0;
-	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *) { zombies++; });
-	float reach = 1.0e9f;
-	if (!zombies && TheCSBots())
-	{
-		static cvar_t *s_delay = nullptr;
-		if (!s_delay)
-			s_delay = CVAR_GET_POINTER("zp_delay");
-		float delay = s_delay ? s_delay->value : 10.0f;
-		// (the turn came 13 s in with zp_delay 10, measured: its countdown starts a little after the round)
-		reach = Q_max(0.0f, delay + 2.0f - TheCSBots()->GetElapsedRoundTime()) * 200.0f;
-	}
 	for (int i = 0; i < s_zpSpotCount; i++)
 	{
 		LsZpSpot &s = s_zpSpot[i];
@@ -492,8 +477,6 @@ static int LsZpPickSpot(const Vector &mid, int group, bool moving = false)
 		// the good spot close by, not the best one across the map)
 		float far = LsZpDist2D(s.at, mid);
 		float score = s.score - far / (moving ? 350.0f : 700.0f) - Q_fabs(s.at.z - mid.z) / 500.0f;
-		if (far > reach)
-			score -= (far - reach) / 250.0f;
 		for (const Vector &p : planned)
 			if (LsZpDist2D(p, s.at) < 500.0f && Q_fabs(p.z - s.at.z) < 150.0f && (!moving || far < 1200.0f))
 				score += 3.0f;
