@@ -3485,6 +3485,7 @@ void CCSBot::LsDrPathTick()
 		land.x += d.x * 24.0f;
 		land.y += d.y * 24.0f;
 		land.z = B->GetZ(&land);
+		bool slanted = false;
 		// (a jump at a slant, corner to corner - the far floor off to the side of this one's edge, as from temple's top
 		// corridor's last platform round the corner onto the walkway down the right: along the line it really flies)
 		{
@@ -3499,6 +3500,7 @@ void CCSBot::LsDrPathTick()
 			float tl = toLand.Length();
 			bool skew = tl > 1.0f && DotProduct(toLand / tl, d) < 0.7f;
 			bool aside = (off > 48.0f || skew) && !DrOff(32);
+			slanted = aside;
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
@@ -3531,7 +3533,10 @@ void CCSBot::LsDrPathTick()
 					break;
 				if (!GroundBelow(q, 60.0f, &z, &n) || z < az - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				{
-					if (false && k > 0.0f)	// (off: taking off further on cost deathrun_death half its finishes)
+					// (on: the floor running on past the area's edge is run to its end - jigsaw2's walkway runs 55 units past the
+					// area toward its first pillar, and the jump from the area's edge fell short into the gap. Off once for costing
+					// deathrun_death half its finishes - while its start's jump read the wrong compass way; not on a slant)
+					if (k > 0.0f && !slanted)
 					{
 						takeoff.x += d.x * (k - 4.0f);
 						takeoff.y += d.y * (k - 4.0f);
