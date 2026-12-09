@@ -264,7 +264,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	if (tr.fStartSolid || tr.fAllSolid)
 	{
 		if (say)
-			CONSOLE_ECHO("  no room to stand at the takeoff\n");
+			CONSOLE_ECHO("  no room to stand at the takeoff (%s '%s')\n", tr.pHit ? STRING(tr.pHit->v.classname) : "-", tr.pHit ? STRING(tr.pHit->v.targetname) : "");
 		return false;
 	}
 	// (a full running jump wants its run-up; a hop at walking pace is had from a step or two - pillar to pillar, as on
