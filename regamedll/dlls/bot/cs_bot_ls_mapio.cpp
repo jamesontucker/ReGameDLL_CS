@@ -2734,7 +2734,19 @@ void LsIoStep()
 // trading shots there strafes and backs off with an eye on the edge. Mid-fight, a step that would
 // take a bot off one - a fall that hurts, or into a deadly floor - isn't taken: the part of the move
 // that way is dropped (strafing along the edge still goes), and no jump with the edge ahead
-static int LsIoFootingAhead(CCSBot *me, const Vector2D &dir)
+// (in a func_water brush: the engine's point contents is the world's only)
+static bool LsIoWet(const Vector &v)
+{
+	if (POINT_CONTENTS(v) == CONTENTS_WATER)
+		return true;
+	for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr;)
+		if (pW->pev->skin == CONTENTS_WATER && v.x > pW->pev->absmin.x && v.x < pW->pev->absmax.x && v.y > pW->pev->absmin.y && v.y < pW->pev->absmax.y
+			&& v.z > pW->pev->absmin.z && v.z < pW->pev->absmax.z)
+			return true;
+	return false;
+}
+
+static int LsIoFootingAhead(CCSBot *me, const Vector2D &dir, bool waterOnly = false)
 {
 	// 0 floor, 1 a wall (fine), 2 a drop that hurts or kills
 	float feet = me->pev->origin.z - ((me->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
@@ -2750,6 +2762,13 @@ static int LsIoFootingAhead(CCSBot *me, const Vector2D &dir)
 		// (the hull's edge, not its middle: 16 out from where the middle would stand)
 		Vector edge = out + Vector(dir.x, dir.y, 0.0f) * 16.0f;
 		UTIL_TraceLine(edge, edge - Vector(0, 0, 1000.0f), ignore_monsters, me->edict(), &tr);
+		// (Zombie Escape's humans: only a drop into deep water - a lake under a pier, no climbing back out)
+		if (waterOnly)
+		{
+			if (tr.flFraction < 1.0f && feet - tr.vecEndPos.z > 24.0f && LsIoWet(tr.vecEndPos + Vector(0, 0, 40.0f)))
+				return 2;
+			continue;
+		}
 		if (tr.flFraction >= 1.0f || me->GetApproximateFallDamage(feet - tr.vecEndPos.z) >= 10.0f)
 			return 2;
 		int a = LsIo::Index(TheNavAreaGrid.GetNavArea(&tr.vecEndPos, 60.0f));
@@ -2774,7 +2793,11 @@ bool CCSBot::LsIoDropMeant() const
 
 void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
-	if (!bot->IsBot() || !bot->IsAlive() || !LsIoOn() || !LsIoFull() || !(s_ready && s_navLoads == g_lsNavLoads) || (*forward == 0.0f && *strafe == 0.0f))
+	// (Zombie Escape: a human doesn't step off into deep water - ze_jurassicpark4's pier over its lake)
+	bool zeWater = LsZeOn() && LsZpSide(bot->entindex()) == LS_ZP_HUMAN && bot->pev->waterlevel == 0;
+	if (!bot->IsBot() || !bot->IsAlive() || (*forward == 0.0f && *strafe == 0.0f))
+		return;
+	if (!zeWater && (!LsIoOn() || !LsIoFull() || !(s_ready && s_navLoads == g_lsNavLoads)))
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	// (on its way into a teleport its path goes through - off a ledge, too)
@@ -2790,16 +2813,17 @@ void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short 
 	// the move in the world (forward = (cos, sin), right = (sin, -cos))
 	Vector2D fw(c, s), rt(s, -c);
 	float f = *forward, r = *strafe;
-	if (f != 0.0f && LsIoFootingAhead(me, fw * (f > 0.0f ? 1.0f : -1.0f)) == 2)
+	bool wo = zeWater && !LsIoFull();
+	if (f != 0.0f && LsIoFootingAhead(me, fw * (f > 0.0f ? 1.0f : -1.0f), wo) == 2)
 		f = 0.0f;
-	if (r != 0.0f && LsIoFootingAhead(me, rt * (r > 0.0f ? 1.0f : -1.0f)) == 2)
+	if (r != 0.0f && LsIoFootingAhead(me, rt * (r > 0.0f ? 1.0f : -1.0f), wo) == 2)
 		r = 0.0f;
 	// (and the two together: a diagonal off a corner)
 	if (f != 0.0f && r != 0.0f)
 	{
 		Vector2D both = fw * f + rt * r;
 		both.NormalizeInPlace();
-		if (LsIoFootingAhead(me, both) == 2)
+		if (LsIoFootingAhead(me, both, wo) == 2)
 			r = 0.0f;
 	}
 	if (f == *forward && r == *strafe)

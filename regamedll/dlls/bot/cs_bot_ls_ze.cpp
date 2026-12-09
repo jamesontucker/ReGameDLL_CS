@@ -98,6 +98,11 @@ struct ZeSwitch
 	Vector shift;							// (how far it moves to shut)
 	float waitSince = -1.0f;				// (the one by it waiting for stragglers, since then)
 	float waitRound = -100.0f;
+	float waitLast = -100.0f;				// (last waited for then)
+	float sidesRound = -100.0f;				// (a door's two sides on the nav, read then)
+	int sidesNav = -1;
+	bool sidesOk = false;
+	std::map<CNavArea *, float> near, far;	// (walk from the switch's side, from the far side)
 };
 static std::vector<ZeSwitch> s_zeSw;
 
@@ -390,7 +395,8 @@ static void ZeRead()
 						if (pNext && pCur)
 						{
 							Vector d = pNext->pev->origin - pCur->origin;
-							if (d.Length() >= 16.0f && d.Length() <= 256.0f)
+							// (sliding across, not up or down: a hold-out's wall that drops to open the way ahead is its opener's)
+							if (d.Length() >= 16.0f && d.Length() <= 256.0f && Q_fabs(d.z) < 8.0f)
 							{
 								sw.behind = pT;
 								sw.train = true;
@@ -917,8 +923,35 @@ static void ZeCutClimbs()
 				// (out of water a player swims up: not a climb - ze_keep_surviving_dp_v2's pool - when the water comes up
 				// near the top; out of a puddle nobody swims 280 up: ze_jurassicpark4's 8-deep pool under its bridges)
 				float wz = (LsZeOff() & 32) ? za + 4.0f : zb - 40.0f;
-				bool water = POINT_CONTENTS(Vector(a.x, a.y, wz)) == CONTENTS_WATER || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
+				// (a func_water brush too - the engine's point contents is the world's only: ze_jurassicpark4's lake)
+				auto wet = [](const Vector &v) {
+					if (POINT_CONTENTS(v) == CONTENTS_WATER)
+						return true;
+					for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr;)
+						if (pW->pev->skin == CONTENTS_WATER && v.x > pW->pev->absmin.x && v.x < pW->pev->absmax.x && v.y > pW->pev->absmin.y && v.y < pW->pev->absmax.y
+							&& v.z > pW->pev->absmin.z && v.z < pW->pev->absmax.z)
+							return true;
+					return false;
+				};
+				bool water = wet(Vector(a.x, a.y, wz)) || POINT_CONTENTS(Vector(b.x, b.y, zb - 40.0f)) == CONTENTS_WATER
 					|| POINT_CONTENTS(Vector((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, wz)) == CONTENTS_WATER;
+				// (and out of it only where a player climbs out: the floor at most a water jump above the surface, and a face under
+				// it to push off - ze_jurassicpark4's pier is a deck over the lake, nothing under its edge; nobody gets back on it)
+				if (water && zb - za > 132.0f)
+				{
+					float surf = wz;
+					while (surf < wz + 400.0f && wet(Vector(a.x, a.y, surf + 4.0f)))
+						surf += 4.0f;
+					Vector toB = b - a;
+					toB.z = 0.0f;
+					toB = toB.IsLengthGreaterThan(1.0f) ? toB.Normalize() : Vector(1, 0, 0);
+					TraceResult tf;
+					Vector from(a.x, a.y, surf - 6.0f);
+					UTIL_TraceLine(from, from + toB * 80.0f, ignore_monsters, nullptr, &tf);
+					bool face = tf.flFraction < 1.0f && Q_fabs(tf.vecPlaneNormal.z) < 0.3f;
+					if (zb > surf + 30.0f || !face)
+						water = false;
+				}
 				if (zb - za > 132.0f && !water)
 					out.push_back(std::make_pair(A, B));
 			}
@@ -3283,7 +3316,7 @@ bool CCSBot::LsZePress(int si)
 	// ze_armyescape_b10_v2's bridge was blown with the humans on it)
 	// (a door's switch can open the way ahead too - ze_armyescape_b10_v2's first hold-out: its button shuts one door behind
 	// and opens the next; a bridge's only drops it)
-	if (sw.behind && sw.drops && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
+	if (sw.behind && !s_zeShutting && cv_bot_ls_ze_shut.value > 0.0f && ZeBehindOpen(sw))
 		return false;
 	float now = gpGlobals->time;
 	int me = entindex();
@@ -3374,7 +3407,9 @@ static float ZeStarterDelay(const ZeSwitch &sw, string_t ride)
 // Time to press the ride's button: most of the humans are near enough to be on it before it goes (the walk left to
 // its stop, at a run, inside the delay), or one has waited by it long enough, or the clock is short
 static float ZeLeft(const Vector &pos);
+static void ZeLeftEnsure(const Vector &goal);
 bool LsRidePad(int mover, int stop, Vector *at);
+
 
 static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 {
@@ -3386,18 +3421,34 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// (called to a pad: by the pad, not where it starts - ze_jurassicpark4's heli)
 	if (LsRidePad(s_zeRide, s_zeRideBoard, &at))
 		reach = 900.0f;
-	int humans = 0, near = 0, coming = 0, soon = 0;
+	int humans = 0, near = 0, coming = 0, soon = 0, closing = 0;
 	bool byLeft = !(LsZeOff() & 65536);
+	// (the walk left to the ride itself - not to whichever goal was asked for last)
+	if (byLeft)
+		ZeLeftEnsure(at);
+	// (who of the rest is still closing in: its walk left down 150 in the last 20 s)
+	static float s_rgBest[MAX_CLIENTS + 1], s_rgAt[MAX_CLIENTS + 1];
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
 		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
 			continue;
 		humans++;
-		if ((p->pev->origin - at).IsLengthLessThan(reach))
+		bool isNear = (p->pev->origin - at).IsLengthLessThan(reach);
+		if (isNear)
 			near++;
 		// (the ones that can get here: a walk left the clock allows, not stuck far back behind a ledge or a portal)
 		float l = byLeft ? ZeLeft(p->pev->origin) : -1.0f;
+		if (i <= MAX_CLIENTS)
+		{
+			if (now < s_rgAt[i] || l < 0.0f || l < s_rgBest[i] - 150.0f || l > s_rgBest[i] + 600.0f)
+			{
+				s_rgBest[i] = l;
+				s_rgAt[i] = now;
+			}
+			if (!isNear && l >= 0.0f && now - s_rgAt[i] < 20.0f && !(LsZeOff() & 2097152))
+				closing++;
+		}
 		if (!byLeft || (l >= 0.0f && l < 6000.0f))
 			coming++;
 		// (and close by as the crow flies, no walk known - over a pit a ferry crosses: waited for a while. The first over
@@ -3438,7 +3489,9 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	}
 	else
 		s_twoSince = -1.0f;
-	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f;
+	// (and only while none of the rest is still closing in: ze_dustwood_lb's heli went with three aboard a minute after the
+	// first two got there, the other nine on their way up behind them)
+	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f && closing == 0;
 	// (or whoever's there - one alone, even - with nobody a short run off, after 20 s: ze_blackmesa_cave's lone human sat on
 	// the heli, the rest a long way back or dead, till the zombies got there; waiting on them was waiting for nothing)
 	// (only when none of the rest can get here at all: on ze_moon_palace_b3 pressing with the pack a long walk back sent the
@@ -3447,7 +3500,22 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// took its heli at 2 minutes, alone, and the other ten stood on the empty pad till the clock ran out)
 	bool noneSoon = cv_bot_ls_ze_ride_alone.value > 0.0f && soon == 0 && coming <= near && now - s_zeRideNearSince > 20.0f
 		&& (humans <= near || left < delay + 150.0f);
-	return near * 10 >= coming * 7 || twoLong || noneSoon || left < delay + 40.0f;
+	// (most of the ones that can come are here - and with time on the clock, most of all of them, or a minute and a half of
+	// waiting: ze_dustwood_lb's heli went with the three by it, the other six came by two minutes later and made the end's
+	// pad twenty seconds before the clock ran out)
+	bool most = near * 10 >= coming * 7 && (left < delay + 200.0f || near * 10 >= humans * 7 || now - s_zeRideNearSince > 90.0f);
+	bool clock = left < delay + 40.0f;
+	bool go = most || twoLong || noneSoon || clock;
+	// (bot_ls_trace: which rule says go, and the counts it went by - once a second at most)
+	static float s_goEchoAt = -1.0f;
+	if (go && cv_bot_ls_trace.value > 0.0f && (s_goEchoAt < 0.0f || now < s_goEchoAt || now - s_goEchoAt > 1.0f))
+	{
+		s_goEchoAt = now;
+		CONSOLE_ECHO("ls_mode ze go: %.1f%s%s%s%s near %d coming %d soon %d closing %d humans %d, waited %.0f s, two %.0f s, left %.0f, delay %.1f\n", now,
+			most ? " most" : "", twoLong ? " twoLong" : "", noneSoon ? " noneSoon" : "", clock ? " clock" : "", near, coming, soon, closing, humans,
+			now - s_zeRideNearSince, s_twoSince >= 0.0f ? now - s_twoSince : -1.0f, left, delay);
+	}
+	return go;
 }
 
 static void ZeLeftEnsure(const Vector &goal);
@@ -4562,10 +4630,50 @@ void LsZePackReport()
 	}
 }
 
+// (a few goals' walks kept: the escape's ride, the pack's goal, a door's switch and each bot's own run goal are asked for
+// in turn every frame - with one kept, each ask for another goal rebuilt it and the last asker's goal answered for all:
+// ze_dustwood_lb's heli counted 14 humans coming, then 1, then 14 again from one second to the next)
+struct ZeLeftKept
+{
+	Vector goal;
+	int nav = -1;
+	float usedAt = -1.0f;
+	std::vector<float> left;
+};
+static ZeLeftKept s_zeLeftKept[4];
 static void ZeLeftEnsure(const Vector &goal)
 {
-	if (s_zeLeftNav != g_lsNavLoads || (s_zeLeftFor - goal).IsLengthGreaterThan(300.0f))
-		ZeLeftBuild(goal);
+	if (s_zeLeftNav == g_lsNavLoads && (s_zeLeftFor - goal).IsLengthLessThan(300.0f))
+		return;
+	// (the one in hand put back, then a kept one for this goal taken out, or a new one built)
+	int put = -1;
+	for (int i = 0; i < 4 && put < 0; i++)
+		if (s_zeLeftKept[i].nav != g_lsNavLoads)
+			put = i;
+	for (int i = 0; i < 4 && put < 0; i++)
+		if (i == 3 || s_zeLeftKept[i].usedAt <= Q_min(Q_min(s_zeLeftKept[0].usedAt, s_zeLeftKept[1].usedAt), Q_min(s_zeLeftKept[2].usedAt, s_zeLeftKept[3].usedAt)))
+			put = i;
+	if (s_zeLeftNav == g_lsNavLoads)
+	{
+		ZeLeftKept &k = s_zeLeftKept[put];
+		k.goal = s_zeLeftFor;
+		k.nav = s_zeLeftNav;
+		k.usedAt = gpGlobals->time;
+		k.left.swap(s_zeLeft);
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		ZeLeftKept &k = s_zeLeftKept[i];
+		if (k.nav == g_lsNavLoads && (k.goal - goal).IsLengthLessThan(300.0f) && k.left.size() == s_zeLeftAll.size())
+		{
+			s_zeLeft.swap(k.left);
+			s_zeLeftFor = k.goal;
+			s_zeLeftNav = k.nav;
+			k.nav = -1;
+			return;
+		}
+	}
+	ZeLeftBuild(goal);
 }
 
 static float ZeLeftOf(const Vector &pos)
@@ -4628,8 +4736,7 @@ bool CCSBot::LsZeCover(const Vector &goal)
 	}
 	if (m_lsZeHoldFor != 0 || now < m_lsZeCoverAgainAt || IsOnLadder() || cv_bot_ls_ze_cover.value <= 0.0f)
 		return false;
-	if (s_zeLeftNav != g_lsNavLoads || (s_zeLeftFor - goal).IsLengthGreaterThan(300.0f))
-		ZeLeftBuild(goal);
+	ZeLeftEnsure(goal);
 	float mine = ZeLeft(pev->origin);
 	if (mine < 1500.0f)
 		return false;	// (nearly there: on)
@@ -4979,6 +5086,42 @@ static bool ZeStepDrive(CCSBot *me, float *forward, float *strafe, unsigned shor
 	return true;
 }
 
+// In water up to the chest or over: swum up when where it's going is above it - the next point of its path, or the one
+// it's fighting - and up against the face it climbs out by (Half-Life's water jump: a wall at the waist, clear above).
+// Stock bots never press jump in water: a zombie under a human treading water at the surface swam round under it for
+// good, and a human that fell off a pier sank to the bottom (zm_zod_labtest's pool, ze_jurassicpark4's lake)
+cvar_t cv_bot_ls_swim = { "bot_ls_swim", "1", FCVAR_SERVER, 1.0f, nullptr };
+void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (!bot || !bot->IsBot() || !bot->IsAlive() || bot->pev->waterlevel < 2 || cv_bot_ls_swim.value <= 0.0f)
+		return;
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	Vector want;
+	bool have = false;
+	CBasePlayer *pFoe = me->GetEnemy();
+	if (me->IsAttacking() && pFoe && pFoe->IsAlive() && (pFoe->pev->origin - bot->pev->origin).IsLengthLessThan(700.0f))
+	{
+		want = pFoe->pev->origin;
+		have = true;
+	}
+	else if (me->HasPath())
+	{
+		int k = Q_max(0, Q_min(me->LsPathIndex(), me->LsPathLength() - 1));
+		want = me->LsPathPos(k);
+		want.z += HalfHumanHeight;
+		have = true;
+	}
+	if (!have)
+		return;
+	// (up to it: jump held - swims up, and climbs out at a wall with the way over it clear)
+	if (want.z > bot->pev->origin.z + 12.0f)
+	{
+		*buttons |= IN_JUMP;
+		if (*forward < 50.0f && (want - bot->pev->origin).Make2D().IsLengthGreaterThan(24.0f))
+			*forward = 250.0f;
+	}
+}
+
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	if (!s_zeOn || !bot->IsBot() || !bot->IsAlive() || cv_bot_ls_ze_beam.value <= 0.0f)
@@ -5302,6 +5445,18 @@ bool CCSBot::LsZeShutBehind()
 		ZeSwitch &sw = s_zeSw[i];
 		CBaseEntity *pB = sw.behind;
 		Vector swAt = ZeSwitchAt(sw);
+		if (pB && cv_bot_ls_trace.value > 1.0f && (swAt - pev->origin).IsLengthLessThan(900.0f))
+		{
+			static float s_chkAt[64];
+			if (i < 64 && (now - s_chkAt[i] > 2.0f || now < s_chkAt[i]))
+			{
+				s_chkAt[i] = now;
+				char note[128];
+				Q_snprintf(note, sizeof(note), "ze shut-check %s: ready %d open %d dist %.0f door z %.0f-%.0f", STRING(pB->pev->targetname), int(ZeReady(sw)), int(ZeBehindOpen(sw)),
+					(swAt - pev->origin).Length(), pB->pev->absmin.z, pB->pev->absmax.z);
+				LsTraceNote(note);
+			}
+		}
 		if (!pB || !ZeReady(sw) || (swAt - pev->origin).IsLengthGreaterThan(600.0f))
 			continue;
 		if (!ZeBehindOpen(sw))
@@ -5330,11 +5485,122 @@ bool CCSBot::LsZeShutBehind()
 					at = l;
 			}
 		float mine = ZeLeftOf(pev->origin);
-		if (at < 0.0f || mine < 0.0f || mine > at - 60.0f)
+		if (cv_bot_ls_trace.value > 1.0f && (at < 0.0f || mine < 0.0f))
+		{
+			char note[96];
+			Q_snprintf(note, sizeof(note), "ze shut %s: no walk known (at %.0f, mine %.0f)", STRING(pB->pev->targetname), at, mine);
+			LsTraceNote(note);
+		}
+		// (a door: which side of it - the switch's side is past it, the way the ones who shut it go. By the walk left alone, a
+		// door off the route's own line is never passed: ze_armyescape_b10_v2's start gate, the humans' way through it bent
+		// round a breakable beside it. The sides: the nav walked out from the switch, and from the door's far side, neither
+		// through the door, 1200 units each - beyond that, the route says)
+		if (!sw.drops && (sw.sidesRound != s_zeRoundAt || sw.sidesNav != g_lsNavLoads))
+		{
+			sw.sidesRound = s_zeRoundAt;
+			sw.sidesNav = g_lsNavLoads;
+			sw.near.clear();
+			sw.far.clear();
+			// (the door where it shuts: a plane across its thin side, its span along it)
+			Vector slo = pB->pev->absmin + sw.shift, shi = pB->pev->absmax + sw.shift;
+			int ax = (shi.x - slo.x) < (shi.y - slo.y) ? 0 : 1, al = 1 - ax;
+			float pl = (slo[ax] + shi[ax]) * 0.5f, sgn = swAt[ax] > pl ? 1.0f : -1.0f;
+			// (and anything else standing shut: a breakable a trigger breaks - ze_armyescape_b10_v2's start gate has a second
+			// gate beside it that only the zombies' button breaks)
+			std::vector<std::pair<Vector, Vector>> shut(1, std::make_pair(slo, shi));
+			for (CBaseEntity *pE = nullptr; (pE = UTIL_FindEntityByClassname(pE, "func_breakable")) != nullptr;)
+				if (pE->pev->solid != SOLID_NOT && pE->pev->health > 0.0f && (pE->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+					shut.push_back(std::make_pair(pE->pev->absmin, pE->pev->absmax));
+			// (a step from one area's middle to the next's through one of those)
+			auto through = [&](const Vector &a, const Vector &b) {
+				for (auto &w : shut)
+				{
+					int wx = (w.second.x - w.first.x) < (w.second.y - w.first.y) ? 0 : 1, wl = 1 - wx;
+					float wp = (w.first[wx] + w.second[wx]) * 0.5f;
+					float da = a[wx] - wp, db = b[wx] - wp;
+					if (da * db > 0.0f)
+						continue;
+					float t = Q_fabs(da) / Q_max(0.01f, Q_fabs(da) + Q_fabs(db));
+					float c = a[wl] + (b[wl] - a[wl]) * t, z = a.z + (b.z - a.z) * t;
+					if (c > w.first[wl] - 16.0f && c < w.second[wl] + 16.0f && z > w.first.z - 80.0f && z < w.second.z)
+						return true;
+				}
+				return false;
+			};
+			auto flood = [&](std::vector<CNavArea *> seeds, std::map<CNavArea *, float> &dist, float range) {
+				std::vector<CNavArea *> q;
+				for (CNavArea *a : seeds)
+					if (a)
+					{
+						dist[a] = 0.0f;
+						q.push_back(a);
+					}
+				for (size_t h = 0; h < q.size(); h++)
+				{
+					CNavArea *a = q[h];
+					for (int d = 0; d < NUM_DIRECTIONS; d++)
+						for (int k = 0; k < a->GetAdjacentCount((NavDirType)d); k++)
+						{
+							CNavArea *b = a->GetAdjacentArea((NavDirType)d, k);
+							if (!b || through(*a->GetCenter(), *b->GetCenter()))
+								continue;
+							float nd = dist[a] + (*b->GetCenter() - *a->GetCenter()).Length();
+							if (nd > range || (dist.count(b) && dist[b] <= nd))
+								continue;
+							dist[b] = nd;
+							q.push_back(b);
+						}
+				}
+			};
+			// (the two sides: the areas by the door, each side of its plane)
+			std::vector<CNavArea *> mine, other;
+			for (CNavArea *a : TheNavAreaList)
+			{
+				const Vector &c = *a->GetCenter();
+				const Extent *e = a->GetExtent();
+				if (e->lo[al] > shi[al] + 48.0f || e->hi[al] < slo[al] - 48.0f || c.z < slo.z - 80.0f || c.z > shi.z || Q_fabs(c[ax] - pl) > 250.0f)
+					continue;
+				((c[ax] - pl) * sgn > 0.0f ? mine : other).push_back(a);
+			}
+			flood(mine, sw.near, 4000.0f);
+			flood(other, sw.far, 4000.0f);
+			sw.sidesOk = !mine.empty() && !other.empty() && Q_fabs(swAt[ax] - pl) > 16.0f;
+			CONSOLE_ECHO("ls_mode ze: %s's two sides: %d areas walked from its switch's side, %d from the other (%d, %d by it) - %s\n", STRING(pB->pev->targetname),
+				int(sw.near.size()), int(sw.far.size()), int(mine.size()), int(other.size()), sw.sidesOk ? "used" : "not used");
+		}
+		// (1 past, -1 not, 0 no telling this way)
+		auto side = [&](const Vector &o) -> int {
+			if (sw.drops || !sw.sidesOk)
+				return 0;
+			Vector op = o;
+			CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&op);
+			// (the side it's the shorter walk from - a way round the door counts as long as it is)
+			float dn = a && sw.near.count(a) ? sw.near[a] : 1.0e9f, df = a && sw.far.count(a) ? sw.far[a] : 1.0e9f;
+			if (dn > 1.0e8f && df > 1.0e8f)
+				return 0;
+			return dn < df - 150.0f ? 1 : df < dn - 150.0f ? -1 : 0;
+		};
+		int mySide = side(pev->origin);
+		bool mePast = mySide > 0 || (mySide == 0 && at >= 0.0f && mine >= 0.0f && mine < at - 60.0f);
+		if (!mePast)
 			continue;
+		if (at < 0.0f)
+			at = mine >= 0.0f ? mine + 60.0f : 0.0f;
 		// (the humans still to come: none, all past - else the near ones coming are waited for, by the past one nearest the
-		// switch, a while; one far back or lost isn't shut out either: then it's left open)
-		bool all = true, close = true;
+		// switch, a while; one further back is waited for too while the way from it is clear, and given up on only once
+		// zombies stand between it and the way - it's lost then, shut out or not)
+		std::vector<float> zl;
+		for (int k = 1; k <= gpGlobals->maxClients; k++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(k);
+			if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(k) == LS_ZP_ZOMBIE)
+			{
+				float l = ZeLeftOf(p->pev->origin);
+				if (l >= 0.0f)
+					zl.push_back(l);
+			}
+		}
+		int still = 0, close = 0, lost = 0;
 		float nearestPast = 1.0e9f;
 		int nearestPastI = 0;
 		for (int k = 1; k <= gpGlobals->maxClients; k++)
@@ -5345,30 +5611,77 @@ bool CCSBot::LsZeShutBehind()
 			float l = ZeLeftOf(p->pev->origin);
 			Vector o = p->pev->origin;
 			bool in = o.x > lo.x - 80.0f && o.x < hi.x + 80.0f && o.y > lo.y - 80.0f && o.y < hi.y + 80.0f && o.z > lo.z - 100.0f && o.z < hi.z + 120.0f;
-			bool past = l >= 0.0f && l < at - 60.0f && !in;
-			if (!past)
+			int sd = side(o);
+			bool past = !in && (sd > 0 || (sd == 0 && l >= 0.0f && l < at - 60.0f));
+			if (past)
 			{
-				all = false;
-				close = close && l >= 0.0f && l < at + 1500.0f;
+				if ((o - swAt).Length() < nearestPast)
+				{
+					nearestPast = (o - swAt).Length();
+					nearestPastI = k;
+				}
+				continue;
 			}
-			else if ((o - swAt).Length() < nearestPast)
+			still++;
+			// (near, and coming: its walk left down 150 in the last 15 s - one stuck near isn't waited for for ever; ze_armyescape_b10_v2's
+			// bridge stayed up for one human caught on the watchtower's ladders)
+			static float s_bestLeft[MAX_CLIENTS + 1], s_droppedAt[MAX_CLIENTS + 1];
+			if (k <= MAX_CLIENTS)
 			{
-				nearestPast = (o - swAt).Length();
-				nearestPastI = k;
+				if (now < s_droppedAt[k] || l < 0.0f || l < s_bestLeft[k] - 150.0f || l > s_bestLeft[k] + 600.0f)
+				{
+					s_bestLeft[k] = l;
+					s_droppedAt[k] = now;
+				}
+			}
+			bool coming = k > MAX_CLIENTS || now - s_droppedAt[k] < 15.0f;
+			if (in || (l >= 0.0f && l < at + 1500.0f && coming))
+			{
+				close++;
+				continue;
+			}
+			// (cut off: two zombies or more between it and the way, nearer the way than it, past what it's still to walk)
+			int between = 0;
+			for (float z : zl)
+				between += (l >= 0.0f && z > at && z < l - 150.0f) ? 1 : 0;
+			if (l >= 0.0f && between >= 2)
+				lost++;
+		}
+		if (cv_bot_ls_trace.value > 0.0f && nearestPastI == entindex())
+		{
+			static float s_shutNoteAt[64];
+			if (i < 64 && (now - s_shutNoteAt[i] > 3.0f || now < s_shutNoteAt[i]))
+			{
+				s_shutNoteAt[i] = now;
+				char note[128];
+				Q_snprintf(note, sizeof(note), "ze shut %s: to come %d (close %d, lost %d), at %.0f, mine %.0f, switch %.0f away", STRING(pB->pev->targetname), still, close,
+					lost, at, mine, (swAt - pev->origin).Length());
+				LsTraceNote(note);
 			}
 		}
-		if (!all)
+		if (still > lost)
 		{
-			// (waited for: by one, at the switch, 25 s a round at most)
-			if (!close || nearestPastI != entindex())
+			// (the near ones are never shut out: waited for 25 s, then left open; the far ones 40 s, then shut on - by whoever's
+			// by the switch then, not only the one that waited)
+			bool started = sw.waitRound == s_zeRoundAt;
+			// (nobody's shut out who might still come: a far one with no zombies between it and the way is waited for, never given
+			// up on - shut on after 40 s, ze_armyescape_b10_v2's start gate would have closed ten humans in the spawn)
+			bool gaveUp = false;
+			(void)started;
+			// (waited for: by one, at the switch - one wait a round: a fresh wait each time a new one came by held the run up
+			// till the clock ran out)
+			if (!gaveUp && nearestPastI != entindex())
 				continue;
-			if (sw.waitRound != s_zeRoundAt)
+			if (!started)
 			{
 				sw.waitRound = s_zeRoundAt;
 				sw.waitSince = now;
 			}
-			if (now - sw.waitSince > 25.0f || now < sw.waitSince)
+			sw.waitLast = now;
+			if (!gaveUp && (now - sw.waitSince > (close ? 25.0f : 40.0f) || now < sw.waitSince))
 				continue;
+			if (!gaveUp)
+			{
 			Vector spot = LsZpOnMeshPublic(swAt);
 			if ((spot - pev->origin).IsLengthGreaterThan(90.0f))
 				LsModeMove(spot, true);
@@ -5379,6 +5692,7 @@ bool CCSBot::LsZeShutBehind()
 			}
 			LsWhy("ze: waiting at the switch for the last ones");
 			return true;
+			}
 		}
 		if (cv_bot_ls_trace.value > 0.0f && sw.claim != entindex())
 		{

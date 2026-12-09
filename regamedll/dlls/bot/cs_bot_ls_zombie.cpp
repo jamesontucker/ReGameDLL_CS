@@ -920,11 +920,61 @@ void CCSBot::LsZpLeapWatch()
 	m_lsZpGrounded = ground;
 }
 
+// Humans a zombie bot couldn't get to lately (each bot its own: another may have a way)
+static float s_zpUnreachUntil[MAX_CLIENTS + 1][MAX_CLIENTS + 1];
+static bool ZpUnreach(int me, int h)
+{
+	float now = gpGlobals->time;
+	return me >= 1 && me <= MAX_CLIENTS && h >= 1 && h <= MAX_CLIENTS && now < s_zpUnreachUntil[me][h] && now >= s_zpUnreachUntil[me][h] - 30.0f;
+}
+
 void CCSBot::LsZpZombieTick()
 {
 	LsZpLeapWatch();
 	float now = gpGlobals->time;
 	int me = entindex();
+	// a human it can't get to - up on something, in a hole the map's nav doesn't reach, over water: as a player gives up
+	// walking into a wall, given up on for a while - another one gone for, or, with none to go for, waited for where it
+	// would come out (a 1.1 player hid in a hole zombie bots never reached and pressed into the wall under it for good)
+	static float s_closest[MAX_CLIENTS + 1], s_closestAt[MAX_CLIENTS + 1];
+	static int s_closestOf[MAX_CLIENTS + 1];
+	int chasing = IsAttacking() && GetEnemy() ? GetEnemy()->entindex() : m_lsZpTarget;
+	if (me >= 1 && me <= MAX_CLIENTS && chasing > 0 && chasing <= MAX_CLIENTS)
+	{
+		CBasePlayer *pT = UTIL_PlayerByIndex(chasing);
+		if (pT && pT->IsAlive() && LsZpSide(chasing) == LS_ZP_HUMAN)
+		{
+			float d3 = (pT->pev->origin - pev->origin).Length();
+			if (s_closestOf[me] != chasing || now < s_closestAt[me] || d3 < s_closest[me] - 40.0f)
+			{
+				s_closestOf[me] = chasing;
+				s_closest[me] = d3;
+				s_closestAt[me] = now;
+			}
+			// (close by, 10 s without getting any closer, not within a knife's reach: it can't)
+			// (and up out of reach, or where no nav goes - not one it's only being knocked back from, as Zombie Escape's
+			// holdouts do)
+			Vector tp = pT->pev->origin;
+			CNavArea *tA = TheNavAreaGrid.GetNavArea(&tp, 120.0f);
+			bool offMesh = !tA || Q_fabs(tA->GetZ(&tp) - (tp.z - HalfHumanHeight)) > 40.0f;
+			bool above = tp.z - pev->origin.z > 64.0f;
+			if (d3 < 600.0f && d3 > 96.0f && now - s_closestAt[me] > 10.0f && (offMesh || above))
+			{
+				s_zpUnreachUntil[me][chasing] = now + 25.0f;
+				if (IsAttacking() && GetEnemy() == pT)
+					StopAttacking();
+				s_closestAt[me] = now;
+				m_lsZpThinkAt = now;
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					char note[96];
+					Q_snprintf(note, sizeof(note), "zp: can't get to %s (%.0f away, %.0f up)", STRING(pT->pev->netname), d3, pT->pev->origin.z - pev->origin.z);
+					LsTraceNote(note);
+				}
+			}
+		}
+	}
+
 	if (IsAttacking())
 	{
 		CBasePlayer *pEnemy = GetEnemy();
@@ -1005,6 +1055,9 @@ void CCSBot::LsZpZombieTick()
 			}
 			if (h == m_lsZpTarget)
 				score -= 300.0f;
+			// (one it couldn't get to lately: last of all)
+			if (ZpUnreach(me, h))
+				score += 100000.0f;
 			if (!best || score < bestScore)
 			{
 				best = h;
@@ -1014,6 +1067,28 @@ void CCSBot::LsZpZombieTick()
 		if (best != m_lsZpTarget)
 			m_lsZpBeliefAt = -100.0f;
 		m_lsZpTarget = best;
+		// (only ones it can't get to: waited for, off to the side of where it'd come out - out of their sight line,
+		// not pressed into the wall under them)
+		if (best && ZpUnreach(me, best) && !boss)
+		{
+			CBasePlayer *pU = UTIL_PlayerByIndex(best);
+			Vector out = LsZpOnMesh(pU->pev->origin);
+			Vector away = pev->origin - out;
+			away.z = 0.0f;
+			Vector wait = LsZpOnMesh(out + (away.IsLengthGreaterThan(1.0f) ? away.Normalize() : Vector(1, 0, 0)) * 260.0f);
+			m_lsZpGoOn = false;
+			if (LsZpDist2D(wait, pev->origin) > 80.0f)
+				LsModeMove(wait, false);
+			else
+			{
+				DestroyPath();
+				ClearMovement();
+			}
+			Vector look = pU->pev->origin;
+			SetLookAt("Loner-Strike: zp waiting for them to come out", &look, PRIORITY_LOW, 1.0f);
+			LsWhy("zp: waiting where they'd come out");
+			return;
+		}
 		// where it thinks they are: right when it sees them, else roughly (the less skilled, the
 		// rougher), and only every few seconds
 		CBasePlayer *pTarget = best ? UTIL_PlayerByIndex(best) : nullptr;
@@ -1312,6 +1387,9 @@ bool CCSBot::LsZpLetsBe(CBasePlayer *pPlayer)
 	float now = gpGlobals->time;
 	float d = (pPlayer->pev->origin - pev->origin).Length();
 	bool hitMe = pPlayer == GetAttacker() && GetTimeSinceAttacked() < 1.5f;
+	// (one it can't get to: not run at, unless it's hit by it or it's right there)
+	if (LsZpZombie() && ZpUnreach(entindex(), pPlayer->entindex()) && !hitMe && d > 96.0f)
+		return true;
 	if (LsZpZombie())
 		return now < m_lsZpFlankUntil && !hitMe && d > (pPlayer->entindex() == m_lsZpFlankFrom ? 250.0f : 350.0f);
 	int me = entindex();
