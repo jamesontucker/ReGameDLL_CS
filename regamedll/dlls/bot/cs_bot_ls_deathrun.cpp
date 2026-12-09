@@ -1111,6 +1111,122 @@ static bool DoorShut(const DoorLink &dl)
 	return tr.flFraction < 1.0f && tr.pHit == pDoor->edict();
 }
 
+// The way through a door as it is now, from the side a spot is on: a body's room through its opening, standing or else
+// ducked, wherever across it that is - a door of several pieces opens part by part (deathrun_starwars' start door: its
+// middle rises at 80, its top at 65, its sides sink at 33; a runner fits through the middle ducked half a second after it
+// starts, standing in a second - read shut till one piece was all the way up, the runners waited till the floor dropped).
+// Once a frame a door and side: where through (on the far side), and whether ducked
+struct DoorGapSeen { float at = -1.0f; int side = 0; bool open = false, duck = false; Vector through; };
+static DoorGapSeen s_doorGap[64];
+static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
+{
+	if (link < 0 || size_t(link) >= s_doorLinks.size())
+		return false;
+	const DoorLink &dl = s_doorLinks[link];
+	CBaseEntity *pDoor = dl.door;
+	if (!pDoor)
+		return false;
+	// (the opening: every piece by its name, where it sits shut)
+	Vector lo(9e9f, 9e9f, 9e9f), hi(-9e9f, -9e9f, -9e9f);
+	auto add = [&](CBaseEntity *p) {
+		Vector shift(0, 0, 0);
+		if (FClassnameIs(p->pev, "func_door"))
+			shift = p->pev->origin - static_cast<CBaseToggle *>(p)->m_vecPosition1;
+		for (int k = 0; k < 3; k++)
+		{
+			lo[k] = Q_min(lo[k], p->pev->absmin[k] - shift[k]);
+			hi[k] = Q_max(hi[k], p->pev->absmax[k] - shift[k]);
+		}
+	};
+	if (!FStringNull(pDoor->pev->targetname))
+	{
+		for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByTargetname(p, STRING(pDoor->pev->targetname))) != nullptr;)
+			if (FClassnameIs(p->pev, "func_door") || FClassnameIs(p->pev, "func_door_rotating"))
+				add(p);
+	}
+	else
+		add(pDoor);
+	Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+	int ax = size.x < size.y ? 0 : 1, wx = 1 - ax;
+	int side = from[ax] < mid[ax] ? -1 : 1;
+	DoorGapSeen &seen = s_doorGap[link & 63];
+	if (seen.at == gpGlobals->time && seen.side == side)
+	{
+		*through = seen.through;
+		*duck = seen.duck;
+		return seen.open;
+	}
+	seen.at = gpGlobals->time;
+	seen.side = side;
+	seen.open = false;
+	seen.duck = false;
+	float half = size[ax] * 0.5f;
+	// (the floor on this side, in front of it)
+	Vector near = mid;
+	near[ax] = mid[ax] + side * (half + 24.0f);
+	near.z = lo.z + 40.0f;
+	float fz;
+	Vector fn;
+	if (!GroundBelow(near, 120.0f, &fz, &fn))
+		return false;
+	Vector best;
+	int found = 0;	// (2 standing, 1 ducked)
+	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f && found < 2; w += 8.0f)
+	{
+		for (int ducked = 0; ducked <= 1 && found < 2; ducked++)
+		{
+			if (ducked && found >= 1)
+				break;
+			Vector a, b;
+			a[ax] = mid[ax] + side * (half + 20.0f);
+			b[ax] = mid[ax] - side * (half + 20.0f);
+			a[wx] = b[wx] = w;
+			a.z = b.z = fz + (ducked ? 19.0f : 37.0f);
+			TraceResult tr;
+			UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tr);
+			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
+				continue;
+			best = b;
+			best[ax] = mid[ax] - side * (half + 32.0f);
+			best.z = fz + HalfHumanHeight;
+			found = ducked ? 1 : 2;
+		}
+	}
+	if (!found)
+		return false;
+	seen.open = true;
+	seen.duck = found == 1;
+	seen.through = best;
+	*through = best;
+	*duck = seen.duck;
+	return true;
+}
+
+// The spot to wait at for a door: right in front of its opening's middle, on this side
+static Vector DoorWaitSpot(int link, const Vector &from)
+{
+	const DoorLink &dl = s_doorLinks[link];
+	CBaseEntity *pDoor = dl.door;
+	Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+	if (!FStringNull(pDoor->pev->targetname))
+		for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByTargetname(p, STRING(pDoor->pev->targetname))) != nullptr;)
+			if (FClassnameIs(p->pev, "func_door") || FClassnameIs(p->pev, "func_door_rotating"))
+				for (int k = 0; k < 3; k++)
+				{
+					lo[k] = Q_min(lo[k], p->pev->absmin[k]);
+					hi[k] = Q_max(hi[k], p->pev->absmax[k]);
+				}
+	Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+	int ax = size.x < size.y ? 0 : 1;
+	int side = from[ax] < mid[ax] ? -1 : 1;
+	Vector spot = mid;
+	spot[ax] = mid[ax] + side * (size[ax] * 0.5f + 36.0f);
+	float fz;
+	Vector fn;
+	spot.z = GroundBelow(Vector(spot.x, spot.y, from.z), 160.0f, &fz, &fn) ? fz + HalfHumanHeight : from.z;
+	return spot;
+}
+
 static std::vector<Death> s_deaths;
 static int s_endIdx = -1, s_startIdx = -1, s_tStartIdx = -1;
 static Vector s_end;
@@ -2106,6 +2222,9 @@ struct Runner
 	int openPiece = 0;				// (the piece of it in the way: entity index)
 	float shotAt = 0.0f;			// (a door button's last shot: a pistol fires once a press)
 	float duckUntil = 0.0f;			// (ducked through a low passage till then)
+	Vector doorThrough;				// (a door's gap it's going through, and till when)
+	float doorThroughUntil = 0.0f;
+	bool doorDuck = false;
 	float doorNoteAt = -9.0f;
 	float pressSince = 0.0f;		// at that door's button since
 	int gaveUpArea = -1;			// the floor it last gave up on (another way) and when: back at it soon
@@ -2604,22 +2723,26 @@ bool CCSBot::LsDrTick()
 	if (r.openDoor >= 0)
 	{
 		const DoorLink &dl = s_doorLinks[r.openDoor];
-		bool shut = DoorShut(dl);
-		// (the piece in its own way still shut - another piece of a door by one name can read open, as starwars' four do:
-		// runners flipped between "door open" and pushing on it)
-		if (!shut && r.openPiece > 0)
-		{
-			CBaseEntity *pPiece = CBaseEntity::Instance(INDEXENT(r.openPiece));
-			if (pPiece && (FClassnameIs(pPiece->pev, "func_door") || FClassnameIs(pPiece->pev, "func_door_rotating"))
-				&& !(pPiece->pev->spawnflags & SF_DOOR_START_OPEN) && static_cast<CBaseToggle *>(pPiece)->m_toggle_state != TS_AT_TOP)
-				shut = true;
-		}
+		// (open when there's room through it for a body, standing or ducked, anywhere across it - not when one piece reads all
+		// the way open: by that, starwars' runners waited till the floor in front of it dropped)
+		Vector through;
+		bool duck = false;
+		bool shut = !DoorGap(r.openDoor, pev->origin, &through, &duck);
 		if (!shut)
 		{
 			r.openDoor = -1;
 			r.pressSince = 0.0f;
 			r.holdUntil = 0.0f;
 			r.moveState = -1.0f;	// (back on the course)
+			r.doorThrough = through;
+			r.doorThroughUntil = now + 2.0f;
+			r.doorDuck = duck;
+			if (cv_bot_ls_trace.value > 0.0f)
+			{
+				char note[128];
+				Q_snprintf(note, sizeof(note), "deathrun: door open%s, through at %.0f %.0f %.0f", duck ? " (ducked)" : "", through.x, through.y, through.z);
+				LsTraceNote(note);
+			}
 			LsWhy("deathrun: door open");
 		}
 		else
@@ -2832,6 +2955,32 @@ bool CCSBot::LsDrTick()
 				}
 				LsWhy("deathrun: opens the door (use)");
 				return true;
+			}
+			// (waits right in front of it, as people do, in the queue there - not wherever it saw the door shut: starwars' runners
+			// waited back in its room on floors that drop before the door opens)
+			if (!presser)
+			{
+				Vector spot = DoorWaitSpot(r.openDoor, pev->origin);
+				float mine = (spot - pev->origin).Make2D().Length();
+				bool queued = mine < 40.0f;
+				for (int c = 1; c <= gpGlobals->maxClients && !queued; c++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(c);
+					if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - pev->origin).Make2D().IsLengthLessThan(44.0f)
+						&& (spot - p->pev->origin).Make2D().Length() < mine - 8.0f && p->pev->velocity.Make2D().IsLengthLessThan(60.0f))
+						queued = true;	// (one ahead of it in the queue, standing)
+				}
+				if (!queued && Q_fabs(spot.z - pev->origin.z) < 60.0f)
+				{
+					if (r.moveState != m_stateTimestamp || !HasPath() || (GetPathEndpoint() - spot).Make2D().IsLengthGreaterThan(32.0f))
+					{
+						MoveTo(&spot, FASTEST_ROUTE);
+						r.moveState = m_stateTimestamp;
+					}
+					r.holdUntil = 0.0f;
+					LsWhy("deathrun: to the door");
+					return false;
+				}
 			}
 			r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 			r.holdLook = dl.at;
@@ -3485,6 +3634,22 @@ void CCSBot::LsDrPathTick()
 		return;	// (in the air on a strafe jump)
 	r.gapArmed = false;
 	r.tele = false;
+	// (through a door's gap it's seen open - straight through where the room is, ducked if that's what there is room for; the
+	// path's own point can be behind a piece still shut beside the gap)
+	if (now < r.doorThroughUntil)
+	{
+		Vector2D left = (r.doorThrough - pev->origin).Make2D();
+		if (left.IsLengthLessThan(16.0f))
+			r.doorThroughUntil = 0.0f;
+		else
+		{
+			if (r.doorDuck && left.IsLengthLessThan(96.0f))
+				r.duckUntil = now + 0.4f;
+			LsSteer(r.doorThrough);
+			r.goalBy = "through the door"; r.goalByAt = now;
+			return;
+		}
+	}
 	// (up against a shut door on the way, whatever pair of areas the path crosses it by: starwars' start door, met crouched
 	// in its slot - all twelve runners pushed on it for whole rounds, no door wait, nobody to the button)
 	if (!s_doorLinks.empty() && m_pathIndex < m_pathLength)
