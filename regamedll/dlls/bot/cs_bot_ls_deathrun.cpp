@@ -2271,6 +2271,7 @@ struct Runner
 	bool climb = false;				// a jump up onto a ledge: from right at its foot
 	Vector paceFor;					// the learned gap whose pace was worked out, and that pace
 	float paceCached = 0.0f;
+	bool tuckCached = false;		// (the arc needs the feet tucked: a doorway's lintel over the jump)
 	Vector lastGround;
 	bool lastGroundSet = false;
 	bool alive = false;
@@ -2775,7 +2776,8 @@ bool CCSBot::LsDrTick()
 			{
 				r.doorNoteAt = now;
 				char note[128];
-				Q_snprintf(note, sizeof(note), "deathrun: door link %d (%d links), button trap %d, ready %d, owner %d", r.openDoor, int(s_doorLinks.size()), dl.trap,
+				Q_snprintf(note, sizeof(note), "deathrun: door link %d '%s' at %.0f %.0f (%d links), button trap %d, ready %d, owner %d", r.openDoor,
+					dl.door ? STRING(((CBaseEntity *)dl.door)->pev->targetname) : "-", dl.at.x, dl.at.y, int(s_doorLinks.size()), dl.trap,
 					dl.trap >= 0 ? int(ButtonReady(s_traps[dl.trap])) : -1, dl.trap >= 0 ? s_pressOwner[dl.trap] : -1);
 				LsTraceNote(note);
 			}
@@ -3979,6 +3981,16 @@ void CCSBot::LsDrPathTick()
 						return;
 					}
 				}
+				// (up to the takeoff first, to wait there in front of the door - not wherever it was when it saw it shut: jigsaw2's
+				// runners waited at the far end of the floor that drops before puerta2 opens, jostling off its edge into the lava)
+				Vector2D toT = (takeoff - pev->origin).Make2D();
+				if (toT.IsLengthGreaterThan(56.0f) && DotProduct(toT, d) > 0.0f)
+				{
+					LsSteer(takeoff - Vector(d.x * 40.0f, d.y * 40.0f, 0.0f));
+					r.goalBy = "up to the door's jump"; r.goalByAt = now;
+					LsWhy("deathrun: to the door");
+					return;
+				}
 				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 				r.holdLook = land;
 				LsWhy("deathrun: waits for the door");
@@ -4076,6 +4088,34 @@ void CCSBot::LsDrPathTick()
 					break;
 				}
 			}
+			// (a lintel over the jump - jigsaw2's last jump goes through puerta2's doorway, 96 high: standing, the head meets it on
+			// the way up; with the feet tucked the body clears it, as people jump through a low doorway)
+			r.tuckCached = false;
+			{
+				float vh = r.paceCached > 0.0f ? r.paceCached : 240.0f, az = A->GetZ(&takeoff);
+				Vector2D tl = (land - takeoff).Make2D();
+				float tlen = tl.Length();
+				if (tlen > 1.0f)
+				{
+					Vector2D u = tl / tlen;
+					float tf = tlen / vh;
+					auto arcHits = [&](bool tuck) -> bool {
+						Vector prev(takeoff.x, takeoff.y, az + HalfHumanHeight + 1.0f);
+						for (int k = 1; k <= 8; k++)
+						{
+							float tk = tf * float(k) / 8.0f, zk = 268.0f * tk - 400.0f * tk * tk;
+							Vector cur(takeoff.x + u.x * vh * tk, takeoff.y + u.y * vh * tk, az + Q_max(zk, land.z - az) + HalfHumanHeight + 1.0f);
+							TraceResult at;
+							UTIL_TraceHull(prev, cur, ignore_monsters, tuck ? head_hull : human_hull, ENT(pev), &at);	// (tucked: the short hull, its centre where the standing one's is - feet up 18)
+							if (at.fStartSolid || at.flFraction < 1.0f)
+								return true;
+							prev = cur;
+						}
+						return false;
+					};
+					r.tuckCached = arcHits(false) && !arcHits(true);
+				}
+			}
 		}
 		// (wider than a running jump surely makes: a strafe jump, if it's this one's to make; else today's jump)
 		// (every gap but a ledge it climbs: judged by its own reach - the length, the height, the run-up there is, what its
@@ -4118,7 +4158,7 @@ void CCSBot::LsDrPathTick()
 		r.landing = land;
 		r.gapDir = d;
 		r.edge = edgeAlong;
-		r.duckJump = land.z > A->GetZ(&takeoff) + 12.0f;
+		r.duckJump = land.z > A->GetZ(&takeoff) + 12.0f || r.tuckCached;
 		LsSteer(land);
 		r.goalBy = "gap armed"; r.goalByAt = now;
 		SetLookAt("Loner-Strike: the jump", &land, PRIORITY_HIGH, 0.3f);
