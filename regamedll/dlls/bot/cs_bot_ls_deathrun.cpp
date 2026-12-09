@@ -1092,12 +1092,17 @@ void LsCourseLinkAreas()
 		DirectionToVector2D((NavDirType)l.dir, &d);
 		Vector ends[2] = { l.from + Vector(-d.x * 6.0f, -d.y * 6.0f, 8.0f), l.to + Vector(d.x * 6.0f, d.y * 6.0f, 8.0f) };
 		for (const Vector &e : ends)
-			if (!TheNavAreaGrid.GetNavArea(&e) && small < 64)
+		{
+			// (an area under it doesn't count - the pit's floor 112 below deathrun_death's block took its link)
+			CNavArea *under = TheNavAreaGrid.GetNavArea(&e);
+			bool have = under && Q_fabs(under->GetZ(&e) - (e.z - 8.0f)) < StepHeight + 8.0f;
+			if (!have && small < 64)
 			{
 				size_t before = TheNavAreaList.size();
 				if (LsSmallFloorArea(e - Vector(0, 0, 8.0f)) && TheNavAreaList.size() > before)
 					small++;
 			}
+		}
 	}
 	if (small)
 		CONSOLE_ECHO("Loner-Strike: course learning: %d small floors given an area of their own\n", small);
@@ -1110,6 +1115,25 @@ void LsCourseLinkAreas()
 		Vector a = l.from + Vector(-d.x * 6.0f, -d.y * 6.0f, 8.0f), b = l.to + Vector(d.x * 6.0f, d.y * 6.0f, 8.0f);
 		CNavArea *from = TheNavAreaGrid.GetNavArea(&a);
 		CNavArea *to = TheNavAreaGrid.GetNavArea(&b);
+		// (one at the end's own height, not a floor far under it)
+		if (to && Q_fabs(to->GetZ(&b) - (b.z - 8.0f)) > StepHeight + 8.0f)
+		{
+			CNavArea *near = nullptr;
+			float best = 1e9f;
+			for (CNavArea *c : TheNavAreaList)
+			{
+				Vector cp;
+				c->GetClosestPointOnArea(&b, &cp);
+				float dd = (cp - b).Length();
+				if (Q_fabs(cp.z - (b.z - 8.0f)) < StepHeight + 8.0f && dd < best)
+				{
+					best = dd;
+					near = c;
+				}
+			}
+			if (near && best < 48.0f)
+				to = near;
+		}
 		if (!from)
 			from = TheNavAreaGrid.GetNearestNavArea(&a);
 		if (!to)
