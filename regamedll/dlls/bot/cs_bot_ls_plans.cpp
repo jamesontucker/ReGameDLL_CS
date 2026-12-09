@@ -520,12 +520,15 @@ static int ZoneAt(const Vector &at)
 
 // Stops found to have no way there on this map (by the nav when a plan starts, or by a bot that tried for 15 s):
 // passed over at once after that, said once
-static std::vector<Vector> s_noWay;
+// (by its nav area: a stop on a box top the mesh doesn't join up had banned the sites' reachable stops round it,
+// 90 units off, and dust2's A was left empty in every CT plan that held it)
+static std::vector<const CNavArea *> s_noWay;
 
 static bool NoWay(const Vector &at)
 {
-	for (const Vector &v : s_noWay)
-		if ((v - at).IsLengthLessThan(120.0f))
+	const CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at);
+	for (const CNavArea *v : s_noWay)
+		if (v == area)
 			return true;
 	return false;
 }
@@ -1230,6 +1233,8 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	// passed over by the bots)
 	const Vector *home = LsEnemySpawn(team == CT ? TERRORIST : CT);
 	CNavArea *homeArea = home ? TheNavAreaGrid.GetNearestNavArea(home) : nullptr;
+	// (one on a ledge or a box top the mesh has no way onto - a person drawing a stop puts it where he'd stand -
+	// is held from the nearest spot there is a way to, 250 off at most, at about its height)
 	for (int g = 0; homeArea && g < (int)s.plan.groups.size(); g++)
 		for (int k = 1; k < (int)s.plan.groups[g].stops.size(); k++)
 		{
@@ -1240,12 +1245,48 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 			Vector on = OnNav(at);
 			ShortestPathCost cost;
 			bool far = (on - at).IsLengthGreaterThan(300.0f);
-			if (far || !area || (area != homeArea && !NavAreaBuildPath(homeArea, area, &on, cost)))
+			if (!far && area && (area == homeArea || NavAreaBuildPath(homeArea, area, &on, cost)))
+				continue;
+			CNavArea *best = nullptr;
+			Vector bestAt;
+			float bestD = 250.0f;
+			int tries = 0;
+			std::vector<std::pair<float, CNavArea *>> near;
+			for (auto a : TheNavAreaList)
 			{
-				s_noWay.push_back(at);
-				Note("unreachable team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f (%s)", TeamName(team), p.name.c_str(), g, k, at.x, at.y, at.z,
-					far ? "off the nav" : "no way from the spawn");
+				if (a == area)
+					continue;
+				Vector c;
+				a->GetClosestPointOnArea(&at, &c);
+				float d = float((c - at).Length2D()) + 1.5f * Q_fabs(c.z - at.z);
+				if (d < bestD)
+					near.push_back({ d, a });
 			}
+			std::sort(near.begin(), near.end(), [](const std::pair<float, CNavArea *> &x, const std::pair<float, CNavArea *> &y) { return x.first < y.first; });
+			for (auto &n : near)
+			{
+				if (++tries > 12)
+					break;
+				Vector c;
+				n.second->GetClosestPointOnArea(&at, &c);
+				if (n.second == homeArea || NavAreaBuildPath(homeArea, n.second, &c, cost))
+				{
+					best = n.second;
+					bestAt = c;
+					break;
+				}
+			}
+			if (best)
+			{
+				s.plan.groups[g].stops[k].at = bestAt;
+				Note("moved team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f to=%.0f,%.0f,%.0f (no way onto it)", TeamName(team), p.name.c_str(), g, k,
+					at.x, at.y, at.z, bestAt.x, bestAt.y, bestAt.z);
+				continue;
+			}
+			if (area)
+				s_noWay.push_back(area);
+			Note("unreachable team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f (%s)", TeamName(team), p.name.c_str(), g, k, at.x, at.y, at.z,
+				far ? "off the nav" : "no way from the spawn");
 		}
 	s.why = why;
 	s.startAt = gpGlobals->time;
@@ -3332,7 +3373,7 @@ bool P::Drive(CCSBot *me, Bot *b)
 					auto way = [&](CNavArea *a) { return a && to && (a == to || NavAreaBuildPath(a, to, &on, cost)); };
 					if (to && !way(from) && !way(home))
 					{
-						s_noWay.push_back(g.stops[b->stop].at);
+						s_noWay.push_back(to);
 						noWay = true;
 					}
 				}
