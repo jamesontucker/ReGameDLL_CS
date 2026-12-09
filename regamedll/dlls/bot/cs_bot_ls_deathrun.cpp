@@ -2367,6 +2367,10 @@ bool CCSBot::LsDrTick()
 					{
 						if (IsUsingKnife() || IsUsingGrenade())
 							EquipPistol();
+						// (held looking at it: the wait's own look turned it away between shots - jigsaw2's runners shot at its
+						// button for whole rounds and never hit)
+						r.holdLook = aim;
+						r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 						SetLookAt("Loner-Strike: door button", &aim, PRIORITY_HIGH, 0.5f, false, 3.0f);
 						UTIL_MakeVectors(pev->v_angle);
 						if (DotProduct((aim - eye).Normalize(), gpGlobals->v_forward) > 0.985f && !IsUsingKnife())
