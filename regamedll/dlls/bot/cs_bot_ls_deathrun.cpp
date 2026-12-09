@@ -1863,6 +1863,7 @@ struct Runner
 	float floorWaitSince = 0.0f;	// waiting for a floor that isn't there
 	float teleWaitSince = 0.0f;		// standing in a teleport that doesn't send it anywhere
 	int openDoor = -1;				// a shut door on its way (s_doorLinks): its button, or a wait
+	int openPiece = 0;				// (the piece of it in the way: entity index)
 	float pressSince = 0.0f;		// at that door's button since
 	int gaveUpArea = -1;			// the floor it last gave up on (another way) and when: back at it soon
 	float gaveUpAt = -99.0f;		// after means there is no other way
@@ -2318,7 +2319,17 @@ bool CCSBot::LsDrTick()
 	if (r.openDoor >= 0)
 	{
 		const DoorLink &dl = s_doorLinks[r.openDoor];
-		if (!DoorShut(dl))
+		bool shut = DoorShut(dl);
+		// (the piece in its own way still shut - another piece of a door by one name can read open, as starwars' four do:
+		// runners flipped between "door open" and pushing on it)
+		if (!shut && r.openPiece > 0)
+		{
+			CBaseEntity *pPiece = CBaseEntity::Instance(INDEXENT(r.openPiece));
+			if (pPiece && (FClassnameIs(pPiece->pev, "func_door") || FClassnameIs(pPiece->pev, "func_door_rotating"))
+				&& !(pPiece->pev->spawnflags & SF_DOOR_START_OPEN) && static_cast<CBaseToggle *>(pPiece)->m_toggle_state != TS_AT_TOP)
+				shut = true;
+		}
+		if (!shut)
 		{
 			r.openDoor = -1;
 			r.pressSince = 0.0f;
@@ -3158,6 +3169,7 @@ void CCSBot::LsDrPathTick()
 						&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)))))
 					{
 						r.openDoor = int(k);
+						r.openPiece = ENTINDEX(tr.pHit);
 						return;
 					}
 				}
