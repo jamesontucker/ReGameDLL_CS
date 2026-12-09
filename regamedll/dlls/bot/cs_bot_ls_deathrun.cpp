@@ -3242,6 +3242,32 @@ void CCSBot::LsDrPathTick()
 		return;	// (in the air on a strafe jump)
 	r.gapArmed = false;
 	r.tele = false;
+	// (up against a shut door on the way, whatever pair of areas the path crosses it by: starwars' start door, met crouched
+	// in its slot - all twelve runners pushed on it for whole rounds, no door wait, nobody to the button)
+	if (!s_doorLinks.empty() && m_pathIndex < m_pathLength)
+	{
+		Vector2D to = (m_path[m_pathIndex].pos - pev->origin).Make2D();
+		float tl = to.Length();
+		if (tl > 1.0f)
+		{
+			to = to / tl;
+			TraceResult dt;
+			Vector a = pev->origin, b(a.x + to.x * 40.0f, a.y + to.y * 40.0f, a.z);
+			UTIL_TraceHull(a, b, ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, ENT(pev), &dt);
+			if (dt.flFraction < 1.0f && dt.pHit && (FClassnameIs(VARS(dt.pHit), "func_door") || FClassnameIs(VARS(dt.pHit), "func_door_rotating")))
+				for (size_t k = 0; k < s_doorLinks.size(); k++)
+				{
+					CBaseEntity *pDoor = s_doorLinks[k].door;
+					if (pDoor && (pDoor->edict() == dt.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(dt.pHit->v.targetname)
+						&& FStrEq(STRING(pDoor->pev->targetname), STRING(dt.pHit->v.targetname)))))
+					{
+						r.openDoor = int(k);
+						r.openPiece = ENTINDEX(dt.pHit);
+						return;
+					}
+				}
+		}
+	}
 	for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 3; i++)
 	{
 		const ConnectInfo &to = m_path[i];
