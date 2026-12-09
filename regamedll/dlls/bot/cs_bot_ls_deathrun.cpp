@@ -1309,6 +1309,8 @@ static void RepairLinks(size_t n, const char *who)
 						if (dest && Q_fabs(dest->GetZ(&at) - land.z) > StepHeight)
 							dest = nullptr;
 					}
+					if (dest && dest != area && area->IsConnected(dest, NUM_DIRECTIONS))
+						s_runJumps.insert(std::make_pair(area->GetID(), dest->GetID()));	// (a learned link a running jump makes too)
 					if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || DeadlyAt(s_hurts, *dest->GetCenter()))
 						continue;
 					// (only across a real gap: the areas don't touch)
