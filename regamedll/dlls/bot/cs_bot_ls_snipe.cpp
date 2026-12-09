@@ -551,9 +551,10 @@ void CCSBot::LsOpeningTick()
 	c.lanesAt = -999.0f;
 	SetTask(MOVE_TO_SNIPER_SPOT);
 	Run();
-	// (there, then the crossings watched till a while after the last of them'd be by)
+	// (there, then 10-20 s on it as before, or till a while after the last of them'd be by if that's later: some hold
+	// a spot of their own, some come late)
 	c.openFrags = pev->frags;
-	c.openUntil = gpGlobals->time + Q_max(way / OPEN_MY_SPEED + 8.0f, last + OPEN_WINDOW - t) + RANDOM_FLOAT(0.0f, 5.0f);
+	c.openUntil = gpGlobals->time + Q_max(way / OPEN_MY_SPEED + RANDOM_FLOAT(10.0f, 20.0f), last + OPEN_WINDOW - t + RANDOM_FLOAT(0.0f, 5.0f));
 	// (a path worked out this same think - the CT perch's - holds the next one back half a second, and a Hide with no
 	// path drops to idle: this one goes ahead)
 	m_repathTimer.Invalidate();
