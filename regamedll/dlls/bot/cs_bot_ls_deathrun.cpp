@@ -1407,6 +1407,7 @@ static bool InTrap(const Trap &t, const Vector &p, float pad)
 }
 
 static bool s_btnDown[160];
+static int s_lastPressTrap = -1;
 static void ResetBots();
 
 // The nav's areas, indexed, with where each leads (s_areas, s_idx, s_out)
@@ -2555,7 +2556,34 @@ void LsDrStep()
 			LsTraceLine(line);
 		}
 		if (down && !s_btnDown[i])
+		{
 			s_lastPressAt = gpGlobals->time;
+			s_lastPressTrap = int(i);
+			if (cv_bot_ls_trace.value > 0.0f)
+			{
+				// (for measuring the terrorist: a trap gone off, who's in it then and near it, whether he pressed it)
+				int in = 0, near = 0;
+				bool byT = false;
+				for (int c = 1; c <= gpGlobals->maxClients; c++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(c);
+					if (!p || !p->IsAlive())
+						continue;
+					if (p->m_iTeam == CT)
+					{
+						if (InTrap(s_traps[i], p->pev->origin, 8.0f))
+							in++;
+						else if ((p->pev->origin - s_traps[i].mid).IsLengthLessThan(500.0f))
+							near++;
+					}
+					else if (p->m_iTeam == TERRORIST && (p->pev->origin - s_traps[i].btn).IsLengthLessThan(120.0f))
+						byT = true;
+				}
+				char line[160];
+				Q_snprintf(line, sizeof(line), "#trap,%.2f,%d,pressed,in %d,near %d,byT %d", gpGlobals->time, int(i), in, near, byT ? 1 : 0);
+				LsTraceLine(line);
+			}
+		}
 		s_btnDown[i] = down;
 	}
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -2580,8 +2608,11 @@ void LsDrStep()
 			{
 				// (where it really died - the half-second rows miss a fall - and from where)
 				char note[160];
-				Q_snprintf(note, sizeof(note), "deathrun: died at %.0f %.0f %.0f from %.0f %.0f %.0f, jumped %.1f s ago, press %.1f s ago%s", p->pev->origin.x, p->pev->origin.y,
-					p->pev->origin.z, r.lastGround.x, r.lastGround.y, r.lastGround.z, gpGlobals->time - r.jumpedAt, gpGlobals->time - s_lastPressAt, byPlayer ? ", by a player" : "");
+				bool inTrap = s_lastPressTrap >= 0 && size_t(s_lastPressTrap) < s_traps.size() && gpGlobals->time - s_lastPressAt < 6.0f
+					&& (InTrap(s_traps[s_lastPressTrap], r.lastGround, 32.0f) || InTrap(s_traps[s_lastPressTrap], p->pev->origin, 32.0f));
+				Q_snprintf(note, sizeof(note), "deathrun: died at %.0f %.0f %.0f from %.0f %.0f %.0f, jumped %.1f s ago, press %.1f s ago%s%s", p->pev->origin.x, p->pev->origin.y,
+					p->pev->origin.z, r.lastGround.x, r.lastGround.y, r.lastGround.z, gpGlobals->time - r.jumpedAt, gpGlobals->time - s_lastPressAt, byPlayer ? ", by a player" : "",
+					inTrap ? ", in the trap" : "");
 				static_cast<CCSBot *>(p)->LsTraceNote(note);
 			}
 		}
