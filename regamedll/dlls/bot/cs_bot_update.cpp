@@ -147,6 +147,12 @@ void CCSBot::Upkeep()
 			if (IsEnemyVisible())
 				LsCustomAim(m_aimSpot);
 
+			// (Loner-Strike: a knife right by them goes at the middle of the body, as it is - the parts it sees
+			// are worked out for someone standing, and one crouched in a corner read as "feet only": the aim
+			// went two body heights below him, the view to the floor and every stab under him)
+			if (IsUsingKnife() && IsEnemyVisible() && (m_enemy->pev->origin - pev->origin).IsLengthLessThan(120.0f))
+				m_aimSpot = m_enemy->pev->origin;
+
 			// add in aim error
 			m_aimSpot.x += m_aimOffset.x;
 			m_aimSpot.y += m_aimOffset.y;
