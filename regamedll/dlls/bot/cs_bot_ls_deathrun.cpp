@@ -3218,6 +3218,25 @@ static bool LsDrFloorMoving(const CNavArea *area)
 
 // Floor all along the straight line from a runner toward a point (the jump's landing), up to the gap's edge (along d, at edgeAlong): no hole, no
 // deadly floor, no drop on the way
+// The door link for a door piece hit on the way: the piece itself, or another of a door by one name - one whose button
+// is known first (starwars' four start-door pieces: the one met wasn't the one matched to the button, nobody went to it)
+static int LsDrDoorLinkFor(edict_t *hit)
+{
+	int best = -1;
+	for (size_t k = 0; k < s_doorLinks.size(); k++)
+	{
+		CBaseEntity *pDoor = s_doorLinks[k].door;
+		if (!pDoor || !(pDoor->edict() == hit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(hit->v.targetname)
+			&& FStrEq(STRING(pDoor->pev->targetname), STRING(hit->v.targetname)))))
+			continue;
+		if (s_doorLinks[k].trap >= 0)
+			return int(k);
+		if (best < 0)
+			best = int(k);
+	}
+	return best;
+}
+
 static bool LsDrFloorAlong(const Vector &from, const Vector &to, const Vector2D &d, float edgeAlong)
 {
 	Vector2D line = (to - from).Make2D();
@@ -3281,7 +3300,7 @@ void CCSBot::LsDrPathTick()
 					if (pDoor && (pDoor->edict() == dt.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(dt.pHit->v.targetname)
 						&& FStrEq(STRING(pDoor->pev->targetname), STRING(dt.pHit->v.targetname)))))
 					{
-						r.openDoor = int(k);
+						r.openDoor = LsDrDoorLinkFor(dt.pHit);
 						r.openPiece = ENTINDEX(dt.pHit);
 						return;
 					}
@@ -3313,7 +3332,7 @@ void CCSBot::LsDrPathTick()
 					if (pDoor && (pDoor->edict() == tr.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(tr.pHit->v.targetname)
 						&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)))))
 					{
-						r.openDoor = int(k);
+						r.openDoor = LsDrDoorLinkFor(tr.pHit);
 						r.openPiece = ENTINDEX(tr.pHit);
 						return;
 					}
@@ -3529,7 +3548,7 @@ void CCSBot::LsDrPathTick()
 					if (pDoor && (pDoor == pIn || (!FStringNull(pDoor->pev->targetname) && !FStringNull(pIn->pev->targetname)
 						&& FStrEq(STRING(pDoor->pev->targetname), STRING(pIn->pev->targetname)))))
 					{
-						r.openDoor = int(k);
+						r.openDoor = LsDrDoorLinkFor(pIn->edict());
 						r.openPiece = pIn->entindex();
 						return;
 					}
