@@ -3137,7 +3137,8 @@ void CCSBot::LsDrPathTick()
 		// (and only on a plain walk - within one area, or into the next it touches: not a teleport, a ladder, a jump-down)
 		const ConnectInfo &nx = m_path[m_pathIndex];
 		// (inside the area it's on only: across into the next one it cost deathrun_death half its finishes)
-		bool walk = nx.area == m_lastKnownArea;
+		bool walk = m_lastKnownArea && !nx.ladder && nx.how <= GO_WEST && (nx.area == m_lastKnownArea || !LsDrSeparated(m_lastKnownArea, nx.area));
+		const Extent *here = m_lastKnownArea ? m_lastKnownArea->GetExtent() : nullptr;
 		if (len > 8.0f && pointFloor && walk)
 		{
 			d = d / len;
@@ -3148,6 +3149,10 @@ void CCSBot::LsDrPathTick()
 				Vector q(pev->origin.x + d.x * a, pev->origin.y + d.y * a, pev->origin.z);
 				if (UTIL_PointContents(q) == CONTENTS_SOLID)
 					break;	// (a wall or a corner on the line: no hole this way - the spawn room's corner read as one)
+				// (and only a hole inside the floor it's on - temple's strip is one area with holes in it; past its edge, into
+				// the next, is the path's own business, and looking there cost deathrun_death its finishes)
+				if (here && (q.x < here->lo.x || q.x > here->hi.x || q.y < here->lo.y || q.y > here->hi.y))
+					break;
 				if (GroundBelow(q, 150.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 					continue;
 				// (a hole: deadly at its bottom, or no bottom - a drop to a floor below is a way down, not a hole)
