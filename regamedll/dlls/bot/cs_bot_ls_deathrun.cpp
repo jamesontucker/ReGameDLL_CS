@@ -2273,7 +2273,8 @@ struct Runner
 	bool climb = false;				// a jump up onto a ledge: from right at its foot
 	Vector paceFor;					// the learned gap whose pace was worked out, and that pace
 	float paceCached = 0.0f;
-	bool tuckCached = false;		// (the arc needs the feet tucked: a doorway's lintel over the jump)
+	bool tuckCached = false;
+	float gapHoldAt = -9.0f;		// (held short of a gap by a door across it: the stock jumps stand back then too)		// (the arc needs the feet tucked: a doorway's lintel over the jump)
 	Vector lastGround;
 	bool lastGroundSet = false;
 	bool alive = false;
@@ -2654,6 +2655,9 @@ bool CCSBot::LsDrJumpArmed() const
 	const Runner &r = s_run[idx];
 	if (LsAirJumping(idx) || gpGlobals->time - r.airAt < 0.4f)
 		return true;	// (a strafe jump's run-up, or lining up for one)
+	if (gpGlobals->time - r.gapHoldAt < 0.4f)
+		return true;	// (waiting short of a gap for a door across it: jigsaw2's runners at the edge before puerta2 took the stock
+						// look-ahead jump into the lava while the door was still shut)
 	return r.gapArmed && !r.tele && gpGlobals->time - r.armedAt < 0.4f;
 }
 
@@ -3999,10 +4003,11 @@ void CCSBot::LsDrPathTick()
 				}
 				// (up to the takeoff first, to wait there in front of the door - not wherever it was when it saw it shut: jigsaw2's
 				// runners waited at the far end of the floor that drops before puerta2 opens, jostling off its edge into the lava)
+				r.gapHoldAt = now;
 				Vector2D toT = (takeoff - pev->origin).Make2D();
-				if (toT.IsLengthGreaterThan(56.0f) && DotProduct(toT, d) > 0.0f)
+				if (toT.IsLengthGreaterThan(72.0f) && DotProduct(toT, d) > 0.0f)
 				{
-					LsSteer(takeoff - Vector(d.x * 40.0f, d.y * 40.0f, 0.0f));
+					LsSteer(takeoff - Vector(d.x * 56.0f, d.y * 56.0f, 0.0f));
 					r.goalBy = "up to the door's jump"; r.goalByAt = now;
 					LsWhy("deathrun: to the door");
 					return;
