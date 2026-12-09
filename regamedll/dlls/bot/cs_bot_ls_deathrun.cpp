@@ -460,6 +460,13 @@ void LsCourseLearnStart()
 			for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
 				if (!FStringNull(pEnt->pev->targetname))
 				{
+					// (not a floor that drops away when the map sends it - a door that opens downward, its top stood on:
+					// jigsaw2's walkway is eight of them, let fall one after another once the round starts; opened for the
+					// learning, the walkway was learned as holes and the course stopped on it)
+					CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+					Vector mv = pT->m_vecPosition2 - pT->m_vecPosition1;
+					if (FClassnameIs(pEnt->pev, "func_door") && mv.z < 0.0f && -mv.z > 0.7f * mv.Length())
+						continue;
 					static_cast<CBaseToggle *>(pEnt)->m_flWait = -1.0f;	// (stays open while it learns)
 					pEnt->Use(nullptr, nullptr, USE_ON, 0.0f);
 					opened++;
