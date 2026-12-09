@@ -628,7 +628,7 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; };
 static std::vector<LinkJump> s_linkJumps;
 static int s_linkJumpsFor = -1;
-static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const Vector &takeoff, const Vector2D &d)
+static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const Vector &takeoff, const Vector2D &d, const std::vector<Box> &hurts)
 {
 	if (s_linkJumpsFor != g_lsNavLoads)
 	{
@@ -643,7 +643,7 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 	lj.to = B->GetID();
 	lj.has = false;
 	lj.pace = 0.0f;
-	s_learnHurts = s_hurts;
+	s_learnHurts = hurts;
 	bool made = false;
 	for (float sp : s_jumpPaces)
 	{
@@ -4403,7 +4403,7 @@ void CCSBot::LsDrPathTick()
 			}
 		}
 		// (a jump the areas' edges don't give at any pace, found from a small floor's lip instead: that one, exactly)
-		const LinkJump *lj = (!climb && !DrOff(4096)) ? LsDrLinkJump(A, B, takeoff, d) : nullptr;
+		const LinkJump *lj = (!climb && !DrOff(4096)) ? LsDrLinkJump(A, B, takeoff, d, s_hurts) : nullptr;
 		if (lj)
 		{
 			takeoff = lj->takeoff;
