@@ -4933,8 +4933,11 @@ bool LsZePass(edict_t *pA, edict_t *pB)
 	if (pA->v.deadflag != DEAD_NO || pB->v.deadflag != DEAD_NO)
 		return false;
 	int sa = LsZpSide(ENTINDEX(pA)), sb = LsZpSide(ENTINDEX(pB));
+	// (one above the other stays solid, as the semiclip people play with keeps it: a boost is standing on a teammate's head.
+	// Walked through from above as well, no boost anywhere worked: ze_moon_palace_b3's climbers fell through their bases,
+	// 632 "isn't happening" to none up in three rounds)
 	if (sa == LS_ZP_HUMAN && sb == LS_ZP_HUMAN)
-		return true;
+		return !(pA->v.absmin.z > pB->v.absmax.z - 8.0f || pB->v.absmin.z > pA->v.absmax.z - 8.0f);
 	return pA->v.absmin.x + 3.0f < pB->v.absmax.x - 3.0f && pA->v.absmax.x - 3.0f > pB->v.absmin.x + 3.0f
 		&& pA->v.absmin.y + 3.0f < pB->v.absmax.y - 3.0f && pA->v.absmax.y - 3.0f > pB->v.absmin.y + 3.0f
 		&& pA->v.absmin.z + 3.0f < pB->v.absmax.z - 3.0f && pA->v.absmax.z - 3.0f > pB->v.absmin.z + 3.0f;
