@@ -3643,7 +3643,7 @@ static int LsDrDoorLinkFor(edict_t *hit)
 	{
 		CBaseEntity *pDoor = s_doorLinks[k].door;
 		if (!pDoor || !(pDoor->edict() == hit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(hit->v.targetname)
-			&& FStrEq(STRING(pDoor->pev->targetname), STRING(hit->v.targetname)))))
+			&& FStrEq(STRING(pDoor->pev->targetname), STRING(hit->v.targetname)) && DoorPieceOf(pDoor, CBaseEntity::Instance(hit)))))
 			continue;
 		if (s_doorLinks[k].trap >= 0)
 			return int(k);
@@ -3757,7 +3757,7 @@ void CCSBot::LsDrPathTick()
 				{
 					CBaseEntity *pDoor = s_doorLinks[k].door;
 					if (pDoor && (pDoor->edict() == dt.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(dt.pHit->v.targetname)
-						&& FStrEq(STRING(pDoor->pev->targetname), STRING(dt.pHit->v.targetname)))))
+						&& FStrEq(STRING(pDoor->pev->targetname), STRING(dt.pHit->v.targetname)) && DoorPieceOf(pDoor, CBaseEntity::Instance(dt.pHit)))))
 					{
 						r.openDoor = LsDrDoorLinkFor(dt.pHit);
 						r.openPiece = ENTINDEX(dt.pHit);
@@ -3807,7 +3807,7 @@ void CCSBot::LsDrPathTick()
 					// (or another piece of the same door: starwars' start door is four func_doors by one name, and only one of
 					// them was linked - runners at another piece pushed on it, never waiting nor sending one to the button)
 					if (pDoor && (pDoor->edict() == tr.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(tr.pHit->v.targetname)
-						&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)))))
+						&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)) && DoorPieceOf(pDoor, CBaseEntity::Instance(tr.pHit)))))
 					{
 						r.openDoor = LsDrDoorLinkFor(tr.pHit);
 						r.openPiece = ENTINDEX(tr.pHit);
@@ -4027,7 +4027,7 @@ void CCSBot::LsDrPathTick()
 				{
 					CBaseEntity *pDoor = s_doorLinks[k].door;
 					if (pDoor && (pDoor == pIn || (!FStringNull(pDoor->pev->targetname) && !FStringNull(pIn->pev->targetname)
-						&& FStrEq(STRING(pDoor->pev->targetname), STRING(pIn->pev->targetname)))))
+						&& FStrEq(STRING(pDoor->pev->targetname), STRING(pIn->pev->targetname)) && DoorPieceOf(pDoor, pIn))))
 					{
 						r.openDoor = LsDrDoorLinkFor(pIn->edict());
 						r.openPiece = pIn->entindex();
