@@ -3942,6 +3942,17 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				else if (toEdge < 6.0f)
 					r.backUntil = now + 0.45f;
 			}
+			// (short of the pace and still coming on fast toward the edge: stopped in time - the keys against the slide from as
+			// far out as it takes to stop - not run on off the floor, nor sent off it on the path's own jump on a slant:
+			// deathrun_death's start, a third of its lives)
+			if (now - r.jumpedAt > 0.8f && bot->m_iTeam == CT)
+			{
+				float sp2 = bot->pev->velocity.Make2D().Length();
+				float stopIn = 8.0f + sp2 * sp2 / 1600.0f;
+				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > 190.0f;
+				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
+			}
 		}
 	}
 	else
@@ -3970,6 +3981,10 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		*buttons |= IN_MOVERIGHT;
 	else if (*strafe < -1.0f)
 		*buttons |= IN_MOVELEFT;
+	// (on the ground with a gap armed the jump is this code's: it squares up, takes it at pace or stops short in time; the
+	// path's own edge jump went off on a slant, unpaced - deathrun_death's start platform)
+	if (ground && !r.tele && now - r.jumpedAt > 0.05f)
+		*buttons &= ~IN_JUMP;
 }
 
 // ---- ls_dr ------------------------------------------------------------------------------------
