@@ -46,6 +46,22 @@ cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr }
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 
+// A crusher the map sends that comes back to where it waits: resting on a path_corner that waits for the next trigger, it rolls
+// its round and stops there again - deathrun_death's two spinning crushers on the west ledge. There nearly all the time: a
+// fixture to get round (a jump past it), not floor to walk through. One that rolls on for good once sent (dojo's logs) is out
+// of the way after (drtest 131072: every crusher out of the way, as before)
+static bool LsCrusherReturns(CBaseEntity *pTrain)
+{
+	if (DrOff(131072))
+		return false;
+	Vector mid = (pTrain->pev->absmin + pTrain->pev->absmax) * 0.5f;
+	for (CBaseEntity *pC = nullptr; (pC = UTIL_FindEntityByClassname(pC, "path_corner")) != nullptr;)
+		if ((pC->pev->spawnflags & SF_CORNER_WAITFORTRIG) && (pC->pev->origin - mid).Make2D().IsLengthLessThan(4.0f) && Q_fabs(pC->pev->origin.z - mid.z) < 8.0f)
+			return true;
+	return false;
+}
+
+
 CNavNode *LsIoSeedSearch(std::vector<int> &seeded);
 void LsBodyFlood(std::vector<Vector> &cells, std::vector<int> &parent, std::vector<char> &crouch, int maxCells, const Vector *from);	// (cs_bot_ls_ze.cpp)
 bool LsBodyFloodMove(const Vector &from, const Vector &to, Vector *out, bool *crouch);
@@ -889,7 +905,7 @@ void LsCourseLearnStart()
 		// rests across the far end of its strips until the terrorist rolls it, and the floor under it was never learned)
 		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
 			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->dmg >= 100.0f && pEnt->pev->solid != SOLID_NOT
-				&& pEnt->pev->velocity.IsLengthLessThan(1.0f))
+				&& pEnt->pev->velocity.IsLengthLessThan(1.0f) && !LsCrusherReturns(pEnt))
 			{
 				pEnt->pev->solid = SOLID_NOT;
 				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
@@ -2324,7 +2340,8 @@ struct TrainsAside
 	TrainsAside()
 	{
 		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_train")) != nullptr;)
-			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->dmg >= 100.0f && pEnt->pev->solid == SOLID_BSP && pEnt->pev->velocity.IsLengthLessThan(1.0f))
+			if (!FStringNull(pEnt->pev->targetname) && pEnt->pev->dmg >= 100.0f && pEnt->pev->solid == SOLID_BSP && pEnt->pev->velocity.IsLengthLessThan(1.0f)
+				&& !LsCrusherReturns(pEnt))
 			{
 				pEnt->pev->solid = SOLID_NOT;
 				UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
