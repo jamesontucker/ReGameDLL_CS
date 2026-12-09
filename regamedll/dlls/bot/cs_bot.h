@@ -113,6 +113,7 @@ protected:
 	float m_nextDodgeStateTimestamp;
 	CountdownTimer m_repathTimer;
 	float m_scopeTimestamp;
+	float m_lsUnscopedMoveSince;		// (Loner-Strike: a sniper still on the move with someone far off in view - since then)
 	bool m_haveSeenEnemy;
 	float m_lsVisibleFor = 0.0f;			// Loner-Strike: seconds the enemy has been in view this fight
 	float m_lsVisibleAt = 0.0f;
@@ -157,6 +158,7 @@ private:
 	int m_retries;
 	bool m_doneBuying;
 	bool m_lsEquippedDone = false;				// Loner-Strike: the gun out once in freeze time
+	bool m_lsAwpTried = false;					// Loner-Strike: thought about the side's AWP this round
 	bool m_lsCustomTried = false;				// Loner-Strike: asked about a custom weapon this round
 	float m_lsPastFreezeAt = -1.0f;				// Loner-Strike: first think in the buy state past the freeze time
 	bool m_buyDefuseKit;
@@ -1263,9 +1265,14 @@ public:
 	bool LsScopeUseful();							// someone in view, or a way they'd come: worth looking down the scope
 	bool LsSnipeScopes() const;						// the scope's LsScopeTick's
 	void LsScopeTick();								// ...up down a lane, down off a wall
+	void LsOpeningTick();
+	bool LsOpeningResume();
+	bool LsOpeningOn() const;						// on it this round							// ...back to it from idle							// the round's first seconds: the long line to their first crossing
+	bool LsBuyAwp();								// about one a side, with the money (BuyState)
 	bool LsSnipeHoldFire();							// scoped, the shot not there yet: waits for it
 	bool LsSnipeStepOut();							// the bolt coming back: behind something
 	bool LsSnipePeekBack();							// ...and out again
+	void LsArrivalPostUpdate();						// put down by a teleport with teammates: a step off the pad
 	void LsUnstackTick();							// stuck inside someone a teleport put it down on: beside them
 	void LsSnipeTick();								// where this side has seen enemies (cs_bot_ls_snipe.cpp)
 	bool LsSnipePick(CNavArea *source, float range, Vector *out);	// a spot to snipe from: a view, cover, nobody else there

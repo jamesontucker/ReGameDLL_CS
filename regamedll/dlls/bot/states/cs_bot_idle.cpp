@@ -82,6 +82,10 @@ void IdleState::OnUpdate(CCSBot *me)
 		}
 	}
 
+	// (Loner-Strike: a sniper's opening hold something else took it off: back to it - cs_bot_ls_snipe.cpp)
+	if (LsFight() && me->LsOpeningResume())
+		return;
+
 	// if round is over, hunt
 	if (me->GetGameState()->IsRoundOver())
 	{

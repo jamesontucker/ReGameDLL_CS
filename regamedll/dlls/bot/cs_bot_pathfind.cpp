@@ -1554,8 +1554,11 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	}
 
 	// dont use adjustedGoal, as it can vary wildly from the feeler adjustment
-	// (Loner-Strike: deathrun runners pass through each other; a follower stuck behind someone goes round)
-	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && gpGlobals->time >= m_lsFollowFreeUntil && IsFriendInTheWay(&m_goalPosition))
+	// (Loner-Strike: deathrun runners pass through each other; a follower stuck behind someone goes round; a sniper
+	// racing to its opening hold doesn't queue behind the side leaving spawn - it waited, gave up, worked out a new
+	// way and got to dust2's mid 3-7 s late)
+	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && gpGlobals->time >= m_lsFollowFreeUntil && !(LsFight() && LsOpeningOn())
+		&& IsFriendInTheWay(&m_goalPosition))
 	{
 		if (!m_isWaitingBehindFriend)
 		{

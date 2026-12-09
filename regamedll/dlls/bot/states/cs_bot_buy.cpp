@@ -55,6 +55,7 @@ void BuyState::OnEnter(CCSBot *me)
 	m_lsPastFreezeAt = -1.0f;
 	m_lsEquippedDone = false;
 	m_lsCustomTried = false;
+	m_lsAwpTried = false;
 	m_isInitialDelay = true;
 
 	// this will force us to stop holding live grenade
@@ -364,6 +365,17 @@ void BuyState::OnUpdate(CCSBot *me)
 		}
 
 		bool isPreferredAllDisallowed = true;
+
+		// Loner-Strike: the side's AWP (cs_bot_ls_snipe.cpp)
+		if (m_prefIndex == 0 && m_prefRetries == 0 && !m_lsAwpTried)
+		{
+			m_lsAwpTried = true;
+			if (me->LsBuyAwp())
+			{
+				m_prefIndex = 9999;	// (its favourites would buy over it)
+				return;
+			}
+		}
 
 		// try to buy our preferred weapons first
 		if (m_prefIndex < me->GetProfile()->GetWeaponPreferenceCount())

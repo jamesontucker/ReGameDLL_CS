@@ -506,7 +506,7 @@ void CCSBot::LsTeamTick()
 
 	// a CT AWPer early in the round takes a perch over the site it's going to hold (once a
 	// round; a sniper who knows the map; not with an order on, nor in a fight)
-	if (m_iTeam == CT && m_lsPerchRound != round && LsGunClass(this) == LSG_SNIPER && !TheCSBots()->IsBombPlanted() && LsFree() && !LsPlanOn()
+	if (m_iTeam == CT && m_lsPerchRound != round && !LsOpeningOn() && LsGunClass(this) == LSG_SNIPER && !TheCSBots()->IsBombPlanted() && LsFree() && !LsPlanOn()
 		&& TheCSBots()->GetElapsedRoundTime() < 25.0f && LsSkill() > 0.3f && !CSGameRules()->IsFreezePeriod() && now >= m_lsPerchTryAt)
 	{
 		m_lsPerchTryAt = now + 2.0f;

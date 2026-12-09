@@ -94,7 +94,7 @@ extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
-extern cvar_t cv_bot_ls_snipe;	// bot/cs_bot_ls_snipe.cpp
+extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
@@ -169,6 +169,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_airmove);	// (cs_bot_ls_airmove.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe);
+	CVAR_REGISTER(&cv_bot_ls_snipe_open);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
 	CVAR_REGISTER(&cv_bot_ls_mapio);	// (cs_bot_ls_mapio.cpp)
@@ -328,6 +329,7 @@ bool CCSBot::LsTeamGame() const
 bool CCSBot::LsFree() const
 {
 	return !IsAttacking() && !IsBusy() && !IsCarryingBomb() && !m_lsSaving && !LsPuppetActive() && !LsOrderActive() && !IsDefusingBomb() && !m_bIsVIP
+		&& !LsOpeningOn()	// (a sniper's opening hold: cs_bot_ls_snipe.cpp)
 		&& GetTask() != VIP_ESCAPE && GetTask() != GUARD_VIP_ESCAPE_ZONE
 		&& !IsEscapingFromBomb() && GetHostageEscortCount() == 0 && !m_isWaitingToTossGrenade
 		&& GetTask() != GUARD_TICKING_BOMB && !IsUsingLadder() && m_state != &m_plantBombState && m_state != &m_defuseBombState;
@@ -2788,7 +2790,8 @@ bool CCSBot::LsShirksObjective()
 // players walk straight in looking ahead; nearly everyone else peeks, a few only now and then
 bool CCSBot::LsCornerPeek()
 {
-	if (!LsFight() || IsSafe() || IsUsingLadder() || IsOnLadder() || IsAttacking())
+	// (on the way to the opening hold: a race to the spot, corners taken at a run)
+	if (!LsFight() || IsSafe() || IsUsingLadder() || IsOnLadder() || IsAttacking() || LsOpeningOn())
 		return false;
 
 	// (decided once for each corner, not every frame near it)
@@ -5539,7 +5542,7 @@ void CCSBot::LsCrouchWalk()
 			StandUp();
 		}
 	};
-	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
+	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || LsOpeningOn() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
 		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE))
 	{
 		stop();
@@ -7770,6 +7773,10 @@ bool CCSBot::LsStepOutCheck()
 		return false;
 	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
 	if (LsZpOn() && !LsZpZombie())
+		return false;
+	// (a sniper racing to its opening hold: it has to be there before they cross - dust2's T, slowed to a walk
+	// clearing angles, got to mid at 14 s for a crossing due at 6-10 s)
+	if (LsOpeningOn())
 		return false;
 	m_lsExposeNext = now + 0.25f;
 	float skill = LsSkill();
