@@ -3407,7 +3407,9 @@ static float ZeStarterDelay(const ZeSwitch &sw, string_t ride)
 // Time to press the ride's button: most of the humans are near enough to be on it before it goes (the walk left to
 // its stop, at a run, inside the delay), or one has waited by it long enough, or the clock is short
 static float ZeLeft(const Vector &pos);
+static void ZeLeftEnsure(const Vector &goal);
 bool LsRidePad(int mover, int stop, Vector *at);
+
 
 static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 {
@@ -3419,18 +3421,34 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// (called to a pad: by the pad, not where it starts - ze_jurassicpark4's heli)
 	if (LsRidePad(s_zeRide, s_zeRideBoard, &at))
 		reach = 900.0f;
-	int humans = 0, near = 0, coming = 0, soon = 0;
+	int humans = 0, near = 0, coming = 0, soon = 0, closing = 0;
 	bool byLeft = !(LsZeOff() & 65536);
+	// (the walk left to the ride itself - not to whichever goal was asked for last)
+	if (byLeft)
+		ZeLeftEnsure(at);
+	// (who of the rest is still closing in: its walk left down 150 in the last 20 s)
+	static float s_rgBest[MAX_CLIENTS + 1], s_rgAt[MAX_CLIENTS + 1];
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
 		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
 			continue;
 		humans++;
-		if ((p->pev->origin - at).IsLengthLessThan(reach))
+		bool isNear = (p->pev->origin - at).IsLengthLessThan(reach);
+		if (isNear)
 			near++;
 		// (the ones that can get here: a walk left the clock allows, not stuck far back behind a ledge or a portal)
 		float l = byLeft ? ZeLeft(p->pev->origin) : -1.0f;
+		if (i <= MAX_CLIENTS)
+		{
+			if (now < s_rgAt[i] || l < 0.0f || l < s_rgBest[i] - 150.0f || l > s_rgBest[i] + 600.0f)
+			{
+				s_rgBest[i] = l;
+				s_rgAt[i] = now;
+			}
+			if (!isNear && l >= 0.0f && now - s_rgAt[i] < 20.0f && !(LsZeOff() & 2097152))
+				closing++;
+		}
 		if (!byLeft || (l >= 0.0f && l < 6000.0f))
 			coming++;
 		// (and close by as the crow flies, no walk known - over a pit a ferry crosses: waited for a while. The first over
@@ -3471,7 +3489,9 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	}
 	else
 		s_twoSince = -1.0f;
-	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f;
+	// (and only while none of the rest is still closing in: ze_dustwood_lb's heli went with three aboard a minute after the
+	// first two got there, the other nine on their way up behind them)
+	bool twoLong = !(LsZeOff() & 2097152) && near >= 2 && s_twoSince >= 0.0f && now - s_twoSince > 60.0f && closing == 0;
 	// (or whoever's there - one alone, even - with nobody a short run off, after 20 s: ze_blackmesa_cave's lone human sat on
 	// the heli, the rest a long way back or dead, till the zombies got there; waiting on them was waiting for nothing)
 	// (only when none of the rest can get here at all: on ze_moon_palace_b3 pressing with the pack a long walk back sent the
@@ -3484,7 +3504,18 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// waiting: ze_dustwood_lb's heli went with the three by it, the other six came by two minutes later and made the end's
 	// pad twenty seconds before the clock ran out)
 	bool most = near * 10 >= coming * 7 && (left < delay + 200.0f || near * 10 >= humans * 7 || now - s_zeRideNearSince > 90.0f);
-	return most || twoLong || noneSoon || left < delay + 40.0f;
+	bool clock = left < delay + 40.0f;
+	bool go = most || twoLong || noneSoon || clock;
+	// (bot_ls_trace: which rule says go, and the counts it went by - once a second at most)
+	static float s_goEchoAt = -1.0f;
+	if (go && cv_bot_ls_trace.value > 0.0f && (s_goEchoAt < 0.0f || now < s_goEchoAt || now - s_goEchoAt > 1.0f))
+	{
+		s_goEchoAt = now;
+		CONSOLE_ECHO("ls_mode ze go: %.1f%s%s%s%s near %d coming %d soon %d closing %d humans %d, waited %.0f s, two %.0f s, left %.0f, delay %.1f\n", now,
+			most ? " most" : "", twoLong ? " twoLong" : "", noneSoon ? " noneSoon" : "", clock ? " clock" : "", near, coming, soon, closing, humans,
+			now - s_zeRideNearSince, s_twoSince >= 0.0f ? now - s_twoSince : -1.0f, left, delay);
+	}
+	return go;
 }
 
 static void ZeLeftEnsure(const Vector &goal);
@@ -4599,10 +4630,50 @@ void LsZePackReport()
 	}
 }
 
+// (a few goals' walks kept: the escape's ride, the pack's goal, a door's switch and each bot's own run goal are asked for
+// in turn every frame - with one kept, each ask for another goal rebuilt it and the last asker's goal answered for all:
+// ze_dustwood_lb's heli counted 14 humans coming, then 1, then 14 again from one second to the next)
+struct ZeLeftKept
+{
+	Vector goal;
+	int nav = -1;
+	float usedAt = -1.0f;
+	std::vector<float> left;
+};
+static ZeLeftKept s_zeLeftKept[4];
 static void ZeLeftEnsure(const Vector &goal)
 {
-	if (s_zeLeftNav != g_lsNavLoads || (s_zeLeftFor - goal).IsLengthGreaterThan(300.0f))
-		ZeLeftBuild(goal);
+	if (s_zeLeftNav == g_lsNavLoads && (s_zeLeftFor - goal).IsLengthLessThan(300.0f))
+		return;
+	// (the one in hand put back, then a kept one for this goal taken out, or a new one built)
+	int put = -1;
+	for (int i = 0; i < 4 && put < 0; i++)
+		if (s_zeLeftKept[i].nav != g_lsNavLoads)
+			put = i;
+	for (int i = 0; i < 4 && put < 0; i++)
+		if (i == 3 || s_zeLeftKept[i].usedAt <= Q_min(Q_min(s_zeLeftKept[0].usedAt, s_zeLeftKept[1].usedAt), Q_min(s_zeLeftKept[2].usedAt, s_zeLeftKept[3].usedAt)))
+			put = i;
+	if (s_zeLeftNav == g_lsNavLoads)
+	{
+		ZeLeftKept &k = s_zeLeftKept[put];
+		k.goal = s_zeLeftFor;
+		k.nav = s_zeLeftNav;
+		k.usedAt = gpGlobals->time;
+		k.left.swap(s_zeLeft);
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		ZeLeftKept &k = s_zeLeftKept[i];
+		if (k.nav == g_lsNavLoads && (k.goal - goal).IsLengthLessThan(300.0f) && k.left.size() == s_zeLeftAll.size())
+		{
+			s_zeLeft.swap(k.left);
+			s_zeLeftFor = k.goal;
+			s_zeLeftNav = k.nav;
+			k.nav = -1;
+			return;
+		}
+	}
+	ZeLeftBuild(goal);
 }
 
 static float ZeLeftOf(const Vector &pos)
@@ -4665,8 +4736,7 @@ bool CCSBot::LsZeCover(const Vector &goal)
 	}
 	if (m_lsZeHoldFor != 0 || now < m_lsZeCoverAgainAt || IsOnLadder() || cv_bot_ls_ze_cover.value <= 0.0f)
 		return false;
-	if (s_zeLeftNav != g_lsNavLoads || (s_zeLeftFor - goal).IsLengthGreaterThan(300.0f))
-		ZeLeftBuild(goal);
+	ZeLeftEnsure(goal);
 	float mine = ZeLeft(pev->origin);
 	if (mine < 1500.0f)
 		return false;	// (nearly there: on)
