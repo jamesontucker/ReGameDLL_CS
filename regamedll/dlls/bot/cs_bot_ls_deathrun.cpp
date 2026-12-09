@@ -505,16 +505,18 @@ static bool GapJump(const CNavNode *node, int dir, Vector *land, Vector *landNor
 // (doors where a round's restart sends them - every round from the first one on starts with each func_door back at its first
 // position; the learner runs at map load, before any restart: deathrun_death's pit platforms stood 122 up there, where nobody
 // ever sees them, and the course stopped at the pit's edge. Put back when the learning's done)
-static std::vector<std::pair<CBaseEntity *, Vector>> s_learnDoorsMoved;
+// (by handle: a door removed meanwhile - or a new map's entities - is never touched through a stale pointer)
+static std::vector<std::pair<EntityHandle<CBaseEntity>, Vector>> s_learnDoorsMoved;
+static void LearnDoorsBack();
 static void LearnDoorsToRest()
 {
-	s_learnDoorsMoved.clear();
+	LearnDoorsBack();	// (a learning before that never finished: its doors back first)
 	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door")) != nullptr;)
 	{
 		CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
 		if ((pEnt->pev->origin - pT->m_vecPosition1).IsLengthGreaterThan(1.0f) && pEnt->pev->velocity.IsLengthLessThan(1.0f))
 		{
-			s_learnDoorsMoved.push_back(std::make_pair(pEnt, pEnt->pev->origin));
+			s_learnDoorsMoved.push_back(std::make_pair(EntityHandle<CBaseEntity>(pEnt), pEnt->pev->origin));
 			UTIL_SetOrigin(pEnt->pev, pT->m_vecPosition1);
 		}
 	}
@@ -525,9 +527,32 @@ static void LearnDoorsToRest()
 static void LearnDoorsBack()
 {
 	for (auto &m : s_learnDoorsMoved)
-		if (m.first && m.first->pev->velocity.IsLengthLessThan(1.0f))
-			UTIL_SetOrigin(m.first->pev, m.second);
+	{
+		CBaseEntity *pEnt = m.first;
+		if (pEnt && !(pEnt->pev->flags & FL_KILLME) && FClassnameIs(pEnt->pev, "func_door") && pEnt->pev->velocity.IsLengthLessThan(1.0f))
+			UTIL_SetOrigin(pEnt->pev, m.second);
+	}
 	s_learnDoorsMoved.clear();
+}
+
+static float s_learnTestBackAt = 0.0f;	// (ls_dr learntest 1: when to put the doors back)
+void LsDrLearnTestStep()
+{
+	if (s_learnTestBackAt > 0.0f && gpGlobals->time >= s_learnTestBackAt)
+	{
+		s_learnTestBackAt = 0.0f;
+		size_t n = s_learnDoorsMoved.size();
+		LearnDoorsBack();
+		CONSOLE_ECHO("ls_dr learntest: %d doors put back (the removed one skipped)\n", int(n));
+	}
+}
+
+// A new map: a learning cut off by it leaves nothing to put back (its doors went with the old map)
+void LsDrLearnForget()
+{
+	s_learnDoorsMoved.clear();
+	s_lsCourseLearning = false;
+	s_learnTestBackAt = 0.0f;
 }
 
 void LsCourseLearnStart()
@@ -2509,6 +2534,7 @@ static int s_zeIndexedFor = -1;		// (the nav load it was indexed for: a new map'
 void LsDrMapStart()
 {
 	using namespace LsDr;
+	LsDrLearnForget();
 	s_navLoads = -1;
 	s_ready = false;
 	s_map[0] = 0;
@@ -2559,6 +2585,7 @@ void LsDrStep()
 {
 	LS_PROF("LsDrStep");
 	using namespace LsDr;
+	LsDrLearnTestStep();
 	if (!LsDrOn() || !Ready())
 		return;
 	if (cv_bot_ls_drwatch.string[0] && cv_bot_ls_trace.value > 0.0f)
@@ -4878,6 +4905,29 @@ void LsDrCommand()
 		DeadlyHurts(s_learnHurts);
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
+		return;
+	}
+	// ls_dr learntest 1|2: the learner's moved doors against a door removed meanwhile (1: moves them, removes one, puts them back
+	// two frames on) or a map change before they're put back (2: moves them, changes to the same map); the server stays up
+	if (CMD_ARGC() >= 3 && FStrEq(CMD_ARGV(1), "learntest"))
+	{
+		LearnDoorsToRest();
+		int moved = int(s_learnDoorsMoved.size());
+		if (Q_atoi(CMD_ARGV(2)) == 1)
+		{
+			CBaseEntity *pGone = moved ? (CBaseEntity *)s_learnDoorsMoved[0].first : nullptr;
+			if (pGone)
+				UTIL_Remove(pGone);
+			s_learnTestBackAt = gpGlobals->time + 0.05f;
+			CONSOLE_ECHO("ls_dr learntest: %d doors moved, one removed (%s); put back shortly\n", moved, pGone ? "yes" : "none to remove");
+		}
+		else
+		{
+			CONSOLE_ECHO("ls_dr learntest: %d doors moved; changing map before they're put back\n", moved);
+			char cmd[96];
+			Q_snprintf(cmd, sizeof(cmd), "changelevel %s\n", STRING(gpGlobals->mapname));
+			SERVER_COMMAND(cmd);
+		}
 		return;
 	}
 	// ls_dr floor <x0> <y0> <x1> <y1> <z> [step]: the floor along a line, by the learner's ground search from z down 400 (runs of
