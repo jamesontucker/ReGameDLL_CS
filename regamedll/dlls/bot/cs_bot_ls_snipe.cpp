@@ -78,6 +78,15 @@ struct Claim
 	int openLanes = 0;
 	bool openThere = false;
 	int openClip = -1, openGun = 0;	// (a shot from it: the clip goes down - for the trace)
+	int openFoe = 0;				// ...who it was after, last think, their health then, and how much of them was in view
+	float openFoeHp = 0.0f;
+	int openFoeSeen = 0;
+	int trapFoe = 0;				// holding an angle scoped: the one about to cross the crosshair, and whether it's ready
+	bool trapReady = false;			// ...for them (decided once each time someone comes up to it)
+	int trapShotAt = 0;				// (for the trace: the one a trap shot went at, their health then, when)
+	float trapShotHp = 0.0f, trapShotTime = 0.0f;
+	float openScopeUp = -1.0f;		// ...scoped since then (-1 not)
+	float openAtSpot = 0.0f, openScoped = 0.0f;	// ...time on the spot, and of it scoped
 	Vector lastPos;					// (a teleport: a jump between thinks)
 	int lastLife = -1;
 	float arriveUntil = 0.0f;		// just put down by a teleport: a step off the landing spot, toward somewhere free
@@ -118,6 +127,22 @@ struct Spots
 		return list.size() < 400;
 	}
 };
+
+// Inside a trigger_hurt that's on and hurts (a body's width round it): no place to step to - fun_allinone has one a
+// step from two of its teleport landings
+bool InHurt(const Vector &p)
+{
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
+	{
+		if (pEnt->pev->dmg <= 0.0f || pEnt->pev->solid == SOLID_NOT)
+			continue;
+		const Vector &lo = pEnt->pev->absmin, &hi = pEnt->pev->absmax;
+		if (p.x > lo.x - 20.0f && p.x < hi.x + 20.0f && p.y > lo.y - 20.0f && p.y < hi.y + 20.0f && p.z > lo.z - 40.0f && p.z < hi.z + 40.0f)
+			return true;
+	}
+	return false;
+}
 
 bool Clear(const Vector &a, const Vector &b)
 {
@@ -431,8 +456,11 @@ void CCSBot::LsOpeningTick()
 	// (over: another round, its time's up, or it was hit - the crossing knows it's there)
 	if (c.opening && (c.openRound != round || gpGlobals->time > c.openUntil || c.openUntil > gpGlobals->time + 90.0f || GetTimeSinceAttacked() < 0.3f || !IsAlive()))
 	{
-		if (c.opening && IsAlive() && c.openRound == round)
-			LsWhy("opening hold: done");
+		if (c.opening && c.openRound == round)
+		{
+			LsWhy(!IsAlive() ? "opening hold: done (dead)" : GetTimeSinceAttacked() < 0.3f ? "opening hold: done (hit)" : "opening hold: done (time)");
+			LsTraceNote(UTIL_VarArgs("opening hold: on the spot %.1f s, scoped %.1f s", c.openAtSpot, c.openScoped));
+		}
 		c.opening = false;
 	}
 	// (each shot from it: noted, for the trace - at whom and how far)
@@ -441,10 +469,37 @@ void CCSBot::LsOpeningTick()
 		CBasePlayerWeapon *gun = GetActiveWeapon();
 		int clip = gun ? gun->m_iClip : -1, id = gun ? gun->m_iId : 0;
 		if (clip >= 0 && c.openClip >= 0 && clip < c.openClip && id == c.openGun && IsUsingSniperRifle())
-			LsWhy(UTIL_VarArgs("opening hold: fired (%s %.0f, %s)", m_enemy.IsValid() && IsEnemyVisible() ? "seen" : "not seen",
-				m_enemy.IsValid() ? float((m_enemy->pev->origin - pev->origin).Length()) : 0.0f, (IsUsingScope() || m_bResumeZoom) ? "scoped" : "unscoped"));	// (the shot drops the scope till the bolt's back)
+		{
+			// (hit: the one it was after lost health since the last think, or died)
+			CBaseEntity *foe = c.openFoe ? UTIL_PlayerByIndex(c.openFoe) : nullptr;
+			bool hit = foe && (!foe->IsAlive() || foe->pev->health < c.openFoeHp);
+			LsWhy(UTIL_VarArgs("opening hold: fired (%s %.0f, %s, %s, %s)", m_enemy.IsValid() && IsEnemyVisible() ? "seen" : "not seen",
+				m_enemy.IsValid() ? float((m_enemy->pev->origin - pev->origin).Length()) : 0.0f, (IsUsingScope() || m_bResumeZoom) ? "scoped" : "unscoped",	// (the shot drops the scope till the bolt's back)
+				c.openFoeSeen == 2 ? "chest in view" : c.openFoeSeen == 1 ? "head only" : "body hidden", hit ? "hit" : "missed"));
+			LsTraceNote(UTIL_VarArgs("opening hold: shot scoped %.1f s, seen %.1f s", c.openScopeUp < 0.0f ? -1.0f : gpGlobals->time - c.openScopeUp, GetTimeSinceAcquiredCurrentEnemy()));
+		}
 		c.openClip = clip;
 		c.openGun = id;
+		// (scoped since when, and how much of its time on the spot)
+		bool up = IsUsingScope() || m_bResumeZoom;
+		if (!up)
+			c.openScopeUp = -1.0f;
+		else if (c.openScopeUp < 0.0f)
+			c.openScopeUp = gpGlobals->time;
+		if (c.openThere && (pev->origin - c.spot).Make2D().IsLengthLessThan(60.0f))
+		{
+			c.openAtSpot += gpGlobals->frametime;
+			if (up)
+				c.openScoped += gpGlobals->frametime;
+		}
+		c.openFoe = 0;
+		if (m_enemy.IsValid() && m_enemy->IsAlive())
+		{
+			Vector eye = GetEyePosition(), o = m_enemy->pev->origin;
+			c.openFoe = m_enemy->entindex();
+			c.openFoeHp = m_enemy->pev->health;
+			c.openFoeSeen = Clear(eye, o) ? 2 : Clear(eye, o + Vector(0, 0, 22.0f)) ? 1 : 0;
+		}
 	}
 	// (there: noted, for the trace - when it got there against when they'd come by)
 	if (c.opening && c.openRound == round && !c.openThere && (pev->origin - c.spot).Make2D().IsLengthLessThan(40.0f))
@@ -541,6 +596,8 @@ void CCSBot::LsOpeningTick()
 	s_openCount[side]++;
 	c.opening = true;
 	c.openThere = false;
+	c.openAtSpot = c.openScoped = 0.0f;
+	c.openScopeUp = -1.0f;
 	c.spot = spot;
 	c.stand = s_open.stand[side][pick] != 0;
 	c.until = gpGlobals->time + 40.0f;
@@ -680,7 +737,7 @@ void CCSBot::LsArrivalPostUpdate()
 				continue;
 			Vector to = pev->origin + dir * (room - 16.0f);
 			UTIL_TraceLine(to, to - Vector(0, 0, 80.0f), ignore_monsters, edict(), &tr);
-			if (tr.flFraction >= 1.0f)
+			if (tr.flFraction >= 1.0f || InHurt(to) || InHurt(pev->origin + dir * (room * 0.5f)))
 				continue;
 			float score = room + (away.Make2D().IsLengthGreaterThan(1.0f) ? 120.0f * DotProduct(dir.Make2D(), away.Make2D().Normalize()) : 0.0f) + RANDOM_FLOAT(0.0f, 40.0f);
 			if (score > best)
@@ -814,7 +871,7 @@ void CCSBot::LsUnstackTick()
 			if (tr.fStartSolid || tr.fAllSolid)
 				continue;
 			UTIL_TraceLine(to, to - Vector(0, 0, 160.0f), ignore_monsters, edict(), &tr);
-			if (tr.flFraction >= 1.0f)
+			if (tr.flFraction >= 1.0f || InHurt(to) || InHurt(tr.vecEndPos))
 				continue;
 			if (inBrush && LsDrDeadlySpot(tr.vecEndPos))
 				continue;
@@ -1052,6 +1109,55 @@ void CCSBot::LsScopeTick()
 	{
 		m_bResumeZoom = false;
 		m_iLastZoom = DEFAULT_FOV;
+	}
+	// (holding an angle scoped and still - a gap, a doorway, a lane: someone stepping into the crosshair gets the shot
+	// then, as a person who's pre-aimed clicks on the shoulder showing, not after a look at who it is; the better
+	// ones are ready for it more often)
+	if (c.trapShotAt && gpGlobals->time - c.trapShotTime > 0.1f)
+	{
+		CBaseEntity *foe = UTIL_PlayerByIndex(c.trapShotAt);
+		LsTraceNote(foe && (!foe->IsAlive() || foe->pev->health < c.trapShotHp) ? "trap shot: hit" : "trap shot: missed");
+		c.trapShotAt = 0;
+	}
+	if (scoped && !m_bResumeZoom && IsAtHidingSpot() && !IsViewMoving(2.0f) && LsSkill() >= 0.45f && !IsActiveWeaponReloading() && IsNotMoving())
+	{
+		CBasePlayerWeapon *gun = GetActiveWeapon();
+		Vector eye = GetEyePosition();
+		UTIL_MakeVectors(pev->v_angle);
+		Vector fwd = gpGlobals->v_forward;
+		for (int i = 1; i <= gpGlobals->maxClients && gun && gun->m_flNextPrimaryAttack <= UTIL_WeaponTimeBase(); i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsAlive() || BotRelationship(p) != BOT_ENEMY)
+				continue;
+			Vector o = p->pev->origin, v = o - eye;
+			float along = DotProduct(v, fwd);
+			if (along < 500.0f || along > 4000.0f)
+				continue;
+			Vector on = eye + fwd * along, off = o - on;
+			float side = float(off.Make2D().Length());
+			if (side > 80.0f)
+			{
+				if (c.trapFoe == i)
+					c.trapFoe = 0;
+				continue;
+			}
+			// (coming up to it: ready for them or not, once)
+			if (c.trapFoe != i)
+			{
+				c.trapFoe = i;
+				c.trapReady = RANDOM_FLOAT(0.0f, 1.0f) < 1.2f * (LsSkill() - 0.3f);
+			}
+			if (!c.trapReady || side > 12.0f || on.z < o.z - 30.0f || on.z > o.z + 26.0f || !Clear(eye, on))
+				continue;
+			c.trapReady = false;
+			c.trapShotAt = i;
+			c.trapShotHp = p->pev->health;
+			c.trapShotTime = gpGlobals->time;
+			PrimaryAttack();
+			LsWhy(UTIL_VarArgs("trap shot (%.0f)", along));
+			break;
+		}
 	}
 	if (!scoped && !holding)
 	{
@@ -1406,13 +1512,22 @@ bool CCSBot::LsSnipeHoldFire()
 	if (now - c.holdLast > 1.0f)
 		c.holdSince = now;
 	c.holdLast = now;
+	UTIL_MakeVectors(pev->v_angle);
+	Vector fwd = gpGlobals->v_forward;
+	// the wall, the door in front of them: no shot - however long it's waited (a long wait used to let one go into
+	// the mid doors with only an edge of someone showing through the gap)
+	if (skill > 0.2f)
+	{
+		TraceResult tr;
+		UTIL_TraceLine(eye, eye + fwd * (range - 40.0f), ignore_monsters, edict(), &tr);
+		if (tr.flFraction < 1.0f && !(tr.pHit && FClassnameIs(tr.pHit, "func_breakable")))
+			return true;
+	}
 	if (now - c.holdSince > 0.3f + 1.7f * skill)
 	{
 		c.holdSince = now + 0.2f;	// (long enough: lets it go, and starts over)
 		return false;
 	}
-	UTIL_MakeVectors(pev->v_angle);
-	Vector fwd = gpGlobals->v_forward;
 	// up and down as well as across (the trigger only looked across)
 	Vector at = eye + fwd * range;
 	// (the crosshair over them or under their feet: the better ones wait till it's on the body)
@@ -1421,21 +1536,15 @@ bool CCSBot::LsSnipeHoldFire()
 		return true;
 	if (Q_fabs(m_lookYawVel) > 12.0f + 30.0f * (1.0f - skill))
 		return true;
-	// something in the way of it
-	if (skill > 0.2f)
-	{
-		TraceResult tr;
-		UTIL_TraceLine(eye, eye + fwd * (range - 40.0f), ignore_monsters, edict(), &tr);
-		if (tr.flFraction < 1.0f && !(tr.pHit && FClassnameIs(tr.pHit, "func_breakable")))
-			return true;
-	}
-	// running across, a long way off: it waits for them to stop or turn
+	// running across, a long way off: it waits for them to stop or turn - unless they're about to be out of view (a
+	// gap, a doorway they're crossing): then the shot's now, with the crosshair on them, or not at all
 	if (skill > 0.45f && range > 800.0f)
 	{
 		Vector v = m_enemy->pev->velocity;
 		v.z = 0.0f;
 		Vector across(-fwd.y, fwd.x, 0.0f);
-		if (Q_fabs(DotProduct(v, across)) > 140.0f && now - c.holdSince < 0.9f)
+		bool going = !Clear(eye, m_enemy->pev->origin + v * 0.3f);
+		if (!going && Q_fabs(DotProduct(v, across)) > 140.0f && now - c.holdSince < 0.9f)
 			return true;
 	}
 	return false;
@@ -1611,7 +1720,7 @@ bool CCSBot::LsSnipeMoveOn()
 		{
 			o.opening = false;
 			Idle();
-			LsWhy("opening hold: done");
+			LsWhy(GetTimeSinceAttacked() < 3.0f ? "opening hold: done (hit)" : "opening hold: done (time)");
 		}
 		return true;
 	}
