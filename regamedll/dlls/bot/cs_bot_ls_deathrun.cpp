@@ -3590,6 +3590,24 @@ void CCSBot::LsDrPathTick()
 				return;
 			}
 		}
+		// (floor all the way across after all - a doorway the nav was learned without, its door shut: walked, not jumped into the
+		// lintel - jigsaw2's door1, runners jumped at it a thousand times a run)
+		if (!climb && Q_fabs(land.z - A->GetZ(&takeoff)) < StepHeight)
+		{
+			bool floorAll = true;
+			Vector2D tl = (land - takeoff).Make2D();
+			float tlen = tl.Length();
+			for (float a2 = 8.0f; a2 < tlen && floorAll; a2 += 8.0f)
+			{
+				Vector q(takeoff.x + tl.x / tlen * a2, takeoff.y + tl.y / tlen * a2, A->GetZ(&takeoff) + HalfHumanHeight);
+				float gz;
+				Vector gn;
+				if (!GroundBelow(q, HalfHumanHeight + StepHeight + 8.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+					floorAll = false;
+			}
+			if (floorAll && tlen > 1.0f)
+				continue;
+		}
 		// (a crack narrower than a body, at about the same height - a doorway's threshold between two floors: walked over, not
 		// jumped - jigsaw2's door1 sits on one, and runners jumped into its lintel over and over)
 		{
