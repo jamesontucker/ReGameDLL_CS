@@ -158,7 +158,11 @@ void CCSBot::Upkeep()
 			m_aimSpot.y += m_aimOffset.y;
 			m_aimSpot.z += m_aimOffset.z;
 
-			Vector toEnemy = m_aimSpot - pev->origin;
+			// (Loner-Strike: a knife's from its eyes, not its middle: at arm's length the stock line from the body's
+			// centre put the view 15-20 degrees above a crouched enemy and the stab went over him. A gun's stays as it
+			// was - its bullets land a view height above the spot at any range, and the aim heights above were
+			// tuned to that)
+			Vector toEnemy = m_aimSpot - (IsUsingKnife() ? pev->origin + pev->view_ofs : pev->origin);
 			Vector idealAngle = UTIL_VecToAngles(toEnemy);
 
 			idealAngle.x = 360.0 - idealAngle.x;
