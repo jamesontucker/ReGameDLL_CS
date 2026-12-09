@@ -515,6 +515,10 @@ static void LearnDoorsToRest()
 	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door")) != nullptr;)
 	{
 		CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+		if (LsDr::LearnWatch((pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f))
+			CONSOLE_ECHO("learn door '%s' box %.0f %.0f %.0f .. %.0f %.0f %.0f origin z %.0f pos1 z %.0f pos2 z %.0f vel %.0f state %d\n", STRING(pEnt->pev->targetname),
+				pEnt->pev->absmin.x, pEnt->pev->absmin.y, pEnt->pev->absmin.z, pEnt->pev->absmax.x, pEnt->pev->absmax.y, pEnt->pev->absmax.z,
+				pEnt->pev->origin.z, pT->m_vecPosition1.z, pT->m_vecPosition2.z, pEnt->pev->velocity.Length(), pT->m_toggle_state);
 		// (one on its way at load - the first round's restart sending it back - is put where it's going, and stays there: its own
 		// move ends there anyway; deathrun_death's pit platforms were still sliding down while the learner looked across the pit)
 		if (pEnt->pev->velocity.IsLengthGreaterThan(1.0f))
