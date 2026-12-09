@@ -174,6 +174,9 @@ void FollowState::OnUpdate(CCSBot *me)
 	if (gpGlobals->time - m_lastSawLeaderTime > longTime)
 		m_isSneaking = false;
 
+	// (Loner-Strike: a trade partner falling past 280 behind runs to close up, whatever pace its entry keeps)
+	if (m_isSneaking && me->LsPairMate() && (m_leader->pev->origin - me->pev->origin).IsLengthGreaterThan(280.0f))
+		m_isSneaking = false;
 	if (m_isSneaking)
 		me->Walk();
 	else

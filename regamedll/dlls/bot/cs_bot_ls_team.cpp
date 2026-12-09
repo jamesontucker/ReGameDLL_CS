@@ -2117,7 +2117,7 @@ void CCSBot::LsPairTick()
 				if (p->IsBot() && static_cast<CCSBot *>(p)->m_lsPairRound == round && static_cast<CBasePlayer *>(static_cast<CCSBot *>(p)->m_lsPairLead) == this)
 					pMate = static_cast<CCSBot *>(p);
 			});
-			if (pMate && (pMate->pev->origin - pev->origin).IsLengthGreaterThan(900.0f) && pMate->IsFollowing())
+			if (pMate && (pMate->pev->origin - pev->origin).IsLengthGreaterThan(550.0f) && pMate->IsFollowing())
 			{
 				m_lsPairWaits++;
 				m_lsPuppet.any = true;
@@ -2158,6 +2158,15 @@ void CCSBot::LsPairTick()
 	if (now < m_lsPairCheckAt)
 		return;
 	m_lsPairCheckAt = now + 0.4f;
+	float gap0 = float((pLead->pev->origin - pev->origin).Length());
+	// (a partner doesn't go off clearing corners on its own: a noise it went to look at, with its entry moving on
+	// away from it, is left - at a median 480 behind when he went down, it was too far to trade him)
+	if (m_state == &m_investigateNoiseState && gap0 > 350.0f && !IsAttacking() && IsFollowing() && GetFollowLeader() == pLead && LsFree())
+	{
+		ContinueFollowing();
+		LsWhy("pair: back with the entry");
+		return;
+	}
 	if (IsAttacking() || !LsFree() || m_lsPeekAt > 0.0f || now - m_lsTradeAt < 4.0f || m_state == &m_investigateNoiseState || IsUsingGrenade()
 		|| m_state == &m_fetchBombState || m_lsSwapBox.IsValid() || m_isWaitingToTossGrenade)
 		return;
@@ -2204,7 +2213,7 @@ void CCSBot::LsPairTick()
 		Follow(pLead);
 		LsWhy("pair: with the entry");
 	}
-	else if (m_state != &m_followState && (m_state == &m_huntState || m_state == &m_idleState) && gap > 600.0f)
+	else if (m_state != &m_followState && (m_state == &m_huntState || m_state == &m_idleState) && gap > 350.0f)
 	{
 		ContinueFollowing();
 		LsWhy("pair: back with the entry");
