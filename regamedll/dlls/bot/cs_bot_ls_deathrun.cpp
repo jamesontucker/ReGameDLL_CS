@@ -3994,13 +3994,13 @@ void LsDrCommand()
 	// ls_dr gap <x> <y> <z> <dir 0 N 1 E 2 S 3 W>: the gap check from a floor spot, with reasons
 	if (CMD_ARGC() >= 6 && FStrEq(CMD_ARGV(1), "gap"))
 	{
+		TrainsAside trainsAside;
 		Vector p(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)));
 		float z;
 		Vector n, land;
 		if (GroundBelow(p + Vector(0, 0, 40.0f), 200.0f, &z, &n))
 			p.z = z;
 		DeadlyHurts(s_learnHurts);
-		TrainsAside trainsAside;
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
 		return;
