@@ -151,6 +151,8 @@ struct LsPlans
 		float meetUntil = 0.0f;
 		unsigned char thrown[MAX_GROUPS][MAX_STOPS] = {};	// (a bit for each of a stop's throws)
 		int reached[MAX_GROUPS] = {}, had[MAX_GROUPS] = {};
+		Vector lostAt[MAX_GROUPS];	// where and when a group's last one down died (a job not passed into his killer)
+		float lostTime[MAX_GROUPS] = {};
 		float contactAt = -1.0f, killAt = -1.0f, smokeAt = -1.0f, goAt = -1.0f, looseAt = -1.0f;
 		bool post = false, rotated = false;
 		float balanceAt = 0.0f;
@@ -1300,6 +1302,7 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	for (int g = 0; g < MAX_GROUPS; g++)
 	{
 		s.reached[g] = s.had[g] = 0;
+		s.lostTime[g] = 0.0f;
 		for (int k = 0; k < MAX_STOPS; k++)
 			s.thrown[g][k] = 0;
 	}
@@ -2039,6 +2042,14 @@ void P::PassOn(int team)
 		CCSBot *best = nullptr;
 		float bestD = 1e9f;
 		int at = clamp(s.reached[g] + 1, 0, (int)gr.stops.size() - 1);
+		// (its one died at it, or on his way there, a moment ago: whoever killed him is there - the next one sent
+		// walks into the same gun. On dust2 the mid holder fell early and a B holder sent to mid fell after him)
+		if (s.lostTime[g] > 0.0f && gpGlobals->time - s.lostTime[g] < 30.0f
+			&& (s.lostAt[g] - gr.stops[at].at).IsLengthLessThan(1000.0f))
+		{
+			Note("not passed team=%s group=%d \"%s\" (its one died there %.0fs ago)", TeamName(team), g, gr.name.c_str(), gpGlobals->time - s.lostTime[g]);
+			continue;
+		}
 		for (int i = 0; i < n; i++)
 		{
 			Bot *b = Of(bots[i]);
@@ -3251,6 +3262,16 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 	if (kind == MK_LAYER || kind == MK_NONE)
 		return;
 	float now = gpGlobals->time;
+	if (victim->IsBot() && (victim->m_iTeam == TERRORIST || victim->m_iTeam == CT))
+	{
+		const Bot *vb = Of(static_cast<CCSBot *>(victim));
+		Side &vs = s_side[Slot(victim->m_iTeam)];
+		if (vb && vs.on && vb->phase > PH_NONE && vb->phase < PH_OUT && vb->group < (int)vs.plan.groups.size())
+		{
+			vs.lostAt[vb->group] = victim->pev->origin;
+			vs.lostTime[vb->group] = now;
+		}
+	}
 	CCSBot *swing[MAX_CLIENTS];
 	float eta[MAX_CLIENTS];
 	int swings = 0;
