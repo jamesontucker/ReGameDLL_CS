@@ -516,6 +516,37 @@ CNavNode *LsCourseSeedSearch()
 		return new CNavNode(&pos, &n, nullptr);
 	}
 
+	// (and where a teleport can be rewired to send you - deathrun_starwars' next stage is behind one that points
+	// nowhere at the start)
+	for (CBaseEntity *pC = nullptr; (pC = UTIL_FindEntityByClassname(pC, "trigger_changetarget")) != nullptr;)
+	{
+		int idx = 100000 + pC->entindex();
+		if (std::find(s_teleSeeded.begin(), s_teleSeeded.end(), idx) != s_teleSeeded.end())
+			continue;
+		s_teleSeeded.push_back(idx);
+		if (FStringNull(pC->pev->target))
+			continue;
+		CBaseEntity *pT = UTIL_FindEntityByTargetname(nullptr, STRING(pC->pev->target));
+		string_t nt = string_t(QString::qstring_t(static_cast<CTriggerChangeTarget *>(pC)->LsNewTarget()));
+		if (!pT || !FClassnameIs(pT->pev, "trigger_teleport") || FStringNull(nt))
+			continue;
+		CBaseEntity *pDest = UTIL_FindEntityByTargetname(nullptr, STRING(nt));
+		if (!pDest)
+			continue;
+		Vector pos = pDest->pev->origin;
+		pos.x = floorf(pos.x / GenerationStepSize + 0.5f) * GenerationStepSize;
+		pos.y = floorf(pos.y / GenerationStepSize + 0.5f) * GenerationStepSize;
+		float gz;
+		Vector n;
+		if (!GroundBelow(pos + Vector(0, 0, 8.0f), 400.0f, &gz, &n) || n.z < 0.7f)
+			continue;
+		pos.z = gz;
+		if (CNavNode::GetNode(&pos) || TheNavAreaGrid.GetNavArea(&pos, HumanHeight))
+			continue;
+		s_teleSeeds++;
+		return new CNavNode(&pos, &n, nullptr);
+	}
+
 	// (the map I/O on: every place a teleport can be rewired to send you, as well)
 	if (CNavNode *pIo = LsIoSeedSearch(s_ioSeeded))
 	{
@@ -1277,12 +1308,26 @@ static void Build()
 
 	// teleports: from the areas under the trigger to where it sends you (a link in the nav too,
 	// so paths go through them)
-	CBaseEntity *pTele = nullptr;
-	while ((pTele = UTIL_FindEntityByClassname(pTele, "trigger_teleport")) != nullptr)
+	// (and everywhere the map can rewire one to send you: deathrun_starwars' teleport out of its water room points
+	// nowhere until the first runner down breaks the glass floor, then on to the next stage ten seconds later)
+	std::vector<std::pair<CBaseEntity *, string_t>> teleDests;
+	for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByClassname(pT, "trigger_teleport")) != nullptr;)
 	{
-		if (FStringNull(pTele->pev->target))
+		if (!FStringNull(pT->pev->target))
+			teleDests.push_back(std::make_pair(pT, pT->pev->target));
+		if (FStringNull(pT->pev->targetname))
 			continue;
-		CBaseEntity *pDest = UTIL_FindEntityByTargetname(nullptr, STRING(pTele->pev->target));
+		for (CBaseEntity *pC = nullptr; (pC = UTIL_FindEntityByClassname(pC, "trigger_changetarget")) != nullptr;)
+		{
+			string_t nt = string_t(QString::qstring_t(static_cast<CTriggerChangeTarget *>(pC)->LsNewTarget()));
+			if (!FStringNull(pC->pev->target) && FStrEq(STRING(pC->pev->target), STRING(pT->pev->targetname)) && !FStringNull(nt) && (FStringNull(pT->pev->target) || !FStrEq(STRING(nt), STRING(pT->pev->target))))
+				teleDests.push_back(std::make_pair(pT, nt));
+		}
+	}
+	for (const auto &td : teleDests)
+	{
+		CBaseEntity *pTele = td.first;
+		CBaseEntity *pDest = UTIL_FindEntityByTargetname(nullptr, STRING(td.second));
 		if (!pDest)
 			continue;
 		// (where you end up: a destination over a shaft drops you into the next teleport - followed)
@@ -1950,6 +1995,9 @@ float LsDrAreaCost(const CNavArea *area)
 
 using namespace LsDr;
 
+// (bisect switches, LS_DRTEST env bits; temporary)
+static int DrTest() { static int v = -1; if (v < 0) { const char *e = getenv("LS_DRTEST"); v = e ? atoi(e) : 0; } return v; }
+
 // The deathrun brain has a jump armed for the gap ahead (timed at its edge by LsDrDrive): the stock
 // path-following's early gap jumps stand back for it
 bool CCSBot::LsDrJumpArmed() const
@@ -2570,6 +2618,34 @@ void CCSBot::LsDrPostUpdate()
 			Vector against(pev->origin.x + up.x, pev->origin.y + up.y, pev->origin.z);
 			MoveTowardsPosition(&against);
 		}
+		// (not on the brink: a hole or a deadly drop just ahead toward what it's waiting for - back off to a step or so
+		// from it, where a shove from behind or the floor's push doesn't put it in; temple's runners waited for the
+		// strip's trap crowded at the first gap's edge, and a third of them went in)
+		if ((pev->flags & FL_ONGROUND) && !(DrTest() & 32))
+		{
+			Vector2D to = (r.holdLook - pev->origin).Make2D();
+			float len = to.Length();
+			if (len > 1.0f)
+			{
+				to = to / len;
+				for (float a = 16.0f; a <= 72.0f; a += 8.0f)
+				{
+					float z;
+					Vector n;
+					Vector q(pev->origin.x + to.x * a, pev->origin.y + to.y * a, pev->origin.z);
+					if (UTIL_PointContents(q) == CONTENTS_SOLID)
+						break;
+					if (GroundBelow(q, 120.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+						continue;
+					Vector back(pev->origin.x - to.x * 48.0f, pev->origin.y - to.y * 48.0f, pev->origin.z);
+					float bz;
+					Vector bn;
+					if (GroundBelow(back, 80.0f, &bz, &bn) && !DeadlyAt(s_hurts, Vector(back.x, back.y, bz)))
+						MoveTowardsPosition(&back);
+					break;
+				}
+			}
+		}
 		ResetStuckMonitor();
 		SetLookAt("Loner-Strike: deathrun wait", &r.holdLook, PRIORITY_MEDIUM, 0.5f);
 		return;
@@ -2933,7 +3009,7 @@ void CCSBot::LsDrPathTick()
 					break;
 				if (!GroundBelow(q, 60.0f, &z, &n) || z < az - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				{
-					if (k > 0.0f)
+					if (k > 0.0f && !(DrTest() & 4))
 					{
 						takeoff.x += d.x * (k - 4.0f);
 						takeoff.y += d.y * (k - 4.0f);
@@ -3044,7 +3120,7 @@ void CCSBot::LsDrPathTick()
 	}
 	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
 	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
-	if ((pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
+	if (!(DrTest() & 8) && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
 	{
 		Vector2D d = (m_path[m_pathIndex].pos - pev->origin).Make2D();
 		float len = d.Length();
@@ -3414,7 +3490,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			// slantwise came down off the side of temple's strip, a 128-wide walkway over lava)
 			Vector2D perp(-r.gapDir.y, r.gapDir.x);
 			float lat = DotProduct(r.landing.Make2D() - o, perp);
-			wish = r.gapDir * Q_max(toEdge, 16.0f) + perp * lat;
+			wish = (DrTest() & 1) ? (r.landing.Make2D() - o) : r.gapDir * Q_max(toEdge, 16.0f) + perp * lat;
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
 			// (takes off as late as the jump needs: a long one - stepping stones near a running jump's
@@ -3435,6 +3511,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				// couldn't back up for one, stood "stuck" and the stuck jump dropped them in)
 				float shortNeed = Q_max(120.0f, Q_min(200.0f, Q_max(0.0f, need + toEdge) / 0.6f));
 				float needSpeed = LsZeOn() ? shortNeed : 200.0f;
+				if (DrTest() & 16) shortNeed = 200.0f;
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
 				if (!LsZeOn() && toEdge < 6.0f)
@@ -3482,7 +3559,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
 					mateInWay = along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (past the edge: over the gap or on the landing)
 				}
-				if (mateInWay || Q_fabs(lat) > 32.0f)
+				if (!(DrTest() & 2) && (mateInWay || Q_fabs(lat) > 32.0f))
 					paced = false;
 				if (paced)
 				{
