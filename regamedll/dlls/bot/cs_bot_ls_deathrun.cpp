@@ -1894,6 +1894,7 @@ struct Runner
 	float teleWaitSince = 0.0f;		// standing in a teleport that doesn't send it anywhere
 	int openDoor = -1;				// a shut door on its way (s_doorLinks): its button, or a wait
 	int openPiece = 0;				// (the piece of it in the way: entity index)
+	float shotAt = 0.0f;			// (a door button's last shot: a pistol fires once a press)
 	float pressSince = 0.0f;		// at that door's button since
 	int gaveUpArea = -1;			// the floor it last gave up on (another way) and when: back at it soon
 	float gaveUpAt = -99.0f;		// after means there is no other way
@@ -2421,8 +2422,13 @@ bool CCSBot::LsDrTick()
 						r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 						SetLookAt("Loner-Strike: door button", &aim, PRIORITY_HIGH, 0.5f, false, 3.0f);
 						UTIL_MakeVectors(pev->v_angle);
-						if (DotProduct((aim - eye).Normalize(), gpGlobals->v_forward) > 0.985f && !IsUsingKnife())
+						// (a press a shot, let go between: held down, a pistol fires once - jigsaw2's runner stood at boton1
+						// "shooting" for whole rounds after the first shot went wide)
+						if (DotProduct((aim - eye).Normalize(), gpGlobals->v_forward) > 0.985f && !IsUsingKnife() && now - r.shotAt > 0.35f)
+						{
 							PrimaryAttack();
+							r.shotAt = now;
+						}
 						ClearMovement();
 						LsWhy("deathrun: shoots the door's button");
 						return true;
@@ -2993,6 +2999,15 @@ static bool LsDrFloorThere(const CNavArea *area, const Vector &nearPos, float st
 		edict_t *hit = nullptr;
 		if (!GroundBelow(Vector(spots[k].x, spots[k].y, area->GetZ(&spots[k]) + 40.0f), 100.0f, &z, &n, &hit))
 		{
+			// (the look starts inside a shut door standing in a doorway - starwars' start door: its floor read as gone and
+			// runners waited at the door for a floor that was there. The door's its own business)
+			{
+				TraceResult st;
+				Vector at(spots[k].x, spots[k].y, area->GetZ(&spots[k]) + 40.0f);
+				UTIL_TraceLine(at, at - Vector(0, 0, 1.0f), ignore_monsters, dont_ignore_glass, nullptr, &st);
+				if (st.fStartSolid && st.pHit && (FClassnameIs(VARS(st.pHit), "func_door") || FClassnameIs(VARS(st.pHit), "func_door_rotating")))
+					return true;
+			}
 			// (Zombie Escape: a ramp of player clip, over stairs or on its own - a line goes through it, a body stands on it:
 			// ze_dustwood_lb's humans waited at the foot of one for its floor)
 			if (LsZeOn())
