@@ -3498,7 +3498,9 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			Vector2D perp(-line.y, line.x);
 			float lat = DotProduct(r.landing.Make2D() - o, perp);
 			float toTake = DotProduct(r.takeoff.Make2D() - o, line);
-			wish = (DrTest() & 1) ? (r.landing.Make2D() - o) : line * Q_max(toTake, 16.0f) + perp * lat;
+			// (straight at the landing, as before: lining up square first, even along the jump's own line, cost
+			// deathrun_death half its finishes and more - left off)
+			wish = (DrTest() & 1) ? line * Q_max(toTake, 16.0f) + perp * lat : (r.landing.Make2D() - o);
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
 			// (takes off as late as the jump needs: a long one - stepping stones near a running jump's
@@ -3567,7 +3569,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 					float side = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x);
 					mateInWay = !(p->pev->flags & FL_ONGROUND) && along > toEdge + 8.0f && along < toEdge + need + 40.0f && side < 40.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 90.0f;	// (one in the air over it: a mate stood on the landing is no bar - deathrun_death's pillar crowds held the jump till the stock one went)	// (past the edge: over the gap or on the landing)
 				}
-				if (!(DrTest() & 2) && (mateInWay || Q_fabs(lat) > 32.0f))
+				if (!(DrTest() & 2) && mateInWay)
 					paced = false;
 				if (paced)
 				{
