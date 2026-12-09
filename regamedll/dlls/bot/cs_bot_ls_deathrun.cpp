@@ -851,6 +851,9 @@ static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
 static std::vector<Box> s_hurts;
+// (bisect switches, LS_DRTEST env bits; temporary)
+static int DrTest() { static int v = -1; if (v < 0) { const char *e = getenv("LS_DRTEST"); v = e ? atoi(e) : 0; } return v; }
+
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
@@ -1540,7 +1543,7 @@ static void Build()
 					bestD = d;
 					bestT = A;
 				}
-				if (bestT)
+				if (bestT && !(DrTest() & 256))
 					pressArea = bestT;
 			}
 			if (pressArea)
@@ -1995,9 +1998,6 @@ float LsDrAreaCost(const CNavArea *area)
 
 using namespace LsDr;
 
-// (bisect switches, LS_DRTEST env bits; temporary)
-static int DrTest() { static int v = -1; if (v < 0) { const char *e = getenv("LS_DRTEST"); v = e ? atoi(e) : 0; } return v; }
-
 // The deathrun brain has a jump armed for the gap ahead (timed at its edge by LsDrDrive): the stock
 // path-following's early gap jumps stand back for it
 bool CCSBot::LsDrJumpArmed() const
@@ -2411,7 +2411,7 @@ bool CCSBot::LsDrActivatorTick()
 			a.gateSince = now;
 			a.gateAfter = RANDOM_FLOAT(1.5f, 4.0f) + 3.0f * float(a.greed) / 70.0f;
 		}
-		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate)
+		if (gateDoor >= 0 && now - a.gateSince > a.gateAfter && !a.gate && !(DrTest() & 4096))
 		{
 			a.gate = true;
 			a.target = s_doorLinks[gateDoor].trapT;
@@ -2610,7 +2610,7 @@ void CCSBot::LsDrPostUpdate()
 		// (a push trigger's shove isn't always in basevelocity when it looks: the creep itself, standing with no keys,
 		// is the drift - temple's spawn floor pushes toward the lava at 15, and runners waiting for the strip's trap at
 		// its edge crept off it, a third of all deaths there)
-		if (!drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
+		if (!(DrTest() & 64) && !drift.IsLengthGreaterThan(1.0f) && pev->velocity.Make2D().IsLengthGreaterThan(5.0f) && pev->velocity.Make2D().IsLengthLessThan(60.0f))
 			drift = pev->velocity.Make2D();
 		if (drift.IsLengthGreaterThan(1.0f) && (pev->flags & FL_ONGROUND))
 		{
@@ -2976,7 +2976,7 @@ void CCSBot::LsDrPathTick()
 			// (only well off to the side - a real corner jump: a floor just past the end of this one's edge is jumped
 			// straight, as before; slanting those cost deathrun_death's runners half their finishes)
 			float off = (to.how == NORTH || to.how == SOUTH) ? Q_max(eb->lo.x - e->hi.x, e->lo.x - eb->hi.x) : Q_max(eb->lo.y - e->hi.y, e->lo.y - eb->hi.y);
-			bool aside = off > 48.0f;
+			bool aside = off > 48.0f && !(DrTest() & 512);
 			if (aside)
 			{
 				Vector cb = *B->GetCenter(), ta, lb;
@@ -3402,7 +3402,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 	}
 	edict_t *gEnt = bot->pev->groundentity;
 	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
-	if (ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
+	if (!(DrTest() & 128) && ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
 	{
 		Vector2D v = bot->pev->velocity.Make2D();
 		float sp = v.Length();
@@ -3537,7 +3537,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				Vector hn;
 				Vector past(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
 				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
-				float top = smallBlock ? 1.15f : 1.35f;
+				float top = (smallBlock && !(DrTest() & 2048)) ? 1.15f : 1.35f;
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
 				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
