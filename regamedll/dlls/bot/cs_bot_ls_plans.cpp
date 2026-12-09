@@ -44,6 +44,28 @@ cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };
 // (another plan file for this map: maps/<map>.<this>.lsp instead of maps/<map>.lsp, letters, digits and
 // underscores only; empty: the map's own. Career writes a night's two clans' plans there, one file a half)
 cvar_t cv_bot_ls_plans_file = { "bot_ls_plans_file", "", FCVAR_SERVER, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
+// bot friends (gm_tactics): "<odds> <id> <id> ...": the listed bots go along with a person's call at these odds
+// instead of the team's (still never a guarantee; "" for no friends)
+cvar_t cv_bot_ls_plan_friends = { "bot_ls_plan_friends", "", 0, 0.0f, nullptr };
+
+// A bot friend's odds of going along with a person's call (bot_ls_plan_friends), else the team's
+static int FriendOdds(CCSBot *me, int teamOdds)
+{
+	const char *c = cv_bot_ls_plan_friends.string;
+	if (teamOdds >= 100 || !c || !*c)
+		return teamOdds;
+	char buf[128];
+	Q_strlcpy(buf, c);
+	char *tok = strtok(buf, " ");
+	if (!tok)
+		return teamOdds;
+	int odds = clamp(Q_atoi(tok), 0, 100);
+	int me_id = me->entindex();
+	while ((tok = strtok(nullptr, " ")) != nullptr)
+		if (Q_atoi(tok) == me_id)
+			return odds;
+	return teamOdds;
+}
 cvar_t cv_ls_plan_t = { "ls_plan_t", "", 0, 0.0f, nullptr };		// what each side is running ("!...": a person called it), for plugins
 cvar_t cv_ls_plan_ct = { "ls_plan_ct", "", 0, 0.0f, nullptr };
 // (a round over: "<serial> <1 won, 0 lost> <the plan it began with>", for gm_tactics' record)
@@ -1622,7 +1644,8 @@ void P::Assign(int team, bool midRound)
 		// (under a person's order, or going its own way on this call: not in it)
 		if (me->LsOrderActive() || me->LsStuntActive() || me->m_bIsVIP)
 			continue;
-		if (s.odds < 100 && RANDOM_LONG(1, 100) > s.odds)
+		int odds = FriendOdds(me, s.odds);
+		if (odds < 100 && RANDOM_LONG(1, 100) > odds)
 			continue;
 		bots.push_back(me);
 	}
@@ -4488,6 +4511,7 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_plans);
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
 	CVAR_REGISTER(&cv_bot_ls_plans_file);
+	CVAR_REGISTER(&cv_bot_ls_plan_friends);
 	CVAR_REGISTER(&cv_bot_ls_caller);
 	CVAR_REGISTER(&cv_bot_ls_knows);
 	CVAR_REGISTER(&cv_bot_ls_dryrun);
