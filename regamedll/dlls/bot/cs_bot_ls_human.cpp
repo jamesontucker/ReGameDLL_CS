@@ -4,6 +4,11 @@
 *   tactics-research/DEMOS-ANALYSIS.md and YARDSTICK.md) measured people and these bots the same way; each switch
 *   moves one number the bots had off toward what people did, and is its own bit, all 0 = as before.
 *
+*   Skill: the demos are 2008 league players. The skill-heavy parts scale with the bot's skill (LsHumanPro: none up
+*   to 70, all of it at 95+): aim (128), crisp stops (64), grenade volume (2), trade certainty (16), the AWP
+*   quick-switch (32), the pause between bursts (1). The texture - calm turns (8), standing holds (4), the knife on
+*   the run and the Q flick (32) - is everyone's, each bot its own by its name.
+*
 *   bot_ls_human_side 0  tests only: 1 the switches for the Ts only, 2 the CTs only (an A/B of one side against the other)
 *
 *   bot_ls_human  0  sum of switches:
@@ -57,6 +62,15 @@ bool CCSBot::LsHuman(int bit) const
 	return side == 0 || (side == 1 && m_iTeam == TERRORIST) || (side == 2 && m_iTeam == CT);
 }
 
+// The pro end of the curve: the demos' numbers are 2008 league players, so the skill-heavy parts (aim, duel speed,
+// grenade volume, trades, crisp stops, the AWP quick-switch) scale with skill - none up to 70 (pub and lower Career
+// divisions keep their weaker aim and slower duels), all of it at 95 and over (the top divisions). The texture
+// (calm turns, standing holds, gun habits) is everyone's, each bot its own
+float CCSBot::LsHumanPro() const
+{
+	return Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.7f) / 0.25f));
+}
+
 // ---- 1: bursts ---------------------------------------------------------------------------------------------------
 
 // The wait after the shot just fired with a rifle past spraying range: 0 while the burst goes on, then a short stop.
@@ -91,6 +105,9 @@ float CCSBot::LsHumanBurstDelay(float range)
 	{
 		lo = 1; hi = 2; plo = 0.28f; phi = 0.5f;
 	}
+	// (the stop between bursts: longer for a weaker player - it takes a moment more to settle)
+	float slow = 1.3f - 0.3f * LsHumanPro();
+	plo *= slow; phi *= slow;
 	int n = RANDOM_LONG(lo, hi) + (habit > 0.8f ? 1 : 0) - (habit < 0.2f ? 1 : 0);
 	if (n <= 1)
 	{
@@ -172,7 +189,7 @@ void CCSBot::LsHumanQuirks()
 		else if (now - m_lsqAwpAt > 0.08f + 0.1f * LsTrait(708))
 		{
 			m_lsqAwpAt = 0.0f;
-			if (LsTrait(707) < 0.7f && !IsUsingGrenade())
+			if (LsTrait(707) < 0.25f + 0.5f * LsHumanPro() && !IsUsingGrenade())
 			{
 				const char *to = LsqSlotItem(this, LsTrait(709) < 0.75f ? 3 : 2);
 				if (to)

@@ -653,11 +653,13 @@ void CCSBot::LsNadeUpdate()
 	// (bot_ls_human 2: people throw what they carry - in real 1.6 rounds each side threw ~3 flashes, ~1.8 HEs
 	// and ~1 smoke a round; these bots threw a fifth of that and died with the rest)
 	bool lsUseUp = LsHuman(LSH_NADES);
+	// (more of it the better the player: the pro end throws like the demos, a pub player only some more)
+	float lsPro = LsHumanPro();
 	if (lsUseUp)
-		use = Q_min(1.0f, use + 0.35f);
+		use = Q_min(1.0f, use + 0.1f + 0.25f * lsPro);
 
 	// a CT smoke on a rush heard coming: onto them, to stop them at the choke
-	if (lsUseUp && m_iTeam == CT && LsHumanCtSmoke(team))
+	if (lsUseUp && m_iTeam == CT && LsTrait(710) < 0.2f + 0.8f * lsPro && LsHumanCtSmoke(team))
 		return;
 
 	// (era doctrine's throws: info HEs, HE stacks, retake nades - cs_bot_ls_doctrine.cpp)
@@ -784,7 +786,7 @@ void CCSBot::LsNadeUpdate()
 		else if (GetTimeSinceLastSawEnemy() > 1.5f && GetTimeSinceLastSawEnemy() < 8.0f)
 			target = &GetLastKnownEnemyPosition();
 		float dist = target ? float((*target - pev->origin).Length()) : 0.0f;
-		if (target && dist > 450.0f && dist < 1400.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.6f * use)
+		if (target && dist > 450.0f && dist < 1400.0f && RANDOM_FLOAT(0.0f, 1.0f) < (0.25f + 0.35f * lsPro) * use)
 		{
 			int id = 0;
 			if (LsHasNade(WEAPON_SMOKEGRENADE) && dist > 600.0f && !LsWithin(s_lsTeamNadeAt[team][LS_SMOKE], 12.0f) && !TheCSBots()->IsInsideSmokeCloud(target))

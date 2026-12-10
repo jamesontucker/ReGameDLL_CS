@@ -1262,7 +1262,8 @@ public:
 	void LsPostPlantAware();						// a CT hiding with the bomb down and time to retake: goes
 	bool LsSavingGun() const { return m_lsSaving; }
 	float LsHumanBurstDelay(float range);			// bot_ls_human 1: the wait after this shot (0 = the burst goes on)
-	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
+	bool LsHuman(int bit) const;
+	float LsHumanPro() const;						// bot_ls_human: how far toward the pro end (0 up to skill 70, 1 at 95+)					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
 	bool LsHumanCrouchHolder();					// bot_ls_human 4: one of the bots that hold an angle crouched
 	bool LsHumanCtSmoke(int team);
 	void LsHumanQuirks();							// bot_ls_human 32: each think
