@@ -1096,6 +1096,7 @@ void CCSBot::Update()
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();
+	LsHumanQuirks();	// Loner-Strike: bot_ls_human 32 - the knife out on the run, the Q flick, the AWP quick-switch
 
 	if (m_isWaitingToTossGrenade)
 	{

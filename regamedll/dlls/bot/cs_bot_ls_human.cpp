@@ -23,6 +23,11 @@
 *    16  trades: a teammate down within 600 units gets traded more - careful bots go too, campers and AWPers half the
 *        time, a likelier peek, and a swing spot looked for a little further out (people traded 22% of deaths within
 *        5 s, these bots 7-8%; most trade chances ended "hold (style)" or "no spot")
+*    32  habits with the guns, each bot its own (from its name): most run with the knife out when nothing's going on
+*        (people: half their calm time on the knife, two thirds of calm running; bots 13% / 17%), gun back on any
+*        noise, sighting, danger, near the end of the way or stopping; most flick to the last weapon and back now and
+*        then while it's quiet (the Q habit: people ~7 a calm minute, bots 0.2), a third never; most quick-switch
+*        after an AWP shot (people 65%, bots 7%)
 *
 */
 
@@ -102,4 +107,131 @@ bool CCSBot::LsHumanCrouchHolder()
 	if (style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER)
 		t -= 0.2f;
 	return t < 0.25f;
+}
+
+// ---- 32: habits with the guns --------------------------------------------------------------------------------------
+
+static const char *LsqSlotItem(CCSBot *me, int slot)
+{
+	int idx = slot == 1 ? PRIMARY_WEAPON_SLOT : slot == 2 ? PISTOL_SLOT : KNIFE_SLOT;
+	CBasePlayerItem *it = me->m_rgpPlayerItems[idx];
+	return it ? STRING(it->pev->classname) : nullptr;
+}
+
+static int LsqSlotOf(CBasePlayerItem *it)
+{
+	if (!it) return 0;
+	switch (it->iItemSlot())
+	{
+	case PRIMARY_WEAPON_SLOT: return 1;
+	case PISTOL_SLOT: return 2;
+	case KNIFE_SLOT: return 3;
+	}
+	return 0;
+}
+
+void CCSBot::LsHumanQuirks()
+{
+	if (!LsHuman(LSH_QUIRKS) || !IsAlive() || !TheCSBots() || !CSGameRules())
+		return;
+	float now = gpGlobals->time;
+	// (bomb and hostage games only: other modes have their own weapon rules)
+	int scen = TheCSBots()->GetScenario();
+	if (scen != CCSBotManager::SCENARIO_DEFUSE_BOMB && scen != CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
+		return;
+
+	// a flick under way: back to where it came from
+	if (m_lsqBackAt > 0.0f)
+	{
+		if (now >= m_lsqBackAt)
+		{
+			const char *back = LsqSlotItem(this, m_lsqBackTo);
+			if (back && !IsUsingGrenade())
+				SelectItem(back);
+			m_lsqBackAt = 0.0f;
+		}
+		return;
+	}
+
+	bool busy = IsAttacking() || IsUsingGrenade() || m_lsNadePhase != 0 || m_isWaitingToTossGrenade || IsDefusingBomb()
+		|| GetTask() == PLANT_BOMB || IsUsingLadder() || LsOrderActive() || LsStuntLockItem() || IsReloading() || IsBlind();
+	int slot = LsqSlotOf(m_pActiveItem);
+
+	// the AWP quick-switch: a moment after the shot, to the knife (or pistol) and back - most AWPers' hands do it
+	if (m_lsqAwpAt > 0.0f)
+	{
+		if (now - m_lsqAwpAt > 1.0f || !IsUsingAWP())
+			m_lsqAwpAt = 0.0f;
+		else if (now - m_lsqAwpAt > 0.08f + 0.1f * LsTrait(708))
+		{
+			m_lsqAwpAt = 0.0f;
+			if (LsTrait(707) < 0.7f && !IsUsingGrenade())
+			{
+				const char *to = LsqSlotItem(this, LsTrait(709) < 0.75f ? 3 : 2);
+				if (to)
+				{
+					SelectItem(to);
+					m_lsqBackTo = 1;
+					m_lsqBackAt = now + RANDOM_FLOAT(0.12f, 0.3f);
+				}
+			}
+			return;
+		}
+	}
+
+	bool calm = !busy && LsCalm(false) && GetTimeSinceLastSawEnemy() > 6.0f && !TheCSBots()->IsBombPlanted();
+	// danger here or a fresh noise within reach: guns up
+	if (calm && GetLastKnownArea() && LsOwnMemory() && LsGetDanger(GetLastKnownArea()) > 0.1f)
+		calm = false;
+	if (calm && IsNoiseHeard() && now - m_noiseTimestamp < 4.0f && (m_noisePosition - pev->origin).IsLengthLessThan(1500.0f))
+		calm = false;
+
+	// the knife on the run
+	float speed = float(pev->velocity.Length2D());
+	bool far = HasPath() && (GetPathEndpoint() - pev->origin).IsLengthGreaterThan(450.0f);
+	if (m_lsqKnife)
+	{
+		if (speed < 60.0f) { if (m_lsqSlowSince <= 0.0f) m_lsqSlowSince = now; }
+		else m_lsqSlowSince = 0.0f;
+		bool stop = !calm || !IsUsingKnife() || (HasPath() && !far) || (m_lsqSlowSince > 0.0f && now - m_lsqSlowSince > 0.8f);
+		if (stop)
+		{
+			m_lsqKnife = false;
+			m_lsqSlowSince = 0.0f;
+			if (IsUsingKnife() && !busy)
+				EquipBestWeapon(MUST_EQUIP);
+		}
+	}
+	else if (calm && far && speed > 150.0f && slot == 1 && LsTrait(704) < 0.75f && (pev->flags & FL_ONGROUND))
+	{
+		const char *knife = LsqSlotItem(this, 3);
+		if (knife)
+		{
+			SelectItem(knife);
+			m_lsqKnife = true;
+			m_lsqSlowSince = 0.0f;
+			return;
+		}
+	}
+
+	// the Q flick: to the last weapon and back, now and then while it's quiet (a third never do it)
+	float t = LsTrait(705);
+	if (t < 0.3f || !calm || !slot)
+	{
+		m_lsqNextQ = 0.0f;
+		return;
+	}
+	float perMin = 2.0f + 14.0f * (t - 0.3f) / 0.7f;
+	if (m_lsqNextQ <= 0.0f)
+		m_lsqNextQ = now + RANDOM_FLOAT(0.3f, 2.0f) * 60.0f / perMin;
+	if (now < m_lsqNextQ)
+		return;
+	m_lsqNextQ = now + RANDOM_FLOAT(0.3f, 1.7f) * 60.0f / perMin;
+	int other = slot == 1 ? (LsTrait(706) < 0.7f ? 3 : 2) : slot == 3 ? (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] ? 1 : 2) : (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] ? 1 : 3);
+	const char *to = LsqSlotItem(this, other);
+	if (!to)
+		return;
+	SelectItem(to);
+	m_lsqBackTo = slot;
+	m_lsqBackAt = now + RANDOM_FLOAT(0.12f, 0.4f);
 }

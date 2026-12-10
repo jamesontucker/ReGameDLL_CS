@@ -205,6 +205,9 @@ void CCSBot::FireWeaponAtEnemy()
 					else
 					{
 						PrimaryAttack();
+						// (Loner-Strike bot_ls_human 32: the quick-switch after an AWP shot - LsHumanQuirks)
+						if (IsUsingAWP() && LsHuman(LSH_QUIRKS))
+							m_lsqAwpAt = gpGlobals->time;
 						// (Loner-Strike: ten shots and nothing hit: rattled a moment)
 						if (LsFight() && ++m_lsShotsNoHit >= 10)
 						{
@@ -588,6 +591,11 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 			SelectItem(STRING(pLock->pev->classname));
 		return;
 	}
+
+	// (Loner-Strike bot_ls_human 32: the knife out on the run on purpose - a routine equip leaves it, LsHumanQuirks puts
+	// the gun back)
+	if (!mustEquip && m_lsqKnife && IsUsingKnife() && LsHuman(LSH_QUIRKS))
+		return;
 
 	// throttle how often equipping is allowed
 	// (Loner-Strike: caught with a knife or grenade out near an enemy, the gun comes out fast)

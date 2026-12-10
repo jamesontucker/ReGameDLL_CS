@@ -1264,7 +1264,9 @@ public:
 	float LsHumanBurstDelay(float range);			// bot_ls_human 1: the wait after this shot (0 = the burst goes on)
 	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
 	bool LsHumanCrouchHolder();					// bot_ls_human 4: one of the bots that hold an angle crouched
-	bool LsHumanCtSmoke(int team);					// bot_ls_human 2: a CT smoke onto a rush heard coming (true: on its way)
+	bool LsHumanCtSmoke(int team);
+	void LsHumanQuirks();							// bot_ls_human 32: each think
+	bool LsHumanKnifeHeld() const { return m_lsqKnife; }					// bot_ls_human 2: a CT smoke onto a rush heard coming (true: on its way)
 	void LsDoctrineTick();							// era doctrine: Ts with the round won keep their guns (cs_bot_ls_doctrine.cpp)
 	void LsDoctrineEcoNade();						// era doctrine: a flash on an eco
 	int LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float dist);
@@ -1810,6 +1812,12 @@ private:
 	int m_lsBurstLeft = 0;							// bot_ls_human 1: shots left in this burst
 	float m_lsBurstShotAt = -10.0f;					//   the last one's time
 	float m_lsBurstPause = 0.25f;					//   the stop after it
+	bool m_lsqKnife = false;						// bot_ls_human 32: the knife out on the run (ours: the gun back when it ends)
+	float m_lsqBackAt = 0.0f;						//   a flick away: back at
+	int m_lsqBackTo = 0;							//   to this slot (1 primary, 2 pistol, 3 knife)
+	float m_lsqNextQ = 0.0f;						//   the next idle flick
+	float m_lsqAwpAt = 0.0f;						//   an AWP shot: the quick-switch after it
+	float m_lsqSlowSince = 0.0f;					//   slowed down with the knife out since
 	bool m_lsSaving = false;						// alone against many late on: keeping its gun
 	bool m_lsSaveDecided = false;					// decided about that this round
 	float m_lsPlantHideSince = 0.0f;				// hiding with the bomb down since (LsPostPlantAware)
