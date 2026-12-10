@@ -19,7 +19,8 @@
 *     4  posture: most bots hold their spot standing (a quarter, more of the campers and snipers, sit crouched), and
 *        nobody crouch-walks the last 200 units to it - people were crouched 3-8% of the time with no enemy near,
 *        the bots 25%
-*     8  calm view: at ease, a slow smooth turn instead of a flick (calm turn rate p90: people ~50 deg/s, bots ~180)
+*     8  calm view: at ease, a slower, longer hand stroke (top speed x0.35-0.5, stroke x1.8; calm turn rate p90 at
+*        10 Hz: people 55-85 deg/s, bots ~180)
 *    16  trades: a teammate down within 600 units gets traded more - careful bots go too, campers and AWPers half the
 *        time, a likelier peek, and a swing spot looked for a little further out (people traded 22% of deaths within
 *        5 s, these bots 7-8%; most trade chances ended "hold (style)" or "no spot")
@@ -28,6 +29,9 @@
 *        noise, sighting, danger, near the end of the way or stopping; most flick to the last weapon and back now and
 *        then while it's quiet (the Q habit: people ~7 a calm minute, bots 0.2), a third never; most quick-switch
 *        after an AWP shot (people 65%, bots 7%)
+*    64  stopping to shoot: more bots stop dead for a rifle shot (counter-strafe) and fewer walk and shoot, from 250
+*        units out instead of 350-500 (rifle shots fired standing: people 71-76%, bots 53-58%; on the walk 15-18% vs
+*        34-36%; sharp stops a minute: people 4-5, bots 2)
 *
 */
 

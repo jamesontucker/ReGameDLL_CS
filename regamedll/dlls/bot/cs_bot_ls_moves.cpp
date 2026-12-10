@@ -1378,12 +1378,20 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 			// its own hand - the bold a touch quicker than the careful)
 			float lsPace = 0.9f + 0.2f * LsAggro();
 			float vmax = ((fight || backAhead) ? 560.0f + 620.0f * skill : 440.0f + 360.0f * skill) * lsPace;
+			// (bot_ls_human 8: at ease a person turns slowly - real rounds: calm turn rate p90 55-85 deg/s at 10 Hz,
+			// these strokes ~180 - a slower top speed and a longer stroke while calm)
+			bool lsSlow = calm && !backAhead && LsHuman(LSH_CALMVIEW);
+			if (lsSlow)
+			{
+				vmax *= 0.35f + 0.15f * LsTrait(703);
+				dur *= 1.8f;
+			}
 			dur = Q_max(dur, 1.875f * off / vmax);
 			if (m_lsPuppet.fast && now < m_lsPuppet.lookUntil)
 				dur *= 0.6f;
 			if (h.corrections > 0)
 				dur = Q_max(0.05f, dur * 0.8f);
-			h.dur = Q_max(0.06f, Q_min(0.65f, dur));
+			h.dur = Q_max(0.06f, Q_min(lsSlow ? 1.4f : 0.65f, dur));
 
 			// where it lands: off by a share of the distance (more for a big, quick flick and a
 			// less skilled or rattled hand), usually a touch past

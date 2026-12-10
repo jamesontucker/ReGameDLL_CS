@@ -2449,7 +2449,7 @@ bool CCSBot::LsHoldFireToStop(float range)
 	// (by its habit: the counter-strafers and crouch-stoppers hold the shot to stop; the walkers
 	// slow down instead (shift), the run-and-gunners just shoot. Up close everyone just shoots)
 	int stop = LsStopStyle();
-	if (stop == 0 || stop == 2 || range < (stop == 3 ? 500.0f : 350.0f) || !LsStopGun())
+	if (stop == 0 || stop == 2 || range < (LsHuman(LSH_STOP) ? 250.0f : stop == 3 ? 500.0f : 350.0f) || !LsStopGun())
 		return false;
 	// moving fast enough to spoil the shot (half its top speed: follows a mode's speeds)
 	return pev->velocity.Length2D() > 0.5f * pev->maxspeed;
@@ -2477,7 +2477,11 @@ int CCSBot::LsStopStyle()
 {
 	float skill = LsSkill();
 	float counter = Q_max(0.0f, Q_min(0.9f, 1.3f * skill - 0.3f));
-	float walk = 0.3f * (1.0f - counter);
+	// (bot_ls_human 64: people stopped for the shot far more - 71-76% of rifle shots fired standing still, 15-18%
+	// on the walk; these bots 53-58% and 34-36%: more stop dead, fewer walk and shoot)
+	if (LsHuman(LSH_STOP))
+		counter = Q_min(0.95f, counter + 0.25f);
+	float walk = (LsHuman(LSH_STOP) ? 0.1f : 0.3f) * (1.0f - counter);
 	float crouch = (0.15f + 0.25f * (1.0f - skill)) * (1.0f - counter);
 	float run = Q_max(0.0f, 1.0f - counter - walk - crouch);
 	int style = LsStyle();
