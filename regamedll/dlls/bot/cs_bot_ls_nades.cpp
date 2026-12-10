@@ -1080,8 +1080,15 @@ void CCSBot::LsPlanBuy()
 	if (teamPlan == LS_FORCE)
 		m_lsBuyPlan = LS_FORCE;
 	else if (teamPlan == LS_BUY)
+	{
 		// the team's buying but it can't: something cheaper, or a save if there's next to nothing
-		m_lsBuyPlan = (m_iAccount >= (LsMatch() ? 2000 : 1500)) ? LS_FORCE : LS_SAVE;
+		int least = LsMatch() ? 2000 : 1500;
+		// (bot_ls_human 256: real players with $1500-2500 mostly saved - CTs ecoed 60% of rounds at that money, forced
+		// 25%; these bots' CTs forced twice as often as people. The better the player, the more money it wants first)
+		if (LsHuman(LSH_ECON))
+			least = Q_max(least, 1500 + int(1000.0f * (0.4f + 0.6f * LsHumanPro())));
+		m_lsBuyPlan = (m_iAccount >= least) ? LS_FORCE : LS_SAVE;
+	}
 	else if (LsMatch())
 		m_lsBuyPlan = LS_SAVE;
 	else
@@ -1145,14 +1152,37 @@ void CCSBot::LsBuyForce()
 		{ "mac10", 1400, TERRORIST, 1 }, { "tmp", 1250, CT, 1 },
 	};
 
+	// (bot_ls_human 256: people forced with a Deagle and armour or a cheap rifle, hardly ever an SMG - SMG kills were 1%
+	// of real kills, 5-10% of these bots'. The better the player, the surer)
+	bool lsNoSmg = LsHuman(LSH_ECON) && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.6f * LsHumanPro();
 	for (int pass = 0; pass < 2 && !m_bHasPrimary; pass++)
 	{
 		int budget = m_iAccount - (pass == 0 ? 650 : 0);
+		if (lsNoSmg)
+		{
+			// a cheap rifle if it fits, else the pistol force
+			bool rifle = false;
+			for (const Gun &g : guns)
+				if (g.kind == 0 && (!g.team || g.team == m_iTeam) && g.cost <= budget && TheCSBots()->AllowRifles())
+					rifle = true;
+			if (!rifle)
+			{
+				if (m_iAccount >= 650 + 650 && TheCSBots()->AllowPistols())
+				{
+					ClientCommand("vest");
+					ClientCommand("deagle");
+					PrintIfWatched("Force buy: Deagle and armour.\n");
+				}
+				break;
+			}
+		}
 		for (const Gun &g : guns)
 		{
 			if (g.team && g.team != m_iTeam)
 				continue;
 			if (g.cost > budget)
+				continue;
+			if (lsNoSmg && g.kind != 0)
 				continue;
 			if ((g.kind == 0 && !TheCSBots()->AllowRifles()) || (g.kind == 1 && !TheCSBots()->AllowSubMachineGuns())
 				|| (g.kind == 2 && !TheCSBots()->AllowShotguns()))

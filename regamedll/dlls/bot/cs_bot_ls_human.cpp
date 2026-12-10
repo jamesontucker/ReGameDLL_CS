@@ -40,6 +40,9 @@
 *        34-36%; sharp stops a minute: people 4-5, bots 2)
 *   128  aim: the aim error box two thirds the size (kills took people 0.6 s / 5 shots from the first shot, these bots
 *        1.5-2 s / 7-10 even with bursts; head hits 7-11% of hits). Watch the headshot guard (yardguard.py)
+*   256  economy: a bot that can't afford the team's buy forces only from $1900-2500 (by skill; was $1500), and a force
+*        is a cheap rifle or a Deagle and armour, not an SMG, for most (CT forces: people 13-17% of rounds, bots
+*        29-46%; SMG kills 1% vs 4-10%). Team saves and save/force calls stay the doctrine's (bot_ls_doctrine)
 *
 */
 
