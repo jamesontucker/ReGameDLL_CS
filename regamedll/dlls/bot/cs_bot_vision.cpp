@@ -1309,9 +1309,15 @@ bool CCSBot::BendLineOfSight(const Vector *eye, const Vector *point, Vector *ben
 	return false;
 }
 
+// Career's dry run (bot_ls_dryrun 1, set by gm_scrim): the other side isn't there to fight, nobody sees
+// anyone; the plans are walked, thrown and met as in a match
+extern cvar_t cv_bot_ls_dryrun;
+
 CBasePlayer *CCSBot::FindMostDangerousThreat()
 {
 	LS_PROF("FindMostDangerousThreat");
+	if (cv_bot_ls_dryrun.value > 0.0f)
+		return nullptr;
 	// maximum number of simulataneously attendable threats
 #ifdef REGAMEDLL_FIXES
 	const int MAX_THREATS = MAX_CLIENTS;
