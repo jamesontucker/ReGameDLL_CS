@@ -69,7 +69,7 @@ enum { X_AUTO, X_BIG, X_EVEN, X_FREE, X_GROUP };			// (X_GROUP + a group)
 static const char *const s_howName[] = { "stand", "duck", "jump", "run" };
 static const char *const s_slotName[PB_SLOTS] = { "pistol", "won", "lost", "gun", "slump", "last" };
 
-static const int MAX_PLANS = 64, MAX_GROUPS = 4, MAX_STOPS = 12, MAX_THROWS = 64, MAX_FINISH = 6, MAX_BOOK = 32;
+static const int MAX_PLANS = 128, MAX_GROUPS = 5, MAX_STOPS = 12, MAX_THROWS = 64, MAX_FINISH = 6, MAX_BOOK = 64;	// (a group a player; the era books hold 64+ plans)
 static const int MAX_FILE = 256 * 1024;
 static const int NAME_LEN = 40;
 
