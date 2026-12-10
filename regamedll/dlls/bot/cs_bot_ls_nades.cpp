@@ -1111,6 +1111,8 @@ void CCSBot::LsBuyForce()
 // Grenades and the defuse kit, instead of the stock random picks
 void CCSBot::LsBuyExtras()
 {
+	if (m_lsBuyPlan == LS_SAVE && !LsWeaponMode())
+		LsDoctrineEcoNade();
 	if (m_lsBuyPlan == LS_SAVE || LsWeaponMode())
 		return;
 
@@ -1216,7 +1218,8 @@ void CCSBot::LsSaveCheck()
 	if (m_lsSaving)
 	{
 		// the odds evened up: back to playing
-		if (GetFriendsRemaining() > 0 || GetEnemiesRemaining() < 2)
+		bool teamSave = m_iTeam == CT && planted && LsDoctrineCtSave();
+		if ((GetFriendsRemaining() > 0 && !teamSave) || GetEnemiesRemaining() < (teamSave ? 1 : 2))
 		{
 			m_lsSaving = false;
 			SetDisposition(ENGAGE_AND_INVESTIGATE);
@@ -1272,15 +1275,18 @@ void CCSBot::LsSaveCheck()
 		return;
 	}
 
-	if (m_lsSaveDecided || GetFriendsRemaining() > 0 || GetEnemiesRemaining() < 3 || IsDefusingBomb() || GetHostageEscortCount() > 0)
+	// (era doctrine: with the bomb down and the retake not on, the CTs save together - whatever they hold, nobody
+	// walks in alone while the others save)
+	bool teamSave = m_iTeam == CT && bombMap && planted && LsDoctrineCtSave();
+	if (m_lsSaveDecided || (GetFriendsRemaining() > 0 && !teamSave) || (GetEnemiesRemaining() < 3 && !teamSave) || IsDefusingBomb() || GetHostageEscortCount() > 0)
 		return;
 
 	// a gun worth keeping
 	CBasePlayerItem *pPrimary = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
-	if (!pPrimary)
+	if (!pPrimary && !teamSave)
 		return;
-	WeaponClassType kind = WeaponIDToWeaponClass(pPrimary->m_iId);
-	if (kind != WEAPONCLASS_RIFLE && kind != WEAPONCLASS_SNIPERRIFLE)
+	WeaponClassType kind = pPrimary ? WeaponIDToWeaponClass(pPrimary->m_iId) : WEAPONCLASS_PISTOL;
+	if (kind != WEAPONCLASS_RIFLE && kind != WEAPONCLASS_SNIPERRIFLE && !teamSave)
 		return;
 
 	// its side losing
@@ -1304,7 +1310,9 @@ void CCSBot::LsSaveCheck()
 	// a CT with the bomb down: a good player saves when the retake isn't on (no time to get there
 	// and defuse, four or more Ts, or three without a kit and little time to spare), and goes for
 	// it when it is; the newer ones decide more by feel either way
-	if (planted && m_iTeam == CT)
+	if (teamSave)
+		chance = LsMatch() ? 0.97f : Q_max(chance, 0.45f + 0.5f * skill);
+	else if (planted && m_iTeam == CT)
 	{
 		const Vector *bomb = GetGameState()->GetBombPosition();
 		float dist = bomb ? float((*bomb - pev->origin).Length2D()) : 1500.0f;

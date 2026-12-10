@@ -1104,9 +1104,19 @@ bool P::PickBook(int team, int kind, Plan **out, std::string *why)
 {
 	Memory &m = s_mem[Slot(team)];
 	const Book &b = s_book[Slot(team)];
+	// (a line fits when its plan is allowed and made for this kind of round: an eco plan isn't a full buy's, a gun plan
+	// isn't a broke round's; on a broke round the slot's broke plans come first)
+	auto fits = [&](const BookLine &l, bool brokeOnly) {
+		if (l.name.empty())
+			return !brokeOnly;
+		Plan *p = Find(team, l.name);
+		if (!p || !Allowed(*p) || !(p->when == PW_ANY || p->when == kind))
+			return false;
+		return !brokeOnly || p->when == PW_BROKE;
+	};
 	auto has = [&](int slot) {
 		for (const BookLine &l : b.lines)
-			if (l.slot == slot && (l.name.empty() || (Find(team, l.name) && Allowed(*Find(team, l.name)))))
+			if (l.slot == slot && fits(l, false))
 				return true;
 		return false;
 	};
@@ -1121,9 +1131,14 @@ bool P::PickBook(int team, int kind, Plan **out, std::string *why)
 		slot = PB_SLUMP;
 	if (!has(slot))
 		return false;
+	bool brokeOnly = false;
+	if (kind == PW_BROKE)
+		for (const BookLine &l : b.lines)
+			if (l.slot == slot && fits(l, true))
+				brokeOnly = true;
 	std::vector<const BookLine *> lines;
 	for (const BookLine &l : b.lines)
-		if (l.slot == slot && (l.name.empty() || (Find(team, l.name) && Allowed(*Find(team, l.name)))))
+		if (l.slot == slot && fits(l, brokeOnly))
 			lines.push_back(&l);
 	const BookLine *pick = nullptr;
 	if (slot == PB_GUN && b.order)
@@ -1230,6 +1245,7 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	if (!keepRecord)
 		s.first = p.name;
 	s.plan = p;
+	s.plan.deadline = LsDoctrineDeadline(team, p.when != PW_ANY || p.buy != 0, p.deadline);	// (era timing: cs_bot_ls_doctrine.cpp)
 	s.on = true;
 	s.assigned = false;
 	// (a stop the nav has no way to from the side's spawn - a post inside a shut cell block, a typo: noted once,
