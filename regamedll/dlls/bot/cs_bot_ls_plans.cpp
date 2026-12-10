@@ -1,6 +1,7 @@
 /*
 *
 *   Loner-Strike: Tactics (maps/<map>.lsp) - plans people make for a map, that the bots carry out
+*   (with none: maps/<map>.<bot_ls_plans_fallback>.lsp when that's set - the app's era playbooks for the top bot styles)
 *   (the app's Tactics page; docs/notes/Tactics.md). No file, or bot_ls_plans 0: the bots play as
 *   they always did.
 *
@@ -39,6 +40,9 @@
 #include <algorithm>
 
 cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", FCVAR_SERVER, 0.0f, nullptr };
+// a map with no maps/<map>.lsp of its own plays maps/<map>.<this>.lsp when it's set and there (the app's era
+// playbooks for the top bot styles: "era"; the person's own Tactics always win)
+cvar_t cv_bot_ls_plans_fallback = { "bot_ls_plans_fallback", "", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
 cvar_t cv_ls_plan_t = { "ls_plan_t", "", 0, 0.0f, nullptr };		// what each side is running ("!...": a person called it), for plugins
 cvar_t cv_ls_plan_ct = { "ls_plan_ct", "", 0, 0.0f, nullptr };
@@ -580,6 +584,12 @@ bool P::ReadFile(std::string *out)
 	Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
 	int len = 0;
 	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	const char *fb = cv_bot_ls_plans_fallback.string;
+	if (!data && fb && fb[0] && Q_strlen(fb) < 32 && !Q_strchr(fb, '/') && !Q_strchr(fb, '\\') && !Q_strchr(fb, '.'))
+	{
+		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), fb);
+		data = LOAD_FILE_FOR_ME(rel, &len);
+	}
 	if (!data)
 		return false;
 	out->assign((const char *)data, (size_t)Q_max(0, Q_min(len, MAX_FILE)));
@@ -4211,6 +4221,7 @@ bool CCSBot::LsPlanHoldYaw(float *yaw) const
 void LsPlansRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_plans);
+	CVAR_REGISTER(&cv_bot_ls_plans_fallback);
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
 	CVAR_REGISTER(&cv_ls_plan_ev);
 	CVAR_REGISTER(&cv_ls_plan_t);
