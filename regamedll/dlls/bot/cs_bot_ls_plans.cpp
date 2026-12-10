@@ -1093,6 +1093,12 @@ P::Plan *P::PickWeighted(int team, int kind)
 // the half's or the match's last round, or either side one win from it
 bool P::LastRound()
 {
+	// (a match run by gm_scrim keeps mp_maxrounds at 0 and says so itself: its half's last round or a match point)
+	static cvar_t *scrimLast = nullptr;
+	if (!scrimLast)
+		scrimLast = CVAR_GET_POINTER("gm_scrim_last");
+	if (scrimLast && scrimLast->value > 0.0f)
+		return true;
 	CHalfLifeMultiplay *g = CSGameRules();
 	if (g->m_iMaxRounds > 0 && g->m_iMaxRounds - g->m_iTotalRoundsPlayed == 1)
 		return true;
