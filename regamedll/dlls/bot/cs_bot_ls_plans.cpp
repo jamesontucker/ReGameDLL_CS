@@ -88,6 +88,21 @@ cvar_t cv_ls_you_ct = { "ls_you_ct", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_call_t = { "ls_call_t", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_call_ct = { "ls_call_ct", "", 0, 0.0f, nullptr };
 static int s_callSerial = 0;
+// Co-op Career: up to five people on a clan, each with their own group. bot_ls_people
+// "<name>/<kind>,<name>/<kind>,..." (gm_scrim sets it from who's connected: the host first); each
+// entry's group goes to ls_you_t_<i> / ls_you_ct_<i> in ls_you_t's format, and the first also to
+// ls_you_t / ls_you_ct. Empty: bot_ls_you_kind and ls_you_t / ls_you_ct alone, as before (the one
+// person is then mirrored to ls_you_t_0 / ls_you_ct_0).
+// bot_ls_people_bots 1 (bench testing only): a listed name may be a bot's
+static const int LS_PEOPLE = 5;
+cvar_t cv_bot_ls_people = { "bot_ls_people", "", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_people_bots = { "bot_ls_people_bots", "0", 0, 0.0f, nullptr };
+cvar_t cv_ls_you_slot[2][LS_PEOPLE] = {
+	{ { "ls_you_t_0", "", 0, 0.0f, nullptr }, { "ls_you_t_1", "", 0, 0.0f, nullptr }, { "ls_you_t_2", "", 0, 0.0f, nullptr },
+	  { "ls_you_t_3", "", 0, 0.0f, nullptr }, { "ls_you_t_4", "", 0, 0.0f, nullptr } },
+	{ { "ls_you_ct_0", "", 0, 0.0f, nullptr }, { "ls_you_ct_1", "", 0, 0.0f, nullptr }, { "ls_you_ct_2", "", 0, 0.0f, nullptr },
+	  { "ls_you_ct_3", "", 0, 0.0f, nullptr }, { "ls_you_ct_4", "", 0, 0.0f, nullptr } }
+};
 // Career practice: how well each bot knows each plan (bot_ls_knows <name>: maps/<name>.knows, lines
 // "<bot>\t<plan>\t<0-100>"; none, or a bot or plan not in it: as well as can be). Less known: a hand
 // further off on the plan's throws, less patience at its meetings, waits kept less exactly.
@@ -232,10 +247,11 @@ struct LsPlans
 		// (a person's trail: which plan this is - a finish, a switch, the bomb down each a new one - and the
 		// site a CT rotation went to)
 		int planSerial = 0, rotSite = -1;
-		// a person's group (bot_ls_you_kind), where it goes, and whether they went (-1 not judged)
-		int you = -1, youUid = 0, youWent = -1, youSerial = 0;
+		// each person's group (bot_ls_you_kind; bot_ls_people's entry i in slot i), where it goes, and
+		// whether they went (-1 not judged)
+		int you[LS_PEOPLE] = { -1, -1, -1, -1, -1 }, youUid[LS_PEOPLE] = {}, youWent[LS_PEOPLE] = { -1, -1, -1, -1, -1 }, youSerial[LS_PEOPLE] = {};
 		int timeouts = 0;			// meetings given up on (the practice record)
-		std::string youPlace;
+		std::string youPlace[LS_PEOPLE];
 	};
 	// what it remembers from round to round
 	struct Memory
@@ -657,6 +673,71 @@ static std::string PlaceName(const Vector &at)
 		if (isalnum((unsigned char)*c))
 			out += *c;
 	return out;
+}
+
+// Co-op Career's people (bot_ls_people "<name>/<kind>,..."): the names and positions, in order (up to
+// LS_PEOPLE; a name is everything before an entry's last '/')
+struct LsPerson { std::string name; int kind = 0; };
+static int LsPeople(LsPerson *out)
+{
+	int n = 0;
+	std::string list = cv_bot_ls_people.string;
+	size_t at = 0;
+	while (at <= list.size() && n < LS_PEOPLE)
+	{
+		size_t end = list.find(',', at);
+		if (end == std::string::npos)
+			end = list.size();
+		std::string e = list.substr(at, end - at);
+		at = end + 1;
+		size_t slash = e.rfind('/');
+		std::string name = slash == std::string::npos ? e : e.substr(0, slash);
+		if (name.empty())
+			continue;
+		out[n].name = name;
+		out[n].kind = slash == std::string::npos ? 0 : WORD_IN(e.substr(slash + 1).c_str(), s_kindName);
+		n++;
+	}
+	return n;
+}
+
+// A person by name on that side, alive (a bot's only with bot_ls_people_bots: bench tests)
+static CBasePlayer *LsPersonNamed(const std::string &name, int team)
+{
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!OnTeam(p, team) || (p->IsBot() && cv_bot_ls_people_bots.value <= 0.0f))
+			continue;
+		if (!Q_strcmp(STRING(p->pev->netname), name.c_str()))
+			return p;
+	}
+	return nullptr;
+}
+
+// A person's starting position: their bot_ls_people entry's, else bot_ls_you_kind (0 none)
+static int LsPersonKind(CBasePlayer *p)
+{
+	if (cv_bot_ls_people.string[0])
+	{
+		LsPerson ps[LS_PEOPLE];
+		int n = LsPeople(ps);
+		for (int i = 0; p && i < n; i++)
+			if (!Q_strcmp(STRING(p->pev->netname), ps[i].name.c_str()))
+				return ps[i].kind;
+		return 0;
+	}
+	return cv_bot_ls_you_kind.string[0] ? WORD_IN(cv_bot_ls_you_kind.string, s_kindName) : 0;
+}
+
+// A person's ls_you cvars: slot i's own, and ls_you_t / ls_you_ct for the first
+static void LsYouSet(int team, int slot, const char *value)
+{
+	bool ct = team == CT;
+	if (slot >= 0 && slot < LS_PEOPLE)
+		CVAR_SET_STRING(cv_ls_you_slot[ct ? 1 : 0][slot].name, value);
+	if (slot == 0)
+		CVAR_SET_STRING(ct ? "ls_you_ct" : "ls_you_t", value);
 }
 
 // Whether a bot is one of bot_ls_caller's names
@@ -1651,13 +1732,49 @@ void P::Assign(int team, bool midRound)
 	}
 	std::vector<Group> &gs = s.plan.groups;
 	int n = (int)bots.size(), ng = (int)gs.size();
+	// the people with a starting position (Career): bot_ls_people's, in its order, else the one person
+	// with bot_ls_you_kind. Co-op's people count in the heads the groups are shared out by, then each
+	// takes their place in theirs; the one person of a solo night is fitted in afterwards, as before
+	CBasePlayer *who[LS_PEOPLE] = {};
+	int wantKind[LS_PEOPLE] = {};
+	bool many = cv_bot_ls_people.string[0] != '\0';
+	int heads = 0;
+	for (int k = 0; k < LS_PEOPLE; k++)
+	{
+		s.you[k] = -1;
+		s.youWent[k] = -1;
+	}
+	if (!midRound && ng > 0 && many)
+	{
+		LsPerson ps[LS_PEOPLE];
+		int np = LsPeople(ps);
+		for (int k = 0; k < np; k++)
+		{
+			who[k] = LsPersonNamed(ps[k].name, team);
+			wantKind[k] = ps[k].kind;
+			if (who[k])
+				heads++;
+		}
+	}
+	else if (!midRound && ng > 0 && cv_bot_ls_you_kind.string[0])
+	{
+		for (int i = 1; i <= gpGlobals->maxClients && !who[0]; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (OnTeam(p, team) && !p->IsBot())
+				who[0] = p;
+		}
+		wantKind[0] = WORD_IN(cv_bot_ls_you_kind.string, s_kindName);
+		if (wantKind[0] <= 0)
+			who[0] = nullptr;
+	}
 	// how many each group gets: the biggest first when there are too few; evenly when more
 	int room[MAX_GROUPS] = {};
 	int order[MAX_GROUPS];
 	for (int g = 0; g < ng; g++)
 		order[g] = g;
 	std::stable_sort(order, order + ng, [&](int a, int b) { return gs[a].pri != gs[b].pri ? gs[a].pri < gs[b].pri : gs[a].count > gs[b].count; });
-	int left = n;
+	int left = n + heads;
 	// (one on each job it can't do without, first)
 	for (int k = 0; k < ng && left > 0; k++)
 	{
@@ -1689,56 +1806,68 @@ void P::Assign(int team, bool midRound)
 	}
 	for (int k = 0; left > 0; k = (k + 1) % ng, left--)
 		room[order[k]]++;
-	// a person with a starting position (Career): one of the groups is theirs, a bot fewer goes there
-	s.you = -1;
-	s.youWent = -1;
-	if (!midRound && cv_bot_ls_you_kind.string[0] && ng > 0)
+	// each person's group: their position's, one no other person has, where the plan allows; else the
+	// biggest one no other person has; else their position's, or the biggest, shared. A bot fewer goes there
+	bool held[MAX_GROUPS] = {};
+	for (int pass = 0; pass < 3; pass++)
 	{
-		CBasePlayer *person = nullptr;
-		for (int i = 1; i <= gpGlobals->maxClients && !person; i++)
+		for (int k = 0; k < LS_PEOPLE; k++)
 		{
-			CBasePlayer *p = UTIL_PlayerByIndex(i);
-			if (OnTeam(p, team) && !p->IsBot())
-				person = p;
-		}
-		int kind = WORD_IN(cv_bot_ls_you_kind.string, s_kindName);
-		if (person && kind > 0)
-		{
-			int g = -1;
-			for (int k = 0; k < ng && g < 0; k++)
-				if (gs[order[k]].kind == kind && gs[order[k]].who.empty())
-					g = order[k];
+			if (!who[k] || s.you[k] >= 0)
+				continue;
+			int kind = wantKind[k], g = -1;
+			for (int j = 0; j < ng && g < 0 && pass != 1; j++)
+				if (gs[order[j]].kind == kind && gs[order[j]].who.empty() && (pass == 2 || !held[order[j]]))
+					g = order[j];
 			// (no group of that kind: the biggest, where one more is least missed)
-			for (int k = 0; k < ng && g < 0; k++)
-				if (gs[order[k]].who.empty() && (g < 0 || gs[order[k]].count > gs[g].count))
-					g = order[k];
-			if (g >= 0)
+			bool biggest = pass == 1 || (pass == 2 && g < 0);
+			for (int j = 0; j < ng && biggest; j++)
+				if (gs[order[j]].who.empty() && (pass == 2 || !held[order[j]]) && (g < 0 || gs[order[j]].count > gs[g].count))
+					g = order[j];
+			if (g < 0)
+				continue;
+			held[g] = true;
+			s.you[k] = g;
+			s.youUid[k] = Uid(who[k]);
+			const std::vector<Stop> &st = gs[g].stops;
+			s.youPlace[k] = st.empty() ? "" : PlaceName(st.back().at);
+			if (!many)
 			{
-				s.you = g;
-				s.youUid = Uid(person);
-				const std::vector<Stop> &st = gs[g].stops;
-				s.youPlace = st.empty() ? "" : PlaceName(st.back().at);
 				if (room[g] > 0)
 				{
 					room[g]--;
 					// (that bot goes to the next group by the plan's order)
-					for (int k = 0; k < ng; k++)
-						if (order[k] != g)
+					for (int j = 0; j < ng; j++)
+						if (order[j] != g)
 						{
-							room[order[k]]++;
+							room[order[j]]++;
 							break;
 						}
 					if (ng == 1)
 						room[g]++;
 				}
-				char out[96];
-				static int s_youSerial = 0;
-				s.youSerial = ++s_youSerial;
-				Q_snprintf(out, sizeof(out), "%d %d %s -1", s.youSerial, g, s.youPlace.empty() ? "-" : s.youPlace.c_str());
-				CVAR_SET_STRING(Slot(team) ? "ls_you_ct" : "ls_you_t", out);
-				TrailBump();
-				Note("you team=%s group=%d place=%s kind=%s", TeamName(team), g, s.youPlace.c_str(), cv_bot_ls_you_kind.string);
 			}
+			else
+			{
+				// (counted in the heads: their place is taken from their group, else where there's most room)
+				int from = room[g] > 0 ? g : -1;
+				for (int j = 0; j < ng && from < 0; j++)
+					if (room[j] > 0)
+						from = j;
+				for (int j = 0; j < ng && from >= 0 && from != g; j++)
+					if (room[j] > room[from])
+						from = j;
+				if (from >= 0)
+					room[from]--;
+			}
+			char out[96];
+			static int s_youSerial = 0;
+			s.youSerial[k] = ++s_youSerial;
+			Q_snprintf(out, sizeof(out), "%d %d %s -1", s.youSerial[k], g, s.youPlace[k].empty() ? "-" : s.youPlace[k].c_str());
+			LsYouSet(team, k, out);
+			TrailBump();
+			Note("you team=%s group=%d place=%s kind=%s slot=%d name=%s", TeamName(team), g, s.youPlace[k].c_str(), s_kindName[kind], k,
+				STRING(who[k]->pev->netname));
 		}
 	}
 
@@ -2694,22 +2823,25 @@ void P::SideStep(int team)
 		return;
 	if (!s.assigned)
 		Assign(team, false);
-	// did the person go to their group's spot? (judged 20 s in, while they're alive)
-	if (s.you >= 0 && s.youWent < 0 && RoundTime() > 20.0f && s.you < (int)s.plan.groups.size() && !s.plan.groups[s.you].stops.empty())
+	// did each person go to their group's spot? (judged 20 s in, while they're alive)
+	for (int k = 0; k < LS_PEOPLE; k++)
 	{
+		int g = s.you[k];
+		if (g < 0 || s.youWent[k] >= 0 || RoundTime() <= 20.0f || g >= (int)s.plan.groups.size() || s.plan.groups[g].stops.empty())
+			continue;
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
-			if (!OnTeam(p, team) || p->IsBot() || Uid(p) != s.youUid)
+			if (!OnTeam(p, team) || (p->IsBot() && cv_bot_ls_people_bots.value <= 0.0f) || Uid(p) != s.youUid[k])
 				continue;
-			const Vector &to = s.plan.groups[s.you].stops.back().at;
+			const Vector &to = s.plan.groups[g].stops.back().at;
 			// (on the way counts: within reach of the spot, or past half the way there)
 			float d = float((p->pev->origin - to).Length2D());
-			s.youWent = d < 700.0f ? 1 : 0;
-			Note("you went=%d team=%s dist=%.0f", s.youWent, TeamName(team), d);
+			s.youWent[k] = d < 700.0f ? 1 : 0;
+			Note("you went=%d team=%s dist=%.0f slot=%d", s.youWent[k], TeamName(team), d, k);
 			char out[96];
-			Q_snprintf(out, sizeof(out), "%d %d %s %d", s.youSerial, s.you, s.youPlace.empty() ? "-" : s.youPlace.c_str(), s.youWent);
-			CVAR_SET_STRING(Slot(team) ? "ls_you_ct" : "ls_you_t", out);
+			Q_snprintf(out, sizeof(out), "%d %d %s %d", s.youSerial[k], g, s.youPlace[k].empty() ? "-" : s.youPlace[k].c_str(), s.youWent[k]);
+			LsYouSet(team, k, out);
 		}
 	}
 	int alive = 0;
@@ -2862,10 +2994,21 @@ static std::string Json(const P::Side &s)
 	}
 	Q_snprintf(buf, sizeof(buf), "],\"throws\":%d,\"missed\":%d,\"deaths\":%d", s.throws, s.missed, s.deaths);
 	out += buf;
-	if (s.you >= 0)
+	if (s.you[0] >= 0)
 	{
-		Q_snprintf(buf, sizeof(buf), ",\"you\":{\"group\":%d,\"place\":\"%s\",\"went\":%d}", s.you, s.youPlace.c_str(), s.youWent);
+		Q_snprintf(buf, sizeof(buf), ",\"you\":{\"group\":%d,\"place\":\"%s\",\"went\":%d}", s.you[0], s.youPlace[0].c_str(), s.youWent[0]);
 		out += buf;
+	}
+	// (co-op: every bot_ls_people slot, [group, place, went], -1 for one not given a group)
+	if (cv_bot_ls_people.string[0])
+	{
+		out += ",\"yous\":[";
+		for (int k = 0; k < LS_PEOPLE; k++)
+		{
+			Q_snprintf(buf, sizeof(buf), "%s[%d,\"%s\",%d]", k ? "," : "", s.you[k], s.you[k] >= 0 ? s.youPlace[k].c_str() : "", s.youWent[k]);
+			out += buf;
+		}
+		out += "]";
 	}
 	if (s.died)
 	{
@@ -4520,6 +4663,11 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_you_kind);
 	CVAR_REGISTER(&cv_ls_you_t);
 	CVAR_REGISTER(&cv_ls_you_ct);
+	CVAR_REGISTER(&cv_bot_ls_people);
+	CVAR_REGISTER(&cv_bot_ls_people_bots);
+	for (int t = 0; t < 2; t++)
+		for (int k = 0; k < LS_PEOPLE; k++)
+			CVAR_REGISTER(&cv_ls_you_slot[t][k]);
 	CVAR_REGISTER(&cv_ls_call_t);
 	CVAR_REGISTER(&cv_ls_call_ct);
 	CVAR_REGISTER(&cv_ls_trail_ver);
@@ -4854,10 +5002,20 @@ static int TrailSuggest(int team, CBasePlayer *p)
 			if (b && b->phase != PH_OUT && b->group < ng)
 				in[b->group]++;
 		}
-		else if (s_trail[i].uid == Uid(o) && s_trail[i].plan == s.planSerial && s_trail[i].group >= 0 && s_trail[i].group < ng)
-			in[s_trail[i].group]++;
+		else
+		{
+			// (another person: the group that's theirs, else the one their trail showed them)
+			int og = -1;
+			for (int k = 0; k < LS_PEOPLE && og < 0; k++)
+				if (s.you[k] >= 0 && s.you[k] < ng && s.youUid[k] == Uid(o))
+					og = s.you[k];
+			if (og >= 0)
+				in[og]++;
+			else if (s_trail[i].uid == Uid(o) && s_trail[i].plan == s.planSerial && s_trail[i].group >= 0 && s_trail[i].group < ng)
+				in[s_trail[i].group]++;
+		}
 	}
-	int kind = cv_bot_ls_you_kind.string[0] ? WORD_IN(cv_bot_ls_you_kind.string, s_kindName) : 0;
+	int kind = LsPersonKind(p);
 	int best = -1;
 	float bestScore = -1e9f;
 	for (int g = 0; g < ng; g++)
@@ -4991,8 +5149,10 @@ static void TrailAnswer(int i, bool asPerson)
 		const P::Bot *b = P::Of(static_cast<CCSBot *>(p));
 		g = b ? b->group : -1;
 	}
-	else if (s.you >= 0 && s.you < ng && s.youUid == uid)
-		g = s.you;
+	else
+		for (int k = 0; k < LS_PEOPLE && g < 0; k++)
+			if (s.you[k] >= 0 && s.you[k] < ng && s.youUid[k] == uid)
+				g = s.you[k];
 	if (g < 0)
 		g = (t.group >= 0 && t.group < ng) ? t.group : TrailSuggest(team, p);
 	if (g < 0 || s.plan.groups[g].stops.empty())
