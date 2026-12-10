@@ -2513,6 +2513,27 @@ void CCSBot::LsIoTick()
 }
 
 // After the state machine: at a button, look at it and press (use, or shoot it)
+// A press that moves a gate standing right by the floor it's pressed from (an airlock's button, inside it)
+extern cvar_t cv_bot_ls_hurtzone_rescue;
+static bool LsIoAirlockPress(int si)
+{
+	if (si < 0 || si >= int(s_switches.size()))
+		return false;
+	const Switch &sw = s_switches[si];
+	Fx fx;
+	SwitchFx(sw, fx);
+	for (CBaseEntity *pM : fx.movers)
+		for (const Gate &g : s_gates)
+		{
+			if ((CBaseEntity *)g.door != pM)
+				continue;
+			for (int a : g.cand)
+				if (a >= 0 && a < int(s_areas.size()) && (*s_areas[a]->GetCenter() - sw.spot).Make2D().IsLengthLessThan(80.0f))
+					return true;
+		}
+	return false;
+}
+
 void CCSBot::LsIoPostUpdate()
 {
 	if (!LsIoOn() || !LsIoFull() || !(s_ready && s_navLoads == g_lsNavLoads) || !IsAlive() || IsAttacking())
@@ -2561,6 +2582,11 @@ void CCSBot::LsIoPostUpdate()
 	}
 	float reach = sw.kind == SW_SHOOT ? 600.0f : 48.0f;
 	if ((pev->origin - b.goal).Make2D().IsLengthGreaterThan(reach) || Q_fabs(pev->origin.z - HalfHumanHeight - b.goal.z) > 60.0f)
+		return;
+	// (a button that moves a gate right by where it's pressed from - an airlock's, between its two gates - is pressed
+	// from that floor, not reached over a gate from outside: fun_allinone's bots pressed it from the room side, shut the
+	// inner gate in front of themselves and let nobody out - "gate shut")
+	if (cv_bot_ls_hurtzone_rescue.value > 0.0f && sw.kind == SW_USE && b.goalIdx >= 0 && LsIoAirlockPress(b.what) && LsIo::Index(m_lastKnownArea) != b.goalIdx)
 		return;
 	if (sw.kind == SW_SHOOT)
 	{
@@ -3133,9 +3159,11 @@ CNavNode *LsIoSeedSearch(std::vector<int> &seeded)
 // hunting about) doesn't wait there once it's counting down; and no path goes into one that's on or about to be.
 
 cvar_t cv_bot_ls_hurtzone = { "bot_ls_hurtzone", "1", FCVAR_SERVER, 1.0f, nullptr };	// 0: none of this (as before)
-// (the press that lets people out of a sealed zone: off by default - measured on fun_allinone it didn't cut the wipes,
-// 2-47 deaths in ten runs against 0-34 without it; the bot sent to the arena button got there too late or picked one it
-// couldn't reach from inside the airlock)
+// (bot_ls_hurtzone_rescue: people shut in a zone counting down - the nearest goes out through an airlock at once and
+// presses it only from inside, the first out presses the button that moves most of the zone's edge before a gun, the
+// rest wait at the nearest shut way out. Off by default: on fun_allinone it didn't cut the wipes - 15-69 laser deaths in
+// 16 ten-minute runs over its versions against 0-34 without it; the airlock and the walk to an arena button took too long
+// (round start to the press 15-20 s of the 22), and crowds at the shut exits)
 cvar_t cv_bot_ls_hurtzone_rescue = { "bot_ls_hurtzone_rescue", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 namespace LsHz
@@ -3386,6 +3414,62 @@ bool LsHzAreaBlocked(CCSBot *bot, int i)
 	return !InBox(s_zones[k], Feet(bot), 16.0f);
 }
 
+void LsIoDropWait(CCSBot *bot);
+// Shut in a zone that's counting down, no walk out: not queuing at the airlock behind whoever's taking it, but at the
+// nearest shut way out of the zone, to be through it the moment it opens (an arena button lowers fun_allinone's wall).
+// Not the one on its way to a press (its press is the way), and not while nobody of its side is out or pressing
+// (then the map I/O picks someone for the airlock)
+static bool LsHzWaitAtExit(CCSBot *me, int zk)
+{
+	using namespace LsHz;
+	int mi = me->entindex();
+	if (mi < 1 || mi > MAX_CLIENTS || zk < 0 || zk >= int(s_zones.size()))
+		return false;
+	if (LsIo::s_bot[mi].task == T_PRESS)
+		return false;
+	bool helper = false;
+	for (int i = 1; i <= gpGlobals->maxClients && !helper; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || p == me || !p->IsAlive() || p->m_iTeam != me->m_iTeam)
+			continue;
+		helper = !InBox(s_zones[zk], Feet(p), 16.0f) || (p->IsBot() && LsIo::s_bot[i].task == T_PRESS);
+	}
+	if (!helper)
+		return false;
+	const Zone &z = s_zones[zk];
+	Vector best;
+	float bestD = 1.0e9f;
+	for (const LsIo::Gate &g : s_gates)
+		for (size_t j = 0; j < g.cand.size() && j < g.across.size(); j++)
+		{
+			int a = g.cand[j];
+			if (!g.across[j] || a < 0 || a >= int(s_areas.size()) || !InBox(z, *s_areas[a]->GetCenter(), 64.0f))
+				continue;
+			float d = (*s_areas[a]->GetCenter() - me->pev->origin).Length();
+			if (d < bestD)
+			{
+				bestD = d;
+				best = *s_areas[a]->GetCenter();
+			}
+		}
+	if (bestD > 1.0e8f)
+		return false;
+	LsIoDropWait(me);
+	if ((best - me->pev->origin).Make2D().IsLengthGreaterThan(90.0f))
+	{
+		if ((best - me->m_lsHzGoal).IsLengthGreaterThan(48.0f) || !me->IsMovingTo())
+		{
+			me->m_lsHzGoal = best;
+			me->MoveTo(&me->m_lsHzGoal, FASTEST_ROUTE);
+			me->LsWhy("hurt zone: waits at the shut way out");
+		}
+	}
+	else if (me->IsMovingTo())
+		me->Idle();
+	return true;
+}
+
 bool LsIoBusyElsewhere(CCSBot *bot);
 bool CCSBot::LsHurtZoneTick()
 {
@@ -3449,6 +3533,11 @@ bool CCSBot::LsHurtZoneTick()
 			bestWay = way;
 			bestAt = *cands[c].area->GetCenter();
 		}
+	}
+	if (bestWay > 1.0e8f && cv_bot_ls_hurtzone_rescue.value > 0.0f && LsHzWaitAtExit(this, k))
+	{
+		m_lsHzUntil = now + 1.0f;
+		return true;
 	}
 	if (bestWay > 1.0e8f)
 	{
@@ -3530,7 +3619,64 @@ bool LsHzRescue(CCSBot *me, int at)
 	Update();
 	float now = gpGlobals->time, t = RoundTime();
 	int zk = -1;
-	if (ZoneOf(Feet(me), 16.0f) < 0)
+	// (shut in one that's counting down, nobody of its side out yet or on the way to an airlock: the one nearest an
+	// airlock goes through it now - the first out presses the button that lets the rest out, and the earlier the better)
+	int mine = ZoneOf(Feet(me), 16.0f);
+	if (mine >= 0)
+	{
+		float due = DueIn(s_zones[mine], now, t);
+		if (due < 3.0f || due > 30.0f)
+			return false;
+		if (b.task == T_PRESS && b.what >= 0 && LsIoAirlockPress(b.what) && LsIo::SwitchReady(s_switches[b.what], me) && now - b.goalAt < 10.0f)
+			return true;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p == me || !p->IsAlive() || p->m_iTeam != me->m_iTeam)
+				continue;
+			if (!InBox(s_zones[mine], Feet(p), 16.0f))
+				return false;
+			if (p->IsBot() && LsIo::s_bot[i].task == T_PRESS && LsIoAirlockPress(LsIo::s_bot[i].what))
+				return false;
+		}
+		int best = -1;
+		float bestD = 1.0e9f;
+		PathCost cost(me, FASTEST_ROUTE, true);
+		CNavArea *from = me->GetLastKnownArea();
+		for (size_t si = 0; si < s_switches.size(); si++)
+		{
+			const LsIo::Switch &sw = s_switches[si];
+			if (sw.spotIdx < 0 || sw.spotIdx >= int(s_areas.size()) || !LsIo::SwitchReady(sw, me) || !LsIoAirlockPress(int(si)) || !from)
+				continue;
+			float d = NavAreaTravelDistance(from, s_areas[sw.spotIdx], cost);
+			if (d >= 0.0f && d < bestD)
+			{
+				bestD = d;
+				best = int(si);
+			}
+		}
+		if (best < 0)
+			return false;
+		// (the nearest of its side to it goes)
+		const LsIo::Switch &sw = s_switches[best];
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && p != me && p->IsAlive() && p->IsBot() && p->m_iTeam == me->m_iTeam
+				&& (p->pev->origin - sw.spot).Length() + 30.0f < (me->pev->origin - sw.spot).Length())
+				return false;
+		}
+		b.task = T_PRESS;
+		b.what = best;
+		b.goal = sw.spot;
+		b.goalIdx = sw.spotIdx;
+		b.pressSince = -1.0f;
+		b.goalAt = now;
+		me->MoveTo(&b.goal, FASTEST_ROUTE);
+		me->LsWhy("fun: out through the airlock first (to let them out)");
+		return true;
+	}
+	if (mine < 0)
 		for (size_t k = 0; k < s_zones.size() && zk < 0; k++)
 		{
 			float due = DueIn(s_zones[k], now, t);
@@ -3559,6 +3705,26 @@ bool LsHzRescue(CCSBot *me, int at)
 	if (b.rescue && b.task == T_PRESS && b.what >= 0 && b.what < int(s_switches.size()) && LsIo::SwitchReady(s_switches[b.what], me) && now - b.goalAt < 12.0f)
 		return true;	// (on its way to it: LsIoPostUpdate presses it)
 	b.rescue = false;
+	// (standing in an airlock whose button's still up: that first - it's this one's way out to the button that lets
+	// the rest out; a walk on the nav "through" its shut outer gate isn't one)
+	for (size_t si = 0; si < s_switches.size(); si++)
+	{
+		const LsIo::Switch &sw = s_switches[si];
+		if (sw.spotIdx < 0 || !LsIo::SwitchReady(sw, me) || (sw.spot - me->pev->origin).Make2D().IsLengthGreaterThan(80.0f) || !LsIoAirlockPress(int(si)))
+			continue;
+		if (b.task != T_PRESS || b.what != int(si))
+		{
+			b.task = T_PRESS;
+			b.what = int(si);
+			b.goal = sw.spot;
+			b.goalIdx = sw.spotIdx;
+			b.pressSince = -1.0f;
+			b.goalAt = now;
+			me->MoveTo(&b.goal, FASTEST_ROUTE);
+			me->LsWhy("fun: out through the airlock first (to let them out)");
+		}
+		return true;
+	}
 	const Zone &z = s_zones[zk];
 	int best = -1;
 	float bestD = 1.0e9f;
