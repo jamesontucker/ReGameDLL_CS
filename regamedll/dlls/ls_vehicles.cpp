@@ -95,6 +95,58 @@ static bool Armored(CFuncVehicle *v)
 	return v->m_length >= 350.0f && v->m_width >= 150.0f;
 }
 
+// A player leaving (disconnected, or its slot's memory about to be freed): no vehicle or mounted gun keeps it as its driver.
+// func_vehicle's m_pDriver and func_tank's m_pController are raw pointers the stock code never clears when the player goes;
+// a bot kicked at a mode switch left its kart's m_pDriver pointing at freed memory and the next bot to look the kart over
+// (ride code: FreeVehicle -> Taken -> m_pDriver->entindex()) read it (he_kart-race, cut7 modes2). Returns how many it cleared
+int LsVehForgetPlayer(CBaseEntity *pPlayer)
+{
+	if (!pPlayer)
+		return 0;
+	int cleared = 0;
+	for (int i = gpGlobals->maxClients + 1; i < gpGlobals->maxEntities; i++)
+	{
+		edict_t *pEdict = INDEXENT(i);
+		if (!pEdict || pEdict->free || !pEdict->pvPrivateData)
+			continue;
+		CBaseEntity *pEnt = GET_PRIVATE<CBaseEntity>(pEdict);
+		if (!pEnt)
+			continue;
+		if (pEnt->Classify() == CLASS_VEHICLE)
+		{
+			CFuncVehicle *v = static_cast<CFuncVehicle *>(pEnt);
+			if (v->m_pDriver == pPlayer)
+			{
+				v->m_pDriver = nullptr;
+				cleared++;
+			}
+		}
+		else if (CFuncTank *t = dynamic_cast<CFuncTank *>(pEnt))
+		{
+			if (t->LsController() == pPlayer)
+			{
+				t->LsForgetController();
+				cleared++;
+			}
+		}
+	}
+	return cleared;
+}
+
+// That pointer, if it is one of the players in the game now (compared, never followed: a stale one gives null)
+CBasePlayer *LsLivePlayer(CBaseEntity *pEnt)
+{
+	if (!pEnt)
+		return nullptr;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p && p == pEnt)
+			return p;
+	}
+	return nullptr;
+}
+
 bool LsVehWrecked(CBaseEntity *pEnt)
 {
 	if (!LsVehOn() || !pEnt || pEnt->Classify() != CLASS_VEHICLE)
@@ -115,7 +167,7 @@ float LsVehHealth(CBaseEntity *pEnt, float *maxHp)
 
 static CBasePlayer *DriverOf(CFuncVehicle *v)
 {
-	CBaseEntity *d = v->m_pDriver;
+	CBaseEntity *d = LsLivePlayer(v->m_pDriver);
 	if (!d || !d->IsPlayer() || !d->IsAlive())
 		return nullptr;
 	CBasePlayer *p = static_cast<CBasePlayer *>(d);

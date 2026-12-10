@@ -1761,6 +1761,18 @@ void LsIoMapStart()
 	s_map[0] = 0;
 	s_areas.clear();
 	s_idx.clear();
+	// (the last map's entities, by handle: a new map's edicts can match one - same slot, same serial - so none kept)
+	s_links.clear();
+	s_trapLinks.clear();
+	s_teles.clear();
+	s_gates.clear();
+	s_switches.clear();
+	s_equips.clear();
+	s_arenas.clear();
+	s_arenaOf.clear();
+	s_hurtEnts.clear();
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_bot[i].thing = nullptr;
 }
 
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)

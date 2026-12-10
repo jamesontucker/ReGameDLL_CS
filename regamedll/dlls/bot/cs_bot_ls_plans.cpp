@@ -2949,7 +2949,8 @@ void P::Flights()
 		if (!t.flying)
 			continue;
 		CBaseEntity *e = t.ent;
-		bool gone = !e || (e->pev->effects & EF_NODRAW) || (e->pev->flags & FL_KILLME) || gpGlobals->time - t.time > 12.0f || gpGlobals->time < t.time;
+		// (the clock checks first: a throw from before a map change never has its handle followed)
+		bool gone = gpGlobals->time < t.time || gpGlobals->time - t.time > 12.0f || !e || (e->pev->effects & EF_NODRAW) || (e->pev->flags & FL_KILLME);
 		if (!gone)
 		{
 			t.pos = e->pev->origin;

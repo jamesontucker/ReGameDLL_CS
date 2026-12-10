@@ -321,6 +321,11 @@ void EXT_FUNC ClientDisconnect(edict_t *pEntity)
 
 	// Loner-Strike: a game mode's role and ties for this slot (bot/cs_bot_ls_modes.cpp)
 	LsModePlayerGone(ENTINDEX(pEntity));
+	// Loner-Strike: no kart or mounted gun keeps it as its driver (raw pointers; ls_vehicles.cpp) - even at game over
+	{
+		int LsVehForgetPlayer(CBaseEntity *pPlayer);
+		LsVehForgetPlayer(pPlayer);
+	}
 
 	if (!g_pGameRules->IsGameOver())
 	{

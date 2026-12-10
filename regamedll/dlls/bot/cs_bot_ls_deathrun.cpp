@@ -1724,6 +1724,10 @@ void LsDrMapStart()
 	s_idx.clear();
 	s_zeIndexed = false;
 	s_zeIndexedFor = -1;
+	// (the last map's buttons and doors, by handle: a new map's edicts can match one - same slot, same serial; trap indexes
+	// the bots hold are checked against the list's size)
+	s_traps.clear();
+	s_doorLinks.clear();
 }
 
 void LsZeNavRepair()

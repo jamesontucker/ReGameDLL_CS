@@ -362,6 +362,12 @@ void CCSBotManager::AddServerCommands()
 void CCSBotManager::ServerDeactivate()
 {
 	m_bServerActive = false;
+	// Loner-Strike: the old map's entities and nav are about to go - nothing held on to them past here (ServerActivate
+	// clears again before the new nav loads)
+	void LsRideMapStart(); void LsIoMapStart(); void LsDrMapStart();
+	LsRideMapStart();
+	LsIoMapStart();
+	LsDrMapStart();
 }
 
 void CCSBotManager::ClientDisconnect(CBasePlayer *pPlayer)

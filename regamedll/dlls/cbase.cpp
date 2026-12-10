@@ -1628,6 +1628,13 @@ void OnFreeEntPrivateData(edict_t *pEnt)
 	if (!pEntity)
 		return;
 
+	// Loner-Strike: a player's memory freed (its slot reused by a new bot, a map's end): no kart or mounted gun points at it
+	if (pEntity->IsPlayer())
+	{
+		int LsVehForgetPlayer(CBaseEntity *pPlayer);
+		LsVehForgetPlayer(pEntity);
+	}
+
 #ifdef REGAMEDLL_FIXES
 	// FIXED: Ensure this item will be removed from the owner player's inventory 'm_rgpPlayerItems[]'
 	// to avoid dangling pointers
