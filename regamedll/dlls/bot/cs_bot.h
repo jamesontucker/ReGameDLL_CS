@@ -1267,6 +1267,7 @@ public:
 	bool LsDoctrineNades();
 	bool LsDoctrineExitKill();						// era doctrine: a saving CT on the Ts' way out of the site (true: it sees to the save)							// era doctrine's own throws (LsNadeUpdate): true when one is on its way
 	bool LsDocInfoHe();
+	bool LsDocRetakeNades();
 	void LsDocTPost();
 	void LsDocWallbang();
 	void LsDocSpawnCall();
@@ -2230,9 +2231,10 @@ bool LsHintsCosts();
 void LsPlansRegister();
 void LsDoctrineRegister();
 // bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
-enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256, LSD_EXITKILL = 512, LSD_FAKEDEFUSE = 1024 };
+enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256, LSD_EXITKILL = 512, LSD_FAKEDEFUSE = 1024, LSD_RETAKEECO = 2048 };
 bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
 bool LsDoctrineCtSave();						// bomb down, retake not on: the CTs save together
+bool LsDoctrineNoSave(CCSBot *me);				// bomb down on an eco round's Ts, the retake on for it: no save
 float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline);	// a T plan's default deadline (era timing)
 bool LsTradeSwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out);	// a spot a short run off that sees him, not along his shot (cs_bot_ls_plans.cpp)
 bool LsPlanTrading(CCSBot *me);				// a plan's trade has it already

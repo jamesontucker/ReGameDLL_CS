@@ -11,7 +11,7 @@
 *                     16 pop flashes          32 info HEs and HE stacks
 *                     64 early wallbang spam  128 spawn-based calls
 *                    256 CT collapse / fall-back   512 exit-kill saves
-*                   1024 fake-defuse tap
+*                   1024 fake-defuse tap       2048 retake vs eco
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -50,6 +50,10 @@
 *   - Fake-defuse tap (1024): the last CT alive, on the bomb with time to spare and the Ts hidden (none seen for
 *     a few seconds), starts the defuse and lets go half a second in - the sound draws the Ts out - then holds an
 *     angle a few seconds before going back to it for real (LsDocFakeDefuse).
+*   - Retake vs eco (2048): when the Ts ecoed or saved this round (a third or fewer of them with a primary when
+*     the round got going) and the bomb is down, the CTs who can make it retake straight - no save, switch 1's or
+*     the brain's own (LsDoctrineNoSave) - and those with HEs throw them onto the bomb, where the Ts sit, from
+*     their way in before going in (LsDocRetakeNades).
 *
 */
 
@@ -87,6 +91,7 @@ struct LsDocBot
 	Vector exitSpot;
 	int fake = 0;				// fake defuse: 0 not looked at, 1 tapping, 2 done, 3 not this round
 	float fakeAt = 0.0f, fakeFor = 0.0f;
+	bool retakeHe = false;		// its retake HE looked at
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -116,6 +121,8 @@ struct LsDocTeam
 	int collapseZone = -1, collapseBy = 0;
 	Vector collapsePos;
 	int exitSavers = 0;			// CTs gone to exit-kill spots
+	int ecoKnown = 0;			// the Ts' buy read: 0 not yet, 1 bought, 2 eco or save
+	float retakeHeAt = -100.0f;	// the CTs' last retake HE
 };
 static LsDocTeam s_docTeam[2];
 
@@ -300,10 +307,43 @@ static const LsPostPlant &LsPostPlantNow()
 	return s_pp;
 }
 
+// The Ts on an eco or a save this round: a third or fewer with a primary once the round got going
+static bool LsDocTEco()
+{
+	LsDocTeam &t = LsDocTeamOf(CT);
+	if (t.ecoKnown == 0 && !CSGameRules()->IsFreezePeriod() && TheCSBots()->GetElapsedRoundTime() >= 3.0f)
+	{
+		int ts = 0, guns = 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+			if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsAlive() || pPlayer->m_iTeam != TERRORIST)
+				continue;
+			ts++;
+			if (pPlayer->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT])
+				guns++;
+		}
+		t.ecoKnown = (ts >= 2 && guns * 3 <= ts) ? 2 : 1;
+	}
+	return t.ecoKnown == 2;
+}
+
 // The CTs' call with the bomb down: save, not retake (asked by LsSaveCheck)
 bool LsDoctrineCtSave()
 {
-	return LsDoctrineOn(LSD_CTSAVE) && LsPostPlantNow().ctSave;
+	if (!LsDoctrineOn(LSD_CTSAVE))
+		return false;
+	const LsPostPlant &pp = LsPostPlantNow();
+	// (against an eco's Ts the retake's on while there's time for it)
+	if (LsDoctrineOn(LSD_RETAKEECO) && LsDocTEco() && !pp.tWon)
+		return false;
+	return pp.ctSave;
+}
+
+// The bomb down by an eco round's Ts and this CT can still get there and defuse: no save, a straight retake
+bool LsDoctrineNoSave(CCSBot *me)
+{
+	return me->m_iTeam == CT && LsDoctrineOn(LSD_RETAKEECO) && TheCSBots()->IsBombPlanted() && LsDocTEco() && me->LsRetakeRush();
 }
 
 // A T plan with no deadline of its own: in by 0:45 left (0: leave it be)
@@ -342,6 +382,9 @@ void CCSBot::LsDoctrineTick()
 	}
 	else if (m_iTeam == CT)
 	{
+		// (the Ts' buy read early, while they all still have what they bought)
+		if (LsDoctrineOn(LSD_RETAKEECO))
+			LsDocTEco();
 		LsDocWallbang();
 		LsDocCollapse();
 		LsDocFakeDefuse();
@@ -433,6 +476,42 @@ bool CCSBot::LsDoctrineNades()
 		return false;
 	if (LsDoctrineOn(LSD_INFOHE) && !TheCSBots()->IsBombPlanted() && LsHasNade(WEAPON_HEGRENADE) && LsDocInfoHe())
 		return true;
+	if (m_iTeam == CT && TheCSBots()->IsBombPlanted() && LsDocRetakeNades())
+		return true;
+	return false;
+}
+
+// A CT's nades on the way back to the planted bomb
+bool CCSBot::LsDocRetakeNades()
+{
+	LsDocBot &d = LsDocOf(this);
+	LsDocTeam &t = LsDocTeamOf(CT);
+	float now = gpGlobals->time;
+	Vector bomb, aim, burst;
+	if (!LsPlantedBomb(&bomb))
+		return false;
+	float dist = float((bomb - pev->origin).Length());
+
+	// against an eco: HEs onto the bomb, where they sit, before going in - one after another, from each way in
+	if (!d.retakeHe && LsHasNade(WEAPON_HEGRENADE) && LsDoctrineNoSave(this) && dist > 450.0f && dist < 1300.0f && now - t.retakeHeAt > 1.5f)
+	{
+		d.retakeHe = true;
+		Vector toMe = pev->origin - bomb;
+		toMe.z = 0.0f;
+		toMe.NormalizeInPlace();
+		Vector spots[2] = { bomb + Vector(0, 0, 20.0f), bomb + toMe * 220.0f + Vector(0, 0, 20.0f) };
+		for (const Vector &spot : spots)
+		{
+			if (LsPlanThrow(WEAPON_HEGRENADE, spot, 250.0f, &aim, &burst) && LsHeSafe(this, burst))
+			{
+				t.retakeHeAt = now;
+				m_lsNadeBurst = burst;
+				LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(1.0f, 2.0f));
+				LsTraceNote("doctrine: retake vs eco, an HE onto the bomb first");
+				return true;
+			}
+		}
+	}
 	return false;
 }
 

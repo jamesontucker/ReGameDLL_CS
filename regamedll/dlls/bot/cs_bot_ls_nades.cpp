@@ -1236,7 +1236,7 @@ void CCSBot::LsSaveCheck()
 	{
 		// the odds evened up: back to playing
 		bool teamSave = m_iTeam == CT && planted && LsDoctrineCtSave();
-		if ((GetFriendsRemaining() > 0 && !teamSave) || GetEnemiesRemaining() < (teamSave ? 1 : 2))
+		if ((GetFriendsRemaining() > 0 && !teamSave) || GetEnemiesRemaining() < (teamSave ? 1 : 2) || LsDoctrineNoSave(this))
 		{
 			m_lsSaving = false;
 			SetDisposition(ENGAGE_AND_INVESTIGATE);
@@ -1301,7 +1301,8 @@ void CCSBot::LsSaveCheck()
 	// (era doctrine: with the bomb down and the retake not on, the CTs save together - whatever they hold, nobody
 	// walks in alone while the others save)
 	bool teamSave = m_iTeam == CT && bombMap && planted && LsDoctrineCtSave();
-	if (m_lsSaveDecided || (GetFriendsRemaining() > 0 && !teamSave) || (GetEnemiesRemaining() < 3 && !teamSave) || IsDefusingBomb() || GetHostageEscortCount() > 0)
+	if (m_lsSaveDecided || (GetFriendsRemaining() > 0 && !teamSave) || (GetEnemiesRemaining() < 3 && !teamSave) || IsDefusingBomb() || GetHostageEscortCount() > 0
+		|| LsDoctrineNoSave(this))
 		return;
 
 	// a gun worth keeping
