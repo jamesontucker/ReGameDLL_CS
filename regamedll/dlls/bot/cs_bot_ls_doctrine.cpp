@@ -12,7 +12,7 @@
 *                     64 early wallbang spam  128 spawn-based calls
 *                    256 CT collapse / fall-back   512 exit-kill saves
 *                   1024 fake-defuse tap       2048 retake vs eco
-*                   4096 retake split by ways in
+*                   4096 retake split by ways in   8192 retake regroup
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -60,6 +60,10 @@
 *     more, and not one reached through the site), instead of the brain's own split by compass sides; on a
 *     one-lane site the first CT near the lane smokes it off from the site and one flashes in before they enter
 *     (LsDocRetakeSplit, LsDocRetakeNades).
+*   - Retake regroup (8192): a CT on the retake who gets to the site's edge (600-1150 from the bomb) waits where
+*     he is till a second CT is that close too - five seconds at most, less if the clock says go - then they go
+*     in together, each with a flash throwing it in first (no far staging spot: that stack design lost its A/B)
+*     (LsDocRetakeGroup, the flash in LsDocRetakeNades).
 *
 */
 
@@ -100,6 +104,7 @@ struct LsDocBot
 	bool retakeHe = false;		// its retake HE looked at
 	bool wayPicked = false;		// its way into the site picked (or no need)
 	bool laneSmokeTried = false, laneFlashTried = false;
+	bool groupDone = false, groupWaited = false, groupFlash = false;	// the retake regroup: through, waited, its flash to throw
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -133,6 +138,8 @@ struct LsDocTeam
 	float retakeHeAt = -100.0f;	// the CTs' last retake HE
 	int wayCount[4] = {};		// CTs sent in by each of the site's ways
 	bool laneSmoked = false, laneFlashed = false;	// a one-lane site's retake smoke and flash
+	float groupFirst = 0.0f;	// the retake regroup: the first at the site's edge, and the go
+	bool groupGo = false;
 };
 static LsDocTeam s_docTeam[2];
 
@@ -523,6 +530,7 @@ void CCSBot::LsDoctrineTick()
 		LsDocCollapse();
 		LsDocFakeDefuse();
 		LsDocRetakeSplit();
+		LsDocRetakeGroup();
 	}
 }
 
@@ -645,6 +653,29 @@ bool CCSBot::LsDocRetakeNades()
 				LsTraceNote("doctrine: retake vs eco, an HE onto the bomb first");
 				return true;
 			}
+		}
+	}
+
+	// the regroup's go: its flash in first
+	if (d.groupFlash)
+	{
+		d.groupFlash = false;
+		Vector corner, beyond;
+		if (!LsNadeCorner(&corner, &beyond))
+		{
+			Vector in = bomb - pev->origin;
+			in.z = 0.0f;
+			in.NormalizeInPlace();
+			corner = pev->origin + in * 300.0f + Vector(0, 0, HalfHumanHeight);
+			beyond = bomb + Vector(0, 0, HalfHumanHeight);
+		}
+		bool seen = true;
+		if (LsHasNade(WEAPON_FLASHBANG) && LsPlanFlash(corner, beyond, &aim, &burst, &seen) && LsFlashSafe(burst, false))
+		{
+			m_lsNadeBurst = burst;
+			LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(2.0f, 4.0f));
+			LsTraceNote("doctrine: retake, in together - flash first");
+			return true;
 		}
 	}
 
@@ -1244,4 +1275,62 @@ void CCSBot::LsDocFakeDefuse()
 	d.fakeAt = now;
 	d.fakeFor = RANDOM_FLOAT(0.4f, 0.8f);
 	LsTraceNote("doctrine: fake defuse tap");
+}
+
+// A retake: at the site's edge, a short wait for a second CT, then in together
+void CCSBot::LsDocRetakeGroup()
+{
+	if (!LsDoctrineOn(LSD_RETAKEGROUP) || !TheCSBots()->IsBombPlanted())
+		return;
+	LsDocBot &d = LsDocOf(this);
+	bool holding = LsPuppetActive() && FStrEq(m_lsPuppet.holdTag, "ld");
+	Vector bomb;
+	if (d.groupDone || !LsPlantedBomb(&bomb))
+		return;
+	if (!LsRetakeRush() || IsDefusingBomb() || GetFriendsRemaining() == 0 || IsAttacking() || (!LsFree() && !holding))
+		return;
+	float dist = float((bomb - pev->origin).Length());
+	if (dist > 1150.0f)
+		return;
+	// (in already: nothing to wait for)
+	if (dist < 600.0f && !holding)
+	{
+		d.groupDone = true;
+		return;
+	}
+	LsDocTeam &t = LsDocTeamOf(CT);
+	float now = gpGlobals->time;
+	if (!t.groupGo)
+	{
+		int near = 1;
+		LsForTeammates(this, [&](CBasePlayer *pPlayer) {
+			if ((pPlayer->pev->origin - bomb).IsLengthLessThan(1250.0f))
+				near++;
+		});
+		if (t.groupFirst <= 0.0f)
+			t.groupFirst = now;
+		float takes = m_bHasDefuser ? 5.0f : 10.0f;
+		if (near >= 2 || now - t.groupFirst > 5.0f || TheCSBots()->GetBombTimeLeft() < dist / 230.0f + takes + 8.0f)
+			t.groupGo = true;
+	}
+	if (!t.groupGo)
+	{
+		// standing where it is (anything happening - a sound close by, a shot - ends the hold)
+		m_lsPuppet.any = true;
+		m_lsPuppet.holdUntil = now + 0.6f;
+		Q_strlcpy(m_lsPuppet.holdTag, "ld");
+		if (!d.groupWaited)
+		{
+			d.groupWaited = true;
+			LsWhy("doctrine: retake - waiting at the site's edge for a second");
+		}
+		return;
+	}
+	d.groupDone = true;
+	if (holding)
+		m_lsPuppet.holdUntil = 0.0f;
+	d.groupFlash = LsHasNade(WEAPON_FLASHBANG);
+	Hurry(4.0f);
+	if (d.groupWaited)
+		LsWhy("doctrine: retake - in together");
 }
