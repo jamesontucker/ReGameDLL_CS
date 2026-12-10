@@ -9,11 +9,11 @@
 *   lsp 1
 *   throw id=1 kind=smoke at=x,y,z view=pitch,yaw vel=x,y,z pv=x,y,z land=x,y,z how=stand|duck|jump|run name=...
 *   plan t|ct [when=any|pistol|broke] [often=never|rarely|normal|often] [modes=a,b] [size=] [min=]
-*        [extras=big|even|free|1-4] [buy=save|force] [deadline=secs] [limit=times a half] [hit=x,y,z hits=2] name=Long split
+*        [extras=big|even|free|1-5] [buy=save|force] [deadline=secs] [limit=times a half] [hit=x,y,z hits=2] name=Long split
 *   group 3 [for=awp|entry|support|lurk|bomb|caller|anchor|rotator] [pri=1-9] [need=1] [gun=awp|rifle|smg|cheap|save]
 *        [move=walk] [knife=1] [job=entry|trade|flank|bait|alive] [rotate=never] name=Long
 *   who name=...                        (the group before it: a bot by name, if it's there)
-*   stop x y z [do=go|wait|hold] [for=secs] [until=secs into the round] [group=1-4] [or=contact,kill,smoke]
+*   stop x y z [do=go|wait|hold] [for=secs] [until=secs into the round] [group=1-5] [or=contact,kill,smoke]
 *        [throw=flash,smoke,he,#1] [on=contact] [yaw=]       (a group's first: where it sets off from)
 *   post x y z [yaw=]                   (the group's spots once the bomb's down: Ts hold them, CTs meet there first)
 *   finish name=...                     (the plan's an early part: the caller picks one of these after it)
@@ -739,7 +739,7 @@ void P::Parse(const std::string &text)
 				p.least = clamp(Q_atoi(key("min")), 0, 32);
 				v = key("extras");
 				p.extras = !Q_stricmp(v, "big") ? X_BIG : !Q_stricmp(v, "even") ? X_EVEN : !Q_stricmp(v, "free") ? X_FREE
-					: (v[0] >= '1' && v[0] <= '4' && !v[1]) ? X_GROUP + v[0] - '1' : X_AUTO;
+					: (v[0] >= '1' && v[0] < '1' + MAX_GROUPS && !v[1]) ? X_GROUP + v[0] - '1' : X_AUTO;
 				v = key("buy");
 				p.buy = !Q_stricmp(v, "save") ? G_SAVE : !Q_stricmp(v, "force") ? G_CHEAP : G_ANY;
 				p.hasHit = ReadVec(key("hit"), &p.hit);
@@ -802,7 +802,7 @@ void P::Parse(const std::string &text)
 				if (!ReadFloats(key("until"), &s.until, 1) || s.until < 0.0f || s.until > 600.0f)
 					s.until = 0.0f;
 				v = key("group");
-				s.group = (v[0] >= '1' && v[0] <= '4' && !v[1]) ? v[0] - '1' : -1;
+				s.group = (v[0] >= '1' && v[0] < '1' + MAX_GROUPS && !v[1]) ? v[0] - '1' : -1;
 				std::string ors = key("or");
 				s.orBits = (InList(ors, "contact") ? OR_CONTACT : 0) | (InList(ors, "kill") ? OR_KILL : 0) | (InList(ors, "smoke") ? OR_SMOKE : 0);
 				v = key("yaw");
