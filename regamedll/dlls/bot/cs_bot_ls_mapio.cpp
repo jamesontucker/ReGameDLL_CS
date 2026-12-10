@@ -1689,6 +1689,7 @@ struct Bot
 	float huntUntil = 0.0f;
 	float teleAt = -99.0f;		// walking (or running off a ledge) into a teleport its path goes through
 	int teleLink = -1;			// ...which link
+	bool rescue = false;		// its press opens the way out of a hurt zone about to come on, with people in it
 		// in an arena, the last few apart: on to where it's going till then
 };
 static Bot s_bot[MAX_CLIENTS + 1];
@@ -1782,11 +1783,15 @@ bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
 
 // -1 no way (a shut gate, a deadly floor, a teleport that doesn't send you there now); a teleport
 // link costs a short walk, not the distance between the two ends
+bool LsHzAreaBlocked(CCSBot *bot, int i);	// (hurt zones, below)
 float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
 {
 	int i = LsIo::Index(area);
 	if (i < 0)
 		return dist;
+	// (into a hurt zone that's on or about to come on: not while it's like that)
+	if (LsHzAreaBlocked(bot, i))
+		return -1.0f;
 	bool full = LsIoFull();
 	// (a teleport's trigger that sends you into a trap: never; one into a trap or off the nav that only
 	// takes in part of the area: the long way round if there is one)
@@ -2119,6 +2124,15 @@ void CCSBot::LsIoTick()
 
 	int has = LsIoHas(this);
 	int rank = LsIo::Rank(has);
+
+	// 0. people shut in a floor that's about to turn deadly, and a button it can get to that opens their way out:
+	// that before anything else (fun_allinone: the first out through the airlock picks an arena, and that press
+	// lowers the wall across the spawn rooms' ways out - a bot that went for a gun instead left the rest to the lasers)
+	{
+		bool LsHzRescue(CCSBot *me, int at);
+		if (LsHzRescue(this, at))
+			return;
+	}
 
 	// 1. a gun: nothing worth fighting with and a place that hands one out within reach
 	if (rank < 2)
@@ -2869,6 +2883,13 @@ void LsIoCommand()
 		CONSOLE_ECHO("ls_io: nothing read (bot_ls_mapio %s, nav areas %d)\n", cv_bot_ls_mapio.string, int(TheNavAreaList.size()));
 		return;
 	}
+	// ls_io hurt: hurt zones that come on - when the map's timers say, what was seen
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "hurt"))
+	{
+		void LsHzList();
+		LsHzList();
+		return;
+	}
 	// ls_io way <x> <y> <z> <x2> <y2> <z2>: how the flood gets from one spot to another, area by area
 	if (CMD_ARGC() >= 8 && FStrEq(CMD_ARGV(1), "way"))
 	{
@@ -3095,4 +3116,563 @@ CNavNode *LsIoSeedSearch(std::vector<int> &seeded)
 		return new CNavNode(&pos, &n, nullptr);
 	}
 	return nullptr;
+}
+
+// ---- hurt zones that switch on ---------------------------------------------------------------------------
+// A trigger_hurt the map switches on kills whoever stands in it then. fun_allinone's spawn rooms are one: a
+// multi_manager ("reset", running from the round's restart) toggles the rooms' trigger_hurt on 24 s later and off
+// at 26, and everyone still in either room dies - on cut6/cut7b 3-38 bots in ten minutes, nearly all in rounds where
+// a whole room stayed: waiting a turn at the airlock button, or hunting about the room with nothing to do, though both
+// rooms have open ways out to the button corridors.
+// What the map's own timers say is read as it runs: every multi_manager counting down (and what it starts in
+// turn - other managers, trigger_relays, with their delays) gives the moments each zone's name gets fired, and
+// each firing toggles it, so a zone knows when it comes on and goes off again. A zone nothing readable switches
+// (a button's trap with a delay of its own, a mover) falls back on what was seen: the time into the round it came on
+// in an earlier round. A bot in a zone that's due gets out to the nearest floor outside it, early enough to walk it,
+// before anything else (a button, a ride, an arena); one with nothing to do in it (waiting its turn at a button,
+// hunting about) doesn't wait there once it's counting down; and no path goes into one that's on or about to be.
+
+cvar_t cv_bot_ls_hurtzone = { "bot_ls_hurtzone", "1", FCVAR_SERVER, 1.0f, nullptr };	// 0: none of this (as before)
+// (the press that lets people out of a sealed zone: off by default - measured on fun_allinone it didn't cut the wipes,
+// 2-47 deaths in ten runs against 0-34 without it; the bot sent to the arena button got there too late or picked one it
+// couldn't reach from inside the airlock)
+cvar_t cv_bot_ls_hurtzone_rescue = { "bot_ls_hurtzone_rescue", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+namespace LsHz
+{
+struct Zone
+{
+	EntityHandle<CBaseEntity> ent;
+	bool armed = false;			// starts off, or something can fire it: a floor that can turn deadly
+	bool wasOn = false;
+	bool timed = false;			// the map's timers have said when it comes on (then the round-time guess isn't used)
+	float onAt = -1.0f;			// round time it came on in an earlier round, nothing readable having said so (-1 never)
+	float lastFor = 2.0f;		// how long it stayed on last time
+	float onSince = -1.0f;
+	float nextOn = -1.0f;		// from the timers: when it comes on next (-1 not known), and goes off after that
+	float nextOff = -1.0f;
+	float saidOn = -1.0f;		// (trace: the moment the timers said it'd come on, to check against when it did)
+	Vector lo, hi;
+};
+static std::vector<Zone> s_zones;
+static char s_map[64] = "";
+static float s_round = -1.0f, s_updAt = 0.0f;
+static std::vector<unsigned char> s_areaZone;	// map I/O area index -> 1 + zone (0: none; the first zone it's in)
+static int s_areaNavLoads = -1;
+static size_t s_areaCount = 0;
+
+static CBaseEntity *Ent(const Zone &z)
+{
+	CBaseEntity *p = z.ent;
+	return (p && p->pev && !(p->pev->flags & FL_KILLME) && !FNullEnt(p->edict())) ? p : nullptr;
+}
+
+static bool Live(CBaseEntity *p)
+{
+	return p && p->pev->solid != SOLID_NOT;
+}
+
+static bool InBox(const Zone &z, const Vector &feet, float pad)
+{
+	return feet.x > z.lo.x - pad && feet.x < z.hi.x + pad && feet.y > z.lo.y - pad && feet.y < z.hi.y + pad
+		&& feet.z + HumanHeight > z.lo.z && feet.z < z.hi.z + 2.0f;
+}
+
+static bool MmRunning(CMultiManager *m)
+{
+	return m->m_pfnThink && m->pev->nextthink > 0.0f && m->m_startTime > 0.0f && m->m_index < m->m_cTargets;
+}
+
+// The moments a name gets fired from now on by what's counting down: a manager fires each of its targets at its
+// start + that target's delay; a manager or relay it fires counts on from then (up to 4 deep)
+static void Fires(const char *name, float at, int depth, const char *want, std::vector<float> &out)
+{
+	if (!name || !name[0] || out.size() > 32)
+		return;
+	if (!Q_strcmp(name, want))
+		out.push_back(at);
+	if (depth >= 4)
+		return;
+	for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByTargetname(p, name)) != nullptr;)
+	{
+		if (p->pev->flags & FL_KILLME)
+			continue;
+		if (FClassnameIs(p->pev, "multi_manager"))
+		{
+			CMultiManager *m = static_cast<CMultiManager *>(p);
+			if (!m->m_pfnUse)
+				continue;	// (still counting: firing it again does nothing)
+			for (int j = 0; j < m->m_cTargets && j < MAX_MM_TARGETS; j++)
+				Fires(STRING(m->m_iTargetName[j]), at + m->m_flTargetDelay[j], depth + 1, want, out);
+		}
+		else if (FClassnameIs(p->pev, "trigger_relay") && !FStringNull(p->pev->target))
+			Fires(STRING(p->pev->target), at + static_cast<CBaseDelay *>(p)->m_flDelay, depth + 1, want, out);
+	}
+}
+
+static void Build()
+{
+	std::vector<Zone> old;
+	old.swap(s_zones);
+	for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByClassname(p, "trigger_hurt")) != nullptr;)
+	{
+		if (p->pev->dmg < 10.0f || (p->pev->flags & FL_KILLME) || s_zones.size() >= 64)
+			continue;
+		Zone z;
+		z.ent = EntityHandle<CBaseEntity>(p);
+		z.lo = p->pev->absmin;
+		z.hi = p->pev->absmax;
+		z.wasOn = Live(p);
+		z.armed = (p->pev->spawnflags & SF_TRIGGER_HURT_START_OFF) || (!FStringNull(p->pev->targetname) && LsIo::Targeted(STRING(p->pev->targetname)));
+		for (const Zone &o : old)
+			if (Ent(o) == p)
+			{
+				z.onAt = o.onAt;
+				z.timed = o.timed;
+				z.lastFor = o.lastFor;
+			}
+		if (z.armed)
+			s_zones.push_back(z);
+	}
+	s_areaNavLoads = -1;
+}
+
+// Which zone each map I/O area is in (its middle, a step's pad round the box)
+static void Areas()
+{
+	if (s_areaNavLoads == s_navLoads && s_areaCount == s_areas.size())
+		return;
+	s_areaNavLoads = s_navLoads;
+	s_areaCount = s_areas.size();
+	s_areaZone.assign(s_areas.size(), 0);
+	for (size_t i = 0; i < s_areas.size(); i++)
+		for (size_t k = 0; k < s_zones.size() && k < 250; k++)
+			if (InBox(s_zones[k], *s_areas[i]->GetCenter(), 16.0f))
+			{
+				s_areaZone[i] = (unsigned char)(k + 1);
+				break;
+			}
+}
+
+static void Update()
+{
+	if (cv_bot_ls_hurtzone.value <= 0.0f)
+		return;
+	float now = gpGlobals->time;
+	float rs = CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f;
+	if (Q_strcmp(s_map, STRING(gpGlobals->mapname)))
+	{
+		Q_strlcpy(s_map, STRING(gpGlobals->mapname));
+		s_zones.clear();
+		Build();
+		s_round = rs;
+		s_updAt = 0.0f;
+	}
+	else if (rs != s_round)
+	{
+		Build();	// (a round restart may have put entities back or removed them; what was learnt about ones still there is kept)
+		s_round = rs;
+	}
+	if (now < s_updAt && s_updAt < now + 1.0f)
+		return;
+	s_updAt = now + 0.2f;
+	s_zones.erase(std::remove_if(s_zones.begin(), s_zones.end(), [](const Zone &z) { return !Ent(z); }), s_zones.end());
+	if (s_zones.empty())
+		return;
+	// what's counting down now
+	std::vector<CMultiManager *> running;
+	for (CBaseEntity *p = nullptr; (p = UTIL_FindEntityByClassname(p, "multi_manager")) != nullptr;)
+		if (!(p->pev->flags & FL_KILLME) && MmRunning(static_cast<CMultiManager *>(p)))
+			running.push_back(static_cast<CMultiManager *>(p));
+	float t = now - rs;
+	std::vector<float> fires;
+	for (Zone &z : s_zones)
+	{
+		CBaseEntity *p = Ent(z);
+		bool on = Live(p);
+		if (on && !z.wasOn)
+		{
+			z.onSince = now;
+			if (!z.timed && t > 0.0f && t < 600.0f)
+				z.onAt = z.onAt < 0.0f ? t : Q_min(z.onAt, t);
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_hurtzone: zone %d on at %.1f (round %.1f s)%s\n", p->entindex(), now, t,
+					z.saidOn > 0.0f ? UTIL_VarArgs(", the timers said %.1f", z.saidOn) : ", nothing said so");
+			z.saidOn = -1.0f;
+		}
+		else if (!on && z.wasOn && z.onSince > 0.0f)
+			z.lastFor = Q_clamp(now - z.onSince, 0.5f, 30.0f);
+		z.wasOn = on;
+		z.nextOn = z.nextOff = -1.0f;
+		if (FStringNull(p->pev->targetname))
+			continue;
+		const char *name = STRING(p->pev->targetname);
+		fires.clear();
+		for (CMultiManager *m : running)
+			for (int j = m->m_index; j < m->m_cTargets && j < MAX_MM_TARGETS; j++)
+				Fires(STRING(m->m_iTargetName[j]), m->m_startTime + m->m_flTargetDelay[j], 1, name, fires);
+		if (fires.empty())
+			continue;
+		std::sort(fires.begin(), fires.end());
+		// (each firing toggles it: on, off, on...)
+		bool st = on;
+		for (float f : fires)
+		{
+			if (f < now - 0.05f)
+				continue;
+			st = !st;
+			if (st && z.nextOn < 0.0f && !on)
+				z.nextOn = f;
+			else if (!st && (on || z.nextOn >= 0.0f) && z.nextOff < 0.0f)
+				z.nextOff = f;
+		}
+		if (z.nextOn >= 0.0f)
+		{
+			z.timed = true;
+			z.saidOn = z.nextOn;
+		}
+	}
+}
+
+// Seconds till it's on (0: on now; a big number: nothing says it's coming)
+static float DueIn(const Zone &z, float now, float roundTime)
+{
+	CBaseEntity *p = Ent(z);
+	if (!p)
+		return 1.0e6f;
+	if (Live(p))
+		return 0.0f;
+	if (z.nextOn >= 0.0f)
+		return Q_max(0.0f, z.nextOn - now);
+	// (nothing readable: about the time into the round it came on before - only if the timers never said)
+	if (!z.timed && z.onAt > 0.0f && roundTime < z.onAt + z.lastFor + 1.0f)
+		return Q_max(0.0f, z.onAt - roundTime);
+	return 1.0e6f;
+}
+
+static float RoundTime()
+{
+	return gpGlobals->time - (CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+}
+
+static Vector Feet(CBasePlayer *p)
+{
+	return p->pev->origin - Vector(0, 0, (p->pev->flags & FL_DUCKING) ? 18.0f : 36.0f);
+}
+
+// The zone it's standing in (or a step from), -1 none
+static int ZoneOf(const Vector &feet, float pad)
+{
+	for (size_t k = 0; k < s_zones.size(); k++)
+		if (Ent(s_zones[k]) && InBox(s_zones[k], feet, pad))
+			return int(k);
+	return -1;
+}
+} // namespace LsHz
+
+// A path into a zone that's on, or comes on before it'd be across (6 s), is no way - unless it's in that zone now
+// (its way out goes through it)
+bool LsHzAreaBlocked(CCSBot *bot, int i)
+{
+	using namespace LsHz;
+	if (cv_bot_ls_hurtzone.value <= 0.0f || s_zones.empty())
+		return false;
+	Areas();
+	if (i < 0 || i >= int(s_areaZone.size()) || !s_areaZone[i])
+		return false;
+	int k = s_areaZone[i] - 1;
+	if (k >= int(s_zones.size()) || DueIn(s_zones[k], gpGlobals->time, RoundTime()) > 6.0f)
+		return false;
+	return !InBox(s_zones[k], Feet(bot), 16.0f);
+}
+
+bool LsIoBusyElsewhere(CCSBot *bot);
+bool CCSBot::LsHurtZoneTick()
+{
+		if (cv_bot_ls_hurtzone.value <= 0.0f || !IsAlive() || IsUsingLadder())
+		return false;
+	LsHz::Update();
+	if (LsHz::s_zones.empty())
+		return false;
+	float now = gpGlobals->time;
+	if (now < m_lsHzAt && m_lsHzAt < now + 1.0f)
+		return now < m_lsHzUntil;
+	m_lsHzAt = now + 0.25f;
+	float t = LsHz::RoundTime();
+	if (CSGameRules() && CSGameRules()->IsFreezePeriod())
+		return false;
+	int k = LsHz::ZoneOf(LsHz::Feet(this), 16.0f);
+	if (k < 0)
+	{
+		m_lsHzUntil = 0.0f;
+		return false;
+	}
+	const LsHz::Zone &z = LsHz::s_zones[k];
+	float due = LsHz::DueIn(z, now, t);
+	if (due > 30.0f)
+	{
+		m_lsHzUntil = 0.0f;
+		return false;
+	}
+	if (cv_bot_ls_trace.value > 1.0f && now - m_lsHzNoteAt > 3.0f)
+	{
+		m_lsHzNoteAt = now;
+		LsTraceNote(UTIL_VarArgs("hurt zone: in it, due %.1f", due));
+	}
+	// the nearest floor outside every zone due before it'd get there: of the nearest few, the shortest walk
+	struct Cand { CNavArea *area; float d; };
+	std::vector<Cand> cands;
+	for (CNavArea *a : TheNavAreaList)
+	{
+		float d = float((*a->GetCenter() - pev->origin).Length());
+		if (d > 1500.0f)
+			continue;
+		bool bad = false;
+		for (const LsHz::Zone &o : LsHz::s_zones)
+			if (LsHz::InBox(o, *a->GetCenter(), 40.0f) && LsHz::DueIn(o, now, t) < 30.0f)
+			{
+				bad = true;
+				break;
+			}
+		if (!bad)
+			cands.push_back({ a, d });
+	}
+	std::sort(cands.begin(), cands.end(), [](const Cand &x, const Cand &y) { return x.d < y.d; });
+	PathCost cost(this, FASTEST_ROUTE, true);
+	Vector bestAt;
+	float bestWay = 1.0e9f;
+	for (size_t c = 0; c < cands.size() && c < 10; c++)
+	{
+		float way = m_lastKnownArea ? NavAreaTravelDistance(m_lastKnownArea, cands[c].area, cost) : -1.0f;
+		if (way >= 0.0f && way < bestWay)
+		{
+			bestWay = way;
+			bestAt = *cands[c].area->GetCenter();
+		}
+	}
+	if (bestWay > 1.0e8f)
+	{
+		// (no walk found to any of them: noted, and what it was doing - a ride, a button - goes on)
+		if (cv_bot_ls_trace.value > 0.0f && now - m_lsHzWayNoteAt > 3.0f)
+		{
+			m_lsHzWayNoteAt = now;
+			// (what's in the way: a plain walk to the nearest, and the floors round it a path can't use - shut gates, the zone)
+			ShortestPathCost plain;
+			float pw = (m_lastKnownArea && !cands.empty()) ? NavAreaTravelDistance(m_lastKnownArea, cands[0].area, plain) : -2.0f;
+			int gates = 0, zone = 0, other = 0, near = 0;
+			for (size_t i = 0; i < s_areas.size(); i++)
+			{
+				if ((*s_areas[i]->GetCenter() - pev->origin).IsLengthGreaterThan(400.0f))
+					continue;
+				near++;
+				if (!s_gateAt[i].empty() && LsIo::Blocked(int(i), nullptr))
+					gates++;
+				else if (LsHzAreaBlocked(this, int(i)))
+					zone++;
+				else if (LsIoCost(this, s_areas[i], nullptr, 1.0f) < 0.0f)
+					other++;
+			}
+			LsTraceNote(UTIL_VarArgs("hurt zone: no way out found (%d floors, nearest #%d plain walk %.0f; area #%d; within 400: %d, shut gates %d, zone %d, other %d; due %.1f)",
+				int(cands.size()), cands.empty() ? -1 : int(cands[0].area->GetID()), pw, m_lastKnownArea ? int(m_lastKnownArea->GetID()) : -1,
+				near, gates, zone, other, due));
+		}
+		m_lsHzUntil = 0.0f;
+		return false;
+	}
+	// when to go: on now - at once; due - in time to walk it with room to spare (a crowd, a door); and one with
+	// nothing to do in here (waiting its turn, hunting about the room) goes as soon as it's counting down
+	float walk = bestWay / 200.0f + 3.0f;
+	const char *why = nullptr;
+	if (due <= 0.0f)
+		why = "hurt zone: on - out of it";
+	else if (due < walk + 4.0f)
+		why = "hurt zone: out before it comes on";
+	else if (due < 20.0f && !::LsIoBusyElsewhere(this))
+		why = "hurt zone: not waiting in it";
+	if (!why)
+	{
+		m_lsHzUntil = 0.0f;
+		return false;
+	}
+	// (mid-fight it stays in the fight till it's close)
+	if ((IsAttacking() || m_isEnemyVisible) && due > walk + 1.0f)
+	{
+		if (cv_bot_ls_trace.value > 0.0f && now - m_lsHzWayNoteAt > 3.0f)
+		{
+			m_lsHzWayNoteAt = now;
+			LsTraceNote(UTIL_VarArgs("hurt zone: in a fight, due %.1f", due));
+		}
+		return false;
+	}
+	{
+		void LsIoDropWait(CCSBot *bot);
+		LsIoDropWait(this);
+	}
+	if (now >= m_lsHzUntil || (bestAt - m_lsHzGoal).IsLengthGreaterThan(48.0f) || !IsMovingTo())
+	{
+		LsWhy(why);
+		m_lsHzGoal = bestAt;
+		MoveTo(&m_lsHzGoal, FASTEST_ROUTE);
+	}
+	m_lsHzUntil = now + 1.0f;
+	Run();
+	return true;
+}
+
+// Step 0 of the map I/O think (above)
+bool LsHzRescue(CCSBot *me, int at)
+{
+	using namespace LsHz;
+	int mi = me->entindex();
+	if (cv_bot_ls_hurtzone.value <= 0.0f || cv_bot_ls_hurtzone_rescue.value <= 0.0f || mi < 1 || mi > MAX_CLIENTS)
+		return false;
+	LsIo::Bot &b = LsIo::s_bot[mi];
+	Update();
+	float now = gpGlobals->time, t = RoundTime();
+	int zk = -1;
+	if (ZoneOf(Feet(me), 16.0f) < 0)
+		for (size_t k = 0; k < s_zones.size() && zk < 0; k++)
+		{
+			float due = DueIn(s_zones[k], now, t);
+			if (due < 1.0f || due > 25.0f)
+				continue;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (p && p != me && p->IsAlive() && p->m_iTeam == me->m_iTeam && InBox(s_zones[k], Feet(p), 0.0f))
+				{
+					zk = int(k);
+					break;
+				}
+			}
+		}
+	if (zk < 0)
+	{
+		if (b.rescue)
+		{
+			b.rescue = false;
+			if (b.task == T_PRESS)
+				b.task = T_NONE;
+		}
+		return false;
+	}
+	if (b.rescue && b.task == T_PRESS && b.what >= 0 && b.what < int(s_switches.size()) && LsIo::SwitchReady(s_switches[b.what], me) && now - b.goalAt < 12.0f)
+		return true;	// (on its way to it: LsIoPostUpdate presses it)
+	b.rescue = false;
+	const Zone &z = s_zones[zk];
+	int best = -1;
+	float bestD = 1.0e9f;
+	int nReady = 0, nReach = 0, nOpen = 0, nShut = 0;
+	char shutBy[96] = "";
+	LsIo::Fx fx;
+	for (size_t si = 0; si < s_switches.size(); si++)
+	{
+		const LsIo::Switch &sw = s_switches[si];
+		if (sw.spotIdx < 0 || !LsIo::SwitchReady(sw, me) || LsIoHandsOff(me, int(si)))
+			continue;
+		nReady++;
+		bool reach = false;
+		for (auto &nr : sw.near)
+			if (LsIo::SpotReached(nr.first, sw.kind == SW_WALK ? Vector(sw.at.x, sw.at.y, nr.second.z) : nr.second, s_seen))
+				reach = true;
+		if (!reach)
+			continue;
+		nReach++;
+		LsIo::SwitchFx(sw, fx);
+		// (what it moves across the zone's floor or its edge: the more of it, the more likely it's the room's way out -
+		// fun_allinone's arena buttons move the wall across both spawn rooms' exits (18 floors), its airlock button two
+		// one-floor gates that let out only whoever's inside it. Where each gate stands now isn't used: a train's next
+		// stop isn't known from here)
+		int edge = 0;
+		for (CBaseEntity *pM : fx.movers)
+			for (size_t g = 0; g < s_gates.size(); g++)
+			{
+				if ((CBaseEntity *)s_gates[g].door != pM)
+					continue;
+				const LsIo::Gate &gt = s_gates[g];
+				for (size_t j = 0; j < gt.cand.size(); j++)
+					if (gt.cand[j] >= 0 && gt.cand[j] < int(s_areas.size()) && InBox(z, *s_areas[gt.cand[j]]->GetCenter(), 64.0f))
+						edge++;
+			}
+		nOpen += edge >= 3;
+		nShut += edge > 0 && edge < 3;
+		if (edge < 3)
+			continue;
+		// (and a walk there now: one still shut in an airlock gets itself out first)
+		{
+			PathCost cost(me, FASTEST_ROUTE, true);
+			CNavArea *from = me->GetLastKnownArea();
+			if (!from || sw.spotIdx >= int(s_areas.size()) || NavAreaTravelDistance(from, s_areas[sw.spotIdx], cost) < 0.0f)
+			{
+				Q_snprintf(shutBy, sizeof(shutBy), "no walk to '%s'", STRING(((CBaseEntity *)sw.ent)->pev->targetname));
+				continue;
+			}
+		}
+		float d = (sw.spot - me->pev->origin).Length() - 100.0f * float(edge);
+		if (d < bestD)
+		{
+			bestD = d;
+			best = int(si);
+		}
+	}
+	if (best < 0 || LsIoClaimed(me, best))
+	{
+		if (cv_bot_ls_trace.value > 0.0f && now - me->m_lsHzWayNoteAt > 3.0f)
+		{
+			me->m_lsHzWayNoteAt = now;
+			me->LsTraceNote(UTIL_VarArgs("hurt zone: teammates in it, no button to let them out (ready %d, in reach %d, moving its edge %d, a gate or two %d, claimed %d) %s",
+				nReady, nReach, nOpen, nShut, best >= 0, shutBy));
+		}
+		return false;
+	}
+	const LsIo::Switch &sw = s_switches[best];
+	b.task = T_PRESS;
+	b.what = best;
+	b.goal = sw.kind == SW_WALK ? Vector(sw.at.x, sw.at.y, sw.spot.z) : sw.spot;
+	b.goalIdx = sw.spotIdx;
+	b.pressSince = -1.0f;
+	b.goalAt = now;
+	b.rescue = true;
+	me->MoveTo(&b.goal, FASTEST_ROUTE);
+	me->LsWhy("fun: lets them out (a button that opens the way out of a floor about to turn deadly)");
+	return true;
+}
+
+// Getting out of a hurt zone: not held still for a turn it was waiting for in there
+void LsIoDropWait(CCSBot *bot)
+{
+	int me = bot->entindex();
+	if (me >= 1 && me <= MAX_CLIENTS && LsIo::s_bot[me].task == T_WAIT)
+		LsIo::s_bot[me].task = T_NONE;
+}
+
+// On its way out to something - a button, a gun, an arena, an enemy - that isn't in a hurt zone
+bool LsIoBusyElsewhere(CCSBot *bot)
+{
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	const LsIo::Bot &b = LsIo::s_bot[me];
+	if (b.task != T_PRESS && b.task != T_EQUIP && b.task != T_ARENA && b.task != T_ENEMY)
+		return false;
+	return LsHz::ZoneOf(b.goal - Vector(0, 0, HalfHumanHeight), 0.0f) < 0 && LsHz::ZoneOf(b.goal, 0.0f) < 0;
+}
+
+// ls_io hurt: the zones, what the timers say and what's been seen
+void LsHzList()
+{
+	using namespace LsHz;
+	Update();
+	float now = gpGlobals->time, t = RoundTime();
+	CONSOLE_ECHO("ls_io hurt: %d zones that can come on (bot_ls_hurtzone %s), round %.1f s\n", int(s_zones.size()), cv_bot_ls_hurtzone.string, t);
+	for (const Zone &z : s_zones)
+	{
+		CBaseEntity *p = Ent(z);
+		if (!p)
+			continue;
+		CONSOLE_ECHO("  zone %d '%s' dmg %.0f box %.0f %.0f %.0f - %.0f %.0f %.0f: %s; timers: %s; seen on at round %.1f s for %.1f s; due in %.1f\n",
+			p->entindex(), STRING(p->pev->targetname), p->pev->dmg, z.lo.x, z.lo.y, z.lo.z, z.hi.x, z.hi.y, z.hi.z, Live(p) ? "ON" : "off",
+			z.nextOn >= 0.0f ? UTIL_VarArgs("on in %.1f s, off %.1f s later", z.nextOn - now, z.nextOff >= 0.0f ? z.nextOff - z.nextOn : -1.0f) : (z.timed ? "nothing counting now" : "never said"),
+			z.onAt, z.lastFor, Q_min(DueIn(z, now, t), 9999.0f));
+	}
 }

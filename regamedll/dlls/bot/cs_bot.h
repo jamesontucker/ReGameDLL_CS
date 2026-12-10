@@ -2053,6 +2053,9 @@ public:
 	void LsIoPostUpdate();							// after the state machine: pressing a button
 	bool LsIoDropMeant() const;					// its path goes down here on purpose (a drop the nav means), not off an edge by mistake
 	void LsIoPathTick();							// in path movement: walking into a teleport, a gate shut since
+	bool LsHurtZoneTick();							// each think: out of a trigger_hurt that's on or that the map's timers bring on soon (true: getting out - cs_bot_ls_mapio.cpp)
+	float m_lsHzAt = 0.0f, m_lsHzUntil = 0.0f, m_lsHzNoteAt = -100.0f, m_lsHzWayNoteAt = -100.0f;
+	Vector m_lsHzGoal;
 	// Loner-Strike rides (cs_bot_ls_ride.cpp, bot_ls_ride): trains and lifts to stand on, to where they stop
 	void LsRideTick();								// each think (cs_bot_update.cpp): a ride on its path ahead, waiting, on, off
 	void LsRidePostUpdate();						// after the state machine: nothing pulls it off the ride
