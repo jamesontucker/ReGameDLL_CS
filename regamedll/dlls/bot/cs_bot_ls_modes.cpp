@@ -454,6 +454,12 @@ void LsModeMapStart()
 	s_lsTargetsAt = 0.0f;
 }
 
+// (the bots have goals to see to: a plan's posts)
+void LsModeWake()
+{
+	s_lsModeOn = true;
+}
+
 // A scripted mode (one that says it is one, or has creatures, a zone closing in, a peace): not the odd
 // goal or tag a plugin gave a bot once, which leaves s_lsModeOn set till the map changes
 bool LsModeActs()

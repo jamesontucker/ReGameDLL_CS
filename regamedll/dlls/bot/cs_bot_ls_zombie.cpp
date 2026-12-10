@@ -37,11 +37,14 @@
 
 #include "precompiled.h"
 bool LsZeOn();	// (cs_bot_ls_ze.cpp)
+#include <vector>
 
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
 static float s_zpLeapCd[MAX_CLIENTS + 1];		// a leap every that many seconds (0 none)
 static float s_zpRoundAt = -1.0f;				// the round the holdouts' state is for (its start)
+static float s_zpFirstAt = -1.0f;				// when the round's first zombies turned (-1 not yet)
+static bool s_zpFirst[MAX_CLIENTS + 1];			// ...who they were
 
 // ---- sides ----------------------------------------------------------------------------------
 
@@ -452,10 +455,17 @@ static void LsZpFindSpots()
 
 // A holdout for a group now: a good one near them, away from the zombies, not one that fell and
 // not one another group holds or is near (-1 none)
-static int LsZpPickSpot(const Vector &mid, int group)
+bool LsPlanHoldouts(std::vector<Vector> *out);	// (cs_bot_ls_plans.cpp)
+
+// (moving: the group's holdout fell and it moves on, zombies about - the run is where it gets caught: a
+// spot close by and not past the zombies, the plan's only when it's close too)
+static int LsZpPickSpot(const Vector &mid, int group, bool moving = false)
 {
 	int best = -1;
 	float bestScore = 0.0f;
+	// (the map's plan for the humans, if there's one this round: the holdouts it names come first)
+	std::vector<Vector> planned;
+	LsPlanHoldouts(&planned);
 	for (int i = 0; i < s_zpSpotCount; i++)
 	{
 		LsZpSpot &s = s_zpSpot[i];
@@ -468,14 +478,36 @@ static int LsZpPickSpot(const Vector &mid, int group)
 			continue;
 		// (near counts for a lot: the run there is where a group gets caught - people camp
 		// the good spot close by, not the best one across the map)
-		float score = s.score - LsZpDist2D(s.at, mid) / 700.0f - Q_fabs(s.at.z - mid.z) / 500.0f;
+		float far = LsZpDist2D(s.at, mid);
+		float score = s.score - far / (moving ? 350.0f : 700.0f) - Q_fabs(s.at.z - mid.z) / 500.0f;
+		for (const Vector &p : planned)
+			if (LsZpDist2D(p, s.at) < 500.0f && Q_fabs(p.z - s.at.z) < 150.0f && (!moving || far < 1200.0f))
+				score += 3.0f;
 		bool overrun = false;
+		Vector2D way = (s.at - mid).Make2D();
+		float wayLen = way.Length();
+		if (wayLen > 1.0f)
+			way = way / wayLen;
 		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
 			float d = (pZombie->pev->origin - s.at).Length();
 			if (d < 400.0f)
 				overrun = true;
 			else if (d < 900.0f)
 				score -= 0.8f * (900.0f - d) / 900.0f;
+			// (one between the group and the spot: the run goes past him)
+			if (moving && wayLen > 1.0f)
+			{
+				Vector2D z = (pZombie->pev->origin - mid).Make2D();
+				float along = DotProduct(z, way);
+				if (along > 0.0f && along < wayLen)
+				{
+					float off = (z - way * along).Length();
+					if (off < 350.0f)
+						score -= 1.5f;
+					else if (off < 700.0f)
+						score -= 0.6f;
+				}
+			}
 		});
 		// (near one that fell: the same zombies are there)
 		for (int k = 0; k < s_zpSpotCount; k++)
@@ -483,6 +515,19 @@ static int LsZpPickSpot(const Vector &mid, int group)
 				score -= 0.4f;
 		if (overrun)
 			continue;
+		// (in reach of another group's guns: a zombie on one is in the other's fire too - two camps
+		// across the map are two fights the zombies take one at a time)
+		float other = 1.0e9f;
+		for (int g = 0; g < s_zpGroups; g++)
+			if (g != group && s_zpGroup[g].base >= 0)
+				other = Q_min(other, LsZpDist2D(s_zpSpot[s_zpGroup[g].base].at, s.at));
+		if (other < 1.0e8f)
+		{
+			if (other >= 600.0f && other <= 1300.0f)
+				score += 0.6f;
+			else if (other > 2200.0f)
+				score -= 0.6f * Q_min(1.0f, (other - 2200.0f) / 1500.0f);
+		}
 		if (best < 0 || score > bestScore)
 		{
 			best = i;
@@ -492,9 +537,80 @@ static int LsZpPickSpot(const Vector &mid, int group)
 	return best;
 }
 
-static void LsZpSetBase(int g, int base)
+static void LsZpSetBase(int g, int base, const char *why = "start", int zombies = 0, int humans = 0);
+
+// The round's first holdout for a group, before anyone has turned: one every member can run to before the turn
+// (its walk on the nav from where each is, not a straight line), the best of the few best by the usual score; none
+// in time, the one the slowest gets to first. On dust2 at the turn half the humans were still on their way
+static int LsZpPickReachable(const int *ids, int n, int group, const Vector &mid)
+{
+	int zombies = 0;
+	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *) { zombies++; });
+	int first = LsZpPickSpot(mid, group);
+	if (zombies || first < 0 || !TheCSBots())
+		return first;
+	static cvar_t *s_delay = nullptr;
+	if (!s_delay)
+		s_delay = CVAR_GET_POINTER("zp_delay");
+	float delay = s_delay ? s_delay->value : 10.0f;
+	// (the turn came 13 s in with zp_delay 10, measured; a run is 230 a second, the first second or two spent turning round)
+	float reach = Q_max(0.0f, delay + 3.0f - TheCSBots()->GetElapsedRoundTime() - 1.5f) * 230.0f;
+	// the candidates: the usual pick, then the next best with it ruled out, up to six
+	int cand[6], nc = 0;
+	std::vector<int> was;
+	for (int k = 0; k < 6; k++)
+	{
+		int c = LsZpPickSpot(mid, group);
+		if (c < 0)
+			break;
+		cand[nc++] = c;
+		was.push_back(c);
+		s_zpSpot[c].fallen = true;	// (out of the running for the next pick; put back below)
+	}
+	for (int c : was)
+		s_zpSpot[c].fallen = false;
+	int best = -1, quickest = -1;
+	float quickestWalk = 1.0e9f;
+	for (int k = 0; k < nc; k++)
+	{
+		const LsZpSpot &sp = s_zpSpot[cand[k]];
+		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&sp.at);
+		float worst = 0.0f;
+		for (int i = 0; i < n && to; i++)
+		{
+			CBasePlayer *pHuman = UTIL_PlayerByIndex(ids[i]);
+			if (!pHuman || LsZpGroupOf(ids[i]) != group)
+				continue;
+			CNavArea *from = TheNavAreaGrid.GetNearestNavArea(&pHuman->pev->origin);
+			ShortestPathCost cost;
+			float walk = from ? NavAreaTravelDistance(from, to, cost) : -1.0f;
+			worst = Q_max(worst, walk < 0.0f ? 1.0e8f : walk);
+		}
+		if (worst < quickestWalk)
+		{
+			quickestWalk = worst;
+			quickest = cand[k];
+		}
+		if (best < 0 && worst <= reach)
+			best = cand[k];
+	}
+	int pick = best >= 0 ? best : quickest >= 0 ? quickest : first;
+	if (cv_bot_ls_trace.value > 0.0f)
+		UTIL_LogPrintf("LS_ZP reach g=%d reach=%.0f first=%d pick=%d in_time=%d slowest=%.0f\n", group, reach, first, pick, best >= 0 ? 1 : 0, quickestWalk);
+	return pick;
+}
+
+static void LsZpSetBase(int g, int base, const char *why, int zombies, int humans)
 {
 	LsZpGroup &grp = s_zpGroup[g];
+	// (bot_ls_trace: each holdout pick in the log - why, from where to where - to see which moves get groups caught)
+	if (cv_bot_ls_trace.value > 0.0f)
+	{
+		Vector from = grp.base >= 0 ? s_zpSpot[grp.base].at : Vector(0, 0, 0);
+		Vector to = base >= 0 ? s_zpSpot[base].at : Vector(0, 0, 0);
+		UTIL_LogPrintf("LS_ZP base g=%d why=%s from=%.0f,%.0f to=%.0f,%.0f dist=%.0f zombies=%d humans=%d members=%d t=%.1f\n", g, why, from.x, from.y, to.x, to.y,
+			grp.base >= 0 && base >= 0 ? LsZpDist2D(from, to) : -1.0f, zombies, humans, grp.members, TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f);
+	}
 	grp.base = base;
 	grp.pickedAt = gpGlobals->time;
 	grp.serial = (s_zpSerial += 1.0f);
@@ -614,7 +730,7 @@ static void LsZpPlanGroups()
 				at = at + UTIL_PlayerByIndex(ids[k])->pev->origin;
 				m++;
 			}
-		int base = LsZpPickSpot(m ? at / float(m) : mid, g);
+		int base = LsZpPickReachable(ids, n, g, m ? at / float(m) : mid);
 		if (base >= 0)
 			LsZpSetBase(g, base);
 	}
@@ -672,6 +788,7 @@ static void LsZpBaseUpkeep()
 	if (CSGameRules() && CSGameRules()->m_fRoundStartTime != s_zpRoundAt)
 	{
 		s_zpRoundAt = CSGameRules()->m_fRoundStartTime;
+		s_zpFirstAt = -1.0f;
 		for (int i = 0; i < s_zpSpotCount; i++)
 			s_zpSpot[i].fallen = false;
 		s_zpGroups = 0;
@@ -700,9 +817,17 @@ static void LsZpBaseUpkeep()
 		}
 		else if (s_zpGroup[g].members == 1 && s_zpGroups > 1)
 		{
+			// (the last of its group goes over to another only when it's close: a run across the map
+			// alone is where they were caught - 357 lone switches on dust2, 150 of them 800+ away)
 			int to = LsZpNearestGroup(pHuman->pev->origin, g);
+			if (to >= 0 && s_zpGroup[to].base >= 0 && LsZpDist2D(s_zpSpot[s_zpGroup[to].base].at, pHuman->pev->origin) > 900.0f)
+				to = -1;
 			if (to >= 0)
 			{
+				if (cv_bot_ls_trace.value > 0.0f)
+					UTIL_LogPrintf("LS_ZP lone bot=\"%s\" from_g=%d to_g=%d dist=%.0f t=%.1f\n", STRING(pHuman->pev->netname), g, to,
+						s_zpGroup[to].base >= 0 ? LsZpDist2D(s_zpSpot[s_zpGroup[to].base].at, pHuman->pev->origin) : -1.0f,
+						TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f);
 				s_zpGroupOf[i] = to;
 				s_zpGroup[g].members--;
 				s_zpGroup[to].members++;
@@ -742,7 +867,7 @@ static void LsZpBaseUpkeep()
 		{
 			int base = LsZpPickSpot(mid, g);
 			if (base >= 0)
-				LsZpSetBase(g, base);
+				LsZpSetBase(g, base, "none yet");
 			continue;
 		}
 		if (now - grp.pickedAt < 6.0f)
@@ -761,7 +886,7 @@ static void LsZpBaseUpkeep()
 		if ((zombies >= 2 && zombies >= humans) || (zombies >= 1 && humans == 0))
 		{
 			s_zpSpot[grp.base].fallen = true;
-			LsZpSetBase(g, LsZpPickSpot(mid, g));
+			LsZpSetBase(g, LsZpPickSpot(mid, g, true), "fell", zombies, humans);
 		}
 	}
 	LsZpCountGroups();
@@ -1406,6 +1531,34 @@ void CCSBot::LsZpHumanTick()
 	int me = entindex();
 	bool anyZombie = false;
 	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *) { anyZombie = true; });
+	// the round's first zombies: everyone who can see one shoots it, at once - a turn in the middle of the humans is
+	// the round (on dust2 the first one died in 26 of 42 rounds, but only after it had infected someone; half the
+	// humans near it hadn't fired at it 6 s on)
+	if (anyZombie && s_zpFirstAt < 0.0f)
+	{
+		s_zpFirstAt = now;
+		for (int i = 0; i <= MAX_CLIENTS; i++)
+			s_zpFirst[i] = false;
+		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) { s_zpFirst[pZombie->entindex()] = true; });
+	}
+	if (s_zpOn && anyZombie && s_zpFirstAt > 0.0f && now - s_zpFirstAt < 8.0f && !LsZpHero(me) && !IsOnLadder())
+	{
+		CBasePlayer *pFirst = nullptr;
+		float best = 1500.0f;
+		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+			float d = float((pZombie->pev->origin - pev->origin).Length());
+			if (s_zpFirst[pZombie->entindex()] && d < best && IsVisible(pZombie, true))
+			{
+				best = d;
+				pFirst = pZombie;
+			}
+		});
+		if (pFirst && (!IsAttacking() || GetEnemy() != pFirst))
+		{
+			Attack(pFirst);
+			LsWhy("zp: the first one - everyone on him");
+		}
+	}
 
 	// Zombie Escape: the run for the escape instead of a holdout (cs_bot_ls_ze.cpp)
 	if (LsZeHumanTick())
@@ -1810,10 +1963,19 @@ bool CCSBot::LsZpReload()
 		LsWhy("zp: dry, nobody covering: the pistol");
 		return true;
 	}
-	// (a reload in a gap, while a partner keeps them busy - or none close at all: topped up
-	// before the next one comes, not run dry with it on top)
-	if ((covered && !mateReloading && ratio < 0.5f && near > 450.0f && (!IsEnemyVisible() || near > 700.0f))
-		|| (ratio < 0.6f && near > 800.0f && !IsEnemyVisible()))
+	// (a reload in a gap, while a partner keeps them busy - or with the nearest further off than it
+	// covers in the time a reload takes: topped up before the next one comes, not run dry with it on
+	// top. Waiting for none to be in sight left it reloading only when dry - on a map the zombies keep
+	// coming back to, most of the infected had just run dry with one close)
+	CBasePlayerWeapon *pGun = GetActiveWeapon();
+	float reloadSecs = (pGun && pGun->m_iId == WEAPON_M249) ? 4.7f : 3.0f;
+	float safe = reloadSecs * 230.0f + 150.0f;
+	float nearest = near;
+	LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+		nearest = Q_min(nearest, float((pZombie->pev->origin - pev->origin).Length()));
+	});
+	if ((covered && !mateReloading && ratio < 0.5f && nearest > 450.0f)
+		|| (ratio < 0.6f && nearest > safe && (!IsEnemyVisible() || !mateReloading)))
 	{
 		Reload();
 		LsWhy(covered ? "zp: reloading while covered" : "zp: reloading in a gap");

@@ -709,7 +709,9 @@ void CCSBot::LsUnstackTick()
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time;
 	bool in = false;
-	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && !pev->velocity.IsLengthGreaterThan(40.0f))
+	// (not mid-fight with someone it sees: two Hide and Seek seekers on one hider share a spot, and one
+	// was put a step off him, out of reach)
+	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && !pev->velocity.IsLengthGreaterThan(40.0f) && !(IsAttacking() && IsEnemyVisible()))
 	{
 		for (int i = 1; i <= gpGlobals->maxClients && !in; i++)
 		{

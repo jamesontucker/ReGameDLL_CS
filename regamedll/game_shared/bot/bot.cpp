@@ -275,6 +275,8 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 
+void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
+
 void CBot::ExecuteCommand()
 {
 	LS_PROF("bot ExecuteCommand");
@@ -349,6 +351,9 @@ void CBot::ExecuteCommand()
 
 	// Run the command
 	PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, 0, adjustedMSec);
+
+	// (Loner-Strike: its light level, as a game reports a player's - the engine sets 0 for a bot's move)
+	LsBotLight(this, &m_lsLightAt, &m_lsLight);
 
 	// (the engine kept the spun view as the bot's own: its real aim back, the body still spun)
 	if (lsSpun)

@@ -213,6 +213,9 @@ void FollowState::OnUpdate(CCSBot *me)
 	if (gpGlobals->time - m_lastSawLeaderTime > longTime)
 		m_isSneaking = false;
 
+	// (Loner-Strike: a trade partner falling past 280 behind runs to close up, whatever pace its entry keeps)
+	if (m_isSneaking && me->LsPairMate() && (m_leader->pev->origin - me->pev->origin).IsLengthGreaterThan(280.0f))
+		m_isSneaking = false;
 	if (m_isSneaking)
 		me->Walk();
 	else
@@ -256,7 +259,7 @@ void FollowState::OnUpdate(CCSBot *me)
 	}
 	// (Loner-Strike: a leader crouch-walking or walking slowly away: kept up with once the gap
 	// opens past personal space, not left until it's 450 off)
-	else if (LsFight() && leaderSpeed > 40.0f && (m_leader->pev->origin - me->pev->origin).IsLengthGreaterThan(300.0f))
+	else if (LsFight() && leaderSpeed > 40.0f && (m_leader->pev->origin - me->pev->origin).IsLengthGreaterThan(me->LsPairMate() ? 220.0f : 300.0f))
 	{
 		repath = true;
 	}
@@ -294,7 +297,7 @@ void FollowState::OnUpdate(CCSBot *me)
 		// (Loner-Strike: already a few steps off a leader who's hardly moving: it stays and looks
 		// round, rather than shuffling up to them)
 		float lsGap = float((m_leader->pev->origin - me->pev->origin).Length2D());
-		if (LsFight() && leaderSpeed < 40.0f && lsGap > 150.0f && lsGap < 450.0f)
+		if (LsFight() && leaderSpeed < 40.0f && lsGap > 150.0f && lsGap < (me->LsPairMate() ? 330.0f : 450.0f))
 		{
 			me->DestroyPath();
 			m_repathInterval.Start(0.5f);
@@ -328,7 +331,9 @@ void FollowState::OnUpdate(CCSBot *me)
 				for (int a = 0; a < collector.m_targetAreaCount; a++)
 				{
 					float d = float((*collector.m_targetArea[a]->GetCenter() - m_leader->pev->origin).Length2D());
-					if (d > 180.0f && d < 500.0f)
+					// (a trade partner closer: a second behind, not three - at 480 behind most of its entry's
+					// killers were out of its reach when he went down)
+					if (d > (me->LsPairMate() ? 130.0f : 180.0f) && d < (me->LsPairMate() ? 320.0f : 500.0f))
 						spaced[spacedCount++] = collector.m_targetArea[a];
 				}
 			}

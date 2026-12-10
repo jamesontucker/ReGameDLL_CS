@@ -139,6 +139,8 @@ float LsNavDropSearch()
 	// bot/cs_bot_ls_ride.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
 extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team;	// bot/cs_bot_ls_melee.cpp
+extern cvar_t cv_bot_ls_trade;	// bot/cs_bot_ls_team.cpp
+extern cvar_t cv_bot_ls_pairs;	// bot/cs_bot_ls_team.cpp
 
 void Bot_LsRegisterCVars()
 {
@@ -146,6 +148,8 @@ void Bot_LsRegisterCVars()
 	LsStuntRegisterCVars();	// (cs_bot_ls_orders.cpp)
 	LsTacticsRegisterCVars();	// (cs_bot_ls_tactics.cpp)
 	CVAR_REGISTER(&cv_bot_ls_melee);
+	CVAR_REGISTER(&cv_bot_ls_trade);
+	CVAR_REGISTER(&cv_bot_ls_pairs);
 	CVAR_REGISTER(&cv_bot_ls_melee_team);
 	CVAR_REGISTER(&cv_bot_ls_surf);
 	CVAR_REGISTER(&cv_bot_ls_surf_land);
@@ -203,6 +207,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
 	LsPlansRegister();	// (cs_bot_ls_plans.cpp: bot_ls_plans)
+	LsLightRegister();	// (cs_bot_ls_light.cpp: ls_light)
 	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
 }
 
@@ -4695,29 +4700,6 @@ bool LsHeadroom(const CNavArea *area)
 	return c != CONTENTS_SOLID && c != CONTENTS_SKY;
 }
 
-// How lit a spot is, from the map's own lighting: a hidden point entity moved there and the
-// engine asked for its light (as it works out a player's). 128 if it can't tell
-int LsLightAt(const Vector &pos)
-{
-	static EntityHandle<CBaseEntity> s_probe;
-	CBaseEntity *pProbe = s_probe;
-	if (!pProbe)
-	{
-		edict_t *e = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-		if (FNullEnt(e))
-			return 128;
-		pProbe = CBaseEntity::Instance(e);
-		if (!pProbe)
-			return 128;
-		pProbe->pev->effects |= EF_NODRAW;
-		pProbe->pev->solid = SOLID_NOT;
-		pProbe->pev->movetype = MOVETYPE_NONE;
-		pProbe->pev->classname = MAKE_STRING("ls_light_probe");
-		s_probe = pProbe;
-	}
-	UTIL_SetOrigin(pProbe->pev, pos + Vector(0, 0, 36.0f));
-	return GETENTITYILLUM(pProbe->edict());
-}
 
 // Whether this map has sky brushes inside the playing space (between places people stand): one
 // look per map at a few hundred lines between nav areas; most maps don't, and then the bots'

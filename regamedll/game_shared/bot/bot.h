@@ -277,6 +277,8 @@ private:
 
 	// Command interface variables
 	float m_flPreviousCommandTime;
+	float m_lsLightAt = 0.0f;		// Loner-Strike: its light level, worked out (cs_bot_ls_light.cpp)
+	int m_lsLight = -1;
 
 	// run/walk mode
 	bool m_isRunning;

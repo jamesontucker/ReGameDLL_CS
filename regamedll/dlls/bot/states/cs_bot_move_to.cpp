@@ -55,6 +55,9 @@ void MoveToState::OnEnter(CCSBot *me)
 		route = SAFEST_ROUTE;
 		break;
 	}
+	// (Loner-Strike: asked for a route on purpose - LsMoveToRoute)
+	if (m_lsHonorRoute)
+		route = m_routeType;
 
 	// build path to, or nearly to, goal position
 	me->ComputePath(TheNavAreaGrid.GetNavArea(&m_goalPosition), &m_goalPosition, route);

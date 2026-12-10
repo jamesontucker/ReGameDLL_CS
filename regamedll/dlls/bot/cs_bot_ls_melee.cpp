@@ -82,6 +82,36 @@ bool CCSBot::LsMeleeOn(CBasePlayer *pEnemy) const
 	return pTheirs && pTheirs->m_iId == WEAPON_KNIFE && (mode >= 2.0f || LsKnifeOnly());
 }
 
+// A knife fight the brain's own way (one running off chased at a run, a little ahead of him; no
+// backing off from people who can't hurt it; out of sight, after where he was last seen, not where he
+// is): with its fight on - and for Hide and Seek's seekers, where its fight is off (gm_botnav walks them
+// round the hiding spots) but the chase, once it's found someone, is the brain's. The stock knife chase
+// walked after a hider running off (he wasn't facing it: "sneak up"), backed away from the hiders it
+// was "outnumbered" by, and went for where he was through walls
+extern cvar_t cv_ls_plan_mode;
+bool LsHnsOn()
+{
+	return cv_ls_plan_mode.string && !Q_stricmp(cv_ls_plan_mode.string, "hns");
+}
+
+bool CCSBot::LsKnifeChase() const
+{
+	return LsFight() || (LsHnsOn() && m_iTeam == CT);
+}
+
+// Running away from it with its back to it: on the ground or in the air, faster than a walk, and
+// away (people chase a runner flat out: no creeping up on someone who's off)
+bool CCSBot::LsRunningOff(CBasePlayer *pEnemy)
+{
+	if (!pEnemy || !pEnemy->IsAlive() || IsPlayerFacingMe(pEnemy))
+		return false;
+	Vector vel = pEnemy->pev->velocity;
+	vel.z = 0.0f;
+	Vector to = pEnemy->pev->origin - pev->origin;
+	to.z = 0.0f;
+	return vel.IsLengthGreaterThan(150.0f) && DotProduct(vel, to) > 0.5f * vel.Length() * to.Length();
+}
+
 bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 {
 	LS_PROF("LsMeleeTick");

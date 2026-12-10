@@ -45,7 +45,8 @@ void AttackState::OnEnter(CCSBot *me)
 	me->DestroyPath();
 
 	// if we are using a knife, try to sneak up on the enemy
-	if (pEnemy && me->IsUsingKnife() && !me->IsPlayerFacingMe(pEnemy))
+	// (Loner-Strike: not on one running off: after him)
+	if (pEnemy && me->IsUsingKnife() && !me->IsPlayerFacingMe(pEnemy) && !(me->LsKnifeChase() && me->LsRunningOff(pEnemy)))
 		me->Walk();
 	else
 		me->Run();
@@ -278,7 +279,12 @@ void AttackState::OnUpdate(CCSBot *me)
 	// again, LsMeleeTick; it ran off to a hiding spot and sat there, most of the round; nor a
 	// zombie - it goes round instead, LsZpCorridorCheck - nor a human with a zombie close: it
 	// backs off facing it, LsZpBackOff, never turning its back to run)
-	if (m_retreatTimer.IsElapsed() && !(LsFight() && (me->LsHoldsPost() || me->LsMeleeOn(pEnemy) || me->LsZpZombie() || me->LsZpFacing(pEnemy))))
+	// (nor with a knife after one running off, or knife against knife: Hide and Seek's seekers turned and
+	// walked away from the hiders they'd found, "outnumbered" by people who can't hurt them - a seeker never
+	// backs off a hider)
+	bool lsKnives = me->LsKnifeChase() && me->IsUsingKnife() && pEnemy && (me->LsRunningOff(pEnemy) || LsHnsOn()
+		|| (pEnemy->m_pActiveItem && static_cast<CBasePlayerItem *>(pEnemy->m_pActiveItem)->m_iId == WEAPON_KNIFE));
+	if (m_retreatTimer.IsElapsed() && !lsKnives && !(LsFight() && (me->LsHoldsPost() || me->LsMeleeOn(pEnemy) || me->LsZpZombie() || me->LsZpFacing(pEnemy))))
 	{
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
@@ -354,14 +360,22 @@ void AttackState::OnUpdate(CCSBot *me)
 		// can't crouch and hold with a knife
 		m_crouchAndHold = false;
 		me->StandUp();
+		// (Loner-Strike: down to one crouched right by it - a stab from standing went over a hider tucked in
+		// a corner or a crouch hole, two seekers stood on top of him for seconds)
+		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f))
+			me->Crouch();
 
 		// Loner-Strike: a zombie's run at them - where they're running to, not where they were
 		if (LsFight() && me->LsZpChase(pEnemy))
 			return;
 
+		// (Loner-Strike: one running off with his back to it: no creeping up nor knife dance - after him
+		// at a run, at where he's going)
+		bool runningOff = me->LsKnifeChase() && me->LsRunningOff(pEnemy);
+
 		// (Loner-Strike: knife against knife, the way people fight on knife arenas - strafing in,
 		// jump-knifing, the stab timed against their health; cs_bot_ls_melee.cpp)
-		if (me->LsMeleeTick(pEnemy))
+		if (!runningOff && me->LsMeleeTick(pEnemy))
 			return;
 
 		// if we are using a knife and our prey is looking towards us, run at him
@@ -369,7 +383,7 @@ void AttackState::OnUpdate(CCSBot *me)
 		// at people, walking only the last bit behind someone)
 		// (nor with the knife all it has, from far off: knife arenas)
 		float knifeRange = float((pEnemy->pev->origin - me->pev->origin).Length());
-		if (me->IsPlayerFacingMe(pEnemy) || (LsFight() && LsSolo() && knifeRange > 250.0f) || (LsFight() && me->LsKnifeOnly() && knifeRange > 400.0f))
+		if (runningOff || me->IsPlayerFacingMe(pEnemy) || (LsFight() && LsSolo() && knifeRange > 250.0f) || (LsFight() && me->LsKnifeOnly() && knifeRange > 400.0f))
 		{
 			me->ForceRun(5.0f);
 			me->Hurry(10.0f);
@@ -381,6 +395,20 @@ void AttackState::OnUpdate(CCSBot *me)
 
 		// slash our victim
 		me->FireWeaponAtEnemy();
+		// (bot_ls_trace: a Hide and Seek seeker right by him that didn't stab this think - why)
+		if (cv_bot_ls_trace.value > 0.0f && LsHnsOn() && me->m_iTeam == CT && gpGlobals->time >= me->m_lsHnsNoteAt
+			&& (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(80.0f))
+		{
+			me->m_lsHnsNoteAt = gpGlobals->time + 0.3f;
+			Vector to = pEnemy->pev->origin - me->GetEyePosition();
+			Vector ang = UTIL_VecToAngles(to);
+			char note[200];
+			Q_snprintf(note, sizeof(note), "hns close e=%d r=%.0f dz=%.0f duck=%d hspd=%.0f vis=%d nofire=%d yawoff=%.0f pitch=%.0f want=%.0f next=%.2f", pEnemy->entindex(),
+				float((pEnemy->pev->origin - me->pev->origin).Length2D()), pEnemy->pev->origin.z - me->pev->origin.z, (pEnemy->pev->flags & FL_DUCKING) ? 1 : 0,
+				pEnemy->pev->velocity.Length2D(), me->IsEnemyVisible() ? 1 : 0, me->m_lsZpNoFire, NormalizeAngle(ang.y - me->pev->v_angle.y), me->pev->v_angle.x, -ang.x,
+				me->GetActiveWeapon() ? me->GetActiveWeapon()->m_flNextSecondaryAttack : -1.0f);
+			me->LsTraceNote(note);
+		}
 
 		// if our victim has moved, repath
 		bool repath = false;
@@ -400,7 +428,18 @@ void AttackState::OnUpdate(CCSBot *me)
 		if (repath && m_repathTimer.IsElapsed())
 		{
 			// (Loner-Strike: someone out of sight: to where it last saw them)
-			const Vector *to = (LsFight() && !me->IsEnemyVisible()) ? &me->GetLastKnownEnemyPosition() : &pEnemy->pev->origin;
+			const Vector *to = (me->LsKnifeChase() && !me->IsEnemyVisible()) ? &me->GetLastKnownEnemyPosition() : &pEnemy->pev->origin;
+			// (a runner: a little ahead of him, the better ones further - cutting the corner he takes)
+			Vector lead;
+			if (runningOff && me->IsEnemyVisible())
+			{
+				Vector vel = pEnemy->pev->velocity;
+				vel.z = 0.0f;
+				lead = pEnemy->pev->origin + vel * (Q_min(knifeRange / 250.0f, 0.8f) * (0.3f + 0.6f * me->LsSkill()));
+				CNavArea *area = TheNavAreaGrid.GetNavArea(&lead);
+				if (area && Q_fabs(area->GetZ(&lead) - (pEnemy->pev->origin.z - 36.0f)) < 60.0f)
+					to = &lead;
+			}
 			me->ComputePath(TheNavAreaGrid.GetNearestNavArea(to), to, FASTEST_ROUTE);
 			if (LsFight() && me->IsEnemyVisible() && (pEnemy->pev->origin - me->pev->origin).IsLengthLessThan(160.0f) && RANDOM_FLOAT(0.0f, 1.0f) < 0.25f)
 				me->Jump();
@@ -413,7 +452,19 @@ void AttackState::OnUpdate(CCSBot *me)
 		if (me->UpdatePathMovement(NO_SPEED_CHANGE) != CCSBot::PROGRESSING)
 		{
 			me->DestroyPath();
+			// (Loner-Strike: a Hide and Seek seeker at where it last saw him, still not seeing him: the
+			// fight's over - gm_botnav looks round there and goes on with the search)
+			if (LsHnsOn() && me->m_iTeam == CT && !me->IsEnemyVisible() && me->GetTimeSinceLastSawEnemy() > 0.5f)
+			{
+				me->LsWhy("hns: lost him");
+				StopAttacking(me);
+			}
 		}
+		// (Loner-Strike: and still down to one crouched right by it - the path's step just stood it up again
+		// whenever no crouch area was coming: the crouch above never lasted to the next frame, and four
+		// seekers stood stabbing over a hider in a corner for seconds, the stab's line over his head)
+		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f))
+			me->Crouch();
 
 		return;
 	}

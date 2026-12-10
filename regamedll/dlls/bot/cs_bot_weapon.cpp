@@ -146,7 +146,39 @@ void CCSBot::FireWeaponAtEnemy()
 				{
 					m_lsZpNoFire = 0;
 					// if we are using a knife, only swing it if we're close
-					if (IsUsingKnife())
+					// (Loner-Strike: a Hide and Seek seeker stabs, the way they play it - the mode takes the
+					// slash away for a few rounds, making it a stab that doesn't reach, and a slash barely
+					// scratches a hider in armor - and only once it's close enough for one to land: a stab
+					// swung at 75 missed, and the second after it was his to run in)
+					// (and with the crosshair down on him, not only his way: the aim check is sideways only, and a stab
+					// started before the view came down to a hider crouched at its feet went over him - most of the
+					// stabs at one tucked in a corner missed)
+					Vector lsTo = pEnemy->pev->origin - GetGunPosition();
+					float lsWantPitch = -UTIL_VecToAngles(lsTo).x;
+					if (lsWantPitch < -180.0f)
+						lsWantPitch += 360.0f;
+					if (lsWantPitch > 180.0f)
+						lsWantPitch -= 360.0f;
+					bool lsPitchOk = Q_fabs(lsWantPitch - (pev->v_angle.x + pev->punchangle.x)) < 12.0f;
+					if (IsUsingKnife() && LsHnsOn() && m_iTeam == CT)
+					{
+						if (rangeToEnemy < 46.0f && (lsPitchOk || pEnemy->pev->velocity.Length2D() > 60.0f))
+						{
+							ForceRun(5.0f);
+							SecondaryAttack();
+							// (bot_ls_trace: each stab, to see why some don't land - only one that goes, the knife ready)
+							CBasePlayerWeapon *pKnife = GetActiveWeapon();
+							if (cv_bot_ls_trace.value > 0.0f && pKnife && pKnife->m_flNextSecondaryAttack <= 0.0f)
+							{
+								char note[160];
+								Q_snprintf(note, sizeof(note), "hns stab e=%d r=%.0f dz=%.0f duck=%d hspd=%.0f pitch=%.0f hp=%.0f", pEnemy->entindex(), rangeToEnemy,
+									pEnemy->pev->origin.z - pev->origin.z, (pEnemy->pev->flags & FL_DUCKING) ? 1 : 0, pEnemy->pev->velocity.Length2D(),
+									pev->v_angle.x, pEnemy->pev->health);
+								LsTraceNote(note);
+							}
+						}
+					}
+					else if (IsUsingKnife())
 					{
 						const float knifeRange = 75.0f; // 50.0f
 						if (rangeToEnemy < knifeRange)

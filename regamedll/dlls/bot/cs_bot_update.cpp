@@ -161,12 +161,22 @@ void CCSBot::Upkeep()
 			if (IsEnemyVisible())
 				LsCustomAim(m_aimSpot);
 
+			// (Loner-Strike: a knife right by them goes at the middle of the body, as it is - the parts it sees
+			// are worked out for someone standing, and one crouched in a corner read as "feet only": the aim
+			// went two body heights below him, the view to the floor and every stab under him)
+			if (IsUsingKnife() && IsEnemyVisible() && (m_enemy->pev->origin - pev->origin).IsLengthLessThan(120.0f))
+				m_aimSpot = m_enemy->pev->origin;
+
 			// add in aim error
 			m_aimSpot.x += m_aimOffset.x;
 			m_aimSpot.y += m_aimOffset.y;
 			m_aimSpot.z += m_aimOffset.z;
 
-			Vector toEnemy = m_aimSpot - pev->origin;
+			// (Loner-Strike: a knife's from its eyes, not its middle: at arm's length the stock line from the body's
+			// centre put the view 15-20 degrees above a crouched enemy and the stab went over him. A gun's stays as it
+			// was - its bullets land a view height above the spot at any range, and the aim heights above were
+			// tuned to that)
+			Vector toEnemy = m_aimSpot - (IsUsingKnife() ? pev->origin + pev->view_ofs : pev->origin);
 			Vector idealAngle = UTIL_VecToAngles(toEnemy);
 
 			idealAngle.x = 360.0 - idealAngle.x;
@@ -620,7 +630,8 @@ void CCSBot::Update()
 			{
 				if (!GetEnemy() || threat != GetEnemy() || !IsAttacking())
 				{
-					if (IsUsingKnife() && IsHiding())
+					// (Loner-Strike: not a Hide and Seek seeker - it's the one looking)
+					if (IsUsingKnife() && IsHiding() && !(LsHnsOn() && m_iTeam == CT))
 					{
 						// if hiding with a knife, wait until threat is close
 						const float knifeAttackRange = 250.0f;
@@ -1022,8 +1033,8 @@ void CCSBot::Update()
 
 		// decide whether to continue following them
 		const float highTeamwork = 0.85f;
-		// (Loner-Strike: not of one a person told it to follow: that's till the order's over)
-		if (LsTeamwork() < highTeamwork && !(LsFight() && LsOrderActive() && m_lsOrder.kind == 2))
+		// (Loner-Strike: not of one a person told it to follow: that's till the order's over; a trade partner stays with its entry: LsPairTick says when it's over)
+		if (LsTeamwork() < highTeamwork && !(LsFight() && LsOrderActive() && m_lsOrder.kind == 2) && !LsPairMate())
 		{
 			float minFollowDuration = 15.0f;
 			if (GetFollowDuration() > minFollowDuration + 40.0f * LsTeamwork())
@@ -1054,6 +1065,8 @@ void CCSBot::Update()
 			}
 		}
 	}
+
+	LsTradePeekTick();	// Loner-Strike: a trade's swing, when it's time
 
 	// Execute state machine
 	if (m_isAttacking)

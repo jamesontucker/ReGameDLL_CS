@@ -177,10 +177,12 @@ public:
 
 	void SetGoalPosition(const Vector &pos) { m_goalPosition = pos; }
 	void SetRouteType(RouteType route) { m_routeType = route; }
+	void LsHonorRoute(bool on) { m_lsHonorRoute = on; }	// (Loner-Strike: the route asked for, not the task's)
 
 private:
 	Vector m_goalPosition;
 	RouteType m_routeType;
+	bool m_lsHonorRoute = false;
 	bool m_radioedPlan;
 	bool m_askedForCover;
 };
@@ -385,6 +387,7 @@ public:
 	bool IsAttacking() const;							// returns true if bot is currently engaging a target
 
 	void MoveTo(const Vector *pos, RouteType route = SAFEST_ROUTE); // move to potentially distant position
+	void LsMoveToRoute(const Vector *pos, RouteType route);	// ...by the route asked for (stock MoveTo takes the safest unless it's after the bomb)
 	bool IsMovingTo() const;							// return true if we are in the MoveTo state
 
 	void PlantBomb();
@@ -1120,6 +1123,20 @@ public:
 	bool LsRadioAnswer();							// a teammate's radio call, answered like a person (true: handled)
 	bool LsTeamHeard(GameEventType event, CBasePlayer *pPlayer);	// a teammate's gunfire close by: go and trade
 	void LsAvenge(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a teammate killed by someone it can't see
+	bool LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vector &heard);	// ...the trade, by who it is (cs_bot_ls_team.cpp)
+	void LsTradePeekTick();							// ...the swing it decided on, when it's time
+	void LsPairTick();								// pairs: with its entry as his trade partner (bot_ls_pairs)
+	static void LsPairsForm(int team, int round);	// ...who goes with whom, at the start of a round
+	bool LsPairMate() const;						// someone's trade partner this round
+	EntityHandle<CBasePlayer> m_lsPairLead;			// (the one it goes with, this round)
+	int m_lsPairRound = -1;
+	float m_lsPairCheckAt = 0.0f;
+	float m_lsPairStillAt = 0.0f;					// (its entry has kept still since then)
+	bool m_lsPairHolding = false;					// (at a crossfire spot by him)
+	Vector m_lsPairSpot, m_lsPairLook;
+	int m_lsPairWaits = 0;							// an entry: times this round it let its partner catch up
+	float m_lsPeekAt = 0.0f, m_lsPeekUntil = 0.0f;	// (a trade's swing: when it goes, and till when it's on)
+	Vector m_lsPeekTo, m_lsPeekLook;
 	bool LsPlayForTime();							// a CT alone against several before the plant: fall back
 	bool LsHoldsPlant();							// guarding the planted bomb: hold, don't chase
 	bool LsHoldsPost() const;						// a mode's post it was told to hold exactly (a defend, prio 90+, influence 25 or under): hold, don't chase
@@ -1187,6 +1204,7 @@ public:
 	void LsPlanFlashed(int kind, const Vector &burst);
 	bool LsPlanHoldYaw(float *yaw) const;			// where to look from the spot it's holding
 	void LsPlanPush(const CCSBotManager::Zone *site, const Vector &dest);	// its last leg into a site: the team's push
+	void LsPlanRotate(int zone);
 	void LsPlanNoTail();							// no tagging along with another bot
 	bool LsPlanStays() const;						// told not to rotate
 	void LsPlanGun();								// the gun its part wants
@@ -1233,6 +1251,9 @@ public:
 	void LsTremorTick();							// a hand's tremor on the aim
 	void LsSeedAs(const char *name) { if (!FStrEq(name, m_lsSeedAs)) { Q_strlcpy(m_lsSeedAs, name); m_lsSeedName = 0; } }	// (gm_people's persona comes as the bot joins, before its habits are used)
 	void LsSniperStep();							// after a sniper shot: a step aside while the zoom comes back							// flashed: its own way of coping (true: dealt with this frame)
+	float m_lsHnsNoteAt = 0.0f;					// (bot_ls_trace: the last "hns close" note)
+	bool LsKnifeChase() const;					// the brain's knife chase: its fight on, or a Hide and Seek seeker (cs_bot_ls_melee.cpp)
+	bool LsRunningOff(CBasePlayer *pEnemy);		// running away from it, its back turned (cs_bot_ls_melee.cpp)
 	bool LsKnifeOnly() const { return !m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] && !m_rgpPlayerItems[PISTOL_SLOT]; }	// a knife and nothing else to shoot with
 	bool LsTossing() const { return m_isWaitingToTossGrenade; }
 	void LsHeAway(float secs) { m_lsHeBackAt = gpGlobals->time + secs; m_lsHeBlockedSince = -1.0f; }	// Gun Game's grenade put away for a while
@@ -2203,6 +2224,7 @@ extern cvar_t cv_bot_ls_trace;
 extern const char LS_STEP_OUT[];				// the look-at of a stepping-out check
 extern const char LS_PEEK[];					// the look-at of a corner peek
 bool LsFight();
+bool LsHnsOn();							// Hide and Seek is the mode (ls_plan_mode, gm_tactics)
 bool LsSpotCrowded(CBaseEntity *me, const Vector *pos);	// a teammate at or heading to somewhere right by it
 bool LsBulletGetsThrough(CBasePlayer *shooter, int weaponId, const Vector &from, const Vector &to, TraceResult *first);	// by the game's penetration rule
 // Loner-Strike: what's known about each map (cs_bot_ls.cpp, "map knowledge"), worked out a
@@ -2244,6 +2266,10 @@ void LsHintsStep();
 bool LsHintsCosts();
 // Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
 void LsPlansRegister();
+bool LsTradeSwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out);	// a spot a short run off that sees him, not along his shot (cs_bot_ls_plans.cpp)
+bool LsPlanTrading(CCSBot *me);				// a plan's trade has it already
+void LsLightCommand();
+void LsLightRegister();
 void LsPlansStep();
 bool LsPlansActive(int team);			// a side is carrying one out
 bool LsClanMates(CBasePlayer *a, CBasePlayer *b);	// (cs_bot_ls.cpp: the same clan tag)
@@ -2253,6 +2279,7 @@ Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *s
 void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
 void Bot_LsPlanCommand();				// ls_plan
 int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke
+void LsModeWake();						// the bots' mode goals are looked at from now on
 bool LsModeActs();						// a scripted mode has the bots doing something
 void LsTSiteSet(int zone);				// the Ts' site this round, set
 float LsHintAreaCost(const CNavArea *area, int team);
@@ -2408,7 +2435,7 @@ float LsMapSafeTime();
 bool LsCrossesSky(const Vector &from, const Vector &to, float step);	// a line through sky brushes (traces pass, eyes don't)
 bool LsSkyInPlay();
 bool LsHeadroom(const CNavArea *area);
-int LsLightAt(const Vector &pos);			// how lit a spot is (0 dark - 255), from the map's lighting	// room to stand there (not a nav area wedged under sky or a ceiling)						// this map has sky brushes between places people stand
+int LsLightAt(const Vector &pos);			// how lit a spot is (0 dark - 255), from the map's lightmaps (cs_bot_ls_light.cpp)	// room to stand there (not a nav area wedged under sky or a ceiling)						// this map has sky brushes between places people stand
 int LsMapLean();						// +1 a long map (rifles, AWPs), -1 a close one (SMGs, shotguns), 0 neither or unknown					// how long the round's early "safe" part lasts on this map
 void LsExposurePoint(const CNavArea *area, int point, Vector *out);	// one of 9 across it (the outer ones by its edges), on the floor
 bool LsMatch();
