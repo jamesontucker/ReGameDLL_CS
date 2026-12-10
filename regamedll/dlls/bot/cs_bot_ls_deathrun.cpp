@@ -36,7 +36,7 @@
 
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
-// (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack,
+// (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 resting crusher areas not avoided,
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
 // 131072 returning crushers kept solid (opt-in), 262144 slants only from corners, 524288 small floor
@@ -3411,6 +3411,34 @@ float LsDrAreaCost(const CNavArea *area)
 		return 1.0f;
 	if (s_deadly[i])
 		return -1.0f;
+	// (a crusher at rest across it - deathrun_death's spinners sit on the west ledge till the terrorist sends them: the gap's landing
+	// inside one was waited on for whole rounds while the next area along the ledge was free; looked at once a second; drtest 4 off)
+	if (!DrOff(4))
+	{
+		static std::vector<float> s_occAt;
+		static std::vector<char> s_occ;
+		static int s_occFor = -1;
+		if (s_occFor != s_navLoads || s_occAt.size() != s_areas.size())
+		{
+			s_occAt.assign(s_areas.size(), -9.0f);
+			s_occ.assign(s_areas.size(), 0);
+			s_occFor = s_navLoads;
+		}
+		if (gpGlobals->time - s_occAt[i] > 1.0f || gpGlobals->time < s_occAt[i])
+		{
+			s_occAt[i] = gpGlobals->time;
+			s_occ[i] = 0;
+			Vector c = *area->GetCenter();
+			TraceResult tr;
+			Vector at(c.x, c.y, area->GetZ(&c) + 19.0f);
+			UTIL_TraceHull(at, at, ignore_monsters, head_hull, nullptr, &tr);
+			if ((tr.fStartSolid || tr.fAllSolid) && tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && VARS(tr.pHit)->dmg >= 50.0f
+				&& VARS(tr.pHit)->velocity.Length() < 1.0f && VARS(tr.pHit)->avelocity.Length() < 1.0f)
+				s_occ[i] = 1;
+		}
+		if (s_occ[i])
+			return 20.0f;
+	}
 	float flood = 1.0f;
 	if (size_t(i) < s_floodBy.size() && s_floodBy[i] >= 0 && size_t(s_floodBy[i]) < s_floods.size())
 	{
