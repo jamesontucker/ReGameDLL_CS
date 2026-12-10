@@ -1819,7 +1819,9 @@ private:
 	float m_lsqNextQ = 0.0f;						//   the next idle flick
 	float m_lsqAwpAt = 0.0f;						//   an AWP shot: the quick-switch after it
 	float m_lsqSlowSince = 0.0f;					//   slowed down with the knife out since
-	float m_lsqNadeAt = 0.0f;						// bot_ls_human 2: the next contact-grenade look
+	float m_lsqNadeAt = 0.0f;
+	float m_lsqQuietSince = 0.0f;					// bot_ls_human 32: quiet since (0 not quiet)
+	float m_lsqKnifeNext = 0.0f;					//   no knife run again before						// bot_ls_human 2: the next contact-grenade look
 	bool m_lsSaving = false;						// alone against many late on: keeping its gun
 	bool m_lsSaveDecided = false;					// decided about that this round
 	float m_lsPlantHideSince = 0.0f;				// hiding with the bomb down since (LsPostPlantAware)

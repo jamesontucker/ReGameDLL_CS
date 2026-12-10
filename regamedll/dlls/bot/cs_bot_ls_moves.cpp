@@ -1386,7 +1386,8 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 				&& now - m_lsShotAtAt > 3.0f && now - m_lsPreAimAt > 1.5f && !IsUsingLadder();
 			if (lsSlow)
 			{
-				vmax *= 0.35f + 0.15f * LsTrait(703);
+				// (a top speed of 130-230 deg/s - a person's unhurried wrist - whatever its skill)
+				vmax = Q_min(vmax, 130.0f + 100.0f * LsTrait(703));
 				dur *= 1.8f;
 			}
 			dur = Q_max(dur, 1.875f * off / vmax);
@@ -1394,7 +1395,7 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 				dur *= 0.6f;
 			if (h.corrections > 0)
 				dur = Q_max(0.05f, dur * 0.8f);
-			h.dur = Q_max(0.06f, Q_min(lsSlow ? 1.4f : 0.65f, dur));
+			h.dur = Q_max(0.06f, Q_min(lsSlow ? 2.0f : 0.65f, dur));
 
 			// where it lands: off by a share of the distance (more for a big, quick flick and a
 			// less skilled or rattled hand), usually a touch past

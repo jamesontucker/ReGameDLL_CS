@@ -206,12 +206,19 @@ void CCSBot::LsHumanQuirks()
 		}
 	}
 
-	bool calm = !busy && LsCalm(false) && GetTimeSinceLastSawEnemy() > 6.0f && !TheCSBots()->IsBombPlanted();
-	// danger here or a fresh noise within reach: guns up
-	if (calm && GetLastKnownArea() && LsOwnMemory() && LsGetDanger(GetLastKnownArea()) > 0.1f)
-		calm = false;
-	if (calm && IsNoiseHeard() && now - m_noiseTimestamp < 4.0f && (m_noisePosition - pev->origin).IsLengthLessThan(1500.0f))
-		calm = false;
+	// (quiet = nobody seen for 6 s, not shot at, no fresh noise within 1200, no danger here; it has to hold 2 s
+	// before a habit starts - the brain's own calm flickers with every far-off noise, and the knife went in and out
+	// like a Q flick every second)
+	bool quiet = !busy && GetTimeSinceLastSawEnemy() > 6.0f && GetTimeSinceAttacked() > 4.0f && !TheCSBots()->IsBombPlanted() && !IsBlind();
+	if (quiet && GetLastKnownArea() && LsOwnMemory() && LsGetDanger(GetLastKnownArea()) > 0.1f)
+		quiet = false;
+	if (quiet && IsNoiseHeard() && now - m_noiseTimestamp < 3.0f && (m_noisePosition - pev->origin).IsLengthLessThan(1200.0f))
+		quiet = false;
+	if (!quiet)
+		m_lsqQuietSince = 0.0f;
+	else if (m_lsqQuietSince <= 0.0f)
+		m_lsqQuietSince = now;
+	bool calm = quiet && now - m_lsqQuietSince > 2.0f;
 
 	// the knife on the run
 	float speed = float(pev->velocity.Length2D());
@@ -220,16 +227,17 @@ void CCSBot::LsHumanQuirks()
 	{
 		if (speed < 60.0f) { if (m_lsqSlowSince <= 0.0f) m_lsqSlowSince = now; }
 		else m_lsqSlowSince = 0.0f;
-		bool stop = !calm || !IsUsingKnife() || (HasPath() && !far) || (m_lsqSlowSince > 0.0f && now - m_lsqSlowSince > 0.8f);
+		bool stop = !quiet || !IsUsingKnife() || (HasPath() && !far) || (m_lsqSlowSince > 0.0f && now - m_lsqSlowSince > 0.8f);
 		if (stop)
 		{
 			m_lsqKnife = false;
 			m_lsqSlowSince = 0.0f;
+			m_lsqKnifeNext = now + RANDOM_FLOAT(6.0f, 12.0f);
 			if (IsUsingKnife() && !busy)
 				EquipBestWeapon(MUST_EQUIP);
 		}
 	}
-	else if (calm && far && speed > 150.0f && slot == 1 && LsTrait(704) < 0.75f && (pev->flags & FL_ONGROUND))
+	else if (calm && far && now >= m_lsqKnifeNext && speed > 150.0f && slot == 1 && LsTrait(704) < 0.75f && (pev->flags & FL_ONGROUND))
 	{
 		const char *knife = LsqSlotItem(this, 3);
 		if (knife)
@@ -244,10 +252,7 @@ void CCSBot::LsHumanQuirks()
 	// the Q flick: to the last weapon and back, now and then while it's quiet (a third never do it)
 	float t = LsTrait(705);
 	if (t < 0.3f || !calm || !slot)
-	{
-		m_lsqNextQ = 0.0f;
 		return;
-	}
 	float perMin = 2.0f + 14.0f * (t - 0.3f) / 0.7f;
 	if (m_lsqNextQ <= 0.0f)
 		m_lsqNextQ = now + RANDOM_FLOAT(0.3f, 2.0f) * 60.0f / perMin;
