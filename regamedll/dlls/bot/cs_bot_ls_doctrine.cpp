@@ -138,7 +138,7 @@ void CCSBot::LsDoctrineEcoNade()
 void CCSBot::LsDoctrineTick()
 {
 	float now = gpGlobals->time;
-	if (m_iTeam != TERRORIST || now < m_lsDoctrineAt || LsWeaponMode())
+	if (m_iTeam != TERRORIST || now < m_lsDoctrineAt || LsWeaponModeOn())
 		return;
 	m_lsDoctrineAt = now + 0.5f;
 	const LsPostPlant &pp = LsPostPlantNow();
