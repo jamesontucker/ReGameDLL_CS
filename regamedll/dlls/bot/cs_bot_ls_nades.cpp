@@ -1279,6 +1279,12 @@ void CCSBot::LsSaveCheck()
 			return;
 		}
 
+		// (era doctrine: a CT saving waits on the Ts' way out of the site, for a straggler - cs_bot_ls_doctrine.cpp)
+		if (m_iTeam == CT && planted && LsDoctrineExitKill())
+		{
+			SetDisposition(SELF_DEFENSE);
+			return;
+		}
 		// away from the bomb, or somewhere out of the way, only shooting if it must
 		const Vector *bomb = planted ? GetGameState()->GetBombPosition() : nullptr;
 		if (bomb && m_iTeam == CT && (*bomb - pev->origin).IsLengthLessThan(1500.0f))

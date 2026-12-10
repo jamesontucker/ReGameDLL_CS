@@ -10,7 +10,7 @@
 *                      4 eco flash            8 era T deadline (in by 0:45)
 *                     16 pop flashes          32 info HEs and HE stacks
 *                     64 early wallbang spam  128 spawn-based calls
-*                    256 CT collapse / fall-back
+*                    256 CT collapse / fall-back   512 exit-kill saves
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -42,6 +42,10 @@
 *   - CT collapse / fall-back (256): the era rule "if I shoot, we do x" - a CT at a site with three or more Ts on
 *     him falls back to his nearest teammate instead of dying alone, and the two nearest CTs from the other site or
 *     mid go over to it at once (LsDocCollapse).
+*   - Exit-kill saves (512): a CT saving with the bomb down (switch 1's team save or the brain's own) doesn't
+*     hide just anywhere: he waits on the Ts' way out of the site towards their spawn, out of the blast, reached
+*     without crossing the site, for a straggler (d2: the AWP in T spawn on B tunnels); each saver his own spot
+*     (LsDoctrineExitKill, from LsSaveCheck).
 *
 */
 
@@ -75,6 +79,8 @@ struct LsDocBot
 	bool fellBack = false;		// called the collapse (once a round)
 	float fallUntil = 0.0f;		// falling back to a teammate till then
 	float collapseSeen = 0.0f;	// the collapse call it looked at
+	int exitState = 0;			// exit-kill save: 0 not looked at, 1 going there / holding it, 2 none (the usual save)
+	Vector exitSpot;
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -103,6 +109,7 @@ struct LsDocTeam
 	float collapseAt = 0.0f;	// a CT's collapse call: when, which site, where he was, who
 	int collapseZone = -1, collapseBy = 0;
 	Vector collapsePos;
+	int exitSavers = 0;			// CTs gone to exit-kill spots
 };
 static LsDocTeam s_docTeam[2];
 
@@ -823,4 +830,66 @@ void CCSBot::LsDocCollapse()
 	LsMoveToRoute(&to, FASTEST_ROUTE);
 	Hurry(5.0f);
 	LsWhy("doctrine: collapse - over to the site that's hit");
+}
+
+// A saving CT: a spot on the Ts' way out of the bombed site towards their spawn, out of the blast, that he gets to
+// without crossing the site; each saver another one. True: that's where it saves (false: the usual save)
+bool CCSBot::LsDoctrineExitKill()
+{
+	if (!LsDoctrineOn(LSD_EXITKILL))
+		return false;
+	LsDocBot &d = LsDocOf(this);
+	if (d.exitState == 2)
+		return false;
+	if (d.exitState == 1)
+	{
+		// (there or on its way: kept at it - a hide over, another)
+		if (!IsHiding() && !IsMovingTo())
+		{
+			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&d.exitSpot);
+			if (area)
+				Hide(area, LsTimeLeft() + 30.0f, 350.0f, true);
+		}
+		return true;
+	}
+	d.exitState = 2;
+	Vector bomb;
+	if (!LsPlantedBomb(&bomb))
+		return false;
+	const LsDocLane *lane = LsDocLaneTo(0, LsDocZoneOf(bomb, 1500.0f));
+	CNavArea *mine = GetLastKnownArea();
+	if (!lane || !mine)
+		return false;
+	LsDocTeam &t = LsDocTeamOf(CT);
+	// (out along their way from the site: past the blast, not so far they'd be gone; the n-th saver further on)
+	float from = 1600.0f + 350.0f * float(t.exitSavers);
+	int tries = 0;
+	for (int i = 0; i < lane->n && tries < 4; i++)
+	{
+		if (lane->d[i] < from || lane->d[i] > from + 1200.0f || (lane->p[i] - bomb).IsLengthLessThan(1500.0f))
+			continue;
+		CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&lane->p[i]);
+		if (!area)
+			continue;
+		// the way there keeps clear of the bomb
+		bool clear = true;
+		ShortestPathCost cost;
+		if (area != mine)
+		{
+			tries++;
+			if (!NavAreaBuildPath(mine, area, &lane->p[i], cost))
+				continue;
+			for (CNavArea *a = area; a && clear; a = a->GetParent())
+				clear = (*a->GetCenter() - bomb).IsLengthGreaterThan(800.0f);
+		}
+		if (!clear)
+			continue;
+		d.exitState = 1;
+		d.exitSpot = lane->p[i];
+		t.exitSavers++;
+		Hide(area, LsTimeLeft() + 30.0f, 350.0f, true);
+		LsWhy("doctrine: saving on the Ts' way out (exit kill)");
+		return true;
+	}
+	return false;
 }
