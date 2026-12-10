@@ -11,6 +11,7 @@
 *                     16 pop flashes          32 info HEs and HE stacks
 *                     64 early wallbang spam  128 spawn-based calls
 *                    256 CT collapse / fall-back   512 exit-kill saves
+*                   1024 fake-defuse tap
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -46,6 +47,9 @@
 *     hide just anywhere: he waits on the Ts' way out of the site towards their spawn, out of the blast, reached
 *     without crossing the site, for a straggler (d2: the AWP in T spawn on B tunnels); each saver his own spot
 *     (LsDoctrineExitKill, from LsSaveCheck).
+*   - Fake-defuse tap (1024): the last CT alive, on the bomb with time to spare and the Ts hidden (none seen for
+*     a few seconds), starts the defuse and lets go half a second in - the sound draws the Ts out - then holds an
+*     angle a few seconds before going back to it for real (LsDocFakeDefuse).
 *
 */
 
@@ -81,6 +85,8 @@ struct LsDocBot
 	float collapseSeen = 0.0f;	// the collapse call it looked at
 	int exitState = 0;			// exit-kill save: 0 not looked at, 1 going there / holding it, 2 none (the usual save)
 	Vector exitSpot;
+	int fake = 0;				// fake defuse: 0 not looked at, 1 tapping, 2 done, 3 not this round
+	float fakeAt = 0.0f, fakeFor = 0.0f;
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -338,6 +344,7 @@ void CCSBot::LsDoctrineTick()
 	{
 		LsDocWallbang();
 		LsDocCollapse();
+		LsDocFakeDefuse();
 	}
 }
 
@@ -892,4 +899,47 @@ bool CCSBot::LsDoctrineExitKill()
 		return true;
 	}
 	return false;
+}
+
+// The last CT on the bomb, the Ts hidden: a tap of the defuse to bring them out, then the gun
+void CCSBot::LsDocFakeDefuse()
+{
+	if (!LsDoctrineOn(LSD_FAKEDEFUSE) || !TheCSBots()->IsBombPlanted())
+		return;
+	LsDocBot &d = LsDocOf(this);
+	float now = gpGlobals->time;
+	if (d.fake == 1)
+	{
+		if (!IsDefusingBomb())
+		{
+			d.fake = 2;
+			return;
+		}
+		if (now - d.fakeAt < d.fakeFor)
+			return;
+		d.fake = 2;
+		// let go: an angle held where they'd come from, a few seconds, then the defuse for real (the brain's own)
+		float secs = RANDOM_FLOAT(3.0f, 5.0f);
+		Hide(GetLastKnownArea(), secs, 200.0f, true);
+		Vector look;
+		if (IsNoiseHeard() && GetNoisePosition() && now - m_noiseTimestamp < 8.0f)
+			look = *GetNoisePosition() + Vector(0, 0, HalfHumanHeight);
+		else
+			look = GetLastKnownEnemyPosition() + Vector(0, 0, HalfHumanHeight);
+		SetLookAt("Loner-Strike: after the fake defuse", &look, PRIORITY_HIGH, secs);
+		LsWhy("doctrine: fake defuse - let go, waiting for them to show");
+		return;
+	}
+	if (d.fake != 0 || !IsDefusingBomb() || !m_bIsDefusing)
+		return;
+	d.fake = 3;
+	if (GetFriendsRemaining() > 0 || GetEnemiesRemaining() == 0 || IsEnemyVisible() || GetTimeSinceLastSawEnemy() < 3.0f
+		|| TheCSBots()->GetBombTimeLeft() < (m_bHasDefuser ? 5.0f : 10.0f) + 10.0f)
+		return;
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.75f : 0.2f + 0.5f * LsSkill()))
+		return;
+	d.fake = 1;
+	d.fakeAt = now;
+	d.fakeFor = RANDOM_FLOAT(0.4f, 0.8f);
+	LsTraceNote("doctrine: fake defuse tap");
 }
