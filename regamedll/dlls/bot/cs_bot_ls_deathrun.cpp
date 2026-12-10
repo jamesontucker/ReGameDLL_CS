@@ -5617,7 +5617,12 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
 				float top = (smallBlock && !DrOff(2)) ? 1.15f : 1.35f;
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
-				if (!paced && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
+				// (a flat-out jump from the lip - the edge search's 250, its landing just over the far lip - wants the full run: taken at 180-210
+				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
+				bool flatOut = r.hopSpeed >= 245.0f && !DrOff(4096);
+				if (flatOut)
+					paced = speed > 232.0f;
+				if (!paced && !flatOut && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
 					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
 					TraceResult tb;
@@ -5760,6 +5765,43 @@ void LsDrCommand()
 			row[k] = 0;
 			CONSOLE_ECHO("hull y %5.0f: %s\n", y, row);
 		}
+		return;
+	}
+	// ls_dr vox <x0> <y0> <x1> <y1> <ztop> <zbottom> [step]: every floor a ducked body rests on in each column, top down, with 's' where a
+	// standing one fits too ("vox x y: z s z d ...") - for working out a way by hand
+	if (CMD_ARGC() >= 8 && FStrEq(CMD_ARGV(1), "vox"))
+	{
+		float x0 = Q_atof(CMD_ARGV(2)), y0 = Q_atof(CMD_ARGV(3)), x1 = Q_atof(CMD_ARGV(4)), y1 = Q_atof(CMD_ARGV(5)), zt = Q_atof(CMD_ARGV(6)), zb = Q_atof(CMD_ARGV(7));
+		float st = CMD_ARGC() >= 9 ? Q_max(2.0f, float(Q_atof(CMD_ARGV(8)))) : 8.0f;
+		for (float y = y0; y <= y1 + 0.01f; y += st)
+			for (float x = x0; x <= x1 + 0.01f; x += st)
+			{
+				char line[512];
+				int len = Q_snprintf(line, sizeof(line), "vox %.0f %.0f:", x, y);
+				float z = zt;
+				for (int levels = 0; levels < 8 && z > zb && len < 480; levels++)
+				{
+					TraceResult tr;
+					// (down through solid to where a ducked body fits)
+					UTIL_TraceHull(Vector(x, y, z), Vector(x, y, z), ignore_monsters, head_hull, nullptr, &tr);
+					while ((tr.fStartSolid || tr.fAllSolid) && z > zb)
+					{
+						z -= 2.0f;
+						UTIL_TraceHull(Vector(x, y, z), Vector(x, y, z), ignore_monsters, head_hull, nullptr, &tr);
+					}
+					if (z <= zb)
+						break;
+					UTIL_TraceHull(Vector(x, y, z), Vector(x, y, zb), ignore_monsters, head_hull, nullptr, &tr);
+					if (tr.flFraction >= 1.0f)
+						break;
+					float feet = tr.vecEndPos.z - 18.0f;
+					TraceResult ts;
+					UTIL_TraceHull(Vector(x, y, feet + HalfHumanHeight + 0.5f), Vector(x, y, feet + HalfHumanHeight + 0.5f), ignore_monsters, human_hull, nullptr, &ts);
+					len += Q_snprintf(line + len, sizeof(line) - len, " %.0f %c", feet, (ts.fStartSolid || ts.fAllSolid) ? 'd' : 's');
+					z = feet - 20.0f;
+				}
+				CONSOLE_ECHO("%s\n", line);
+			}
 		return;
 	}
 	// ls_dr linkcost <from area> <to area>: LsDrLinkCost for that link and what its door line meets
