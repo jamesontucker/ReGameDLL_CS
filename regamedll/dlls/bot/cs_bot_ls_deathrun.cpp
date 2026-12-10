@@ -49,7 +49,8 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // in kept off (opt-in))
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
-// blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block)
+// blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block, 16 an edge jump's line
+// squared only to 16 like the rest)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3058,6 +3059,7 @@ struct Runner
 	float lowClimbAt = -9.0f;		// (last jump onto a low block in the way)
 	float armedAt = -9.0f;			// (the path armed it then: a jump not re-armed lately is let go)
 	bool duckJump = false;
+	bool tightLine = false;			// (an edge jump: squared onto its line to a few units, not 16)
 	float backUntil = 0.0f;			// backing up for a run-up
 	bool tele = false;				// walking into a teleport rather than jumping
 	float hopSpeed = 0.0f;			// a hop at this pace (small blocks), 0: a full running jump
@@ -5151,6 +5153,7 @@ void CCSBot::LsDrPathTick()
 		r.gapDir = d;
 		r.edge = edgeAlong;
 		r.duckJump = land.z > A->GetZ(&takeoff) + 12.0f || r.tuckCached;
+		r.tightLine = lj != nullptr && !Dr2Off(16);
 		LsSteer(land);
 		r.goalBy = "gap armed"; r.goalByAt = now;
 		SetLookAt("Loner-Strike: the jump", &land, PRIORITY_HIGH, 0.3f);
@@ -5647,9 +5650,11 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				Vector2D rel = o - r.landing.Make2D();
 				float lat = rel.x * r.gapDir.y - rel.y * r.gapDir.x;
 				float toEdgeNow = r.edge - DotProduct(o, r.gapDir);
-				if (Q_fabs(lat) > 16.0f && toEdgeNow > 24.0f && !r.climb)
+				// (an edge jump's line to within 3: deathrun_death's jump past resting crusher 2 has a hand's width either side, and
+				// runners 5 units off it took off into the crusher's corner; drtest2 16 off)
+				if (Q_fabs(lat) > (r.tightLine ? 3.0f : 16.0f) && toEdgeNow > (r.tightLine ? 8.0f : 24.0f) && !r.climb)
 				{
-					float ahead = DotProduct(o, r.gapDir) + Q_min(48.0f, toEdgeNow - 16.0f);
+					float ahead = DotProduct(o, r.gapDir) + Q_min(48.0f, Q_max(r.tightLine ? 4.0f : 0.0f, toEdgeNow - 16.0f));
 					Vector2D onLine = r.landing.Make2D() + r.gapDir * (ahead - DotProduct(r.landing.Make2D(), r.gapDir));
 					float gz;
 					Vector gn;
