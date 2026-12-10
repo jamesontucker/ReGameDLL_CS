@@ -43,7 +43,10 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // areas only where no area at all under a link's end, 1048576 a link's end area not looked for at its own height,
 // 2097152 no lip run-up for edge jumps, 4194304 no hurt check along a jump's arc, 8388608 rising lava/slime not kept off,
 // 16777216 a jump's landing below the far area still counts, 33554432 jumps/drops through a shut triggered door not kept off,
-// 67108864 a link's edge jump lands only inside the far area)
+// 67108864 a link's edge jump lands only inside the far area, 134217728 the edge search stops at the nearest landing,
+// 268435456 a link's edge search in play without the lip reach / tucked flat-out jump, 536870912 the first edge jump found, not the
+// shortest, 1073741824 gap links through a standing hurt kept; runtime 2048 no jump onto a low block in the way, 256 areas no body fits
+// in kept off (opt-in))
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -76,6 +79,34 @@ extern bool g_lsBodyFloodSlant;
 extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
 
 // A deathrun map by its name (the plugins' own test: "deathrun" anywhere, or a dr_ prefix)
+// A nav area no body fits in, standing or ducked, anywhere across it - inside the world or a fixed wall: starwars' channel past the laser
+// has areas generated up the sides of rocks (their floors read as slopes into solid rock); the course and paths went through them and
+// runners pressed into the rock till the slime came up. Opt-in (drtest 256): with it starwars has no way west past the rock at all
+// (func_wall rock floor to above head height across the channel, x -112..-72) - the real way on there is unknown
+static bool AreaNoBody(const CNavArea *area)
+{
+	const Extent *e = area->GetExtent();
+	// (every 8 units across it, the edges a unit in; ducked, its feet at the area's floor or up to 12 over it)
+	for (float x = e->lo.x + 1.0f; x <= e->hi.x - 1.0f + 0.01f; x += Q_max(1.0f, Q_min(8.0f, e->hi.x - e->lo.x - 2.0f)))
+		for (float y = e->lo.y + 1.0f; y <= e->hi.y - 1.0f + 0.01f; y += Q_max(1.0f, Q_min(8.0f, e->hi.y - e->lo.y - 2.0f)))
+		{
+			Vector p(x, y, 0.0f);
+			float z = area->GetZ(&p);
+			for (float up : { 18.5f, 22.0f, 26.0f, 30.0f })
+			{
+				TraceResult tr;
+				Vector at(p.x, p.y, z + up);
+				UTIL_TraceHull(at, at, ignore_monsters, head_hull, nullptr, &tr);
+				if (!tr.fStartSolid && !tr.fAllSolid)
+					return false;
+				// (a door, train or anything that moves isn't the rock: room there some time)
+				if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall"))
+					return false;
+			}
+		}
+	return true;
+}
+
 static bool LsDrMapName()
 {
 	const char *map = STRING(gpGlobals->mapname);
@@ -296,6 +327,13 @@ static float s_jumpSpeed = 0.0f;		// (a hop at this speed along rather than a fu
 // (the takeoff given is the floor's very edge - or a little past it, the body's side still on the floor: no half step out, no
 // look further along for where the floor ends, landings looked for every 8 units; the edge search round small floors)
 static bool s_takeoffExact = false;
+// (landings nearer than this aren't looked at: the edge search looking past a nearer floor it doesn't want - starwars' slime dip
+// is walkable floor 48 down between the rims, every jump across "landed" in it first and the far rim was never looked at)
+static float s_gapMinL = 0.0f;
+// (a link's edge search in play: a runner that takes off from the very lip lands with its front over the far one, feet tucked,
+// at a flat-out run - starwars' slime dip is 200 lip to lip, a duck-jump at 250 covers 215; drtest 268435456 off)
+static bool s_lipReach = false;
+static bool s_gapDuck = false;	// (the jump GapJumpVec last found is a duck-jump)
 // (the paces a gap's judged at, in turn: a full running jump; a hop at walking pace where a full run carries past the
 // landing - temple's small blocks; then a short run, where a hop falls short and a full run carries past: jigsaw2's
 // walkway pillars, 120 units apart and 56 across)
@@ -352,7 +390,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	const float Lstep = s_takeoffExact ? 8.0f : ((s_lsCourseLearning && !DrOff(16384)) ? 0.5f * GenerationStepSize : GenerationStepSize);
 	for (float L = s_takeoffExact ? 24.0f : 2.0f * GenerationStepSize; L <= 9.0f * GenerationStepSize + edgeOut + 0.1f; L += Lstep)
 	{
-		if (L < edgeOut + 16.0f)
+		if (L < edgeOut + 16.0f || L < s_gapMinL)
 			continue;	// (still its own floor)
 		Vector col(p.x + d.x * L, p.y + d.y * L, p.z + 64.0f);
 		float gz;
@@ -386,7 +424,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 		// (learning: off the very lip, the body's side still on the floor, and down with its front over the far one - a person's
 		// reach across a gap is a body's width more than middle to middle: deathrun_death's diamond island to the ledge by the
 		// south wall is 160 edge to edge; the runtime takes these from the lip, LsDrLinkJump)
-		float flight = L - edgeOut + 8.0f - ((s_lsCourseLearning && !s_takeoffExact && !DrOff(8192)) ? 22.0f : 0.0f);
+		float flight = L - edgeOut + 8.0f - (((s_lsCourseLearning && !s_takeoffExact && !DrOff(8192)) || s_lipReach) ? 22.0f : 0.0f);
 		float t = flight / vh;
 		float zAt = vz * t - 0.5f * g * t * t;
 		bool duck = false;
@@ -498,6 +536,7 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			continue;
 		*land = Vector(col.x, col.y, gz);
 		*landNormal = n;
+		s_gapDuck = duck;
 		if (say)
 			CONSOLE_ECHO("  %.0f: lands at %.0f %.0f %.0f%s\n", L, col.x, col.y, gz, duck ? " (duck-jump)" : "");
 		return true;
@@ -620,7 +659,7 @@ static bool AnyLandingAlong(const Vector &p, const Vector2D &d)
 	return false;
 }
 
-struct EdgeJump { Vector takeoff, land, n; Vector2D d; float pace; };
+struct EdgeJump { Vector takeoff, land, n; Vector2D d; float pace; bool tuck; };
 
 // Jumps off a small floor from its edges: from p0 out each of 16 ways to where the floor ends (the body's middle still on it, up
 // to four steps), and from 14 past that (the body's side still on it - a person takes off from the very lip); from each, every
@@ -691,17 +730,26 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 			s_takeoffExact = false;
 			if (say)
 				CONSOLE_ECHO("learn edge jump from %.0f %.0f %.0f at %.1f deg runup %d:\n", sp.t.x, sp.t.y, sp.t.z, float(j) * 11.25f, runup ? 1 : 0);
-			for (float pace : s_jumpPaces)
+			static const float lipPaces[] = { 250.0f };
+			for (int pi = 0; pi < int(sizeof(s_jumpPaces) / sizeof(s_jumpPaces[0])) + (s_lipReach ? 1 : 0); pi++)
 			{
+				float pace = pi < int(sizeof(s_jumpPaces) / sizeof(s_jumpPaces[0])) ? s_jumpPaces[pi] : lipPaces[0];
 				Vector land, n;
 				s_jumpSpeed = pace;
 				s_takeoffExact = true;
 				bool ok = GapJumpVec(sp.t, d, runup, &land, &n, say);
+				// (past a nearer landing it doesn't want, on along the same line: drtest 134217728 off)
+				for (int further = 0; ok && !accept(land) && further < 24 && !DrOff(134217728); further++)
+				{
+					s_gapMinL = DotProduct((land - sp.t).Make2D(), d) + 8.0f;
+					ok = GapJumpVec(sp.t, d, runup, &land, &n, say);
+				}
+				s_gapMinL = 0.0f;
 				s_jumpSpeed = 0.0f;
 				s_takeoffExact = false;
 				if (!ok || !accept(land))
 					continue;
-				EdgeJump e{ sp.t, land, n, d, pace };
+				EdgeJump e{ sp.t, land, n, d, pace, s_gapDuck };
 				if (!found(e))
 					return;
 				break;
@@ -713,9 +761,10 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 // A gap link's jump as the edge search finds it, where the jump the areas' edges give isn't made at any pace: from the lip of a
 // small floor, at a slant round what stands in the way (deathrun_death's block onto the ledge past the crusher's foot). Worked
 // out once a link and nav; none: the areas' own jump, as before
-struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; };
+struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; bool tuck; };
 static std::vector<LinkJump> s_linkJumps;
 static int s_linkJumpsFor = -1;
+static bool s_linkSay = false;	// (ls_dr link: every landing the edge search weighs near the far area, and why not)
 static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const Vector &takeoff, const Vector2D &d, const std::vector<Box> &hurts)
 {
 	if (s_linkJumpsFor != g_lsNavLoads)
@@ -731,6 +780,7 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 	lj.to = B->GetID();
 	lj.has = false;
 	lj.pace = 0.0f;
+	lj.tuck = false;
 	s_learnHurts = hurts;
 	bool made = false;
 	for (float sp : s_jumpPaces)
@@ -751,7 +801,11 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 				made = false;
 		}
 		if (made)
+		{
+			if (s_linkSay)
+				CONSOLE_ECHO("  the areas' own jump at pace %.0f: lands %.0f %.0f %.0f\n", sp, l2.x, l2.y, l2.z);
 			break;
+		}
 	}
 	if (!made && s_linkJumps.size() < 512)
 	{
@@ -769,15 +823,26 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 			}
 		Vector bc = *B->GetCenter();
 		std::sort(seeds.begin(), seeds.end(), [&](const Vector &a, const Vector &b) { return (a - bc).Make2D().LengthSquared() < (b - bc).Make2D().LengthSquared(); });
+		int seedsTried = 0;
 		for (const Vector &q : seeds)
 		{
 			float gz;
 			Vector gn;
 			if (!GroundBelow(q + Vector(0, 0, 24.0f), 24.0f + StepHeight, &gz, &gn))
 				continue;
+			seedsTried++;
+			s_lipReach = !DrOff(268435456);
 			EdgeJumps(Vector(q.x, q.y, gz), [&](const Vector &land) -> bool {
 				Vector at = land + Vector(0, 0, 8.0f);
 				CNavArea *got = TheNavAreaGrid.GetNavArea(&at);
+				if (s_linkSay)
+				{
+					Vector cc;
+					B->GetClosestPointOnArea(&land, &cc);
+					if ((land - cc).Make2D().IsLengthLessThan(120.0f))
+						CONSOLE_ECHO("  land %.0f %.0f %.0f: area #%d, %.0f from #%d (dz %.0f)%s\n", land.x, land.y, land.z, got ? got->GetID() : -1,
+							(land - cc).Make2D().Length(), B->GetID(), land.z - cc.z, DeadlyAt(hurts, land) ? " deadly" : "");
+				}
 				if (got == B && Q_fabs(B->GetZ(&at) - land.z) < StepHeight + 8.0f)
 					return true;
 				// (or floor at the far area's height just short of it, that the nav left out - starwars' slime dip is crossed
@@ -788,19 +853,27 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 				B->GetClosestPointOnArea(&land, &c);
 				return (land - c).Make2D().IsLengthLessThan(40.0f) && Q_fabs(land.z - c.z) < StepHeight;
 			}, [&](const EdgeJump &ej) -> bool {
+				// (the shortest of them all from this seed, not the first found: the most room for a miss - starwars' dip is crossed
+				// stone to stone at its narrowest, 140 there, 190 the first one found further along; drtest 536870912 off)
+				float len = (ej.land - ej.takeoff).Make2D().Length();
+				if (lj.has && len >= (lj.land - lj.takeoff).Make2D().Length())
+					return true;
 				lj.has = true;
 				lj.takeoff = ej.takeoff;
 				lj.land = ej.land;
 				lj.d = ej.d;
 				lj.pace = ej.pace;
-				return false;
+				lj.tuck = ej.tuck;
+				return !DrOff(536870912);
 			}, false);
-			if (lj.has)
+			s_lipReach = false;
+			// (the nearest four seeds all looked at for the shortest: starwars' narrowest crossing is off the seed nearest the far area)
+			if (lj.has && (seedsTried >= 4 || DrOff(536870912)))
 				break;
 		}
 		if (cv_bot_ls_trace.value > 0.0f || cv_bot_ls_drwatch.string[0])
-			CONSOLE_ECHO("Loner-Strike: deathrun link #%d -> #%d: %s %.0f %.0f %.0f -> %.0f %.0f %.0f pace %.0f\n", lj.from, lj.to, lj.has ? "edge jump" : "no edge jump either",
-				lj.takeoff.x, lj.takeoff.y, lj.takeoff.z, lj.land.x, lj.land.y, lj.land.z, lj.pace);
+			CONSOLE_ECHO("Loner-Strike: deathrun link #%d -> #%d: %s %.0f %.0f %.0f -> %.0f %.0f %.0f pace %.0f%s\n", lj.from, lj.to, lj.has ? "edge jump" : "no edge jump either",
+				lj.takeoff.x, lj.takeoff.y, lj.takeoff.z, lj.land.x, lj.land.y, lj.land.z, lj.pace, lj.tuck ? " tucked" : "");
 	}
 	s_linkJumps.push_back(lj);
 	return lj.has ? &s_linkJumps.back() : nullptr;
@@ -2612,8 +2685,20 @@ static void Build()
 	RepairLinks(n, "deathrun");
 
 	s_deadly.assign(n, 0);
+	int noBody = 0;
 	for (size_t i = 0; i < n; i++)
+	{
 		s_deadly[i] = DeadlyAt(s_hurts, *s_areas[i]->GetCenter()) ? 1 : 0;
+		if (!s_deadly[i] && DrOff(256) && AreaNoBody(s_areas[i]))
+		{
+			s_deadly[i] = 1;
+			noBody++;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("Loner-Strike deathrun: no body fits in area #%d at %.0f %.0f %.0f\n", s_areas[i]->GetID(), s_areas[i]->GetCenter()->x, s_areas[i]->GetCenter()->y, s_areas[i]->GetCenter()->z);
+		}
+	}
+	if (noBody)
+		CONSOLE_ECHO("Loner-Strike deathrun: %d areas no body fits in, kept off\n", noBody);
 
 	// (a rising lava/slime: starwars' start corridor fills with slime 11 s after the button - its dip first, the floors
 	// 48 up later; the dip is jumped, not walked down into, and nothing it covers is walked onto while it's up)
@@ -2879,6 +2964,8 @@ struct Runner
 	Vector2D gapDir;
 	float edge = 0.0f;				// the takeoff edge along gapDir
 	float jumpedAt = -9.0f;
+	float slowSince = -9.0f;		// (pushing on but hardly moving since then)
+	float lowClimbAt = -9.0f;		// (last jump onto a low block in the way)
 	float armedAt = -9.0f;			// (the path armed it then: a jump not re-armed lately is let go)
 	bool duckJump = false;
 	float backUntil = 0.0f;			// backing up for a run-up
@@ -3269,6 +3356,24 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 	for (const Tele &tl : s_teles)
 		if (tl.from == ia && tl.to == ib)
 			return 0.0f;
+	// (a jump whose line goes through a hurt standing up off the floor - starwars' 100-damage laser across the channel: the nav's
+	// gap link #150 -> #125 jumps straight through it, and with the slime dip crossed 61 runners died on it; drtest 1073741824 off)
+	if (!DrOff(1073741824))
+	{
+		Vector bc = *area->GetCenter(), pa, pb;
+		fromArea->GetClosestPointOnArea(&bc, &pa);
+		area->GetClosestPointOnArea(&pa, &pb);
+		float len = (pb - pa).Make2D().Length();
+		for (float t = 0.0f; t <= len; t += 8.0f)
+		{
+			float f = len > 0.0f ? t / len : 0.0f;
+			Vector q(pa.x + (pb.x - pa.x) * f, pa.y + (pb.y - pa.y) * f, Q_max(pa.z, pb.z));
+			for (const Box &b : s_hurts)
+				if (b.lo.z >= q.z - 2.0f && b.hi.z > q.z + StepHeight && b.lo.z <= q.z + HumanHeight + 2.0f
+					&& q.x >= b.lo.x - 16.0f && q.x <= b.hi.x + 16.0f && q.y >= b.lo.y - 16.0f && q.y <= b.hi.y + 16.0f)
+					return -1.0f;
+		}
+	}
 	// (a jump or drop through a shut door that only a trigger opens - jigsaw2's puerta3: its south doorway drops into a shaft,
 	// open only the rounds its multi_manager fires; runners jumped at the shut door till the floor under them fell. No way
 	// while it's shut; drtest 33554432 off)
@@ -4880,6 +4985,10 @@ void CCSBot::LsDrPathTick()
 					};
 					r.tuckCached = arcHits(false) && !arcHits(true);
 				}
+				if (lj && lj->tuck)
+				{
+					r.tuckCached = true;	// (an edge jump that lands only tucked)
+				}
 			}
 		}
 		// (wider than a running jump surely makes: a strafe jump, if it's this one's to make; else today's jump)
@@ -5219,6 +5328,61 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		Q_snprintf(note, sizeof(note), "deathrun: down at %.0f %.0f %.0f, %.0f u/s", bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.Make2D().Length());
 		static_cast<CCSBot *>(bot)->LsTraceNote(note);
 	}
+	// (stopped by a block in the way a jump gets onto - starwars' channel has rocks 20-48 high across it past the laser, the nav reads
+	// their sides as slopes, and runners pressed into them till the slime came up: jumped, feet tucked for the high ones, as people
+	// do; drtest 2048 off)
+	if (!DrOff(2048) && ground && bot->m_iTeam == CT && !r.gapArmed && now - r.lowClimbAt > 0.8f && now - r.jumpedAt > 0.8f)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		Vector2D wish(*forward * c + *strafe * sn, *forward * sn - *strafe * c);
+		float wl = wish.Length();
+		if (wl > 100.0f && bot->pev->velocity.Make2D().Length() < 60.0f)
+		{
+			if (r.slowSince < 0.0f)
+				r.slowSince = now;
+			if (now - r.slowSince > 0.3f)
+			{
+				Vector2D u = wish / wl;
+				Vector o = bot->pev->origin;
+				float feet = o.z - HalfHumanHeight;
+				TraceResult tb;
+				UTIL_TraceHull(o, Vector(o.x + u.x * 20.0f, o.y + u.y * 20.0f, o.z), ignore_monsters, human_hull, bot->edict(), &tb);
+				if (tb.flFraction < 1.0f && !tb.fStartSolid)
+				{
+					for (float a : { 24.0f, 36.0f })
+					{
+						float z;
+						Vector n;
+						Vector q(o.x + u.x * a, o.y + u.y * a, feet + 64.0f);
+						if (UTIL_PointContents(q) == CONTENTS_SOLID || !GroundBelow(q, 64.0f, &z, &n) || n.z < 0.7f)
+							continue;
+						float up = z - feet;
+						if (up < StepHeight + 1.0f || up > 60.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+							continue;
+						TraceResult tr;
+						Vector top(q.x, q.y, z + 18.0f + 1.0f);
+						UTIL_TraceHull(top, top, ignore_monsters, head_hull, bot->edict(), &tr);
+						if (tr.fStartSolid || tr.fAllSolid)
+							continue;
+						*buttons |= IN_JUMP;
+						if (up > 40.0f)
+							r.duckUntil = now + 0.7f;
+						r.lowClimbAt = now;
+						r.slowSince = -9.0f;
+						if (cv_bot_ls_trace.value > 0.0f)
+						{
+							char note[128];
+							Q_snprintf(note, sizeof(note), "deathrun: jump onto a block %.0f up at %.0f %.0f", up, q.x, q.y);
+							static_cast<CCSBot *>(bot)->LsTraceNote(note);
+						}
+						break;
+					}
+				}
+			}
+		}
+		else
+			r.slowSince = -9.0f;
+	}
 	edict_t *gEnt = bot->pev->groundentity;
 	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
 	if (!DrOff(1) && ground && r.wasAir && r.hopTaken > 0.0f && now - r.jumpedAt < 1.5f && bot->m_iTeam == CT && !movingFloor)
@@ -5536,6 +5700,89 @@ void LsDrCommand()
 		DeadlyHurts(s_learnHurts);
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
+		return;
+	}
+	// ls_dr hull <x0> <y0> <x1> <y1> <feet z> [step]: rows of y, '.' stands, 'd' only ducked, '#' neither (feet at z, or up to 20 over)
+	if (CMD_ARGC() >= 7 && FStrEq(CMD_ARGV(1), "hull"))
+	{
+		float x0 = Q_atof(CMD_ARGV(2)), y0 = Q_atof(CMD_ARGV(3)), x1 = Q_atof(CMD_ARGV(4)), y1 = Q_atof(CMD_ARGV(5)), fz = Q_atof(CMD_ARGV(6));
+		float st = CMD_ARGC() >= 8 ? Q_max(2.0f, float(Q_atof(CMD_ARGV(7)))) : 8.0f;
+		for (float y = y1; y >= y0 - 0.01f; y -= st)
+		{
+			char row[256];
+			int k = 0;
+			for (float x = x0; x <= x1 + 0.01f && k < 250; x += st)
+			{
+				char ch = '#';
+				for (float up = 0.0f; up <= 20.0f && ch != '.'; up += 4.0f)
+				{
+					TraceResult tr;
+					UTIL_TraceHull(Vector(x, y, fz + up + HalfHumanHeight + 0.5f), Vector(x, y, fz + up + HalfHumanHeight + 0.5f), ignore_monsters, human_hull, nullptr, &tr);
+					if (!tr.fStartSolid && !tr.fAllSolid)
+						ch = '.';
+					else if (ch == '#')
+					{
+						UTIL_TraceHull(Vector(x, y, fz + up + 18.5f), Vector(x, y, fz + up + 18.5f), ignore_monsters, head_hull, nullptr, &tr);
+						if (!tr.fStartSolid && !tr.fAllSolid)
+							ch = 'd';
+					}
+				}
+				row[k++] = ch;
+			}
+			row[k] = 0;
+			CONSOLE_ECHO("hull y %5.0f: %s\n", y, row);
+		}
+		return;
+	}
+	// ls_dr linkcost <from area> <to area>: LsDrLinkCost for that link and what its door line meets
+	if (CMD_ARGC() >= 4 && FStrEq(CMD_ARGV(1), "linkcost"))
+	{
+		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(2))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3)));
+		if (!A || !B)
+		{
+			CONSOLE_ECHO("ls_dr linkcost: no such area\n");
+			return;
+		}
+		Vector bc = *B->GetCenter(), pa, pb;
+		A->GetClosestPointOnArea(&bc, &pa);
+		B->GetClosestPointOnArea(&pa, &pb);
+		Vector a(pa.x, pa.y, pa.z + HalfHumanHeight), b(pb.x, pb.y, Q_max(pb.z, pa.z) + HalfHumanHeight);
+		TraceResult tr;
+		UTIL_TraceLine(a, b, ignore_monsters, nullptr, &tr);
+		CBaseEntity *pHit = (tr.pHit && !FNullEnt(tr.pHit)) ? CBaseEntity::Instance(tr.pHit) : nullptr;
+		bool connected = false;
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			if (A->IsConnected(B, NavDirType(dir)))
+				connected = true;
+		CONSOLE_ECHO("ls_dr linkcost #%d -> #%d: %.0f (connected %d) line %.0f %.0f %.0f -> %.0f %.0f %.0f frac %.2f hit %s '%s' state %d\n", A->GetID(), B->GetID(),
+			LsDrLinkCost(B, A), int(connected), a.x, a.y, a.z, b.x, b.y, b.z, tr.flFraction, pHit ? STRING(pHit->pev->classname) : "-", pHit ? STRING(pHit->pev->targetname) : "",
+			pHit ? int(static_cast<CBaseToggle *>(pHit)->m_toggle_state) : -1);
+		return;
+	}
+	// ls_dr link <from area> <to area>: the runtime's jump for that gap link (the areas' own, else the edge search's), with what it
+	// weighed
+	if (CMD_ARGC() >= 4 && FStrEq(CMD_ARGV(1), "link"))
+	{
+		TrainsAside trainsAside;
+		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(2))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3)));
+		if (!A || !B)
+		{
+			CONSOLE_ECHO("ls_dr link: no such area\n");
+			return;
+		}
+		DeadlyHurts(s_hurts);
+		Vector cb = *B->GetCenter(), ta;
+		A->GetClosestPointOnArea(&cb, &ta);
+		Vector2D d = (cb - ta).Make2D();
+		d.NormalizeInPlace();
+		s_linkJumps.erase(std::remove_if(s_linkJumps.begin(), s_linkJumps.end(), [&](const LinkJump &l) { return l.from == A->GetID() && l.to == B->GetID(); }), s_linkJumps.end());
+		s_linkSay = true;
+		float was = cv_bot_ls_trace.value;
+		cv_bot_ls_trace.value = 1.0f;
+		const LinkJump *lj = LsDrLinkJump(A, B, ta, d, s_hurts);
+		cv_bot_ls_trace.value = was;
+		s_linkSay = false;
+		CONSOLE_ECHO("ls_dr link #%d -> #%d from %.0f %.0f %.0f: %s\n", A->GetID(), B->GetID(), ta.x, ta.y, ta.z, lj ? "edge jump" : "no edge jump (or the areas' own jump is made)");
 		return;
 	}
 	// ls_dr learntest 1|2: the learner's moved doors against a door removed meanwhile (1: moves them, removes one, puts them back
