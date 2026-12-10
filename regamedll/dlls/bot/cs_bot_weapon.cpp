@@ -956,7 +956,7 @@ void CCSBot::ReloadCheck()
 		{
 			// (Loner-Strike: the better ones count on someone still being about for longer)
 			const float safeTime = LsFight() ? 2.0f + 2.0f * LsSkill() : 5.0f;
-			if (GetTimeSinceLastSawEnemy() < safeTime)
+			if (GetTimeSinceLastSawEnemy() < safeTime && !LsZeCommitted())
 			{
 				PrintIfWatched("Retreating to a safe spot to reload!\n");
 				// (Loner-Strike: the nearest spot out of their line, held while it reloads)
