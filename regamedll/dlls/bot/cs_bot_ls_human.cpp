@@ -20,6 +20,9 @@
 *        nobody crouch-walks the last 200 units to it - people were crouched 3-8% of the time with no enemy near,
 *        the bots 25%
 *     8  calm view: at ease, a slow smooth turn instead of a flick (calm turn rate p90: people ~50 deg/s, bots ~180)
+*    16  trades: a teammate down within 600 units gets traded more - careful bots go too, campers and AWPers half the
+*        time, a likelier peek, and a swing spot looked for a little further out (people traded 22% of deaths within
+*        5 s, these bots 7-8%; most trade chances ended "hold (style)" or "no spot")
 *
 */
 

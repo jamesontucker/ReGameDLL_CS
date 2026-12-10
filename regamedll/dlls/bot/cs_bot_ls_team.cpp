@@ -1842,7 +1842,11 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 	int style = LsStyle();
 	// (its own entry down: the partner's whole job - a careful one peeks too)
 	bool mate = LsPairMate() && static_cast<CBasePlayer *>(m_lsPairLead) == pVictim;
-	if (style == LS_STYLE_CAMPER || (style == LS_STYLE_CAREFUL && !mate) || style == LS_STYLE_AWPER)
+	// (bot_ls_human 16: right by him - within 600 units - a careful one trades too, a camper or AWPer half the time:
+	// people traded 22% of deaths within 5 s, these bots 7-8%)
+	bool lsClose = LsHuman(LSH_TRADE) && (pVictim->pev->origin - pev->origin).IsLengthLessThan(600.0f);
+	if ((style == LS_STYLE_CAMPER || (style == LS_STYLE_CAREFUL && !mate) || style == LS_STYLE_AWPER)
+		&& !(lsClose && (style == LS_STYLE_CAREFUL || RANDOM_FLOAT(0.0f, 1.0f) < 0.5f)))
 	{
 		LsTradeLog(this, pVictim, mate ? "hold (style, pair)" : "hold (style)");
 		return false;
@@ -1876,6 +1880,8 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 		peek -= 0.1f;
 	if (mate)
 		peek += 0.35f;
+	if (lsClose)
+		peek += 0.25f;
 	if (RANDOM_FLOAT(0.0f, 1.0f) > peek)
 	{
 		LsTradeLog(this, pVictim, mate ? "hold (roll, pair)" : "hold (roll)");
@@ -1887,7 +1893,8 @@ bool CCSBot::LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vect
 	// a long run ends - the nearest spot that sees him, a little further only if there's none)
 	float most = bold ? 260.0f : 160.0f;
 	Vector spot;
-	if (!LsTradeSwingSpot(this, foe, pVictim->pev->origin, most, &spot) && !LsTradeSwingSpot(this, foe, pVictim->pev->origin, most * 1.7f, &spot))
+	if (!LsTradeSwingSpot(this, foe, pVictim->pev->origin, most, &spot) && !LsTradeSwingSpot(this, foe, pVictim->pev->origin, most * 1.7f, &spot)
+		&& !(LsHuman(LSH_TRADE) && LsTradeSwingSpot(this, foe, pVictim->pev->origin, most * 2.6f, &spot)))
 	{
 		LsTradeLog(this, pVictim, "no spot");
 		return false;
