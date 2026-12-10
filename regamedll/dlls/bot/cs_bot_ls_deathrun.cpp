@@ -49,7 +49,7 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // in kept off (opt-in))
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
-// blocked area for a link's edge search, 4 no padded-arc pass first)
+// blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -902,6 +902,10 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 		}
 		Vector bc = *B->GetCenter();
 		std::sort(seeds.begin(), seeds.end(), [&](const Vector &a, const Vector &b) { return (a - bc).Make2D().LengthSquared() < (b - bc).Make2D().LengthSquared(); });
+		// (no more than the nine it always had, nearest first: the 8-unit seeds of a big area part blocked by a door ran the edge search
+		// hundreds of times in one frame - jigsaw2's server stalled at its first door and runners stood still)
+		if (seeds.size() > 9)
+			seeds.resize(9);
 		int seedsTried = 0;
 		// (first with room either side of the arc, then - none - without; drtest2 4 off)
 		for (int pass = Dr2Off(4) ? 1 : 0; pass < 2 && !lj.has; pass++)
@@ -5623,7 +5627,9 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			TraceResult tb;
 			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 			// (and deathrun's small blocks: backing off one for a run-up is backing into the hole behind it)
-			if (LsZeOn() && (tb.fStartSolid || tb.flFraction >= 1.0f))
+			// (in deathrun too now: deathrun_death's runners past crusher 2 backed off the small pillar #1274 in the lava room for a
+			// run-up and fell; drtest2 8 off)
+			if ((LsZeOn() || !Dr2Off(8)) && (tb.fStartSolid || tb.flFraction >= 1.0f))
 				r.backUntil = 0.0f;
 		}
 		else
