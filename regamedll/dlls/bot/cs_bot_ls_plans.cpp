@@ -1137,11 +1137,17 @@ bool P::PickBook(int team, int kind, Plan **out, std::string *why)
 		slot = PB_SLUMP;
 	if (!has(slot))
 		return false;
+	// (a broke round takes only the slot's broke plans when one of them is a normal or often one; broke plans the
+	// book only has at "rarely" - a CT save, say - go into the draw with the rest at their weight instead)
 	bool brokeOnly = false;
 	if (kind == PW_BROKE)
 		for (const BookLine &l : b.lines)
 			if (l.slot == slot && fits(l, true))
-				brokeOnly = true;
+			{
+				Plan *p = Find(team, l.name);
+				if (p && p->often >= 2)
+					brokeOnly = true;
+			}
 	std::vector<const BookLine *> lines;
 	for (const BookLine &l : b.lines)
 		if (l.slot == slot && fits(l, brokeOnly))
