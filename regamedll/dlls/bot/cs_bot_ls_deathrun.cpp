@@ -36,7 +36,7 @@
 
 cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
-// (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 resting crusher areas not avoided,
+// (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack (snipe),
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
 // 131072 returning crushers kept solid (opt-in), 262144 slants only from corners, 524288 small floor
@@ -48,11 +48,15 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // shortest, 1073741824 gap links through a standing hurt kept; runtime 2048 no jump onto a low block in the way, 256 areas no body fits
 // in kept off (opt-in))
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
+// blocked area for a link's edge search)
+cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
 cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
+static inline bool Dr2Off(int bit) { return (int(cv_bot_ls_drtest2.value) & bit) != 0; }
 
 // A crusher the map sends that comes back to where it waits: resting on a path_corner that waits for the next trigger, it rolls
 // its round and stops there again - deathrun_death's two spinning crushers on the west ledge. There nearly all the time: a
@@ -330,6 +334,7 @@ static bool s_takeoffExact = false;
 // (landings nearer than this aren't looked at: the edge search looking past a nearer floor it doesn't want - starwars' slime dip
 // is walkable floor 48 down between the rims, every jump across "landed" in it first and the far rim was never looked at)
 static float s_gapMinL = 0.0f;
+static bool s_linkSay = false;	// (ls_dr link: every landing the edge search weighs near the far area, and why not)
 // (a link's edge search in play: a runner that takes off from the very lip lands with its front over the far one, feet tucked,
 // at a flat-out run - starwars' slime dip is 200 lip to lip, a duck-jump at 250 covers 215; drtest 268435456 off)
 static bool s_lipReach = false;
@@ -450,7 +455,9 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 			float reach = edgeOut + vh * tDown;
 			bool solid = true;
 			// (learning: a landing a little short on the far floor is held by the body's width - 8 short is room enough)
-			for (float off = s_lsCourseLearning ? -8.0f : -16.0f; off <= 16.0f && solid; off += (s_lsCourseLearning ? 12.0f : 16.0f))
+			// (a lip-reach edge jump in play likewise: it's judged from the very lip, its landing the body's front over the far one)
+			bool held = s_lsCourseLearning || s_lipReach;
+			for (float off = held ? -8.0f : -16.0f; off <= 16.0f && solid; off += (held ? 12.0f : 16.0f))
 			{
 				float rz;
 				Vector rn;
@@ -725,6 +732,16 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 			Vector2D d(cosf(b), sinf(b));
 			if (!AnyLandingAlong(sp.t, d))
 				continue;
+			if (s_linkSay)
+			{
+				Vector l0, n0;
+				s_takeoffExact = true;
+				s_jumpSpeed = 250.0f;
+				bool ok0 = GapJumpVec(sp.t, d, true, &l0, &n0, false);
+				s_jumpSpeed = 0.0f;
+				s_takeoffExact = false;
+				CONSOLE_ECHO("  spot %.0f %.0f %.0f dir %.0f: %s %.0f %.0f %.0f\n", sp.t.x, sp.t.y, sp.t.z, float(j) * 11.25f, ok0 ? "lands" : "no landing", l0.x, l0.y, l0.z);
+			}
 			s_takeoffExact = true;
 			bool runup = RunupBehind(sp.t, d);
 			s_takeoffExact = false;
@@ -764,7 +781,6 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; bool tuck; };
 static std::vector<LinkJump> s_linkJumps;
 static int s_linkJumpsFor = -1;
-static bool s_linkSay = false;	// (ls_dr link: every landing the edge search weighs near the far area, and why not)
 static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const Vector &takeoff, const Vector2D &d, const std::vector<Box> &hurts)
 {
 	if (s_linkJumpsFor != g_lsNavLoads)
@@ -821,6 +837,40 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 				q.z = A->GetZ(&q);
 				seeds.push_back(q);
 			}
+		// (and every 8 units across it where a body stands, when something stands in part of it - deathrun_death's resting crusher 2
+		// fills most of the ledge's last area, every seed above was inside it; only its free end is a takeoff; drtest2 2 off)
+		if (!Dr2Off(2))
+		{
+			bool blocked = false;
+			for (const Vector &q : seeds)
+			{
+				TraceResult st;
+				Vector at(q.x, q.y, q.z + HalfHumanHeight + 1.0f);
+				UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &st);
+				if (st.fStartSolid || st.fAllSolid)
+					blocked = true;
+			}
+			if (blocked)
+			{
+				seeds.erase(std::remove_if(seeds.begin(), seeds.end(), [](const Vector &q) {
+					TraceResult st;
+					Vector at(q.x, q.y, q.z + HalfHumanHeight + 1.0f);
+					UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &st);
+					return st.fStartSolid || st.fAllSolid;
+				}), seeds.end());
+				for (float x = e->lo.x + 4.0f; x <= e->hi.x - 4.0f + 0.01f; x += 8.0f)
+					for (float y = e->lo.y + 4.0f; y <= e->hi.y - 4.0f + 0.01f; y += 8.0f)
+					{
+						Vector q(x, y, 0.0f);
+						q.z = A->GetZ(&q);
+						TraceResult st;
+						Vector at(q.x, q.y, q.z + HalfHumanHeight + 1.0f);
+						UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &st);
+						if (!st.fStartSolid && !st.fAllSolid)
+							seeds.push_back(q);
+					}
+			}
+		}
 		Vector bc = *B->GetCenter();
 		std::sort(seeds.begin(), seeds.end(), [&](const Vector &a, const Vector &b) { return (a - bc).Make2D().LengthSquared() < (b - bc).Make2D().LengthSquared(); });
 		int seedsTried = 0;
@@ -3412,8 +3462,8 @@ float LsDrAreaCost(const CNavArea *area)
 	if (s_deadly[i])
 		return -1.0f;
 	// (a crusher at rest across it - deathrun_death's spinners sit on the west ledge till the terrorist sends them: the gap's landing
-	// inside one was waited on for whole rounds while the next area along the ledge was free; looked at once a second; drtest 4 off)
-	if (!DrOff(4))
+	// inside one was waited on for whole rounds while the next area along the ledge was free; looked at once a second; drtest2 1 off)
+	if (!Dr2Off(1))
 	{
 		static std::vector<float> s_occAt;
 		static std::vector<char> s_occ;
@@ -5829,11 +5879,26 @@ void LsDrCommand()
 			pHit ? int(static_cast<CBaseToggle *>(pHit)->m_toggle_state) : -1);
 		return;
 	}
+	// ls_dr gapv <x> <y> <z> <deg> [pace] [lip]: the exact-takeoff jump from there that way (the edge search's), with reasons
+	if (CMD_ARGC() >= 6 && FStrEq(CMD_ARGV(1), "gapv"))
+	{
+		Vector p(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4))), land, n;
+		float a = Q_atof(CMD_ARGV(5)) * float(M_PI) / 180.0f;
+		DeadlyHurts(s_learnHurts);
+		s_takeoffExact = true;
+		s_jumpSpeed = CMD_ARGC() >= 7 ? Q_atof(CMD_ARGV(6)) : 0.0f;
+		s_lipReach = CMD_ARGC() >= 8 && Q_atoi(CMD_ARGV(7)) != 0;
+		CONSOLE_ECHO("ls_dr gapv from %.0f %.0f %.0f at %.1f deg pace %.0f lip %d:\n", p.x, p.y, p.z, Q_atof(CMD_ARGV(5)), s_jumpSpeed, int(s_lipReach));
+		GapJumpVec(p, Vector2D(cosf(a), sinf(a)), true, &land, &n, true);
+		s_takeoffExact = false;
+		s_jumpSpeed = 0.0f;
+		s_lipReach = false;
+		return;
+	}
 	// ls_dr link <from area> <to area>: the runtime's jump for that gap link (the areas' own, else the edge search's), with what it
 	// weighed
 	if (CMD_ARGC() >= 4 && FStrEq(CMD_ARGV(1), "link"))
 	{
-		TrainsAside trainsAside;
 		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(2))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3)));
 		if (!A || !B)
 		{
