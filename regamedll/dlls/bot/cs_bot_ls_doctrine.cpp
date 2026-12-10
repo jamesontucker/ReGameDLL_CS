@@ -9,6 +9,7 @@
 *                      1 CT post-plant save   2 T post-plant (round won: no chasing, out of the blast)
 *                      4 eco flash            8 era T deadline (in by 0:45)
 *                     16 pop flashes          32 info HEs and HE stacks
+*                     64 early wallbang spam
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -30,6 +31,10 @@
 *     way into its site, where they'd be about now (era HEs hurt through thin walls: d2 B tunnels, inferno roof,
 *     nuke box); and when the enemy is heard rushing in, one throws at the choke and two more with HEs in reach
 *     throw at the same spot inside three seconds (the stack) (LsDocInfoHe).
+*   - Early wallbang spam (64): in the first 25 s a CT holding near the Ts' way into his site, hearing them or
+*     expecting them there about now, puts a short burst through the cover they come past (the map knowledge's
+*     wallbang spots when it has them; heard, any cover the gun goes through) - era map control for free
+*     (d2 B car, upper tunnels) (LsDocWallbang; the spray itself is LsBangThrough / LsBangTick).
 *
 */
 
@@ -57,6 +62,9 @@ struct LsDocBot
 	int round = -1;
 	bool infoTried = false;		// its info HE looked at (once a round: the throws take working out)
 	bool stacked = false;		// its HE into the stack thrown
+	bool bangRolled = false, bangHabit = false;	// spraying where they'd be, expected (rolled once a round)
+	int bangs = 0;				// early wallbang bursts
+	float bangAt = -100.0f;
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -275,13 +283,22 @@ void CCSBot::LsDoctrineEcoNade()
 	}
 }
 
-// Ts with the round won: no chasing, out of the blast in good time with the gun
+// The doctrine's look at what to do, a few times a second (a fight, the save, the bomb: each switch's own checks)
 void CCSBot::LsDoctrineTick()
 {
 	float now = gpGlobals->time;
-	if (m_iTeam != TERRORIST || now < m_lsDoctrineAt || LsWeaponModeOn())
+	if (now < m_lsDoctrineAt || LsWeaponModeOn() || !TheCSBots())
 		return;
-	m_lsDoctrineAt = now + 0.5f;
+	m_lsDoctrineAt = now + 0.25f;
+	if (m_iTeam == TERRORIST)
+		LsDocTPost();
+	else if (m_iTeam == CT)
+		LsDocWallbang();
+}
+
+// Ts with the round won: no chasing, out of the blast in good time with the gun
+void CCSBot::LsDocTPost()
+{
 	if (!LsDoctrineOn(LSD_TPOST))
 		return;
 	const LsPostPlant &pp = LsPostPlantNow();
@@ -485,4 +502,96 @@ bool CCSBot::LsDocInfoHe()
 		}
 	}
 	return false;
+}
+
+// Early on, a CT holding by the Ts' way in: a burst through the cover they come past, heard or expected
+void CCSBot::LsDocWallbang()
+{
+	if (!LsDoctrineOn(LSD_WALLBANG) || TheCSBots()->IsBombPlanted())
+		return;
+	float now = gpGlobals->time;
+	float elapsed = TheCSBots()->GetElapsedRoundTime();
+	if (elapsed > 25.0f || IsAttacking() || IsEnemyVisible() || now < m_lsBangUntil || LsNadeBusy() || IsUsingLadder()
+		|| pev->velocity.Length2D() > 60.0f || !LsBangGun(GetActiveWeapon()))
+		return;
+	LsDocBot &d = LsDocOf(this);
+	if (d.bangs >= 2 || now - d.bangAt < 3.0f)
+		return;
+	const LsDocLane *lane = LsDocLaneTo(0, LsDocZoneOf(pev->origin, 1800.0f));
+	if (!lane)
+		return;
+	bool heard = IsNoiseHeard() && GetNoisePosition() && now - m_noiseTimestamp < 2.5f
+		&& (*GetNoisePosition() - pev->origin).IsLengthLessThan(1500.0f);
+	if (!d.bangRolled)
+	{
+		d.bangRolled = true;
+		d.bangHabit = LsKnows(LSK_WALLBANG_SPOTS) && RANDOM_FLOAT(0.0f, 1.0f) < (LsMatch() ? 0.8f : 0.4f + 0.35f * LsSkill());
+	}
+	if (!heard && !d.bangHabit)
+		return;
+	// the lane points it could put one through: out of sight behind cover, in the gun's reach; heard, the one
+	// nearest the sound; expected, the one they'd be passing about now (a run from their spawn)
+	Vector eye = GetEyePosition();
+	float total = lane->d[lane->n - 1];
+	int best[2] = { -1, -1 };
+	float bestScore[2] = { 1e9f, 1e9f };
+	TraceResult tr;
+	for (int i = 0; i < lane->n; i++)
+	{
+		float dist = float((lane->p[i] - pev->origin).Length());
+		if (dist < 250.0f || dist > 1400.0f)
+			continue;
+		float score;
+		if (heard)
+		{
+			score = float((lane->p[i] - *GetNoisePosition()).Length());
+			if (score > 400.0f)
+				continue;
+		}
+		else
+		{
+			float due = (total - lane->d[i]) / 230.0f;
+			if (elapsed < due - 2.0f || elapsed > due + 4.0f)
+				continue;
+			score = fabsf(elapsed - (due + 1.0f));
+		}
+		UTIL_TraceLine(eye, lane->p[i] + Vector(0, 0, 40.0f), ignore_monsters, ENT(pev), &tr);
+		if (tr.flFraction >= 1.0f)
+			continue;
+		if (score < bestScore[0])
+		{
+			best[1] = best[0];
+			bestScore[1] = bestScore[0];
+			best[0] = i;
+			bestScore[0] = score;
+		}
+		else if (score < bestScore[1])
+		{
+			best[1] = i;
+			bestScore[1] = score;
+		}
+	}
+	CNavArea *mine = GetLastKnownArea();
+	for (int k = 0; k < 2; k++)
+	{
+		if (best[k] < 0)
+			continue;
+		Vector at = lane->p[best[k]];
+		// (expected, not heard: only the spots it knows go through - the map knowledge's wallbang pairs)
+		if (!heard)
+		{
+			CNavArea *there = TheNavAreaGrid.GetNearestNavArea(&at);
+			if (!mine || !there || !LsWallbangKnown(mine, there, nullptr, nullptr))
+				continue;
+		}
+		if (LsBangThrough(at + Vector(0, 0, 40.0f)))
+		{
+			d.bangs++;
+			d.bangAt = now;
+			LsTraceNote(heard ? "doctrine: early wallbang, heard them on their way in" : "doctrine: early wallbang where they'd be");
+			return;
+		}
+	}
+	// (nothing goes through from here: not again for a few seconds)
+	d.bangAt = now;
 }
