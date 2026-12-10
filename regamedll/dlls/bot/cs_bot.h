@@ -1263,7 +1263,9 @@ public:
 	bool LsSavingGun() const { return m_lsSaving; }
 	void LsDoctrineTick();							// era doctrine: Ts with the round won keep their guns (cs_bot_ls_doctrine.cpp)
 	void LsDoctrineEcoNade();						// era doctrine: a flash on an eco
-	int LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float dist);	// era doctrine: a pop flash at the corner (1 thrown, 2 not yet: closer first, 0 the usual)
+	int LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float dist);
+	bool LsDoctrineNades();							// era doctrine's own throws (LsNadeUpdate): true when one is on its way
+	bool LsDocInfoHe();	// era doctrine: a pop flash at the corner (1 thrown, 2 not yet: closer first, 0 the usual)
 	void LsCallBuy(int plan);						// a person's "eco" / "force" / "full buy": this buy, or the next
 	void LsAskThrow(const char *item, const Vector &at, bool urgent = false);	// a person's "flash for me", "smoke mid": that grenade, there (urgent: even mid-fight)
 	bool LsThrowUrgent() const { return gpGlobals->time < m_lsThrowUrgentUntil; }
@@ -2222,7 +2224,7 @@ bool LsHintsCosts();
 void LsPlansRegister();
 void LsDoctrineRegister();
 // bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
-enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16 };
+enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32 };
 bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
 bool LsDoctrineCtSave();						// bomb down, retake not on: the CTs save together
 float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline);	// a T plan's default deadline (era timing)

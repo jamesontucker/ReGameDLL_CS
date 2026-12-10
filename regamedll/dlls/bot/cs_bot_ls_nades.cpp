@@ -651,6 +651,10 @@ void CCSBot::LsNadeUpdate()
 	float use = LsNadeUse();
 	int team = LsTeamSlot(m_iTeam);
 
+	// (era doctrine's throws: info HEs, HE stacks, retake nades - cs_bot_ls_doctrine.cpp)
+	if (LsDoctrineNades())
+		return;
+
 	// a T smoke on the way CTs come into the site it's heading for
 	int site = LsNadeSite();
 	if (site >= 0 && !m_lsNadeSmokeRolled && now >= m_lsNadeRetryAt && LsHasNade(WEAPON_SMOKEGRENADE) && elapsed > 5.0f && !LsWithin(s_lsTeamNadeAt[team][LS_SMOKE], 12.0f))

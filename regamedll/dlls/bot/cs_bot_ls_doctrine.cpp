@@ -8,7 +8,7 @@
 *                    only the ones that don't make the bots worse are in the default:
 *                      1 CT post-plant save   2 T post-plant (round won: no chasing, out of the blast)
 *                      4 eco flash            8 era T deadline (in by 0:45)
-*                     16 pop flashes
+*                     16 pop flashes          32 info HEs and HE stacks
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -26,6 +26,10 @@
 *   - Pop flashes (16): few lineups in the era - a flash for a corner went in short, popping right at the corner
 *     as the thrower came round it, and he went in right after; no lobs from far back (LsDoctrinePopFlash, from
 *     LsNadeUpdate's corner flash: it waits till the corner is close, then throws one that goes off just round it).
+*   - Info HEs and HE stacks (32): early in the round a bot with an HE throws one over the wall onto the enemy's
+*     way into its site, where they'd be about now (era HEs hurt through thin walls: d2 B tunnels, inferno roof,
+*     nuke box); and when the enemy is heard rushing in, one throws at the choke and two more with HEs in reach
+*     throw at the same spot inside three seconds (the stack) (LsDocInfoHe).
 *
 */
 
@@ -43,6 +47,133 @@ bool LsDoctrineOn(int bit)
 {
 	return (int(cv_bot_ls_doctrine.value) & bit) && TheCSBots() && CSGameRules()
 		&& TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB;
+}
+
+// ---- shared bits ---------------------------------------------------------------------------------------------
+
+// What a bot has done of the doctrine this round
+struct LsDocBot
+{
+	int round = -1;
+	bool infoTried = false;		// its info HE looked at (once a round: the throws take working out)
+	bool stacked = false;		// its HE into the stack thrown
+};
+static LsDocBot s_docBot[MAX_CLIENTS + 1];
+
+static LsDocBot &LsDocOf(CBasePlayer *me)
+{
+	int i = me->entindex();
+	if (i < 0 || i > MAX_CLIENTS)
+		i = 0;
+	LsDocBot &d = s_docBot[i];
+	if (d.round != LsRoundSerial())
+	{
+		d = LsDocBot();
+		d.round = LsRoundSerial();
+	}
+	return d;
+}
+
+// ... and a side (0 T, 1 CT)
+struct LsDocTeam
+{
+	int round = -1;
+	bool infoHe = false;		// the side's info HE away
+	Vector stackAt;				// an HE stack's choke
+	float stackFrom = -100.0f;
+};
+static LsDocTeam s_docTeam[2];
+
+static LsDocTeam &LsDocTeamOf(int team)
+{
+	LsDocTeam &t = s_docTeam[team == CT ? 1 : 0];
+	if (t.round != LsRoundSerial())
+	{
+		t = LsDocTeam();
+		t.round = LsRoundSerial();
+	}
+	return t;
+}
+
+// The bomb site nearest a spot, within that far (-1: none)
+static int LsDocZoneOf(const Vector &pos, float within)
+{
+	int best = -1;
+	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+	{
+		float d = float((TheCSBots()->GetZone(z)->m_center - pos).Length2D());
+		if (d < within)
+		{
+			within = d;
+			best = z;
+		}
+	}
+	return best;
+}
+
+// A side's way from its spawn into a bomb site: the shortest path's area middles, the site end first, each with
+// its walk from the site (side 0 the Ts' way, 1 the CTs'); worked out once a site a map
+struct LsDocLane
+{
+	bool tried = false, ok = false;
+	int n = 0;
+	Vector p[160];
+	float d[160];
+};
+static LsDocLane s_docLanes[2][CCSBotManager::MAX_ZONES];
+static char s_docLaneMap[64] = "";
+
+static const LsDocLane *LsDocLaneTo(int side, int zone)
+{
+	if (zone < 0 || zone >= CCSBotManager::MAX_ZONES || zone >= TheCSBots()->GetZoneCount())
+		return nullptr;
+	if (Q_strcmp(s_docLaneMap, STRING(gpGlobals->mapname)) != 0)
+	{
+		Q_strlcpy(s_docLaneMap, STRING(gpGlobals->mapname));
+		for (int k = 0; k < 2; k++)
+			for (int z = 0; z < CCSBotManager::MAX_ZONES; z++)
+				s_docLanes[k][z].tried = s_docLanes[k][z].ok = false;
+	}
+	LsDocLane &L = s_docLanes[side][zone];
+	if (!L.tried)
+	{
+		const CCSBotManager::Zone *site = TheCSBots()->GetZone(zone);
+		CBaseEntity *pSpawn = UTIL_FindEntityByClassname(nullptr, side ? "info_player_start" : "info_player_deathmatch");
+		CNavArea *from = pSpawn ? TheNavAreaGrid.GetNearestNavArea(&pSpawn->pev->origin) : nullptr;
+		CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&site->m_center);
+		// (tried for good once the map's nav is there to try it on)
+		L.tried = from && to;
+		L.n = 0;
+		ShortestPathCost cost;
+		if (from && to && from != to && NavAreaBuildPath(from, to, &site->m_center, cost))
+		{
+			float walk = 0.0f;
+			Vector last = site->m_center;
+			for (CNavArea *area = to; area && L.n < 160; area = area->GetParent())
+			{
+				Vector c = *area->GetCenter();
+				walk += float((c - last).Length());
+				last = c;
+				L.p[L.n] = c;
+				L.d[L.n] = walk;
+				L.n++;
+			}
+			L.ok = L.n >= 2;
+		}
+	}
+	return L.ok ? &L : nullptr;
+}
+
+// Enemies heard running at it lately (LsHeard)
+static int LsDocRushers(CCSBot *me, float secs)
+{
+	int n = 0;
+	for (int i = 0; i < gpGlobals->maxClients && i < MAX_CLIENTS; i++)
+	{
+		if (me->m_lsRushHeardAt[i] > 0.0f && gpGlobals->time - me->m_lsRushHeardAt[i] < secs)
+			n++;
+	}
+	return n;
 }
 
 // The planted bomb (false: none down)
@@ -224,4 +355,134 @@ int CCSBot::LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float
 	Hurry(2.5f);
 	LsTraceNote("doctrine: pop flash at the corner");
 	return 1;
+}
+
+// The doctrine's own throws, from LsNadeUpdate (its checks passed: not in a fight, a grenade to throw)
+bool CCSBot::LsDoctrineNades()
+{
+	if (LsWeaponModeOn() || !TheCSBots())
+		return false;
+	if (LsDoctrineOn(LSD_INFOHE) && !TheCSBots()->IsBombPlanted() && LsHasNade(WEAPON_HEGRENADE) && LsDocInfoHe())
+		return true;
+	return false;
+}
+
+// An info HE over the wall onto the enemy's way in, early; an HE stack on a choke they're rushing through
+bool CCSBot::LsDocInfoHe()
+{
+	LsDocBot &d = LsDocOf(this);
+	LsDocTeam &t = LsDocTeamOf(m_iTeam);
+	float now = gpGlobals->time;
+	float elapsed = TheCSBots()->GetElapsedRoundTime();
+	Vector aim, burst;
+
+	// the stack: a teammate's HE just went at a choke they're rushing - this one's too, if it reaches
+	if (!d.stacked && now - t.stackFrom < 3.0f)
+	{
+		float dist = float((t.stackAt - pev->origin).Length());
+		if (dist > 400.0f && dist < 1300.0f)
+		{
+			d.stacked = true;
+			if (LsPlanThrow(WEAPON_HEGRENADE, t.stackAt, 250.0f, &aim, &burst) && LsHeSafe(this, burst))
+			{
+				m_lsNadeBurst = burst;
+				LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(1.0f, 2.0f));
+				LsTraceNote("doctrine: HE stack, with the team's");
+				return true;
+			}
+		}
+	}
+
+	// the enemy's way into the site it's at (a CT) or going for (a T)
+	int zone = m_iTeam == CT ? LsDocZoneOf(pev->origin, 1800.0f) : LsNadeSite();
+	if (zone < 0 && m_iTeam == TERRORIST && LsTSite())
+		zone = LsDocZoneOf(LsTSite()->m_center, 100.0f);
+	const LsDocLane *lane = LsDocLaneTo(m_iTeam == CT ? 0 : 1, zone);
+	if (!lane)
+		return false;
+	TraceResult tr;
+
+	// heard them rushing in early (two or more running at it): an HE at the choke they're in, and the stack's on
+	if (!d.stacked && elapsed < 40.0f && LsDocRushers(this, 3.0f) >= 2 && IsNoiseHeard() && GetNoisePosition()
+		&& gpGlobals->time - m_noiseTimestamp < 3.0f)
+	{
+		Vector heard = *GetNoisePosition();
+		float dist = float((heard - pev->origin).Length());
+		int at = -1;
+		float bestGap = 450.0f;
+		for (int i = 0; i < lane->n; i++)
+		{
+			float gap = float((lane->p[i] - heard).Length());
+			if (gap < bestGap)
+			{
+				bestGap = gap;
+				at = i;
+			}
+		}
+		if (at >= 0 && dist > 450.0f && dist < 1300.0f)
+		{
+			d.stacked = true;
+			Vector choke = lane->p[at] + Vector(0, 0, 20.0f);
+			if (LsPlanThrow(WEAPON_HEGRENADE, choke, 250.0f, &aim, &burst) && LsHeSafe(this, burst))
+			{
+				t.stackAt = choke;
+				t.stackFrom = now;
+				m_lsNadeBurst = burst;
+				LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(1.0f, 2.0f));
+				LsTraceNote("doctrine: HE at the choke they're rushing (stack on)");
+				return true;
+			}
+		}
+	}
+
+	// the info HE: one a side, early, over a wall onto where they'd be walking about now
+	if (d.infoTried || t.infoHe || elapsed < 4.0f || elapsed > 22.0f)
+		return false;
+	d.infoTried = true;
+	float chance = LsMatch() ? 0.85f : 0.3f + 0.5f * LsSkill();
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= chance)
+		return false;
+	float total = lane->d[lane->n - 1];
+	float soon = 230.0f * (elapsed + 2.5f);		// (how far from their spawn they'd be when it goes off)
+	Vector eye = GetEyePosition();
+	int cand[3] = { 0, 0, 0 };
+	float candGap[3] = { 1e9f, 1e9f, 1e9f };
+	for (int i = 0; i < lane->n; i++)
+	{
+		float dist = float((lane->p[i] - pev->origin).Length());
+		if (dist < 550.0f || dist > 1250.0f)
+			continue;
+		// (behind a wall: one it can see, it would just watch)
+		UTIL_TraceLine(eye, lane->p[i] + Vector(0, 0, 48.0f), ignore_monsters, ENT(pev), &tr);
+		if (tr.flFraction >= 1.0f)
+			continue;
+		float gap = fabsf((total - lane->d[i]) - soon);
+		for (int k = 0; k < 3; k++)
+		{
+			if (gap < candGap[k])
+			{
+				for (int m = 2; m > k; m--)
+				{
+					cand[m] = cand[m - 1];
+					candGap[m] = candGap[m - 1];
+				}
+				cand[k] = i;
+				candGap[k] = gap;
+				break;
+			}
+		}
+	}
+	for (int k = 0; k < 3 && candGap[k] < 1e8f; k++)
+	{
+		Vector spot = lane->p[cand[k]] + Vector(0, 0, 20.0f);
+		if (LsPlanThrow(WEAPON_HEGRENADE, spot, 220.0f, &aim, &burst) && LsHeSafe(this, burst))
+		{
+			t.infoHe = true;
+			m_lsNadeBurst = burst;
+			LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(2.0f, 4.0f));
+			LsTraceNote("doctrine: info HE over the wall onto their way in");
+			return true;
+		}
+	}
+	return false;
 }
