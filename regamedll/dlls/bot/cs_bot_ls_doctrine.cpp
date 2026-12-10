@@ -9,7 +9,7 @@
 *                      1 CT post-plant save   2 T post-plant (round won: no chasing, out of the blast)
 *                      4 eco flash            8 era T deadline (in by 0:45)
 *                     16 pop flashes          32 info HEs and HE stacks
-*                     64 early wallbang spam
+*                     64 early wallbang spam  128 spawn-based calls
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -35,6 +35,9 @@
 *     expecting them there about now, puts a short burst through the cover they come past (the map knowledge's
 *     wallbang spots when it has them; heard, any cover the gun goes through) - era map control for free
 *     (d2 B car, upper tunnels) (LsDocWallbang; the spray itself is LsBangThrough / LsBangTick).
+*   - Spawn-based calls (128): on some rounds with no plan and no person's call the Ts read their spawns - where
+*     they stand this round puts one site nearer than it usually is - and go for a quick hit there (a rush call on
+*     that site, LsTeamCall) (LsDocSpawnCall).
 *
 */
 
@@ -89,6 +92,7 @@ struct LsDocTeam
 	bool infoHe = false;		// the side's info HE away
 	Vector stackAt;				// an HE stack's choke
 	float stackFrom = -100.0f;
+	bool spawnCalled = false;	// the spawn call looked at
 };
 static LsDocTeam s_docTeam[2];
 
@@ -170,6 +174,24 @@ static const LsDocLane *LsDocLaneTo(int side, int zone)
 		}
 	}
 	return L.ok ? &L : nullptr;
+}
+
+// The walk from one spot to another on the nav (-1: no way)
+static float LsDocWalk(const Vector &a, const Vector &b)
+{
+	CNavArea *from = TheNavAreaGrid.GetNearestNavArea(&a);
+	CNavArea *to = TheNavAreaGrid.GetNearestNavArea(&b);
+	if (!from || !to)
+		return -1.0f;
+	if (from == to)
+		return float((b - a).Length());
+	ShortestPathCost cost;
+	if (!NavAreaBuildPath(from, to, &b, cost))
+		return -1.0f;
+	float walk = 0.0f;
+	for (CNavArea *area = to; area && area->GetParent(); area = area->GetParent())
+		walk += float((*area->GetCenter() - *area->GetParent()->GetCenter()).Length());
+	return walk;
 }
 
 // Enemies heard running at it lately (LsHeard)
@@ -291,7 +313,10 @@ void CCSBot::LsDoctrineTick()
 		return;
 	m_lsDoctrineAt = now + 0.25f;
 	if (m_iTeam == TERRORIST)
+	{
 		LsDocTPost();
+		LsDocSpawnCall();
+	}
 	else if (m_iTeam == CT)
 		LsDocWallbang();
 }
@@ -594,4 +619,99 @@ void CCSBot::LsDocWallbang()
 	}
 	// (nothing goes through from here: not again for a few seconds)
 	d.bangAt = now;
+}
+
+// The Ts' spawns this round against the map's usual: the site they put nearer than it usually is, a quick hit there
+static char s_docSpawnMap[64] = "";
+static bool s_docSpawnBaseOk = false;
+static float s_docSpawnBase[CCSBotManager::MAX_ZONES];
+
+void CCSBot::LsDocSpawnCall()
+{
+	if (!LsDoctrineOn(LSD_SPAWNCALL) || CSGameRules()->IsFreezePeriod())
+		return;
+	LsDocTeam &t = LsDocTeamOf(TERRORIST);
+	if (t.spawnCalled)
+		return;
+	t.spawnCalled = true;
+	int zones = Q_min(TheCSBots()->GetZoneCount(), int(CCSBotManager::MAX_ZONES));
+	if (zones < 2 || TheCSBots()->IsBombPlanted() || LsPlansActive(TERRORIST) || LsPlanSite(TERRORIST) >= 0 || LsTeamCalled(nullptr)
+		|| TheCSBots()->GetElapsedRoundTime() > 6.0f)
+		return;
+	// (some rounds: the era's 60% prepared, 40% calls)
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.45f : 0.35f))
+		return;
+	// the usual: the walk to each site from the map's T spawns (a dozen of them, once a map)
+	if (Q_strcmp(s_docSpawnMap, STRING(gpGlobals->mapname)) != 0)
+	{
+		Q_strlcpy(s_docSpawnMap, STRING(gpGlobals->mapname));
+		s_docSpawnBaseOk = false;
+		int count[CCSBotManager::MAX_ZONES] = {};
+		for (int z = 0; z < CCSBotManager::MAX_ZONES; z++)
+			s_docSpawnBase[z] = 0.0f;
+		int spawns = 0;
+		for (CBaseEntity *pSpawn = nullptr; (pSpawn = UTIL_FindEntityByClassname(pSpawn, "info_player_deathmatch")) != nullptr && spawns < 12; spawns++)
+		{
+			for (int z = 0; z < zones; z++)
+			{
+				float w = LsDocWalk(pSpawn->pev->origin, TheCSBots()->GetZone(z)->m_center);
+				if (w >= 0.0f)
+				{
+					s_docSpawnBase[z] += w;
+					count[z]++;
+				}
+			}
+		}
+		s_docSpawnBaseOk = true;
+		for (int z = 0; z < zones; z++)
+		{
+			if (!count[z])
+				s_docSpawnBaseOk = false;
+			else
+				s_docSpawnBase[z] /= float(count[z]);
+		}
+	}
+	if (!s_docSpawnBaseOk)
+		return;
+	// this round's: from where the Ts stand now
+	float now[CCSBotManager::MAX_ZONES] = {};
+	int n = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsAlive() || pPlayer->m_iTeam != TERRORIST)
+			continue;
+		bool ok = true;
+		float w[CCSBotManager::MAX_ZONES];
+		for (int z = 0; z < zones && ok; z++)
+			ok = (w[z] = LsDocWalk(pPlayer->pev->origin, TheCSBots()->GetZone(z)->m_center)) >= 0.0f;
+		if (!ok)
+			continue;
+		for (int z = 0; z < zones; z++)
+			now[z] += w[z];
+		n++;
+	}
+	if (n == 0)
+		return;
+	// the site this round's spawns favour most against the others, by more than a few steps
+	int best = -1;
+	float bestLead = 120.0f;
+	for (int z = 0; z < zones; z++)
+	{
+		float lead = 1e9f;
+		for (int o = 0; o < zones; o++)
+		{
+			if (o != z)
+				lead = Q_min(lead, (now[o] / n - now[z] / n) - (s_docSpawnBase[o] - s_docSpawnBase[z]));
+		}
+		if (lead > bestLead)
+		{
+			bestLead = lead;
+			best = z;
+		}
+	}
+	if (best < 0)
+		return;
+	LsTeamCall(TheCSBots()->GetZone(best), true);
+	LsTraceNote("doctrine: spawn call, a quick hit on the site our spawns favour");
 }
