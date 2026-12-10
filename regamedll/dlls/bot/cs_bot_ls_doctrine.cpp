@@ -8,6 +8,7 @@
 *                    only the ones that don't make the bots worse are in the default:
 *                      1 CT post-plant save   2 T post-plant (round won: no chasing, out of the blast)
 *                      4 eco flash            8 era T deadline (in by 0:45)
+*                     16 pop flashes
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -22,6 +23,9 @@
 *     eco rushes were flash-led, a dry rush almost never worked.
 *   - Era timing: a T plan with no deadline of its own is "going in" by 0:45 left at the latest, else its else /
 *     finish plan or normal play takes over (LsDoctrineDeadline; pistol and broke plans keep their own pace).
+*   - Pop flashes (16): few lineups in the era - a flash for a corner went in short, popping right at the corner
+*     as the thrower came round it, and he went in right after; no lobs from far back (LsDoctrinePopFlash, from
+*     LsNadeUpdate's corner flash: it waits till the corner is close, then throws one that goes off just round it).
 *
 */
 
@@ -160,4 +164,64 @@ void CCSBot::LsDoctrineTick()
 		LsWhy("doctrine: round won, out of the blast with the gun");
 		EscapeFromBomb();
 	}
+}
+
+// A pop flash for the corner ahead (LsNadeUpdate): 1 thrown, 2 not yet (the corner's still far: it waits to be
+// at it, no lob from back here), 0 the usual corner flash decides
+int CCSBot::LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float dist)
+{
+	if (!LsDoctrineOn(LSD_POPFLASH) || LsWeaponModeOn())
+		return 0;
+	if (dist >= 480.0f)
+		return 2;
+	float chance = LsMatch() ? 0.95f : LsNadeUse() * (GetNearbyFriendCount() > 0 ? 0.85f : 0.55f);
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= chance)
+		return 0;
+	// (just round the corner, where whoever holds it is looking)
+	Vector eye = GetEyePosition();
+	Vector dir = beyond - corner;
+	dir.z = 0.0f;
+	if (dir.NormalizeInPlace() < 1.0f)
+		return 0;
+	Vector past = corner + dir * 90.0f;
+	float yaw0 = float(atan2f(past.y - eye.y, past.x - eye.x) * (180.0f / 3.14159265f));
+	static const float yaws[] = { 0.0f, -8.0f, 8.0f, -16.0f, 16.0f, -28.0f, 28.0f };
+	static const float pitches[] = { 10.0f, 5.0f, 0.0f, -5.0f, -10.0f, -18.0f };
+	float bestScore = -1e9f, bestPitch = 0.0f, bestYaw = 0.0f;
+	Vector best;
+	bool found = false;
+	TraceResult tr;
+	for (float dy : yaws)
+	{
+		for (float pitch : pitches)
+		{
+			Vector at = LsNadeFlight(this, WEAPON_FLASHBANG, pitch, yaw0 + dy) + Vector(0, 0, 8.0f);
+			float gap = float((at - past).Length());
+			if (gap > 260.0f || (at - eye).IsLengthLessThan(200.0f))
+				continue;
+			UTIL_TraceLine(at, beyond, ignore_monsters, ignore_glass, edict(), &tr);
+			if (tr.flFraction < 1.0f)
+				continue;
+			UTIL_TraceLine(eye, at, ignore_monsters, ignore_glass, edict(), &tr);
+			float score = -gap - (tr.flFraction >= 1.0f ? 150.0f : 0.0f);
+			if (score > bestScore)
+			{
+				bestScore = score;
+				best = at;
+				bestPitch = pitch;
+				bestYaw = yaw0 + dy;
+				found = true;
+			}
+		}
+	}
+	if (!found || !LsFlashSafe(best, false))
+		return 0;
+	UTIL_MakeVectors(Vector(bestPitch, bestYaw, 0.0f));
+	Vector aim = eye + gpGlobals->v_forward * 300.0f;
+	m_lsNadeBurst = best;
+	LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(4.0f, 7.0f));
+	// (and in right behind it)
+	Hurry(2.5f);
+	LsTraceNote("doctrine: pop flash at the corner");
+	return 1;
 }

@@ -102,7 +102,7 @@ float CCSBot::LsNadeUse()
 // Where a grenade thrown with the view at (pitch, yaw) goes off: its arc and bounces, roughly
 // as the engine moves it (half gravity, walls take most of the push out of it, a roll along
 // the floor). Flash and HE go off after 1.5 s; a smoke once it's down after that
-static Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
+Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
 {
 	// (as the grenade code turns the view into a throw: aimed up a little, faster aimed higher)
 	float tp = (pitch < 0.0f) ? -10.0f + pitch * (80.0f / 90.0f) : -10.0f + pitch * (100.0f / 90.0f);
@@ -704,21 +704,34 @@ void CCSBot::LsNadeUpdate()
 		bool newCorner = !m_lsNadeCornerRolled || (corner - m_lsNadeCornerAt).IsLengthGreaterThan(200.0f);
 		if (newCorner && dist > 150.0f && dist < 900.0f && LsNadeHot(beyond) && !LsWithin(s_lsTeamNadeAt[team][LS_FLASH], 2.5f))
 		{
-			m_lsNadeCornerRolled = true;
-			m_lsNadeCornerAt = corner;
-
-			// more often with teammates to go in with (it's for them too); a match always
-			// flashes in with the team
-			float chance = use * (GetNearbyFriendCount() > 0 ? 0.8f : 0.45f);
-			Vector aim, burst;
-			bool seen = true;
-			if (RANDOM_FLOAT(0.0f, 1.0f) < chance && LsPlanFlash(corner, beyond, &aim, &burst, &seen)
-				&& LsFlashSafe(burst, false))
+			// (era doctrine: a pop flash at the corner, thrown right before going round it - cs_bot_ls_doctrine.cpp)
+			int pop = LsDoctrinePopFlash(corner, beyond, dist);
+			if (pop == 1)
 			{
+				m_lsNadeCornerRolled = true;
+				m_lsNadeCornerAt = corner;
 				s_lsTeamNadeAt[team][LS_FLASH] = now;
-				m_lsNadeBurst = burst;
-				LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(5.0f, 10.0f));
 				return;
+			}
+			// (2: not yet - it waits till it's at the corner)
+			if (pop == 0)
+			{
+				m_lsNadeCornerRolled = true;
+				m_lsNadeCornerAt = corner;
+
+				// more often with teammates to go in with (it's for them too); a match always
+				// flashes in with the team
+				float chance = use * (GetNearbyFriendCount() > 0 ? 0.8f : 0.45f);
+				Vector aim, burst;
+				bool seen = true;
+				if (RANDOM_FLOAT(0.0f, 1.0f) < chance && LsPlanFlash(corner, beyond, &aim, &burst, &seen)
+					&& LsFlashSafe(burst, false))
+				{
+					s_lsTeamNadeAt[team][LS_FLASH] = now;
+					m_lsNadeBurst = burst;
+					LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(5.0f, 10.0f));
+					return;
+				}
 			}
 		}
 	}
