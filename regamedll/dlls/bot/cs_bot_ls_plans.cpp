@@ -48,6 +48,32 @@ cvar_t cv_ls_plan_done_ct = { "ls_plan_done_ct", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_plan_route = { "ls_plan_route", "", 0, 0.0f, nullptr };	// ls_plan route's answer (longer than ls_plan_ev's)
 cvar_t cv_ls_plan_mode = { "ls_plan_mode", "", 0, 0.0f, nullptr };	// the game mode's id (gm_tactics): plans made for some modes only
 cvar_t cv_ls_plan_ev = { "ls_plan_ev", "", 0, 0.0f, nullptr };
+// Career's caller and the person's spot (gm_scrim sets them on a Career night):
+// bot_ls_caller: the callers' names, comma-separated (one a team): the one who picks the finish and
+// says the calls; empty, the best mix of skill and teamwork as before.
+// bot_ls_you_kind: the person's starting position (awp, entry, support, lurk, anchor): a plan's group
+// of that kind is theirs and the bots fill the rest; empty, a person's just counted where they are.
+cvar_t cv_bot_ls_caller = { "bot_ls_caller", "", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_you_kind = { "bot_ls_you_kind", "", 0, 0.0f, nullptr };
+// (for plugins: "<serial> <group> <place>" the person's group this round and the place it goes to;
+// "<serial> <caller>|<call>|<place>" a call the caller makes mid-round: rotate, save, plant)
+cvar_t cv_ls_you_t = { "ls_you_t", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_you_ct = { "ls_you_ct", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_call_t = { "ls_call_t", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_call_ct = { "ls_call_ct", "", 0, 0.0f, nullptr };
+static int s_callSerial = 0;
+// A person's trail (gm_trail draws it, for them only): ls_plan trail <player> answers in ls_plan_trail
+// (the format is at the command); ls_trail_ver goes up whenever what a person was told may have changed
+// (a plan picked, switched, finished, dropped, a rotation, the bomb down), so a plugin asks again then
+cvar_t cv_ls_trail_ver = { "ls_trail_ver", "0", 0, 0.0f, nullptr };
+cvar_t cv_ls_plan_trail = { "ls_plan_trail", "", 0, 0.0f, nullptr };
+static int s_trailVer = 0, s_planSerial = 0;
+static void TrailBump()
+{
+	char v[16];
+	Q_snprintf(v, sizeof(v), "%d", ++s_trailVer);
+	CVAR_SET_STRING("ls_trail_ver", v);
+}
 
 enum { PA_GO, PA_WAIT, PA_HOLD };							// what's done at a stop
 enum { PW_ANY, PW_PISTOL, PW_BROKE };						// when a plan is used
@@ -166,6 +192,12 @@ struct LsPlans
 		float dropTime = 0.0f;
 		Vector dropAt;
 		std::vector<Vector> deathSpots;
+		// (a person's trail: which plan this is - a finish, a switch, the bomb down each a new one - and the
+		// site a CT rotation went to)
+		int planSerial = 0, rotSite = -1;
+		// a person's group (bot_ls_you_kind), where it goes, and whether they went (-1 not judged)
+		int you = -1, youUid = 0, youWent = -1, youSerial = 0;
+		std::string youPlace;
 	};
 	// what it remembers from round to round
 	struct Memory
@@ -570,6 +602,50 @@ static int Uid(CBasePlayer *p)
 static bool OnTeam(CBasePlayer *p, int team)
 {
 	return p && !FNullEnt(p->pev) && p->m_iTeam == team && p->IsAlive();
+}
+
+// The nav's place name at a spot ("BombsiteA", "MiddleDoors"; "" none), letters and digits only
+static std::string PlaceName(const Vector &at)
+{
+	Vector p = at;
+	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&p);
+	if (!a || !a->GetPlace())
+		return "";
+	const char *name = TheBotPhrases ? TheBotPhrases->IDToName(a->GetPlace()) : nullptr;
+	if (!name)
+		name = TheNavAreaGrid.IDToName(a->GetPlace());
+	std::string out;
+	for (const char *c = name; c && *c && out.size() < 40; c++)
+		if (isalnum((unsigned char)*c))
+			out += *c;
+	return out;
+}
+
+// Whether a bot is one of bot_ls_caller's names
+static bool NamedCaller(CCSBot *b)
+{
+	if (!b || !cv_bot_ls_caller.string[0])
+		return false;
+	std::string list = cv_bot_ls_caller.string, me = STRING(b->pev->netname);
+	size_t at = 0;
+	while (at <= list.size())
+	{
+		size_t end = list.find(',', at);
+		if (end == std::string::npos)
+			end = list.size();
+		if (!Q_stricmp(list.substr(at, end - at).c_str(), me.c_str()))
+			return true;
+		at = end + 1;
+	}
+	return false;
+}
+
+// A call for the plugins to say (the caller's name, the call, where)
+static void Call(int slot, const char *caller, const char *call, const std::string &place)
+{
+	char out[128];
+	Q_snprintf(out, sizeof(out), "%d %s|%s|%s", ++s_callSerial, caller, call, place.c_str());
+	CVAR_SET_STRING(slot ? "ls_call_ct" : "ls_call_t", out);
 }
 
 // ---- the file ------------------------------------------------------------------------------
@@ -1293,6 +1369,8 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 		}
 	s.why = why;
 	s.startAt = gpGlobals->time;
+	s.planSerial = ++s_planSerial;
+	TrailBump();
 	Publish(Slot(team), p.name.c_str(), !Q_strcmp(why, "called"));
 	s.meets = 0;
 	s.meetUntil = 0.0f;
@@ -1489,6 +1567,58 @@ void P::Assign(int team, bool midRound)
 	}
 	for (int k = 0; left > 0; k = (k + 1) % ng, left--)
 		room[order[k]]++;
+	// a person with a starting position (Career): one of the groups is theirs, a bot fewer goes there
+	s.you = -1;
+	s.youWent = -1;
+	if (!midRound && cv_bot_ls_you_kind.string[0] && ng > 0)
+	{
+		CBasePlayer *person = nullptr;
+		for (int i = 1; i <= gpGlobals->maxClients && !person; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (OnTeam(p, team) && !p->IsBot())
+				person = p;
+		}
+		int kind = WORD_IN(cv_bot_ls_you_kind.string, s_kindName);
+		if (person && kind > 0)
+		{
+			int g = -1;
+			for (int k = 0; k < ng && g < 0; k++)
+				if (gs[order[k]].kind == kind && gs[order[k]].who.empty())
+					g = order[k];
+			// (no group of that kind: the biggest, where one more is least missed)
+			for (int k = 0; k < ng && g < 0; k++)
+				if (gs[order[k]].who.empty() && (g < 0 || gs[order[k]].count > gs[g].count))
+					g = order[k];
+			if (g >= 0)
+			{
+				s.you = g;
+				s.youUid = Uid(person);
+				const std::vector<Stop> &st = gs[g].stops;
+				s.youPlace = st.empty() ? "" : PlaceName(st.back().at);
+				if (room[g] > 0)
+				{
+					room[g]--;
+					// (that bot goes to the next group by the plan's order)
+					for (int k = 0; k < ng; k++)
+						if (order[k] != g)
+						{
+							room[order[k]]++;
+							break;
+						}
+					if (ng == 1)
+						room[g]++;
+				}
+				char out[96];
+				static int s_youSerial = 0;
+				s.youSerial = ++s_youSerial;
+				Q_snprintf(out, sizeof(out), "%d %d %s -1", s.youSerial, g, s.youPlace.empty() ? "-" : s.youPlace.c_str());
+				CVAR_SET_STRING(Slot(team) ? "ls_you_ct" : "ls_you_t", out);
+				TrailBump();
+				Note("you team=%s group=%d place=%s kind=%s", TeamName(team), g, s.youPlace.c_str(), cv_bot_ls_you_kind.string);
+			}
+		}
+	}
 
 	int put[MAX_CLIENTS];
 	int taken[MAX_GROUPS] = {};
@@ -1791,6 +1921,7 @@ void P::Drop(int team, const char *why)
 			bots[i]->Idle();
 	}
 	s.dropAt = mid;
+	TrailBump();
 	Note("drop team=%s plan=\"%s\" why=\"%s\" time=%.1f", TeamName(team), s.plan.name.c_str(), why, s.dropTime);
 }
 
@@ -1929,7 +2060,18 @@ void P::Rotate(CCSBot **bots, int n)
 	if (hot < 0)
 		return;
 	s.rotated = true;
+	s.rotSite = hot;
+	TrailBump();
 	Note("hit team=CT site=%d seen=%d score=%.1f ts=%d time=%.1f", hot, seen[hot], score[hot], count[hot], RoundTime());
+	{
+		// (the caller says it: "rotate B")
+		CCSBot *caller = nullptr;
+		for (int i = 0; i < n && !caller; i++)
+			if (NamedCaller(bots[i]))
+				caller = bots[i];
+		if (caller)
+			Call(1, STRING(caller->pev->netname), "rotate", PlaceName(TheCSBots()->GetZone(hot)->m_center));
+	}
 	// (one stays on each other site: a bot told to stay, or the first of the ones there)
 	bool kept[CCSBotManager::MAX_ZONES] = {};
 	for (int i = 0; i < n; i++)
@@ -2170,6 +2312,8 @@ bool P::Post(int team)
 	std::string why = s.why;
 	s.plan = after;
 	s.post = true;
+	s.planSerial = ++s_planSerial;
+	TrailBump();
 	s.meets = 0;
 	s.meetUntil = 0.0f;
 	for (int i = 0; i < n; i++)
@@ -2279,7 +2423,7 @@ void P::Finish(int team, bool must)
 		in++;
 		if (b->phase == PH_DONE || (b->phase == PH_HOLD && b->stop + 1 >= (int)s.plan.groups[b->group].stops.size()))
 			there++;
-		float c = 0.5f * bots[i]->LsSkill() + bots[i]->LsTeamwork();
+		float c = 0.5f * bots[i]->LsSkill() + bots[i]->LsTeamwork() + (NamedCaller(bots[i]) ? 100.0f : 0.0f);
 		if (c > bestCall)
 		{
 			bestCall = c;
@@ -2408,6 +2552,24 @@ void P::SideStep(int team)
 		return;
 	if (!s.assigned)
 		Assign(team, false);
+	// did the person go to their group's spot? (judged 20 s in, while they're alive)
+	if (s.you >= 0 && s.youWent < 0 && RoundTime() > 20.0f && s.you < (int)s.plan.groups.size() && !s.plan.groups[s.you].stops.empty())
+	{
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!OnTeam(p, team) || p->IsBot() || Uid(p) != s.youUid)
+				continue;
+			const Vector &to = s.plan.groups[s.you].stops.back().at;
+			// (on the way counts: within reach of the spot, or past half the way there)
+			float d = float((p->pev->origin - to).Length2D());
+			s.youWent = d < 700.0f ? 1 : 0;
+			Note("you went=%d team=%s dist=%.0f", s.youWent, TeamName(team), d);
+			char out[96];
+			Q_snprintf(out, sizeof(out), "%d %d %s %d", s.youSerial, s.you, s.youPlace.empty() ? "-" : s.youPlace.c_str(), s.youWent);
+			CVAR_SET_STRING(Slot(team) ? "ls_you_ct" : "ls_you_t", out);
+		}
+	}
 	int alive = 0;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 		if (OnTeam(UTIL_PlayerByIndex(i), team))
@@ -2533,6 +2695,7 @@ void P::NewRound()
 			Publish(k, "", false);
 		s_side[k] = Side();
 	}
+	TrailBump();
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_bots[i] = Bot();
 	Load();
@@ -2556,6 +2719,11 @@ static std::string Json(const P::Side &s)
 	}
 	Q_snprintf(buf, sizeof(buf), "],\"throws\":%d,\"missed\":%d,\"deaths\":%d", s.throws, s.missed, s.deaths);
 	out += buf;
+	if (s.you >= 0)
+	{
+		Q_snprintf(buf, sizeof(buf), ",\"you\":{\"group\":%d,\"place\":\"%s\",\"went\":%d}", s.you, s.youPlace.c_str(), s.youWent);
+		out += buf;
+	}
 	if (s.died)
 	{
 		Q_snprintf(buf, sizeof(buf), ",\"first_death\":[%.0f,%.0f,%.0f],\"first_death_at\":%.1f", s.deathAt.x, s.deathAt.y, s.deathAt.z, s.deathTime);
@@ -4184,6 +4352,14 @@ void LsPlansRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_plans);
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
+	CVAR_REGISTER(&cv_bot_ls_caller);
+	CVAR_REGISTER(&cv_bot_ls_you_kind);
+	CVAR_REGISTER(&cv_ls_you_t);
+	CVAR_REGISTER(&cv_ls_you_ct);
+	CVAR_REGISTER(&cv_ls_call_t);
+	CVAR_REGISTER(&cv_ls_call_ct);
+	CVAR_REGISTER(&cv_ls_trail_ver);
+	CVAR_REGISTER(&cv_ls_plan_trail);
 	CVAR_REGISTER(&cv_ls_plan_ev);
 	CVAR_REGISTER(&cv_ls_plan_t);
 	CVAR_REGISTER(&cv_ls_plan_done_t);
@@ -4476,6 +4652,302 @@ void P::CmdDelete()
 	Answer("delthrow ok %s", name.c_str());
 }
 
+// ---- a person's trail ----------------------------------------------------------------------
+// The way to their part of the side's plan, for gm_trail to draw on the floor for them: the nav's shortest
+// way from where they stand through the stops still ahead to the last one (the spot), what a wait there
+// is, and the plan's and part's names. A person in Career with a position (bot_ls_you_kind) has their
+// group; anyone else is shown the part a bot fewer than it wants is on (where one more helps most; their
+// position's kind first), no bot moved for it. A bot is shown its own part, or with "person" what a person
+// in its place would be shown (a bench check: there's no person on a bench). A CT rotation: the hit site,
+// unless the part's told to stay.
+
+struct TrailState
+{
+	int uid = 0, team = 0, round = -1, plan = -1, group = -1, stop = 1;
+	bool rot = false;
+	float hereAt = 0.0f;
+	char said[96] = "";			// (what was last logged for them)
+};
+static TrailState s_trail[MAX_CLIENTS + 1];
+static const int TRAIL_POINTS = 40;
+
+static int TrailSuggest(int team, CBasePlayer *p)
+{
+	const P::Side &s = s_side[P::Slot(team)];
+	const std::vector<P::Group> &gs = s.plan.groups;
+	int ng = Q_min((int)gs.size(), MAX_GROUPS);
+	if (ng <= 0)
+		return -1;
+	int in[MAX_GROUPS] = {};
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *o = UTIL_PlayerByIndex(i);
+		if (!OnTeam(o, team) || o == p)
+			continue;
+		if (o->IsBot())
+		{
+			const P::Bot *b = P::Of(static_cast<CCSBot *>(o));
+			if (b && b->phase != PH_OUT && b->group < ng)
+				in[b->group]++;
+		}
+		else if (s_trail[i].uid == Uid(o) && s_trail[i].plan == s.planSerial && s_trail[i].group >= 0 && s_trail[i].group < ng)
+			in[s_trail[i].group]++;
+	}
+	int kind = cv_bot_ls_you_kind.string[0] ? WORD_IN(cv_bot_ls_you_kind.string, s_kindName) : 0;
+	int best = -1;
+	float bestScore = -1e9f;
+	for (int g = 0; g < ng; g++)
+	{
+		if (gs[g].stops.empty() || NoWay(gs[g].stops.back().at))
+			continue;
+		// (short of what it wants most; then its position; then the plan's order: priority, the bigger)
+		float score = 10.0f * float(gs[g].count - in[g]) + (kind > 0 && gs[g].kind == kind ? 25.0f : 0.0f) - 0.5f * float(gs[g].pri) + 0.1f * float(gs[g].count);
+		if (score > bestScore)
+		{
+			bestScore = score;
+			best = g;
+		}
+	}
+	return best;
+}
+
+static bool TrailWaitOver(const P::Side &s, const P::Stop &st, float hereAt)
+{
+	if (st.until > 0.0f && P::RoundTime() >= st.until)
+		return true;
+	if (hereAt <= 0.0f)
+		return false;
+	if (st.meet >= 0)
+		return s.meets > st.meet;
+	if (P::Ended(s, st.orBits, hereAt))
+		return true;
+	if (st.secs > 0.0f && gpGlobals->time - hereAt >= st.secs)
+		return true;
+	if (st.group >= 0)
+		return gpGlobals->time - hereAt > 25.0f;
+	return st.secs <= 0.0f && st.until <= 0.0f;
+}
+
+// A floor spot for a point of the way: on the nav there, at its height
+static Vector TrailFloor(CNavArea *area, const Vector &at)
+{
+	Vector out = at;
+	if (area)
+		out.z = area->GetZ(&out);
+	return out;
+}
+
+// The nav's shortest way between two spots, as the middles of the edges it crosses (the end included)
+static void TrailLeg(const Vector &from, const Vector &to, std::vector<Vector> &pts)
+{
+	Vector f = from, t = to;
+	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&f);
+	CNavArea *b = TheNavAreaGrid.GetNearestNavArea(&t);
+	ShortestPathCost cost;
+	if (!a || !b || a == b || !NavAreaBuildPath(a, b, &t, cost))
+	{
+		pts.push_back(TrailFloor(b, to));
+		return;
+	}
+	std::vector<Vector> back;
+	back.push_back(TrailFloor(b, to));
+	int guard = 0;
+	for (CNavArea *area = b; area && area != a && area->GetParent() && guard < 500; area = area->GetParent(), guard++)
+	{
+		CNavArea *prev = area->GetParent();
+		NavTraverseType how = area->GetParentHow();
+		Vector c = *area->GetCenter();
+		if (how <= GO_WEST)
+		{
+			// (where along the edge: the nearest to the point after it, off the walls - a big area's edge
+			// middle zigzags)
+			float half;
+			prev->ComputePortal(area, (NavDirType)how, &c, &half);
+			float room = half > 24.0f ? half - 16.0f : 0.0f;
+			const Vector &after = back.back();
+			if (how == GO_NORTH || how == GO_SOUTH)
+				c.x = clamp(after.x, c.x - room, c.x + room);
+			else
+				c.y = clamp(after.y, c.y - room, c.y + room);
+			c = TrailFloor(prev, c);
+		}
+		back.push_back(c);
+	}
+	for (auto it = back.rbegin(); it != back.rend(); ++it)
+		pts.push_back(*it);
+}
+
+static std::string TrailClean(const std::string &in)
+{
+	std::string out;
+	for (char c : in)
+		if (c != '|' && c != '"' && c != ';' && (unsigned char)c >= 32 && out.size() < 40)
+			out += c;
+	return out;
+}
+
+// ls_plan trail <player> [person] -> ls_plan_trail
+//   "<player> <ver> none <why>"  (dead, noplan, nogroup)
+//   "<player> <ver> <state> <stop>/<stops> <wait> <value>|<plan>|<part>|<place>|<x y z of the spot>|<x y z>..."
+//   state: go (on the way), wait (at a wait of the plan's), there (at the spot), rotate (CTs, to the hit site);
+//   wait (the stop they're going to or at): u <secs into the round it's over>, s <secs left>, m (the team
+//   meets there), g (a group's coming), - none; the points: the way from their feet, 40 at most
+static void TrailAnswer(int i, bool asPerson)
+{
+	char head[160];
+	CBasePlayer *p = (i >= 1 && i <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(i) : nullptr;
+	auto none = [&](const char *why)
+	{
+		Q_snprintf(head, sizeof(head), "%d %d none %s", i, s_trailVer, why);
+		CVAR_SET_STRING("ls_plan_trail", head);
+	};
+	if (!p || FNullEnt(p->pev) || !p->IsAlive() || (p->m_iTeam != CT && p->m_iTeam != TERRORIST))
+		return none("dead");
+	int team = p->m_iTeam;
+	P::Side &s = s_side[P::Slot(team)];
+	int ng = Q_min((int)s.plan.groups.size(), MAX_GROUPS);
+	if (!s.on || ng <= 0 || !s.assigned)
+		return none("noplan");
+	TrailState &t = s_trail[i];
+	int uid = Uid(p);
+	if (t.uid != uid || t.round != LsRoundSerial() || t.plan != s.planSerial || t.team != team)
+	{
+		char said[96];
+		Q_strlcpy(said, t.said);
+		t = TrailState();
+		Q_strlcpy(t.said, said);
+		t.uid = uid;
+		t.round = LsRoundSerial();
+		t.plan = s.planSerial;
+		t.team = team;
+	}
+	int g = -1;
+	if (p->IsBot() && !asPerson)
+	{
+		const P::Bot *b = P::Of(static_cast<CCSBot *>(p));
+		g = b ? b->group : -1;
+	}
+	else if (s.you >= 0 && s.you < ng && s.youUid == uid)
+		g = s.you;
+	if (g < 0)
+		g = (t.group >= 0 && t.group < ng) ? t.group : TrailSuggest(team, p);
+	if (g < 0 || s.plan.groups[g].stops.empty())
+		return none("nogroup");
+	const P::Group &gr = s.plan.groups[g];
+	if (g != t.group)
+	{
+		t.group = g;
+		t.stop = gr.stops.size() > 1 ? 1 : 0;
+		t.hereAt = 0.0f;
+	}
+	// what's still ahead
+	std::vector<P::Stop> ahead;
+	const char *state = "go";
+	bool rot = team == CT && s.rotated && s.rotSite >= 0 && s.rotSite < TheCSBots()->GetZoneCount() && gr.site != s.rotSite && !gr.stays;
+	Vector me = p->pev->origin;
+	if (rot)
+	{
+		P::Stop st;
+		st.at = OnNav(TheCSBots()->GetZone(s.rotSite)->m_center);
+		st.act = PA_HOLD;
+		ahead.push_back(st);
+		state = "rotate";
+	}
+	else
+	{
+		int n = (int)gr.stops.size();
+		while (t.stop < n - 1)
+		{
+			const P::Stop &st = gr.stops[t.stop];
+			const Vector &next = gr.stops[t.stop + 1].at;
+			float d = float((me - st.at).Length2D());
+			bool at = d < 140.0f && Q_fabs(me.z - st.at.z) < 100.0f;
+			// (gone by it: off it, and nearer the next one than it is)
+			bool past = !at && d > 250.0f && float((me - next).Length2D()) < 0.7f * float((st.at - next).Length2D());
+			if (st.act == PA_WAIT && !past)
+			{
+				if (at && t.hereAt <= 0.0f)
+					t.hereAt = gpGlobals->time;
+				if (!TrailWaitOver(s, st, t.hereAt))
+				{
+					if (at)
+						state = "wait";
+					break;
+				}
+			}
+			else if (!at && !past)
+				break;
+			t.stop++;
+			t.hereAt = 0.0f;
+		}
+		for (int k = t.stop; k < n; k++)
+			ahead.push_back(gr.stops[k]);
+		const Vector &spot = gr.stops.back().at;
+		if (t.stop >= n - 1 && (me - spot).Length2D() < 160.0f && Q_fabs(me.z - spot.z) < 100.0f)
+			state = "there";
+	}
+	// the way, from their feet
+	std::vector<Vector> pts;
+	Vector from = me;
+	CNavArea *mine = TheNavAreaGrid.GetNearestNavArea(&from);
+	pts.push_back(TrailFloor(mine, me));
+	for (const P::Stop &st : ahead)
+	{
+		TrailLeg(from, st.at, pts);
+		from = st.at;
+		if ((int)pts.size() > TRAIL_POINTS * 3)
+			break;
+	}
+	// (points under 48 apart dropped; the nearest 40 kept - it's asked for again as they walk)
+	std::vector<Vector> way;
+	for (const Vector &v : pts)
+		if (way.empty() || (v - way.back()).IsLengthGreaterThan(48.0f))
+			way.push_back(v);
+	if ((int)way.size() > TRAIL_POINTS)
+		way.resize(TRAIL_POINTS);
+	// the wait at the stop they're going to (or at)
+	char wait = '-';
+	float value = 0.0f;
+	if (!rot && !ahead.empty() && ahead.front().act == PA_WAIT)
+	{
+		const P::Stop &st = ahead.front();
+		if (st.until > 0.0f)
+			wait = 'u', value = st.until;
+		else if (st.secs > 0.0f)
+			wait = 's', value = t.hereAt > 0.0f ? Q_max(0.0f, st.secs - (gpGlobals->time - t.hereAt)) : st.secs;
+		else if (st.meet >= 0)
+			wait = 'm';
+		else if (st.group >= 0)
+			wait = 'g';
+	}
+	const Vector spot = ahead.empty() ? gr.stops.back().at : ahead.back().at;
+	std::string place = PlaceName(spot);
+	std::string part = TrailClean(gr.name);
+	std::string out;
+	Q_snprintf(head, sizeof(head), "%d %d %s %d/%d %c %.0f|", i, s_trailVer, state, rot ? 0 : t.stop, (int)gr.stops.size() - 1, wait, value);
+	out = head;
+	out += TrailClean(s.plan.name) + "|" + part + "|" + (place.empty() ? "-" : place) + "|";
+	char buf[48];
+	Q_snprintf(buf, sizeof(buf), "%.0f %.0f %.0f|", spot.x, spot.y, spot.z);
+	out += buf;
+	for (size_t k = 0; k < way.size(); k++)
+	{
+		Q_snprintf(buf, sizeof(buf), "%s%.0f %.0f %.0f", k ? " " : "", way[k].x, way[k].y, way[k].z);
+		out += buf;
+	}
+	CVAR_SET_STRING("ls_plan_trail", out.c_str());
+	// (logged when what they're told changes: a bench check sees it per round)
+	char said[96];
+	Q_snprintf(said, sizeof(said), "%d %d %s %d %d", t.plan, g, state, t.stop, rot ? 1 : 0);
+	if (Q_strcmp(said, t.said))
+	{
+		Q_strlcpy(t.said, said);
+		P::Note("trail team=%s player=\"%s\" plan=\"%s\" group=%d part=\"%s\" place=%s state=%s stop=%d/%d wait=%c%.0f points=%d len=%d ver=%d%s time=%.1f",
+			P::TeamName(team), STRING(p->pev->netname), s.plan.name.c_str(), g, part.c_str(), place.c_str(), state, rot ? 0 : t.stop,
+			(int)gr.stops.size() - 1, wait, value, (int)way.size(), (int)out.size(), s_trailVer, p->IsBot() ? (asPerson ? " (a bot as a person)" : " (a bot)") : "", P::RoundTime());
+	}
+}
+
 void Bot_LsPlanCommand()
 {
 	const char *what = CMD_ARGV(1);
@@ -4546,6 +5018,12 @@ void Bot_LsPlanCommand()
 			}
 		}
 		CVAR_SET_STRING("ls_plan_route", out.c_str());
+		return;
+	}
+	// trail <player> [person]: the way to their part of the plan, for gm_trail (ls_plan_trail; TrailAnswer)
+	if (FStrEq(what, "trail"))
+	{
+		TrailAnswer(Q_atoi(CMD_ARGV(2)), FStrEq(CMD_ARGV(3), "person"));
 		return;
 	}
 	if (FStrEq(what, "savethrow"))
