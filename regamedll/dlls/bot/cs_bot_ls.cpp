@@ -3194,7 +3194,9 @@ void CCSBot::LsShotAt(CBasePlayer *pShooter, const Vector &impact)
 		m_lsShotAtAt = gpGlobals->time;
 		m_lsShotBy = pShooter;
 		m_lsShotFrom = pShooter->pev->origin;
-		if (miss < 30.0f && IsVisible(pShooter, false) && RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + 0.4f * LsSkill())
+		// (a zombie keeps after its own, as above - LsFlankCheck)
+		bool zpKeep = LsZpZombie() && GetEnemy() && (pShooter->pev->origin - pev->origin).Length() > 0.6f * (GetEnemy()->pev->origin - pev->origin).Length();
+		if (!zpKeep && miss < 30.0f && IsVisible(pShooter, false) && RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + 0.4f * LsSkill())
 		{
 			Attack(pShooter);
 			LsWhy("second-shooter");
