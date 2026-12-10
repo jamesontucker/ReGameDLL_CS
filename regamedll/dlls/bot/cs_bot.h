@@ -2220,6 +2220,9 @@ bool LsHintsCosts();
 // Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
 void LsPlansRegister();
 void LsDoctrineRegister();
+// bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
+enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8 };
+bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
 bool LsDoctrineCtSave();						// bomb down, retake not on: the CTs save together
 float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline);	// a T plan's default deadline (era timing)
 bool LsTradeSwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out);	// a spot a short run off that sees him, not along his shot (cs_bot_ls_plans.cpp)

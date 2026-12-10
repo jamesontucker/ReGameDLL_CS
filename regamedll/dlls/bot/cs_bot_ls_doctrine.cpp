@@ -4,7 +4,12 @@
 *   the bots' own play (with or without a Tactics plan). Sources: the era playbook research
 *   (tactics-research/COVERAGE.md rows save-ct-hopeless, save-t-postplant, eco-t-eco, time-execute).
 *
-*   bot_ls_doctrine  0 off (the bots as before), 1 on (default)
+*   bot_ls_doctrine  a sum of switches, 0 = all off (the bots as before); each switch is A/B tested on its own and
+*                    only the ones that don't make the bots worse are in the default:
+*                      1 CT post-plant save   2 T post-plant (round won: no chasing, out of the blast)
+*                      4 eco flash            8 era T deadline (in by 0:45)
+*                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
+*                    no plans; split to find which)
 *
 *   - CT post-plant save: with the bomb down and the retake not on (two or fewer CTs against four or more Ts, or
 *     no CT can get there and defuse in time, or two or three without a kit and little time to spare) the CTs
@@ -22,16 +27,17 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 void LsDoctrineRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_doctrine);
 }
 
-static bool LsDoctrineOn()
+// One switch of the doctrine (LSD_*) on, in a bomb game
+bool LsDoctrineOn(int bit)
 {
-	return cv_bot_ls_doctrine.value > 0.0f && TheCSBots() && CSGameRules()
+	return (int(cv_bot_ls_doctrine.value) & bit) && TheCSBots() && CSGameRules()
 		&& TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB;
 }
 
@@ -76,7 +82,7 @@ static const LsPostPlant &LsPostPlantNow()
 	s_pp.at = now;
 	s_pp.round = LsRoundSerial();
 	Vector bomb;
-	if (!LsDoctrineOn() || !LsPlantedBomb(&bomb))
+	if (!LsDoctrineOn(LSD_CTSAVE | LSD_TPOST) || !LsPlantedBomb(&bomb))
 		return s_pp;
 	s_pp.planted = true;
 	s_pp.left = TheCSBots()->GetBombTimeLeft();
@@ -109,13 +115,13 @@ static const LsPostPlant &LsPostPlantNow()
 // The CTs' call with the bomb down: save, not retake (asked by LsSaveCheck)
 bool LsDoctrineCtSave()
 {
-	return LsPostPlantNow().ctSave;
+	return LsDoctrineOn(LSD_CTSAVE) && LsPostPlantNow().ctSave;
 }
 
 // A T plan with no deadline of its own: in by 0:45 left (0: leave it be)
 float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline)
 {
-	if (deadline > 0.0f || team != TERRORIST || pistolOrBroke || !LsDoctrineOn() || CSGameRules()->m_iRoundTime <= 60)
+	if (deadline > 0.0f || team != TERRORIST || pistolOrBroke || !LsDoctrineOn(LSD_DEADLINE) || CSGameRules()->m_iRoundTime <= 60)
 		return deadline;
 	// (a plan taken on later than that - an else plan, a late call - keeps its own pace)
 	float at = float(CSGameRules()->m_iRoundTime) - 45.0f;
@@ -125,7 +131,7 @@ float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline)
 // On a save round: a flash kept, money allowing (LsBuyExtras)
 void CCSBot::LsDoctrineEcoNade()
 {
-	if (!LsDoctrineOn() || !TheCSBots()->AllowGrenades() || LsHasNade(WEAPON_FLASHBANG) || m_iAccount < 1000)
+	if (!LsDoctrineOn(LSD_ECONADE) || !TheCSBots()->AllowGrenades() || LsHasNade(WEAPON_FLASHBANG) || m_iAccount < 1000)
 		return;
 	if (LsMatch() || RANDOM_FLOAT(0.0f, 1.0f) < 0.35f + 0.55f * LsSkill())
 	{
@@ -141,6 +147,8 @@ void CCSBot::LsDoctrineTick()
 	if (m_iTeam != TERRORIST || now < m_lsDoctrineAt || LsWeaponModeOn())
 		return;
 	m_lsDoctrineAt = now + 0.5f;
+	if (!LsDoctrineOn(LSD_TPOST))
+		return;
 	const LsPostPlant &pp = LsPostPlantNow();
 	if (!pp.planted || !pp.tWon || IsAttacking())
 		return;
