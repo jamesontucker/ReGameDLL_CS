@@ -12,6 +12,7 @@
 *                     64 early wallbang spam  128 spawn-based calls
 *                    256 CT collapse / fall-back   512 exit-kill saves
 *                   1024 fake-defuse tap       2048 retake vs eco
+*                   4096 retake split by ways in
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -54,6 +55,11 @@
 *     the round got going) and the bomb is down, the CTs who can make it retake straight - no save, switch 1's or
 *     the brain's own (LsDoctrineNoSave) - and those with HEs throw them onto the bomb, where the Ts sit, from
 *     their way in before going in (LsDocRetakeNades).
+*   - Retake split (4096): the site's ways in are read off the nav (where the walks out of it leave it); on a site
+*     with two or more, the retaking CTs share them out by where each is (the nearest way not already taken by
+*     more, and not one reached through the site), instead of the brain's own split by compass sides; on a
+*     one-lane site the first CT near the lane smokes it off from the site and one flashes in before they enter
+*     (LsDocRetakeSplit, LsDocRetakeNades).
 *
 */
 
@@ -92,6 +98,8 @@ struct LsDocBot
 	int fake = 0;				// fake defuse: 0 not looked at, 1 tapping, 2 done, 3 not this round
 	float fakeAt = 0.0f, fakeFor = 0.0f;
 	bool retakeHe = false;		// its retake HE looked at
+	bool wayPicked = false;		// its way into the site picked (or no need)
+	bool laneSmokeTried = false, laneFlashTried = false;
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -123,6 +131,8 @@ struct LsDocTeam
 	int exitSavers = 0;			// CTs gone to exit-kill spots
 	int ecoKnown = 0;			// the Ts' buy read: 0 not yet, 1 bought, 2 eco or save
 	float retakeHeAt = -100.0f;	// the CTs' last retake HE
+	int wayCount[4] = {};		// CTs sent in by each of the site's ways
+	bool laneSmoked = false, laneFlashed = false;	// a one-lane site's retake smoke and flash
 };
 static LsDocTeam s_docTeam[2];
 
@@ -222,6 +232,130 @@ static float LsDocWalk(const Vector &a, const Vector &b)
 	for (CNavArea *area = to; area && area->GetParent(); area = area->GetParent())
 		walk += float((*area->GetCenter() - *area->GetParent()->GetCenter()).Length());
 	return walk;
+}
+
+// A bomb site's ways in: where the walks out of it leave it (some 650-750 units' walk from its middle, on ways that
+// go on past 1100), close ones as one; the busiest four, once a site a map
+struct LsDocWays
+{
+	bool tried = false;
+	int n = 0;
+	Vector p[4];
+};
+static LsDocWays s_docWays[CCSBotManager::MAX_ZONES];
+static char s_docWaysMap[64] = "";
+
+static const LsDocWays *LsDocWaysInto(int zone)
+{
+	if (zone < 0 || zone >= CCSBotManager::MAX_ZONES || zone >= TheCSBots()->GetZoneCount())
+		return nullptr;
+	if (Q_strcmp(s_docWaysMap, STRING(gpGlobals->mapname)) != 0)
+	{
+		Q_strlcpy(s_docWaysMap, STRING(gpGlobals->mapname));
+		for (int z = 0; z < CCSBotManager::MAX_ZONES; z++)
+			s_docWays[z] = LsDocWays();
+	}
+	LsDocWays &W = s_docWays[zone];
+	if (W.tried)
+		return &W;
+	Vector center = TheCSBots()->GetZone(zone)->m_center;
+	CNavArea *start = TheNavAreaGrid.GetNearestNavArea(&center);
+	if (!start)
+		return nullptr;
+	W.tried = true;
+	const int MAXE = 48;
+	Vector entry[MAXE];
+	int count[MAXE];
+	int ne = 0;
+	CNavArea::ClearSearchLists();
+	start->SetParent(nullptr);
+	start->SetTotalCost(0.0f);
+	start->Mark();
+	start->AddToOpenList();
+	while (!CNavArea::IsOpenListEmpty())
+	{
+		CNavArea *area = CNavArea::PopOpenList();
+		float c = area->GetTotalCost();
+		if (c > 1100.0f)
+		{
+			// a way on out: back along it to where it leaves the site
+			CNavArea *e = area;
+			while (e->GetParent() && e->GetParent()->GetTotalCost() > 650.0f)
+				e = e->GetParent();
+			Vector at = *e->GetCenter();
+			int k;
+			for (k = 0; k < ne; k++)
+			{
+				if ((entry[k] - at).IsLengthLessThan(400.0f))
+				{
+					count[k]++;
+					break;
+				}
+			}
+			if (k == ne && ne < MAXE)
+			{
+				entry[ne] = at;
+				count[ne++] = 1;
+			}
+			continue;
+		}
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+		{
+			int adjCount = area->GetAdjacentCount((NavDirType)dir);
+			for (int i = 0; i < adjCount; i++)
+			{
+				CNavArea *adj = area->GetAdjacentArea((NavDirType)dir, i);
+				if (adj->IsMarked())
+					continue;
+				adj->SetParent(area);
+				adj->SetTotalCost(c + float((*adj->GetCenter() - *area->GetCenter()).Length()));
+				adj->Mark();
+				adj->AddToOpenList();
+			}
+		}
+	}
+	// the busiest, as far apart as ways in are
+	for (int pick = 0; pick < 4; pick++)
+	{
+		int best = -1;
+		for (int k = 0; k < ne; k++)
+		{
+			if (count[k] <= 0)
+				continue;
+			bool close = false;
+			for (int m = 0; m < W.n && !close; m++)
+				close = (W.p[m] - entry[k]).IsLengthLessThan(450.0f);
+			if (close)
+				count[k] = 0;
+			else if (best < 0 || count[k] > count[best])
+				best = k;
+		}
+		if (best < 0)
+			break;
+		W.p[W.n++] = entry[best];
+		count[best] = 0;
+	}
+	return &W;
+}
+
+// The way from this bot to there keeps clear of the spot (a way in reached through the site isn't one)
+static bool LsDocWayClear(CCSBot *me, const Vector &to, const Vector &avoid, float within)
+{
+	CNavArea *from = me->GetLastKnownArea();
+	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&to);
+	if (!from || !area)
+		return false;
+	if (from == area)
+		return true;
+	ShortestPathCost cost;
+	if (!NavAreaBuildPath(from, area, &to, cost))
+		return false;
+	for (CNavArea *a = area; a; a = a->GetParent())
+	{
+		if ((*a->GetCenter() - avoid).IsLengthLessThan(within))
+			return false;
+	}
+	return true;
 }
 
 // Enemies heard running at it lately (LsHeard)
@@ -388,6 +522,7 @@ void CCSBot::LsDoctrineTick()
 		LsDocWallbang();
 		LsDocCollapse();
 		LsDocFakeDefuse();
+		LsDocRetakeSplit();
 	}
 }
 
@@ -512,7 +647,95 @@ bool CCSBot::LsDocRetakeNades()
 			}
 		}
 	}
+
+	// a one-lane site: the lane smoked off from the site, then one flash in, before they enter
+	if (LsDoctrineOn(LSD_RETAKESPLIT) && LsRetakeRush())
+	{
+		const LsDocWays *ways = LsDocWaysInto(LsDocZoneOf(bomb, 1500.0f));
+		if (ways && ways->n == 1)
+		{
+			Vector lane = ways->p[0];
+			float toLane = float((lane - pev->origin).Length());
+			bool outside = dist > float((bomb - lane).Length());
+			if (outside && !t.laneSmoked && !d.laneSmokeTried && LsHasNade(WEAPON_SMOKEGRENADE) && toLane > 250.0f && toLane < 1000.0f)
+			{
+				d.laneSmokeTried = true;
+				Vector in = bomb - lane;
+				in.z = 0.0f;
+				float len = in.NormalizeInPlace();
+				Vector spot = lane + in * Q_min(350.0f, 0.5f * len) + Vector(0, 0, 20.0f);
+				if (!TheCSBots()->IsInsideSmokeCloud(&spot) && LsPlanThrow(WEAPON_SMOKEGRENADE, spot, 200.0f, &aim, &burst))
+				{
+					t.laneSmoked = true;
+					m_lsNadeBurst = burst;
+					LsNadeStart(WEAPON_SMOKEGRENADE, aim, RANDOM_FLOAT(1.5f, 3.0f));
+					LsTraceNote("doctrine: retake, the one lane smoked off");
+					return true;
+				}
+			}
+			if (outside && !t.laneFlashed && !d.laneFlashTried && LsHasNade(WEAPON_FLASHBANG) && toLane > 200.0f && toLane < 700.0f)
+			{
+				d.laneFlashTried = true;
+				bool seen = true;
+				if (LsPlanFlash(lane + Vector(0, 0, HalfHumanHeight), bomb + Vector(0, 0, HalfHumanHeight), &aim, &burst, &seen) && LsFlashSafe(burst, false))
+				{
+					t.laneFlashed = true;
+					m_lsNadeBurst = burst;
+					LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(2.0f, 4.0f));
+					Hurry(3.0f);
+					LsTraceNote("doctrine: retake, a flash in down the lane");
+					return true;
+				}
+			}
+		}
+	}
 	return false;
+}
+
+// A retake on a site with more than one way in: each CT takes the nearest way the others haven't filled
+void CCSBot::LsDocRetakeSplit()
+{
+	if (!LsDoctrineOn(LSD_RETAKESPLIT) || !TheCSBots()->IsBombPlanted())
+		return;
+	LsDocBot &d = LsDocOf(this);
+	if (d.wayPicked || !LsRetakeRush() || !LsFree() || IsHiding())
+		return;
+	Vector bomb;
+	if (!LsPlantedBomb(&bomb))
+		return;
+	d.wayPicked = true;
+	// (close already: straight in)
+	if ((bomb - pev->origin).IsLengthLessThan(1000.0f))
+		return;
+	const LsDocWays *ways = LsDocWaysInto(LsDocZoneOf(bomb, 1500.0f));
+	if (!ways || ways->n < 2)
+		return;
+	LsDocTeam &t = LsDocTeamOf(CT);
+	// the nearest ways first, a way already given more CTs counting as further; not one it would cross the site for
+	int order[4] = { 0, 1, 2, 3 };
+	float score[4];
+	for (int k = 0; k < ways->n; k++)
+		score[k] = float((ways->p[k] - pev->origin).Length()) + 700.0f * float(t.wayCount[k]);
+	for (int a = 0; a < ways->n; a++)
+		for (int b = a + 1; b < ways->n; b++)
+			if (score[order[b]] < score[order[a]])
+			{
+				int tmp = order[a];
+				order[a] = order[b];
+				order[b] = tmp;
+			}
+	for (int a = 0; a < ways->n && a < 3; a++)
+	{
+		int k = order[a];
+		if (!LsDocWayClear(this, ways->p[k], bomb, 450.0f))
+			continue;
+		t.wayCount[k]++;
+		Vector to = ways->p[k];
+		LsMoveToRoute(&to, FASTEST_ROUTE);
+		Hurry(4.0f);
+		LsWhy("doctrine: retake split - in by our own way");
+		return;
+	}
 }
 
 // An info HE over the wall onto the enemy's way in, early; an HE stack on a choke they're rushing through
