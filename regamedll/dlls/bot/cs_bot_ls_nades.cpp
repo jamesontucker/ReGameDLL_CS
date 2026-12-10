@@ -650,6 +650,15 @@ void CCSBot::LsNadeUpdate()
 	// ---- with a purpose (none in deathmatch: the hook is only there outside it)
 	float use = LsNadeUse();
 	int team = LsTeamSlot(m_iTeam);
+	// (bot_ls_human 2: people throw what they carry - in real 1.6 rounds each side threw ~3 flashes, ~1.8 HEs
+	// and ~1 smoke a round; these bots threw a fifth of that and died with the rest)
+	bool lsUseUp = LsHumanOn(LSH_NADES);
+	if (lsUseUp)
+		use = Q_min(1.0f, use + 0.35f);
+
+	// a CT smoke on a rush heard coming: onto them, to stop them at the choke
+	if (lsUseUp && m_iTeam == CT && LsHumanCtSmoke(team))
+		return;
 
 	// (era doctrine's throws: info HEs, HE stacks, retake nades - cs_bot_ls_doctrine.cpp)
 	if (LsDoctrineNades())
@@ -697,7 +706,7 @@ void CCSBot::LsNadeUpdate()
 	bool closeThreat = (IsNoiseHeard() && LsWithin(m_noiseTimestamp, 2.5f) && (m_noisePosition - pev->origin).IsLengthLessThan(700.0f))
 		|| (GetTimeSinceLastSawEnemy() < 3.0f && (GetLastKnownEnemyPosition() - pev->origin).IsLengthLessThan(900.0f));
 	// (the better the player, the more surely the gun stays up)
-	if (closeThreat && RANDOM_FLOAT(0.0f, 1.0f) < 0.2f + 0.8f * LsSkill())
+	if (closeThreat && RANDOM_FLOAT(0.0f, 1.0f) < (0.2f + 0.8f * LsSkill()) * (lsUseUp ? 0.5f : 1.0f))
 		return;
 
 	// a flash round the corner ahead, where enemies are likely (decided once a corner)
@@ -726,6 +735,8 @@ void CCSBot::LsNadeUpdate()
 				// more often with teammates to go in with (it's for them too); a match always
 				// flashes in with the team
 				float chance = use * (GetNearbyFriendCount() > 0 ? 0.8f : 0.45f);
+				if (lsUseUp)
+					chance = use * (GetNearbyFriendCount() > 0 ? 0.95f : 0.7f);
 				Vector aim, burst;
 				bool seen = true;
 				if (RANDOM_FLOAT(0.0f, 1.0f) < chance && LsPlanFlash(corner, beyond, &aim, &burst, &seen)
@@ -741,7 +752,7 @@ void CCSBot::LsNadeUpdate()
 	}
 
 	// an HE at enemies heard (or just lost) round a corner
-	if (LsHasNade(WEAPON_HEGRENADE) && !LsWithin(s_lsTeamNadeAt[team][LS_HE], 3.0f) && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f * use)
+	if (LsHasNade(WEAPON_HEGRENADE) && !LsWithin(s_lsTeamNadeAt[team][LS_HE], 3.0f) && RANDOM_FLOAT(0.0f, 1.0f) < (lsUseUp ? 0.75f : 0.3f) * use)
 	{
 		const Vector *target = nullptr;
 		if (IsNoiseHeard() && LsWithin(m_noiseTimestamp, 4.0f) && GetNoisePosition())
@@ -1194,6 +1205,8 @@ void CCSBot::LsBuyExtras()
 			list[n++] = "flash";
 			list[n++] = "hegren";
 			if (user > 0.75f) list[n++] = "flash";
+			// (bot_ls_human 2: they do now - a smoke onto a rush heard coming)
+			if (LsHumanOn(LSH_NADES) && user > 0.5f) list[n++] = "sgren";
 		}
 		// some never bother with them; the first is the one they'd have
 		int keep = 0;
@@ -1642,4 +1655,39 @@ void CCSBot::LsLstNades()
 	m_lsNadeBurst = burst;
 	LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(2.0f, 4.0f));
 	LsWhy("last stand: an HE into the pack");
+}
+
+// bot_ls_human 2: a CT with a smoke, early in the round, hears two or more of them coming (footsteps or shots within
+// 1500 units, fresh): a smoke onto where they're coming from, one a team at a time - the era's rush-stopper
+bool CCSBot::LsHumanCtSmoke(int team)
+{
+	float now = gpGlobals->time;
+	if (!LsHasNade(WEAPON_SMOKEGRENADE) || now < m_lsNadeRetryAt || LsWithin(s_lsTeamNadeAt[team][LS_SMOKE], 15.0f)
+		|| TheCSBots()->GetElapsedRoundTime() > 75.0f || TheCSBots()->IsBombPlanted())
+		return false;
+	if (!IsNoiseHeard() || !LsWithin(m_noiseTimestamp, 3.0f) || !GetNoisePosition())
+		return false;
+	Vector at = *GetNoisePosition();
+	float dist = float((at - pev->origin).Length());
+	if (dist < 450.0f || dist > 1500.0f || TheCSBots()->IsInsideSmokeCloud(&at))
+		return false;
+	// (two or more of them: a lone footstep isn't a rush)
+	int near = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p && p->IsAlive() && p->m_iTeam != m_iTeam && (p->m_iTeam == CT || p->m_iTeam == TERRORIST) && (p->pev->origin - at).IsLengthLessThan(700.0f))
+			near++;
+	}
+	if (near < 2)
+		return false;
+	m_lsNadeRetryAt = now + RANDOM_FLOAT(2.0f, 4.0f);
+	Vector aim, burst;
+	if (!LsPlanThrow(WEAPON_SMOKEGRENADE, at, 300.0f, &aim, &burst))
+		return false;
+	s_lsTeamNadeAt[team][LS_SMOKE] = now;
+	m_lsNadeBurst = burst;
+	LsNadeStart(WEAPON_SMOKEGRENADE, aim, RANDOM_FLOAT(4.0f, 8.0f));
+	LsWhy("human: smoke on a rush heard coming");
+	return true;
 }
