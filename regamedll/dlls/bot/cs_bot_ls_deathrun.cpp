@@ -49,7 +49,7 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // in kept off (opt-in))
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
-// blocked area for a link's edge search)
+// blocked area for a link's edge search, 4 no padded-arc pass first)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -339,6 +339,7 @@ static bool s_linkSay = false;	// (ls_dr link: every landing the edge search wei
 // at a flat-out run - starwars' slime dip is 200 lip to lip, a duck-jump at 250 covers 215; drtest 268435456 off)
 static bool s_lipReach = false;
 static bool s_gapDuck = false;	// (the jump GapJumpVec last found is a duck-jump)
+static float s_arcPad = 0.0f;	// (the arc wants this much room either side as well)
 // (the paces a gap's judged at, in turn: a full running jump; a hop at walking pace where a full run carries past the
 // landing - temple's small blocks; then a short run, where a hop falls short and a full run carries past: jigsaw2's
 // walkway pillars, 120 units apart and 56 across)
@@ -359,6 +360,14 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 	TraceResult tr;
 	Vector stand(p.x, p.y, p.z + HalfHumanHeight + 1.0f);
 	UTIL_TraceHull(stand, stand, ignore_monsters, human_hull, nullptr, &tr);
+	// (room either side as well when the arc wants it: a takeoff 3 units off resting crusher 2's corner was taken 3 units further over,
+	// and the jump came off it bent 20 degrees into the lava)
+	if (s_arcPad > 0.0f && !tr.fStartSolid && !tr.fAllSolid)
+	{
+		Vector side(-d.y * s_arcPad, d.x * s_arcPad, 0.0f);
+		for (int sgn = -1; sgn <= 1 && !tr.fStartSolid && !tr.fAllSolid; sgn += 2)
+			UTIL_TraceHull(stand + side * float(sgn), stand + side * float(sgn), ignore_monsters, human_hull, nullptr, &tr);
+	}
 	if (tr.fStartSolid || tr.fAllSolid)
 	{
 		if (say)
@@ -509,6 +518,14 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 				zk = Q_max(zk, dz);
 			Vector cur(p.x + d.x * (edgeOut + vh * tk), p.y + d.y * (edgeOut + vh * tk), p.z + zk + centre);
 			UTIL_TraceHull(prev, cur, ignore_monsters, duck ? head_hull : human_hull, nullptr, &tr);
+			// (with room either side too, when asked: a jump grazing something in the air is pushed off its line - deathrun_death's jump
+			// past resting crusher 2 cleared it by 3 units on paper, and the runners slid off its corner into the lava)
+			if (s_arcPad > 0.0f && !tr.fStartSolid && tr.flFraction >= 1.0f)
+			{
+				Vector side(-d.y * s_arcPad, d.x * s_arcPad, 0.0f);
+				for (int sgn = -1; sgn <= 1 && !tr.fStartSolid && tr.flFraction >= 1.0f; sgn += 2)
+					UTIL_TraceHull(prev + side * float(sgn), cur + side * float(sgn), ignore_monsters, duck ? head_hull : human_hull, nullptr, &tr);
+			}
 			// (through a hurt standing up off the floor - a laser across the way: deathrun_starwars' 100-damage laser had a gap link
 			// straight through it and runners died in the air by the dozen; drtest 4194304 off)
 			bool hurtArc = false;
@@ -874,6 +891,11 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 		Vector bc = *B->GetCenter();
 		std::sort(seeds.begin(), seeds.end(), [&](const Vector &a, const Vector &b) { return (a - bc).Make2D().LengthSquared() < (b - bc).Make2D().LengthSquared(); });
 		int seedsTried = 0;
+		// (first with room either side of the arc, then - none - without; drtest2 4 off)
+		for (int pass = Dr2Off(4) ? 1 : 0; pass < 2 && !lj.has; pass++)
+		{
+		s_arcPad = pass == 0 ? 6.0f : 0.0f;
+		seedsTried = 0;
 		for (const Vector &q : seeds)
 		{
 			float gz;
@@ -921,6 +943,8 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 			if (lj.has && (seedsTried >= 4 || DrOff(536870912)))
 				break;
 		}
+		}
+		s_arcPad = 0.0f;
 		if (cv_bot_ls_trace.value > 0.0f || cv_bot_ls_drwatch.string[0])
 			CONSOLE_ECHO("Loner-Strike: deathrun link #%d -> #%d: %s %.0f %.0f %.0f -> %.0f %.0f %.0f pace %.0f%s\n", lj.from, lj.to, lj.has ? "edge jump" : "no edge jump either",
 				lj.takeoff.x, lj.takeoff.y, lj.takeoff.z, lj.land.x, lj.land.y, lj.land.z, lj.pace, lj.tuck ? " tucked" : "");
@@ -5712,9 +5736,10 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 						r.hopTaken = r.hopSpeed;
 						if (cv_bot_ls_trace.value > 0.0f)
 						{
-							char note[160];
-							Q_snprintf(note, sizeof(note), "deathrun: jump from %.0f %.0f at %.0f (pace %.0f) for %.0f %.0f %.0f, edge %.1f", bot->pev->origin.x, bot->pev->origin.y,
-								speed, r.hopSpeed, r.landing.x, r.landing.y, r.landing.z, toEdge);
+							char note[240];
+							Q_snprintf(note, sizeof(note), "deathrun: jump from %.0f %.0f at %.0f (pace %.0f) for %.0f %.0f %.0f, edge %.1f, moving %.0f deg, line %.0f deg%s", bot->pev->origin.x, bot->pev->origin.y,
+								speed, r.hopSpeed, r.landing.x, r.landing.y, r.landing.z, toEdge, atan2f(bot->pev->velocity.y, bot->pev->velocity.x) * 180.0f / float(M_PI),
+								atan2f(r.gapDir.y, r.gapDir.x) * 180.0f / float(M_PI), r.duckJump ? ", tucked" : "");
 							me->LsTraceNote(note);
 						}
 					}
