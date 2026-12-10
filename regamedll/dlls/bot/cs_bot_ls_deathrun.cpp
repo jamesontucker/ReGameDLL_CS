@@ -492,6 +492,15 @@ static bool GapJumpVec(const Vector &p, Vector2D d, bool runup, Vector *land, Ve
 		// the landing has room for a standing player, and isn't deadly
 		Vector at(col.x, col.y, gz + HalfHumanHeight + 1.0f);
 		UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &tr);
+		// (a lip-reach jump in play may come down ducked under a low lintel - the feet tucked all the way, as people jump into a low
+		// doorway: deathrun_death's landing past crusher 2 is just inside one)
+		if ((tr.fStartSolid || tr.fAllSolid) && s_lipReach)
+		{
+			Vector low(col.x, col.y, gz + 18.0f + 1.0f);
+			UTIL_TraceHull(low, low, ignore_monsters, head_hull, nullptr, &tr);
+			if (!tr.fStartSolid && !tr.fAllSolid)
+				duck = true;
+		}
 		if (tr.fStartSolid || tr.fAllSolid)
 		{
 			if (say)
@@ -719,9 +728,12 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 			if (cosf(b) * u.x + sinf(b) * u.y >= 0.0f)
 				dirs |= 1u << j;
 		}
-		for (int over = 0; over < 2; over++)
+		// (in play, a lip-reach search also from 2 units further out still, the body's side just on the lip: deathrun_death's way past
+		// resting crusher 2 goes from the ledge's very edge, its corner a hand's width off the line)
+		for (int over = 0; over < (s_lipReach ? 3 : 2); over++)
 		{
-			Vector t(p0.x + u.x * (last + (over ? 14.0f : 0.0f)), p0.y + u.y * (last + (over ? 14.0f : 0.0f)), lz);
+			float out = over == 0 ? 0.0f : (over == 1 ? 14.0f : 17.0f);
+			Vector t(p0.x + u.x * (last + out), p0.y + u.y * (last + out), lz);
 			bool had = false;
 			for (Spot &sp : spots)
 				if ((sp.t - t).Make2D().IsLengthLessThan(2.0f))
