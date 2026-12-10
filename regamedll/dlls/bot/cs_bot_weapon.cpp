@@ -335,6 +335,11 @@ void CCSBot::SetAimOffset(float accuracy)
 	// (Loner-Strike: from a moving vehicle, or at someone in one - bot_ls_vcombat)
 	error *= LsVehAimMul(this);
 
+	// (Loner-Strike bot_ls_human 128: a steadier hand on the target - real kills took 0.6 s and 5 shots from the first,
+	// these bots' 1.5-2 s and 7-10; the error box two thirds the size)
+	if (LsHuman(LSH_AIM))
+		error *= 0.65f;
+
 	m_aimOffsetGoal[0] = RANDOM_FLOAT(-error, error);
 	m_aimOffsetGoal[1] = RANDOM_FLOAT(-error, error);
 	m_aimOffsetGoal[2] = RANDOM_FLOAT(-error, error);

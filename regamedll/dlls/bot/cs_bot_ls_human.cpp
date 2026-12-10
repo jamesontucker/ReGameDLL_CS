@@ -14,7 +14,8 @@
 *        nine victims in ten fired back (people: two in three)
 *     2  grenades: they get thrown - the flash round a corner and the HE at enemies heard go out more often, the
 *        gun stays up less often when someone's close (that's when people throw), CTs buy a smoke and put it on a
-*        rush heard coming (two or more within 700 units of the noise, 450-1500 off). People threw ~3 flashes,
+*        rush heard coming (two or more within 700 units of the noise, 450-1500 off), and at contact (heard 450-1400
+*        off in the last 5 s, or seen 1.5-8 s ago) a T's smoke to cross or a flash onto them. People threw ~3 flashes,
 *        ~1.8 HEs and ~1 smoke per side per round; these bots a fifth of that, and died with the rest
 *     4  posture: most bots hold their spot standing (a quarter, more of the campers and snipers, sit crouched), and
 *        nobody crouch-walks the last 200 units to it - people were crouched 3-8% of the time with no enemy near,
@@ -32,6 +33,8 @@
 *    64  stopping to shoot: more bots stop dead for a rifle shot (counter-strafe) and fewer walk and shoot, from 250
 *        units out instead of 350-500 (rifle shots fired standing: people 71-76%, bots 53-58%; on the walk 15-18% vs
 *        34-36%; sharp stops a minute: people 4-5, bots 2)
+*   128  aim: the aim error box two thirds the size (kills took people 0.6 s / 5 shots from the first shot, these bots
+*        1.5-2 s / 7-10 even with bursts; head hits 7-11% of hits). Watch the headshot guard (yardguard.py)
 *
 */
 

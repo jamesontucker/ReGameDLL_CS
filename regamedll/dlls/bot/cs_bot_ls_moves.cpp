@@ -1380,7 +1380,10 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 			float vmax = ((fight || backAhead) ? 560.0f + 620.0f * skill : 440.0f + 360.0f * skill) * lsPace;
 			// (bot_ls_human 8: at ease a person turns slowly - real rounds: calm turn rate p90 55-85 deg/s at 10 Hz,
 			// these strokes ~180 - a slower top speed and a longer stroke while calm)
-			bool lsSlow = calm && !backAhead && LsHuman(LSH_CALMVIEW);
+			// ("at ease" wider than calm: no fight, nobody seen or shooting at it for 3 s, no pre-aim at a sound just now -
+			// noises far off kept the brain's calm off most of the time, and the strokes fast)
+			bool lsSlow = !fight && !backAhead && LsHuman(LSH_CALMVIEW) && GetTimeSinceLastSawEnemy() > 3.0f && GetTimeSinceAttacked() > 3.0f
+				&& now - m_lsShotAtAt > 3.0f && now - m_lsPreAimAt > 1.5f && !IsUsingLadder();
 			if (lsSlow)
 			{
 				vmax *= 0.35f + 0.15f * LsTrait(703);

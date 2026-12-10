@@ -772,6 +772,36 @@ void CCSBot::LsNadeUpdate()
 			}
 		}
 	}
+	// (bot_ls_human 2: at contact - enemies heard 450-1400 off in the last 5 s, or seen 1.5-8 s ago and gone - the
+	// grenade it has goes their way: a T's smoke to cross, else a flash popping on them, else a CT's smoke on them;
+	// the HE is the branch above. One a team at a time)
+	if (lsUseUp && m_lsNadePhase == 0 && now >= m_lsqNadeAt)
+	{
+		m_lsqNadeAt = now + RANDOM_FLOAT(1.5f, 3.0f);
+		const Vector *target = nullptr;
+		if (IsNoiseHeard() && LsWithin(m_noiseTimestamp, 5.0f) && GetNoisePosition())
+			target = GetNoisePosition();
+		else if (GetTimeSinceLastSawEnemy() > 1.5f && GetTimeSinceLastSawEnemy() < 8.0f)
+			target = &GetLastKnownEnemyPosition();
+		float dist = target ? float((*target - pev->origin).Length()) : 0.0f;
+		if (target && dist > 450.0f && dist < 1400.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.6f * use)
+		{
+			int id = 0;
+			if (LsHasNade(WEAPON_SMOKEGRENADE) && dist > 600.0f && !LsWithin(s_lsTeamNadeAt[team][LS_SMOKE], 12.0f) && !TheCSBots()->IsInsideSmokeCloud(target))
+				id = WEAPON_SMOKEGRENADE;
+			else if (LsHasNade(WEAPON_FLASHBANG) && !LsWithin(s_lsTeamNadeAt[team][LS_FLASH], 2.5f))
+				id = WEAPON_FLASHBANG;
+			Vector aim, burst;
+			if (id && LsPlanThrow(id, *target, id == WEAPON_SMOKEGRENADE ? 300.0f : 250.0f, &aim, &burst)
+				&& (id != WEAPON_FLASHBANG || LsFlashSafe(burst, false)))
+			{
+				s_lsTeamNadeAt[team][id == WEAPON_SMOKEGRENADE ? LS_SMOKE : LS_FLASH] = now;
+				m_lsNadeBurst = burst;
+				LsNadeStart(id, aim, RANDOM_FLOAT(3.0f, 6.0f));
+				LsWhy(id == WEAPON_SMOKEGRENADE ? "human: smoke at contact" : "human: flash at contact");
+			}
+		}
+	}
 }
 
 // ---- smoke --------------------------------------------------------------------------------
