@@ -1268,7 +1268,8 @@ public:
 	bool LsDocInfoHe();
 	void LsDocTPost();
 	void LsDocWallbang();
-	void LsDocSpawnCall();	// era doctrine: a pop flash at the corner (1 thrown, 2 not yet: closer first, 0 the usual)
+	void LsDocSpawnCall();
+	void LsDocCollapse();	// era doctrine: a pop flash at the corner (1 thrown, 2 not yet: closer first, 0 the usual)
 	void LsCallBuy(int plan);						// a person's "eco" / "force" / "full buy": this buy, or the next
 	void LsAskThrow(const char *item, const Vector &at, bool urgent = false);	// a person's "flash for me", "smoke mid": that grenade, there (urgent: even mid-fight)
 	bool LsThrowUrgent() const { return gpGlobals->time < m_lsThrowUrgentUntil; }
@@ -2227,7 +2228,7 @@ bool LsHintsCosts();
 void LsPlansRegister();
 void LsDoctrineRegister();
 // bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
-enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128 };
+enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256 };
 bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
 bool LsDoctrineCtSave();						// bomb down, retake not on: the CTs save together
 float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline);	// a T plan's default deadline (era timing)

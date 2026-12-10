@@ -10,6 +10,7 @@
 *                      4 eco flash            8 era T deadline (in by 0:45)
 *                     16 pop flashes          32 info HEs and HE stacks
 *                     64 early wallbang spam  128 spawn-based calls
+*                    256 CT collapse / fall-back
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -38,6 +39,9 @@
 *   - Spawn-based calls (128): on some rounds with no plan and no person's call the Ts read their spawns - where
 *     they stand this round puts one site nearer than it usually is - and go for a quick hit there (a rush call on
 *     that site, LsTeamCall) (LsDocSpawnCall).
+*   - CT collapse / fall-back (256): the era rule "if I shoot, we do x" - a CT at a site with three or more Ts on
+*     him falls back to his nearest teammate instead of dying alone, and the two nearest CTs from the other site or
+*     mid go over to it at once (LsDocCollapse).
 *
 */
 
@@ -68,6 +72,9 @@ struct LsDocBot
 	bool bangRolled = false, bangHabit = false;	// spraying where they'd be, expected (rolled once a round)
 	int bangs = 0;				// early wallbang bursts
 	float bangAt = -100.0f;
+	bool fellBack = false;		// called the collapse (once a round)
+	float fallUntil = 0.0f;		// falling back to a teammate till then
+	float collapseSeen = 0.0f;	// the collapse call it looked at
 };
 static LsDocBot s_docBot[MAX_CLIENTS + 1];
 
@@ -93,6 +100,9 @@ struct LsDocTeam
 	Vector stackAt;				// an HE stack's choke
 	float stackFrom = -100.0f;
 	bool spawnCalled = false;	// the spawn call looked at
+	float collapseAt = 0.0f;	// a CT's collapse call: when, which site, where he was, who
+	int collapseZone = -1, collapseBy = 0;
+	Vector collapsePos;
 };
 static LsDocTeam s_docTeam[2];
 
@@ -318,7 +328,10 @@ void CCSBot::LsDoctrineTick()
 		LsDocSpawnCall();
 	}
 	else if (m_iTeam == CT)
+	{
 		LsDocWallbang();
+		LsDocCollapse();
+	}
 }
 
 // Ts with the round won: no chasing, out of the blast in good time with the gun
@@ -714,4 +727,100 @@ void CCSBot::LsDocSpawnCall()
 		return;
 	LsTeamCall(TheCSBots()->GetZone(best), true);
 	LsTraceNote("doctrine: spawn call, a quick hit on the site our spawns favour");
+}
+
+// "If I shoot, we do x": three or more on a CT at his site - he falls back to the team, the nearest two come over
+void CCSBot::LsDocCollapse()
+{
+	if (!LsDoctrineOn(LSD_COLLAPSE) || TheCSBots()->IsBombPlanted() || LsSolo())
+		return;
+	LsDocBot &d = LsDocOf(this);
+	LsDocTeam &t = LsDocTeamOf(CT);
+	float now = gpGlobals->time;
+
+	// falling back: once with a teammate (or the time's up), fighting as usual again
+	if (d.fallUntil > 0.0f)
+	{
+		bool withMate = false;
+		LsForTeammates(this, [&](CBasePlayer *pPlayer) {
+			if ((pPlayer->pev->origin - pev->origin).IsLengthLessThan(400.0f))
+				withMate = true;
+		});
+		if (withMate || now > d.fallUntil)
+		{
+			d.fallUntil = 0.0f;
+			SetDisposition(ENGAGE_AND_INVESTIGATE);
+		}
+		return;
+	}
+
+	// at a site with three or more on him (in sight, or running at him close by): the call
+	int zone = LsDocZoneOf(pev->origin, 1000.0f);
+	if (!d.fellBack && zone >= 0 && GetFriendsRemaining() > 0)
+	{
+		int on = 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+			if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsAlive() || pPlayer->m_iTeam != TERRORIST)
+				continue;
+			float dist = float((pPlayer->pev->origin - pev->origin).Length());
+			if ((dist < 2000.0f && IsVisible(pPlayer)) || (dist < 800.0f && pPlayer->pev->velocity.Length2D() > 150.0f))
+				on++;
+		}
+		if (on >= 3)
+		{
+			d.fellBack = true;
+			t.collapseAt = now;
+			t.collapseZone = zone;
+			t.collapsePos = pev->origin;
+			t.collapseBy = entindex();
+			CBasePlayer *pMate = nullptr;
+			float best = 3000.0f;
+			LsForTeammates(this, [&](CBasePlayer *pPlayer) {
+				float dist = float((pPlayer->pev->origin - pev->origin).Length());
+				if (dist < best)
+				{
+					best = dist;
+					pMate = pPlayer;
+				}
+			});
+			// (one already by him: they hold it together)
+			if (pMate && best > 450.0f && !LsOrderActive() && !LsPuppetActive() && !IsDefusingBomb())
+			{
+				Vector to = pMate->pev->origin;
+				SetDisposition(SELF_DEFENSE);
+				LsMoveToRoute(&to, SAFEST_ROUTE);
+				Hurry(3.0f);
+				d.fallUntil = now + 6.0f;
+				LsWhy("doctrine: three on me - falling back to the team");
+			}
+			else
+				LsTraceNote("doctrine: three on me - collapse called");
+			return;
+		}
+	}
+
+	// a teammate's call: the nearest two from the other site or mid go over to him
+	if (t.collapseAt <= 0.0f || now - t.collapseAt > 4.0f || d.collapseSeen == t.collapseAt || t.collapseBy == entindex())
+		return;
+	d.collapseSeen = t.collapseAt;
+	float mine = float((pev->origin - t.collapsePos).Length());
+	if (zone == t.collapseZone || mine < 900.0f || mine > 4000.0f || !LsFree() || IsAttacking() || LsPlanStays())
+		return;
+	int closer = 0;
+	LsForTeammates(this, [&](CBasePlayer *pPlayer) {
+		if (pPlayer->entindex() == t.collapseBy)
+			return;
+		float dist = float((pPlayer->pev->origin - t.collapsePos).Length());
+		if (dist < mine && dist >= 900.0f && LsDocZoneOf(pPlayer->pev->origin, 1000.0f) != t.collapseZone)
+			closer++;
+	});
+	if (closer >= 2)
+		return;
+	CBasePlayer *pCaller = UTIL_PlayerByIndex(t.collapseBy);
+	Vector to = (pCaller && pCaller->IsAlive()) ? pCaller->pev->origin : t.collapsePos;
+	LsMoveToRoute(&to, FASTEST_ROUTE);
+	Hurry(5.0f);
+	LsWhy("doctrine: collapse - over to the site that's hit");
 }
