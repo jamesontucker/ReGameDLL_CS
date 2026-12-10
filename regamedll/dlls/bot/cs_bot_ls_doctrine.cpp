@@ -619,7 +619,7 @@ bool CCSBot::LsDoctrineNades()
 		return false;
 	if (LsDoctrineOn(LSD_INFOHE) && !TheCSBots()->IsBombPlanted() && LsHasNade(WEAPON_HEGRENADE) && LsDocInfoHe())
 		return true;
-	if (m_iTeam == CT && TheCSBots()->IsBombPlanted() && LsDocRetakeNades())
+	if (m_iTeam == CT && TheCSBots()->IsBombPlanted() && LsDoctrineOn(LSD_RETAKEECO | LSD_RETAKESPLIT | LSD_RETAKEGROUP) && LsDocRetakeNades())
 		return true;
 	return false;
 }
