@@ -652,7 +652,7 @@ void CCSBot::LsNadeUpdate()
 	int team = LsTeamSlot(m_iTeam);
 	// (bot_ls_human 2: people throw what they carry - in real 1.6 rounds each side threw ~3 flashes, ~1.8 HEs
 	// and ~1 smoke a round; these bots threw a fifth of that and died with the rest)
-	bool lsUseUp = LsHumanOn(LSH_NADES);
+	bool lsUseUp = LsHuman(LSH_NADES);
 	if (lsUseUp)
 		use = Q_min(1.0f, use + 0.35f);
 
@@ -1206,7 +1206,7 @@ void CCSBot::LsBuyExtras()
 			list[n++] = "hegren";
 			if (user > 0.75f) list[n++] = "flash";
 			// (bot_ls_human 2: they do now - a smoke onto a rush heard coming)
-			if (LsHumanOn(LSH_NADES) && user > 0.5f) list[n++] = "sgren";
+			if (LsHuman(LSH_NADES) && user > 0.5f) list[n++] = "sgren";
 		}
 		// some never bother with them; the first is the one they'd have
 		int keep = 0;

@@ -301,7 +301,7 @@ void HideState::OnUpdate(CCSBot *me)
 		if (me->LsSnipeStands())
 			me->StandUp();
 		// (Loner-Strike bot_ls_human 4: most people hold an angle standing; only the bots with the habit sit in it)
-		else if (LsHumanOn(LSH_POSTURE) && !me->LsHumanCrouchHolder())
+		else if (me->LsHuman(LSH_POSTURE) && !me->LsHumanCrouchHolder())
 			me->StandUp();
 		else
 			me->Crouch();
@@ -398,7 +398,7 @@ void HideState::OnUpdate(CCSBot *me)
 
 		const float crouchDist = 200.0f;
 		// (Loner-Strike bot_ls_human 4: no crouch-walk the last 200 units in; a crouch-holder ducks once it's there)
-		if (dist < crouchDist && !(LsHumanOn(LSH_POSTURE) && (!me->LsHumanCrouchHolder() || dist > 40.0f)))
+		if (dist < crouchDist && !(me->LsHuman(LSH_POSTURE) && (!me->LsHumanCrouchHolder() || dist > 40.0f)))
 			me->Crouch();
 
 		const float atDist = 20.0f;

@@ -111,7 +111,7 @@ void CCSBot::UpdateLookAngles()
 			maxAccel = 4200.0f;
 			// (bot_ls_human 8: people at ease turn slowly - in real rounds 90% of calm view turns stayed under
 			// ~50 deg/s, these bots' under ~180: a slow, smooth turn instead of the flick)
-			if (LsHumanOn(LSH_CALMVIEW))
+			if (LsHuman(LSH_CALMVIEW))
 			{
 				stiffness = 90.0f + 40.0f * LsTrait(703);
 				damping = 19.0f;

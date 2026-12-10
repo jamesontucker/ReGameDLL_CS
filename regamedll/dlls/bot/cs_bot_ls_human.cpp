@@ -4,27 +4,42 @@
 *   tactics-research/DEMOS-ANALYSIS.md and YARDSTICK.md) measured people and these bots the same way; each switch
 *   moves one number the bots had off toward what people did, and is its own bit, all 0 = as before.
 *
+*   bot_ls_human_side 0  tests only: 1 the switches for the Ts only, 2 the CTs only (an A/B of one side against the other)
+*
 *   bot_ls_human  0  sum of switches:
 *     1  bursts: a rifle at mid and long range fires short bursts (3-5 shots mid, 2-3 far, a tap or two very far),
 *        each bot its own length, with a short stop between, the way people shoot - the stock aim tapped one
 *        bullet and waited 0.15-0.7 s every shot past 400 units: 44% of the gaps between a killer's shots were
 *        over a quarter second (people: 7-10%), a kill took 1.5-2.2 s from the first shot (people: 0.6 s) and
 *        nine victims in ten fired back (people: two in three)
+*     2  grenades: they get thrown - the flash round a corner and the HE at enemies heard go out more often, the
+*        gun stays up less often when someone's close (that's when people throw), CTs buy a smoke and put it on a
+*        rush heard coming (two or more within 700 units of the noise, 450-1500 off). People threw ~3 flashes,
+*        ~1.8 HEs and ~1 smoke per side per round; these bots a fifth of that, and died with the rest
+*     4  posture: most bots hold their spot standing (a quarter, more of the campers and snipers, sit crouched), and
+*        nobody crouch-walks the last 200 units to it - people were crouched 3-8% of the time with no enemy near,
+*        the bots 25%
+*     8  calm view: at ease, a slow smooth turn instead of a flick (calm turn rate p90: people ~50 deg/s, bots ~180)
 *
 */
 
 #include "precompiled.h"
 
 cvar_t cv_bot_ls_human = { "bot_ls_human", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 
 void LsHumanRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_human);
+	CVAR_REGISTER(&cv_bot_ls_human_side);
 }
 
-bool LsHumanOn(int bit)
+bool CCSBot::LsHuman(int bit) const
 {
-	return (int(cv_bot_ls_human.value) & bit) != 0 && LsFight();
+	if (!(int(cv_bot_ls_human.value) & bit) || !LsFight())
+		return false;
+	int side = int(cv_bot_ls_human_side.value);
+	return side == 0 || (side == 1 && m_iTeam == TERRORIST) || (side == 2 && m_iTeam == CT);
 }
 
 // ---- 1: bursts ---------------------------------------------------------------------------------------------------

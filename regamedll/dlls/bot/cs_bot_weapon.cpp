@@ -250,7 +250,7 @@ void CCSBot::FireWeaponAtEnemy()
 					{
 						const float distantTargetRange = 800.0f;
 						// (Loner-Strike bot_ls_human 1: short bursts with a stop between, as people shoot, not one tap and a wait)
-						if (LsHumanOn(LSH_BURST) && !IsUsingSniperRifle() && !IsUsingShotgun())
+						if (LsHuman(LSH_BURST) && !IsUsingSniperRifle() && !IsUsingShotgun())
 							m_fireWeaponTimestamp = LsHumanBurstDelay(rangeToEnemy);
 						else if (!IsUsingSniperRifle() && rangeToEnemy > distantTargetRange)
 						{
