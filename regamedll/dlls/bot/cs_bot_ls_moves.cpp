@@ -1122,6 +1122,10 @@ void CCSBot::LsFlankCheck()
 	if (!pFlanker || !pFlanker->IsAlive() || pFlanker == GetEnemy() || !IsEnemy(pFlanker))
 		return;
 	m_lsFlankReactAt = now + 0.8f;
+	// (a zombie keeps after the one it's going for - a gun on it from the side is no reason to turn, unless
+	// that one's a good deal nearer: turned to each new shooter, it ran from one to the next and reached none)
+	if (LsZpZombie() && GetEnemy() && (pFlanker->pev->origin - pev->origin).Length() > 0.6f * (GetEnemy()->pev->origin - pev->origin).Length())
+		return;
 	if (IsVisible(pFlanker, false) && RANDOM_FLOAT(0.0f, 1.0f) < 0.35f + 0.5f * LsSkill())
 	{
 		Attack(pFlanker);
