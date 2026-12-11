@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Practice brain checks over rcon (BUILD-SPEC section 1), on the bench's own server.
 bash srv.sh start de_dust2 <cs.so> ""; python3 check.py  -> one line per check, PASS/FAIL, and a total.
-It turns bot_ls_practice and ls_prac_test on, adds a CT and a T bot, and writes maps/de_dust2.lineups.lsp."""
-import glob, os, re, sys, time
+It turns bot_ls_practice and ls_prac_test on, adds a CT and a T bot, and writes maps/de_dust2.lineups.lsp.
+bash srv.sh start de_tuscan <cs.so> ""; python3 check.py tuscan  -> the de_tuscan cases (needs the map, its .nav and models)."""
+import glob, math, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rc import Rcon
@@ -286,6 +287,20 @@ def main():
     ans = a("free all")
     check("free all", ans.startswith("free ") and ans != "free 0", ans)
 
+    # a duck spot stays ducked after a respawn (the game's duck needs a fresh press: a key held down
+    # through a respawn left it standing for good)
+    a("place %d %.1f %.1f %.1f %.0f 0 duck hold 0" % (c, cx, cy, cz, yaw))
+    time.sleep(2)
+    check("duck spot ducked", "duck=1" in a("test where %d" % c), a("test where %d" % c))
+    R.set("sv_restartround", "1")
+    time.sleep(4)
+    ws = []
+    for k in range(8):
+        ws.append(a("test where %d" % c))
+        time.sleep(0.5)
+    check("duck spot ducked again after a respawn (8/8)", all("duck=1" in w for w in ws), " / ".join(ws[-2:]))
+    a("free all")
+
     # a real C4 plant on a site (a new round first: the bots may have planted their own)
     R.set("sv_restartround", "1")
     time.sleep(2.5)
@@ -309,9 +324,112 @@ def main():
     check("unknown word: usage", ans.startswith("usage"), ans)
 
 
+def where(i):
+    w = a("test where %d" % i).split()
+    if len(w) < 8:
+        return None
+    return float(w[1]), float(w[2]), float(w[3]), w[5] == "1", "duck=1" in w[6]
+
+
+def tuscan():
+    """de_tuscan cases from the era drill sims: duck spots, Sewer exit, a fight-1 bot shot from behind"""
+    for k, v in [("bot_ls_practice", 1), ("mp_round_infinite", 1), ("mp_freezetime", 0), ("bot_join_after_player", 0),
+                 ("bot_quota", 0), ("mp_autoteambalance", 0), ("mp_limitteams", 0)]:
+        R.set(k, v)
+    R.cmd("bot_kick")
+    for w in ("ct", "t", "ct", "t", "ct", "ct"):
+        R.cmd("bot_add_" + w)
+        time.sleep(0.6)	# (one at a time: quick adds get lost)
+    time.sleep(1.5)
+    R.set("sv_restartround", 1)
+    time.sleep(3)
+    b = bots()
+    ct = [i for i, (t, al) in sorted(b.items()) if t == "ct"]
+    tt = [i for i, (t, al) in sorted(b.items()) if t == "t"]
+    check("tuscan: 4 CT + 2 T bots", len(ct) == 4 and len(tt) == 2, str(b))
+    if len(ct) < 4 or len(tt) < 2:
+        return
+    for i in ct + tt:
+        a("test god %d 1" % i)
+    a("place %d -850 1700 102 -117.8 0 stand hold 0" % tt[1])	# (out of the way)
+
+    ducks = [("CT junction", -355, -741, 228, 38.9), ("Banana", -1455, 542, 126.2, 18.7), ("Mid slope", -48, 544, 116, 17.8),
+             ("Top of banana", -1859, 225, 276, 32.3)]
+    for (n, x, y, z, yaw), i in zip(ducks, ct):
+        a("place %d %.1f %.1f %.1f %.1f 0 duck hold 0" % (i, x, y, z, yaw))
+    time.sleep(3)
+    for rnd in ("placed", "after a respawn"):
+        if rnd != "placed":
+            R.set("sv_restartround", 1)
+            time.sleep(4)
+            for i in ct + tt:
+                a("test god %d 1" % i)
+        bad = []
+        for k in range(10):
+            for (n, x, y, z, yaw), i in zip(ducks, ct):
+                p = where(i)
+                if not p or not p[3] or not p[4] or math.hypot(p[0] - x, p[1] - y) > 4.0:
+                    bad.append("%s %s" % (n, p))
+            time.sleep(0.4)
+        check("tuscan duck spots held ducked, %s (4 spots x 10)" % rnd, not bad, "; ".join(bad[:3]))
+    a("free all")
+
+    # Sewer exit (1250,-650, floor 32): held, fight off and on
+    for fight in (0, 1):
+        a("place %d 1250 -650 68 9.5 1.5 stand hold %d" % (ct[0], fight))
+        time.sleep(1.5)
+        dr = []
+        for k in range(10):
+            p = where(ct[0])
+            dr.append(math.hypot(p[0] - 1250, p[1] + 650) if p else 999)
+            time.sleep(0.4)
+        check("tuscan Sewer exit held, fight %d (drift %.1f u)" % (fight, max(dr)), max(dr) < 4.0, str(p))
+    a("free all")
+
+    # fight 1, shot from outside the angle it holds: CT to A, a T strafing at Top mid behind it
+    for i in ct + tt:
+        a("test god %d 0" % i)
+    a("place %d 209 -500 228 -19.9 0.3 stand hold 1 0" % ct[1])
+    a("place %d 100 -200 228 -90 0 stand strafe 1 0 120" % tt[0])
+    got, dr, alive_s = "", 0.0, 0
+    for k in range(30):
+        time.sleep(0.25)
+        p = where(ct[1])
+        f = a("test fight %d" % ct[1])
+        if p and p[3]:
+            alive_s += 1
+            dr = max(dr, math.hypot(p[0] - 209, p[1] + 500))
+            if "enemy=%d " % tt[0] in f and "aiming=1" in f:
+                got = f
+    check("tuscan CT to A fight 1 turns on the T that shoots it", got, got)
+    check("tuscan CT to A stays on its spot while alive (drift %.1f u, %d samples)" % (dr, alive_s), dr < 4.0 and alive_s > 0)
+    a("free all")
+
+    # Banana, fight 1: on its spot at once (T side, a T bot near)
+    for i in ct + tt:
+        a("test god %d 1" % i)
+    R.set("sv_restartround", 1)
+    time.sleep(3)
+    for i in ct + tt:
+        a("test god %d 1" % i)
+    a("place %d -1100 600 120 180 0 stand hold 1" % tt[0])
+    a("place %d -1455 542 126.2 18.7 -0.3 duck hold 1" % ct[2])
+    time.sleep(1.0)
+    dr = []
+    for k in range(20):
+        p = where(ct[2])
+        dr.append(math.hypot(p[0] + 1455, p[1] - 542) if p and p[3] else 999)
+        time.sleep(0.5)
+    check("tuscan Banana fight 1 placed and held (drift %.1f u)" % max(dr), max(dr) < 4.0)
+    a("free all")
+
+
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) > 1 and sys.argv[1] == "tuscan":
+            tuscan()
+        else:
+            main()
     finally:
         R.set("bot_stop", "0")
     bad = [n for n, ok in RESULTS if not ok]

@@ -743,15 +743,36 @@ bool Sees(const Vector &from, CBasePlayer *p, edict_t *skip)
 	return tr.flFraction >= 1.0f;
 }
 
-// the spot under a point: where a standing player's origin goes
-Vector StandAt(const Vector &at, edict_t *skip)
+// The spot under a point: where a standing (or crouched) player's origin goes. A point given a little
+// in the floor or a slope - or a floor height - is lifted out first, the least it takes, then put down
+// on what's under it (a trace from well above landed on top of a car or a box beside the spot). A
+// point in a wall: the nearest free place beside it (a few units), not left stuck in it.
+Vector StandAt(const Vector &at, edict_t *skip, bool duck = false)
 {
-	TraceResult tr;
-	Vector top = at + Vector(0, 0, 40);
-	UTIL_TraceHull(top, at - Vector(0, 0, 80), ignore_monsters, human_hull, skip, &tr);
-	if (tr.fStartSolid || tr.fAllSolid)
-		return at;
-	return tr.vecEndPos;
+	int hull = duck ? head_hull : human_hull;
+	// (a step's height up first, the nearest place sideways; only then higher - onto a ledge or a rail)
+	for (int pass = 0; pass < 2; pass++)
+	for (float r = 0.0f; r <= 32.0f; r += 4.0f)
+	{
+		int dirs = r > 0.0f ? 8 : 1;
+		for (int k = 0; k < dirs; k++)
+		{
+			float ang = k * (float(M_PI) / 4.0f);
+			Vector base = at + Vector(cosf(ang) * r, sinf(ang) * r, 0.0f);
+			for (float up = pass ? 20.0f : 0.0f; up <= (pass ? 40.0f : 18.0f); up += 2.0f)
+			{
+				Vector p = base + Vector(0, 0, up);
+				TraceResult tr;
+				UTIL_TraceHull(p, p, ignore_monsters, hull, skip, &tr);
+				if (tr.fStartSolid || tr.fAllSolid)
+					continue;
+				UTIL_TraceHull(p, p - Vector(0, 0, 80.0f + up), ignore_monsters, hull, skip, &tr);
+				return (tr.fStartSolid || tr.fAllSolid) ? p : tr.vecEndPos;
+			}
+		}
+	}
+	// (no room to stand anywhere near: crouched, if that fits)
+	return duck ? at : StandAt(at - Vector(0, 0, 18), skip, true);
 }
 
 void Teleport(CBasePlayer *p, const Vector &origin, float pitch, float yaw, bool duck)
@@ -782,7 +803,7 @@ void Teleport(CBasePlayer *p, const Vector &origin, float pitch, float yaw, bool
 
 void PutBack(CBasePlayer *p, Placed &b)
 {
-	Teleport(p, b.spot, b.pitch, b.yaw, false);
+	Teleport(p, b.spot, b.pitch, b.yaw, b.duck);
 	b.settleUntil = gpGlobals->time + 1.0f;
 	b.phase = 0;
 	b.phaseUntil = gpGlobals->time + RANDOM_FLOAT(0.3f, 1.2f);
@@ -841,6 +862,26 @@ Vector Toward(CBasePlayer *me, const Vector &goal, float top)
 	if (toward > want + 60.0f)
 		return d * (-top / len);
 	return d * (want / len);
+}
+
+// Duck held down. The game's duck starts on a press only: a player stood up while the key stays down
+// (a respawn, a new round, a teleport) stays standing for good. So when it's standing with the key
+// already down, the key goes up for a frame and comes down again - a fresh press, as a person would.
+float s_duckPress[MAX_CLIENTS + 1];
+void HoldDuck(CBasePlayer *me, unsigned short *buttons)
+{
+	int i = me->entindex();
+	float now = gpGlobals->time;
+	bool down = (me->pev->oldbuttons & IN_DUCK) != 0;
+	if (!(me->pev->flags & FL_DUCKING) && down && now - s_duckPress[i] > 0.6f)
+	{
+		*buttons &= ~IN_DUCK;
+		s_duckPress[i] = now;		// (down again next frame)
+		return;
+	}
+	if (!down && !(me->pev->flags & FL_DUCKING))
+		s_duckPress[i] = now;
+	*buttons |= IN_DUCK;
 }
 
 } // namespace
@@ -1090,7 +1131,7 @@ void CCSBot::LsPracDriveMe(float *forward, float *strafe, unsigned short *button
 		if (s->state >= SH_SETTLE && s->state != SH_WALK)
 			Keys(this, wish, forward, strafe, buttons);
 		if (s->l.how == HOW_DUCK && s->state >= SH_AIM)
-			*buttons |= IN_DUCK;
+			HoldDuck(this, buttons);
 		if (s->l.how == HOW_JUMP && s->state == SH_GO && (pev->flags & FL_ONGROUND) && now - s->phaseAt < 0.3f)
 			*buttons |= IN_JUMP;
 		return;
@@ -1105,7 +1146,7 @@ void CCSBot::LsPracDriveMe(float *forward, float *strafe, unsigned short *button
 	// stance: its own, or a random crouch now and then
 	bool duck = b->duck || (b->crouch && now < b->crouchUntil);
 	if (duck)
-		*buttons |= IN_DUCK;
+		HoldDuck(this, buttons);
 	else
 		*buttons &= ~IN_DUCK;
 	if (b->jumpNow && (pev->flags & FL_ONGROUND))
@@ -1444,6 +1485,15 @@ bool CCSBot::LsPracAimTick()
 		return false;
 	if (b->fight && IsAimingAtEnemy())
 		return false;
+	// (fight 1, shot from outside the angle it holds: it turns to where it came from, as a person
+	// would - then it sees them and the fight takes the aim)
+	CBasePlayer *by = b->fight ? GetAttacker() : nullptr;
+	if (by && by->IsAlive() && GetTimeSinceAttacked() < 2.5f)
+	{
+		Vector ang = UTIL_VecToAngles(by->pev->origin + by->pev->view_ofs - GetEyePosition());
+		SetLookAngles(float(ang.y), -NormalizeAngle(float(ang.x)));
+		return true;
+	}
 	float now = gpGlobals->time;
 	if (b->style == ST_RUSH)
 	{
@@ -1696,7 +1746,8 @@ void CmdPlace()
 		else if (k == "width" && Q_atof(v) > 0.0f)
 			b.width = clamp(float(Q_atof(v)), 8.0f, 1024.0f);
 	}
-	b.spot = StandAt(at, p->edict());
+	// (a crouched spot: the crouched origin, put down crouched - it fits under what a standing player doesn't)
+	b.spot = StandAt(b.duck ? at - Vector(0, 0, 18) : at, p->edict(), b.duck);
 	// (a strafe stays clear of walls: sliding along one would carry it off its line)
 	if (b.style == ST_STRAFE)
 	{
@@ -1952,7 +2003,8 @@ void CmdTest()
 	{
 		CBasePlayer *p = PlayerArg(3);
 		if (p)
-			Answer("where %.1f %.1f %.1f %.1f %d", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, float(p->pev->v_angle.y), p->IsAlive() ? 1 : 0);
+			Answer("where %.1f %.1f %.1f %.1f %d duck=%d ground=%d btn=%d", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, float(p->pev->v_angle.y),
+				p->IsAlive() ? 1 : 0, (p->pev->flags & FL_DUCKING) ? 1 : 0, (p->pev->flags & FL_ONGROUND) ? 1 : 0, p->pev->button);
 		else
 			Answer("where none");
 	}
