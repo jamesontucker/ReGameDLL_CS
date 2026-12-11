@@ -5484,7 +5484,9 @@ int CCSBot::LsDraceRunTick()
 				SetLookAt("Loner-Strike: drace crate", &mid, PRIORITY_HIGH, 0.4f, false, 3.0f);
 				UTIL_MakeVectors(pev->v_angle + pev->punchangle);
 				Vector to = (mid - (pev->origin + pev->view_ofs)).Normalize();
-				if (d >= 100.0f && pGun && pGun->m_iId == gun && DotProduct(to, gpGlobals->v_forward) > 0.99f)
+				// (from any distance clear of it: one hemmed in at the wall by the runners behind it can't back off to
+				// 100, and stood there a round with an uzi in hand at simple's wall - a shot crate doesn't hurt)
+				if (d >= 56.0f && pGun && pGun->m_iId == gun && DotProduct(to, gpGlobals->v_forward) > 0.99f)
 				{
 					PrimaryAttack();
 					LsDraceShotCrate();
