@@ -392,7 +392,9 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 
 	float speed = float(pev->velocity.Length2D());
 	bool reloading = IsActiveWeaponReloading();
-	bool info = GetTimeSinceLastSawEnemy() < 3.0f || GetTimeSinceAttacked() < 3.0f || now - m_lsShotAtAt < 3.0f
+	// (info: a sighting, a hit or a shot close by a little while ago - not the one just now: that's the flinch below)
+	float shotAgo = now - m_lsShotAtAt;
+	bool info = GetTimeSinceLastSawEnemy() < 3.0f || (GetTimeSinceAttacked() > 0.5f && GetTimeSinceAttacked() < 3.0f) || (shotAgo > 0.5f && shotAgo < 3.0f)
 		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM);
 	bool holding = off < 15.0f && speed < 40.0f;
 
@@ -467,17 +469,26 @@ bool CCSBot::LsHumanUnnoticed(CBasePlayer *threat)
 		m_lsNoticeUntil = now + LsHumanNoticeDelay(threat);
 	}
 	m_lsNoticeSeen = now;
-	// hit by them (or anyone) since it came into view: the sting turns the head - noticed a moment after the first hit
-	// (the flinch, then finding where it came from: longer from the side, for the less alert and the weaker players)
-	if (now < m_lsNoticeUntil && GetTimeSinceAttacked() < now - m_lsNoticeFrom)
+	// hit, or their bullets close by, since it came into view (or just before): the flinch, then finding where it came
+	// from - longer from the side, for the less alert and the weaker players
+	if (now < m_lsNoticeUntil)
 	{
-		float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));
-		float sting = now - GetTimeSinceAttacked() + 0.3f + 0.35f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.2f * m_lsNoticeOff;
-		if (sting < m_lsNoticeUntil)
+		float stingAt = 1e9f;
+		float hitAt = now - GetTimeSinceAttacked();
+		if (GetTimeSinceAttacked() < 5.0f && hitAt >= m_lsNoticeFrom - 0.5f)
+			stingAt = hitAt;
+		if (m_lsShotBy == threat && m_lsShotAtAt >= m_lsNoticeFrom - 0.5f)
+			stingAt = Q_min(stingAt, m_lsShotAtAt);
+		if (stingAt < 1e8f)
 		{
-			m_lsNoticeUntil = sting;
-			if (cv_bot_ls_human_log.value > 0.0f)
-				ALERT(at_logged, "LSN sting \"%s\" left %.2f\n", STRING(pev->netname), sting - now);
+			float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));
+			float sting = stingAt + 0.3f + 0.35f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.2f * m_lsNoticeOff;
+			if (sting < m_lsNoticeUntil)
+			{
+				m_lsNoticeUntil = sting;
+				if (cv_bot_ls_human_log.value > 0.0f)
+					ALERT(at_logged, "LSN sting \"%s\" left %.2f\n", STRING(pev->netname), sting - now);
+			}
 		}
 	}
 	return now < m_lsNoticeUntil;

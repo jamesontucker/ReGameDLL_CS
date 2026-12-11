@@ -3238,6 +3238,10 @@ void CCSBot::LsShotAt(CBasePlayer *pShooter, const Vector &impact)
 	// running for cover or saving its gun: it notices (looks), but keeps going; and it only
 	// takes the fight to a shooter in front of it (not with eyes in the back of its head)
 	bool keepsGoing = GetDisposition() == IGNORE_ENEMIES || m_lsSaving || IsUsingLadder();
+	// (bot_ls_human 512: one it hadn't noticed yet - caught off guard: the flinch first, then it finds them; the noticing
+	// gate in the update hands them up once it has, LsHumanUnnoticed)
+	if (!keepsGoing && IsVisible(pShooter, true) && LsHumanUnnoticed(pShooter))
+		return;
 	if (!keepsGoing && IsVisible(pShooter, true))
 	{
 		Attack(pShooter);
