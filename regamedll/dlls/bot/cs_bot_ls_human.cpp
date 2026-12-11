@@ -396,7 +396,7 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM);
 	bool holding = off < 15.0f && speed < 40.0f;
 
-	float s = 0.3f + 0.5f * offN;
+	float s = 0.35f + 0.5f * offN;
 	if (speed > 150.0f)
 		s += 0.2f;
 	else if (speed > 80.0f)
@@ -404,11 +404,11 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 	if (reloading)
 		s += 0.25f;
 	if (LsCalm())
-		s += 0.2f;
+		s += 0.25f;
 	if (range > 1500.0f)
 		s += 0.1f;
 	if (info)
-		s -= 0.2f;
+		s -= 0.15f;
 	if (holding)
 		s -= 0.35f;
 	s = Q_max(0.0f, Q_min(1.0f, s));
@@ -427,14 +427,14 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 		alert -= 0.05f;
 	alert = Q_max(0.0f, Q_min(1.0f, alert));
 
-	float caught = s * (1.15f - 0.45f * sk) * (1.2f - 0.4f * alert);
+	float caught = Q_min(0.9f, s * (1.3f - 0.5f * sk) * (1.2f - 0.4f * alert));
 	m_lsNoticeOff = offN;
 	m_lsNoticeAlert = alert;
 	float d = 0.03f * RANDOM_FLOAT(0.0f, 1.0f) * (1.0f - sk);
 	bool isCaught = RANDOM_FLOAT(0.0f, 1.0f) < caught;
 	if (isCaught)
 	{
-		d = Q_min(1.6f, RANDOM_FLOAT(0.35f, 0.8f) * (1.6f - 0.6f * sk) + 0.3f * offN + (reloading ? 0.1f : 0.0f));
+		d = Q_min(1.8f, RANDOM_FLOAT(0.45f, 0.95f) * (1.5f - 0.5f * sk) + 0.3f * offN + (reloading ? 0.1f : 0.0f));
 		PrintIfWatched("Caught off guard: %.2f s to notice (off %.0f deg, speed %.0f, s %.2f, alert %.2f)\n", d, off, speed, s, alert);
 	}
 	if (cv_bot_ls_human_log.value > 0.0f)
@@ -467,7 +467,7 @@ bool CCSBot::LsHumanUnnoticed(CBasePlayer *threat)
 	if (now < m_lsNoticeUntil && GetTimeSinceAttacked() < now - m_lsNoticeFrom)
 	{
 		float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));
-		float sting = now - GetTimeSinceAttacked() + 0.25f + 0.3f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.15f * m_lsNoticeOff;
+		float sting = now - GetTimeSinceAttacked() + 0.3f + 0.35f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.2f * m_lsNoticeOff;
 		if (sting < m_lsNoticeUntil)
 		{
 			m_lsNoticeUntil = sting;
