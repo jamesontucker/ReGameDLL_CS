@@ -3118,6 +3118,7 @@ struct Runner
 	Vector millTo;
 	float guardSince = -1.0f, guardSeenAt = -9.0f, guardOffUntil = 0.0f;	// (held at an edge: since when, and let go after too long)
 	float guardHeldAt = -9.0f;		// (bot_ls_drframes: the edge guard held it back this frame)
+	float pathTickAt = -9.0f;		// (bot_ls_drframes: the path code last looked then)
 	Vector2D guardAt;
 	int guardRepaths = 0;
 	float wdSince = -1.0f;			// (watchdog: since when no headway on the course, where, and how many new ways tried)
@@ -4812,6 +4813,7 @@ void CCSBot::LsDrPathTick()
 		return;
 	Runner &r = s_run[idx];
 	float now = gpGlobals->time;
+	r.pathTickAt = now;
 	if (!LsDrJumps() || m_pathLength < 2)
 	{
 		r.gapArmed = false;
@@ -5835,12 +5837,14 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			float now = gpGlobals->time;
 			const Vector &o = bot->pev->origin;
 			float toEdge = r.gapArmed ? r.edge - DotProduct(o.Make2D(), r.gapDir) : 0.0f;
-			char line[320];
-			Q_snprintf(line, sizeof(line), "#fr,%.3f,%d,%.1f,%.1f,%.1f,%.0f,%.0f,%d,%.0f,%.0f,%d,%d,%.0f,%.1f,%.0f,%.0f,%d,%d,%d,%d,%d,%d,%s",
+			char path[160];
+			static_cast<CCSBot *>(bot)->LsDrPathBrief(path, sizeof(path));
+			char line[480];
+			Q_snprintf(line, sizeof(line), "#fr,%.3f,%d,%.1f,%.1f,%.1f,%.0f,%.0f,%d,%.0f,%.0f,%d,%d,%.0f,%.1f,%.0f,%.0f,%d,%d,%d,%d,%d,%d,%s,%.2f,%s",
 				now, idx, o.x, o.y, o.z, bot->pev->velocity.x, bot->pev->velocity.y, (bot->pev->flags & FL_ONGROUND) ? 1 : 0,
 				*forward, *strafe, int(*buttons), r.gapArmed ? 1 : 0, r.hopSpeed, toEdge, r.landing.x, r.landing.y,
 				now < r.holdUntil ? 1 : 0, now < r.brakeUntil ? 1 : 0, now < r.chainUntil ? 1 : 0, now < r.backUntil ? 1 : 0,
-				r.guardHeldAt == now ? 1 : 0, static_cast<CCSBot *>(bot)->LsStuck() ? 1 : 0, r.goalBy);
+				r.guardHeldAt == now ? 1 : 0, static_cast<CCSBot *>(bot)->LsStuck() ? 1 : 0, r.goalBy, now - r.pathTickAt, path);
 			LsTraceLine(line);
 		}
 	}
@@ -6804,6 +6808,18 @@ void CCSBot::LsDrAvoidAhead()
 		LsForceBadArea(ahead, 20.0f);
 	DestroyPath();
 	LsWhy("deathrun: held at an edge, another way");
+}
+
+void CCSBot::LsDrPathBrief(char *buf, int n) const
+{
+	// (path index/length, the area it's on, the next point's area and where, where it steers, its state and why)
+	int i = Q_min(m_pathIndex, m_pathLength - 1);
+	if (m_pathLength <= 0 || i < 0)
+		Q_snprintf(buf, n, "nopath area %d %s '%s'", m_lastKnownArea ? m_lastKnownArea->GetID() : -1, m_state ? m_state->GetName() : "-", m_lsWhy ? m_lsWhy : "");
+	else
+		Q_snprintf(buf, n, "p%d/%d area %d next %d at %.0f %.0f %.0f goal %.0f %.0f %s '%s'", m_pathIndex, m_pathLength, m_lastKnownArea ? m_lastKnownArea->GetID() : -1,
+			m_path[i].area ? m_path[i].area->GetID() : -1, m_path[i].pos.x, m_path[i].pos.y, m_path[i].pos.z, m_goalPosition.x, m_goalPosition.y,
+			m_state ? m_state->GetName() : "-", m_lsWhy ? m_lsWhy : "");
 }
 
 void CCSBot::LsDrDumpPath()

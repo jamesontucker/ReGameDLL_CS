@@ -2045,6 +2045,7 @@ public:
 	void LsDrDumpPath();							// ls_dr path: its path, the jump armed, where it's steering
 	void LsDrAvoidAhead();							// held at an edge too long: the next area out of its paths a while, a new path
 	void LsDrPathTick();							// in path movement: a gap to jump, a teleport, a floor not there yet
+	void LsDrPathBrief(char *buf, int n) const;		// (bot_ls_drframes: where it is on its path, briefly)
 	bool LsDrJumpArmed() const;						// the deathrun brain has a gap jump armed (stock early jumps wait)
 	bool LsDrRunner() const;						// a runner (deathrun players pass through each other: no queueing)
 private:
