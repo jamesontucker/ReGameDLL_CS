@@ -67,6 +67,9 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
 cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
+// (bot_ls_drframes "x0 y0 x1 y1": with the trace on, every frame of a runner inside that box into the trace as a "#fr" line - where,
+// how fast, the keys it went out with, what the gap code has armed, the holds, brakes and the edge guard - to see a jump go wrong)
+cvar_t cv_bot_ls_drframes = { "bot_ls_drframes", "", FCVAR_SERVER, 0.0f, nullptr };
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 static inline bool Dr2Off(int bit) { return (int(cv_bot_ls_drtest2.value) & bit) != 0; }
@@ -3114,6 +3117,7 @@ struct Runner
 	float millUntil = 0.0f, millNext = 0.0f;
 	Vector millTo;
 	float guardSince = -1.0f, guardSeenAt = -9.0f, guardOffUntil = 0.0f;	// (held at an edge: since when, and let go after too long)
+	float guardHeldAt = -9.0f;		// (bot_ls_drframes: the edge guard held it back this frame)
 	Vector2D guardAt;
 	int guardRepaths = 0;
 	float wdSince = -1.0f;			// (watchdog: since when no headway on the course, where, and how many new ways tried)
@@ -5822,6 +5826,23 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		r.keySide = *strafe;
 		r.keyBtn = *buttons;
 		r.keyAt = gpGlobals->time;
+		// (bot_ls_drframes: this frame in the trace, inside the box)
+		float x0, y0, x1, y1;
+		if (cv_bot_ls_drframes.string[0] && cv_bot_ls_trace.value > 0.0f && bot->IsBot() && bot->IsAlive() && bot->m_iTeam == CT
+			&& sscanf(cv_bot_ls_drframes.string, "%f %f %f %f", &x0, &y0, &x1, &y1) == 4
+			&& bot->pev->origin.x >= x0 && bot->pev->origin.x <= x1 && bot->pev->origin.y >= y0 && bot->pev->origin.y <= y1)
+		{
+			float now = gpGlobals->time;
+			const Vector &o = bot->pev->origin;
+			float toEdge = r.gapArmed ? r.edge - DotProduct(o.Make2D(), r.gapDir) : 0.0f;
+			char line[320];
+			Q_snprintf(line, sizeof(line), "#fr,%.3f,%d,%.1f,%.1f,%.1f,%.0f,%.0f,%d,%.0f,%.0f,%d,%d,%.0f,%.1f,%.0f,%.0f,%d,%d,%d,%d,%d,%d,%s",
+				now, idx, o.x, o.y, o.z, bot->pev->velocity.x, bot->pev->velocity.y, (bot->pev->flags & FL_ONGROUND) ? 1 : 0,
+				*forward, *strafe, int(*buttons), r.gapArmed ? 1 : 0, r.hopSpeed, toEdge, r.landing.x, r.landing.y,
+				now < r.holdUntil ? 1 : 0, now < r.brakeUntil ? 1 : 0, now < r.chainUntil ? 1 : 0, now < r.backUntil ? 1 : 0,
+				r.guardHeldAt == now ? 1 : 0, static_cast<CCSBot *>(bot)->LsStuck() ? 1 : 0, r.goalBy);
+			LsTraceLine(line);
+		}
 	}
 }
 
