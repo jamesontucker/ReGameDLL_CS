@@ -5228,7 +5228,8 @@ void CCSBot::LsDrPathTick()
 				return;
 			}
 		}
-		// (one at a time at a gap's edge: another runner on the takeoff's ground ahead of it, nearer the edge - it waits a body's
+		// (one at a time at a gap's edge: another runner on the takeoff's ground ahead of it, nearer the edge (on this side of
+		// it - not one just down on the far side of a narrow gap) - it waits a body's
 		// length or two back till that one's gone. A crowd at the edge leaves the one in front no room to back up for its run,
 		// solid runners behind it: temple's first gap, on a floor pushing toward the pit, squeezed its front runners over the
 		// lip a dozen times a run. OPT-IN, drtest2 8192: temple's progress 13% -> 28% with it, but deathrun_death's opening
@@ -5246,7 +5247,7 @@ void CCSBot::LsDrPathTick()
 					float theirs = edgeAlong - DotProduct(p->pev->origin.Make2D(), d);
 					Vector2D rel = (p->pev->origin - pev->origin).Make2D();
 					float side = Q_fabs(rel.x * d.y - rel.y * d.x);
-					if (theirs > -40.0f && theirs < mineAlong - 8.0f && side < 72.0f && Q_fabs(p->pev->origin.z - pev->origin.z) < 40.0f)
+					if (theirs > 4.0f && theirs < mineAlong - 8.0f && side < 72.0f && Q_fabs(p->pev->origin.z - pev->origin.z) < 40.0f)
 						ahead = true;
 				}
 			if (ahead && mineAlong < 96.0f)
