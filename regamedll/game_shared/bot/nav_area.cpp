@@ -4471,9 +4471,15 @@ void EditNavAreas(NavEditCmdType cmd)
 // trace on its top surface, and not built to give way under a player (a pressure plate, or a
 // pane that a walking player crashes through). It's a floor until it breaks; then it's gone
 // and the trace goes through. Windows, crates and vent grates stay walk-through as before.
+bool LsDraceCrateEnt(entvars_t *pev);	// (Loner-Strike: bot/cs_bot_ls_deathrace.cpp)
+
 bool IsFloorBreakable(CBaseEntity *pEntity)
 {
 	if (!pEntity || !FClassnameIs(pEntity->pev, "func_breakable"))
+		return false;
+
+	// (Loner-Strike: Death Race's crates break at a touch - a death crate kills: never a floor)
+	if (LsDraceCrateEnt(pEntity->pev))
 		return false;
 
 	entvars_t *pev = pEntity->pev;

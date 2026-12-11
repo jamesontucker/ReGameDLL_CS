@@ -2046,8 +2046,13 @@ public:
 	void LsDrPathTick();							// in path movement: a gap to jump, a teleport, a floor not there yet
 	bool LsDrJumpArmed() const;						// the deathrun brain has a gap jump armed (stock early jumps wait)
 	bool LsDrRunner() const;						// a runner (deathrun players pass through each other: no queueing)
+	// Loner-Strike Death Race (cs_bot_ls_deathrace.cpp, bot_ls_deathrace): crate weapons at runners ahead, while running
+	bool LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePlayer *));
 private:
 	bool LsDrActivatorTick();
+	int LsDraceRunTick();							// Death Race: gates, the finish button, crates (cs_bot_ls_deathrun.cpp)
+	bool LsDracePress(CBaseEntity *pBtn, const Vector &spot);
+	int LsDraceCratePick(float myToEnd, bool leader);
 	bool LsDrJumpGap(int i);						// the floor ahead is gone: jump to the next one, if it's in reach
 	bool LsDrFloorGone(int i, const CNavArea *B);	// waited long enough for it: another way, or (none) a jump / keep waiting
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)
@@ -2314,6 +2319,40 @@ void LsCourseLinkAreas();
 bool LsDrOn();
 void LsDrStep();
 void LsDrCommand();
+// Loner-Strike Death Race (bot/cs_bot_ls_deathrace.cpp, bot_ls_deathrace): Deathrace 2.3's crates and finish button
+enum LsCrateKind
+{
+	LSC_SPEED, LSC_HE, LSC_UZI, LSC_SHIELD, LSC_GOD, LSC_GRAVITY, LSC_HP, LSC_ARMOR, LSC_FROST, LSC_SMOKE,
+	LSC_DEATH, LSC_DRUGS, LSC_SHAKE, LSC_FREEZE, LSC_RANDOM, LSC_OTHER, LSC_KINDS
+};
+bool LsDraceMap();
+bool LsDraceOn();
+bool LsDraceCrateEnt(entvars_t *pev);
+bool LsDraceDeathEnt(entvars_t *pev);
+void LsDraceLearnStart();
+bool LsDraceNoNode(const Vector &floor);
+int LsDraceLearnBoxes();
+void LsDraceLearnBox(int i, Vector *lo, Vector *hi);
+bool LsDraceNearDeath(const Vector &floor, float pad);
+int LsDraceCrateCount();
+int LsDraceCrateKind(int i);
+bool LsDraceCrateLive(int i);
+void LsDraceCrateBox(int i, Vector *lo, Vector *hi);
+int LsDraceCrateOf(edict_t *e);
+void LsDraceCratesSolid(bool on);
+int LsDraceWater(const Vector &p);
+float LsDraceWaterTop(const Vector &p);
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area);
+float LsDraceGodLeft(CBasePlayer *p);
+void LsDraceStep();
+int LsDraceWinButtons();
+CBaseEntity *LsDraceWinButton(int i);
+void LsDraceHeld(int idx);
+bool LsDraceUseLeft(int idx, int kind);
+int LsDraceShotCrate();
+int LsDraceGunReady(CBasePlayer *p);
+const char *LsDraceKindName(int kind);
+void LsDraceCratesLine();
 // Loner-Strike air strafing and long jumps (bot/cs_bot_ls_airmove.cpp)
 void LsAirCommand();
 bool LsAirView(CBasePlayer *bot);
@@ -3225,6 +3264,8 @@ public:
 				float drCost = LsDrAreaCost(area);
 				if (drCost < 0.0f)
 					return -1.0f;
+				// (Death Race: a death crate's edge dear, a bad crate a little)
+				drCost *= LsDraceAreaCost(m_bot, area);
 				float drLink = LsDrLinkCost(area, fromArea);
 				if (drLink < 0.0f)
 					return -1.0f;	// (through a shut door)

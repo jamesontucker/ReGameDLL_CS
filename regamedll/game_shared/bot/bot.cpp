@@ -274,6 +274,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 
 void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
 
@@ -310,6 +311,8 @@ void CBot::ExecuteCommand()
 	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: a strafe jump (bot/cs_bot_ls_airmove.cpp)
 	LsAirDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: Death Race, clear of the death crates (bot/cs_bot_ls_deathrace.cpp)
+	LsDraceDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: in deep water, swum up to what's above - a human at the surface, the way out (bot/cs_bot_ls_ze.cpp)
 	LsSwimDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 

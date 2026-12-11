@@ -314,6 +314,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
 	AddServerCommand("ls_plan");	// Loner-Strike (cs_bot_ls_plans.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
+	AddServerCommand("ls_drace");	// Loner-Strike: what the brain knows of a Death Race map (cs_bot_ls_deathrun.cpp, cs_bot_ls_deathrace.cpp)
 	AddServerCommand("ls_air");	// Loner-Strike: air movement's test bench (cs_bot_ls_airmove.cpp)
 	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
 	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
@@ -786,6 +787,11 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_dr"))
 	{
 		LsDrCommand();
+	}
+	else if (FStrEq(pcmd, "ls_drace"))
+	{
+		void LsDraceCommand();
+		LsDraceCommand();
 	}
 	else if (FStrEq(pcmd, "ls_air"))
 	{

@@ -395,7 +395,20 @@ void CCSBot::StartLearnProcess()
 	SnapToGrid(&pos.x);
 	SnapToGrid(&pos.y);
 
-	if (!GetGroundHeight(&pos, &pos.z, &normal))
+	bool lsGround = GetGroundHeight(&pos, &pos.z, &normal);
+	// (Loner-Strike: where the bot is isn't somewhere to start from - not spawned yet, stood in something the
+	// course learning just opened: a spawn point is)
+	for (const char *lsCls : { "info_player_start", "info_player_deathmatch" })
+		for (CBaseEntity *pSpot = nullptr; !lsGround && (pSpot = UTIL_FindEntityByClassname(pSpot, lsCls)) != nullptr;)
+		{
+			pos = pSpot->pev->origin;
+			SnapToGrid(&pos.x);
+			SnapToGrid(&pos.y);
+			lsGround = GetGroundHeight(&pos, &pos.z, &normal);
+			if (lsGround)
+				CONSOLE_ECHO("Loner-Strike: nav learning starts from a spawn point (%.0f %.0f %.0f): the bot's own spot was no start\n", pos.x, pos.y, pos.z);
+		}
+	if (!lsGround)
 	{
 		CONSOLE_ECHO("ERROR: Start position invalid\n\n");
 		m_processMode = PROCESS_NORMAL;
@@ -615,6 +628,12 @@ bool CCSBot::LearnStep()
 					walkable = false;
 				}
 #endif
+				// Loner-Strike: Death Race - no nav where a player would touch a death crate (cs_bot_ls_deathrace.cpp)
+				if (walkable && LsDraceNoNode(to))
+				{
+					walkable = false;
+					lsWhy = "death crate";
+				}
 				if (lsDbg)
 					CONSOLE_ECHO("learn dbg: %.0f %.0f %.0f dir %d -> %.0f %.0f %.0f: %s%s\n", from.x, from.y, from.z, dir, to.x, to.y, to.z, walkable ? "walkable" : lsWhy,
 						(walkable && TheNavAreaGrid.GetNavArea(&to, HumanHeight)) ? " (overlap)" : "");

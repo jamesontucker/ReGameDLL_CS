@@ -320,6 +320,9 @@ void CCSBot::BotTouch(CBaseEntity *pOther)
 	// See if it's breakable
 	if (FClassnameIs(pOther->pev, "func_breakable"))
 	{
+		// (Loner-Strike: Death Race's crates break at a touch; a death crate is never knifed - it kills the knifer)
+		if (LsDraceOn() && LsDraceCrateEnt(pOther->pev))
+			return;
 
 #ifdef REGAMEDLL_FIXES
 		CBreakable *pBreak = static_cast<CBreakable *>(pOther);

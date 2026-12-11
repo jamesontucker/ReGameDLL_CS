@@ -1,0 +1,1025 @@
+/*
+*
+*   Loner-Strike additions to the CZ bots: Death Race (Xalus's Deathrace 2.3 on deathrace_ maps).
+*   Everyone is a CT with a knife; the first to press the finish button (a func_button named
+*   "winbut") wins. On the way, func_breakables named "...crate" break when touched and give
+*   something: speed, a grenade, a 3-bullet uzi, godmode and the like; a few are bad (a freeze,
+*   drugs, a shake), and a death crate kills whoever touches it (or knifes it) unless they have
+*   godmode. Broken by a gun, a death crate is safe.
+*
+*   bot_ls_deathrace 1 on a deathrace_ map: the runners use the deathrun runner (cs_bot_ls_deathrun.cpp)
+*   with the finish button as the course's end. This file has the crates:
+*   - nav learning (bot_ls_nav_course): crates are never floors; no nav where a player would touch
+*     a death crate, so the nav goes round them as round walls (the other crates break on touch:
+*     the floor under them is learned as floor);
+*   - path costs: the edges of a death crate dear, a bad crate a little dear;
+*   - steering: each command, the move toward a death crate that's too close is taken out (the
+*     hull plus a margin that's narrower for the less skilled), as a player keeps clear of one;
+*   - fights: crate weapons (the uzi, HE, the frost grenade) at runners ahead or nearby, by
+*     personality, while running - nobody stops the race to duel unless far behind;
+*   - what happened: each round a summary line (ls_drace round ...) for the sims, and ls_drace.
+*
+*/
+
+#include "precompiled.h"
+#include <vector>
+#include <algorithm>
+
+cvar_t cv_bot_ls_deathrace = { "bot_ls_deathrace", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+extern cvar_t cv_bot_ls_trace;
+
+// the crates, as Deathrace_Crates.sma names them (its order, LsCrateKind in cs_bot.h), and how often a player gets each a round
+static const char *s_lsCrateName[LSC_KINDS] = { "speedcrate", "hecrate", "uzicrate", "shieldcrate", "godmodecrate", "gravitycrate",
+	"hpcrate", "armorcrate", "frostcrate", "smokecrate", "deathcrate", "drugcrate", "shakecrate", "freezecrate", "randomcrate", "other" };
+static const int s_lsCrateMax[LSC_KINDS] = { 2, 2, 2, 2, 2, 2, 3, 3, 2, 2, 0, 0, 0, 0, 2, 0 };
+
+static bool LsCrateGood(int kind)
+{
+	return kind <= LSC_SMOKE || kind == LSC_RANDOM;
+}
+
+static bool LsCrateBad(int kind)
+{
+	return kind == LSC_DRUGS || kind == LSC_SHAKE || kind == LSC_FREEZE;
+}
+
+bool LsDraceMap()
+{
+	const char *map = STRING(gpGlobals->mapname);
+	return map && !Q_strnicmp(map, "deathrace_", 10);
+}
+
+bool LsDraceOn()
+{
+	return cv_bot_ls_deathrace.value > 0.0f && LsDraceMap() && !TheNavAreaList.empty();
+}
+
+// A Death Race crate: a func_breakable whose name has "crate" in it (Deathrace_Main breaks these on touch)
+bool LsDraceCrateEnt(entvars_t *pev)
+{
+	if (!pev || !LsDraceMap() || !FClassnameIs(pev, "func_breakable") || FStringNull(pev->targetname))
+		return false;
+	const char *name = STRING(pev->targetname);
+	for (const char *p = name; *p; p++)
+		if (!Q_strnicmp(p, "crate", 5))
+			return true;
+	return false;
+}
+
+static int LsCrateKindOf(entvars_t *pev)
+{
+	const char *name = STRING(pev->targetname);
+	for (int k = 0; k < LSC_OTHER; k++)
+		if (!Q_strcmp(name, s_lsCrateName[k]))
+			return k;
+	return LSC_OTHER;	// (a typo - "sheildcrate" - breaks, and gives nothing)
+}
+
+bool LsDraceDeathEnt(entvars_t *pev)
+{
+	return LsDraceCrateEnt(pev) && LsCrateKindOf(pev) == LSC_DEATH;
+}
+
+// ---- the crates of this map ------------------------------------------------------------------
+
+struct LsCrate
+{
+	EntityHandle<CBaseEntity> ent;
+	int kind;
+	Vector lo, hi, mid;
+};
+
+static std::vector<LsCrate> s_lsCrates;
+static std::vector<char> s_lsCrateWas;		// alive last frame
+static char s_lsCratesMap[64] = "";
+static int s_lsCratesLoads = -1;
+
+static void LsCratesRead()
+{
+	const char *map = STRING(gpGlobals->mapname);
+	if (!Q_strcmp(s_lsCratesMap, map) && s_lsCratesLoads == g_lsNavLoads)
+		return;
+	Q_strlcpy(s_lsCratesMap, map);
+	s_lsCratesLoads = g_lsNavLoads;
+	s_lsCrates.clear();
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_breakable")) != nullptr && s_lsCrates.size() < 1024)
+	{
+		if (!LsDraceCrateEnt(pEnt->pev))
+			continue;
+		LsCrate c;
+		c.ent = pEnt;
+		c.kind = LsCrateKindOf(pEnt->pev);
+		c.lo = pEnt->pev->absmin;
+		c.hi = pEnt->pev->absmax;
+		c.mid = (c.lo + c.hi) * 0.5f;
+		s_lsCrates.push_back(c);
+	}
+	s_lsCrateWas.assign(s_lsCrates.size(), 1);
+}
+
+static bool LsCrateAlive(const LsCrate &c)
+{
+	CBaseEntity *p = c.ent;
+	return p && p->pev->deadflag == DEAD_NO && p->pev->solid != SOLID_NOT && !(p->pev->effects & EF_NODRAW);
+}
+
+int LsDraceCrateCount()
+{
+	LsCratesRead();
+	return int(s_lsCrates.size());
+}
+
+int LsDraceCrateKind(int i)
+{
+	return (i >= 0 && size_t(i) < s_lsCrates.size()) ? s_lsCrates[i].kind : LSC_OTHER;
+}
+
+bool LsDraceCrateLive(int i)
+{
+	return i >= 0 && size_t(i) < s_lsCrates.size() && LsCrateAlive(s_lsCrates[i]);
+}
+
+// The live crates not solid for a moment (a trace past them), and back
+void LsDraceCratesSolid(bool on)
+{
+	LsCratesRead();
+	static std::vector<char> s_was;
+	if (!on)
+		s_was.assign(s_lsCrates.size(), 0);
+	for (size_t i = 0; i < s_lsCrates.size() && i < s_was.size(); i++)
+	{
+		CBaseEntity *p = s_lsCrates[i].ent;
+		if (!p)
+			continue;
+		if (!on && p->pev->solid == SOLID_BSP)
+		{
+			s_was[i] = 1;
+			p->pev->solid = SOLID_NOT;
+		}
+		else if (on && s_was[i])
+			p->pev->solid = SOLID_BSP;
+	}
+}
+
+int LsDraceCrateOf(edict_t *e)
+{
+	LsCratesRead();
+	for (size_t i = 0; i < s_lsCrates.size(); i++)
+	{
+		CBaseEntity *p = s_lsCrates[i].ent;
+		if (p && p->edict() == e)
+			return int(i);
+	}
+	return -1;
+}
+
+void LsDraceCrateBox(int i, Vector *lo, Vector *hi)
+{
+	if (i < 0 || size_t(i) >= s_lsCrates.size())
+	{
+		*lo = *hi = Vector(0, 0, -99999.0f);	// (no such crate: a box nowhere)
+		return;
+	}
+	*lo = s_lsCrates[i].lo;
+	*hi = s_lsCrates[i].hi;
+}
+
+// How far a point is from a box, the way a player's square hull meets it: the larger of the two axes' gaps (a
+// hull touches the box when both are under its half - round a corner too, where a straight-line distance reads
+// clear); 0 inside
+static float LsBoxDist2D(const Vector &p, const Vector &lo, const Vector &hi, Vector2D *away = nullptr)
+{
+	float cx = Q_max(lo.x, Q_min(p.x, hi.x)), cy = Q_max(lo.y, Q_min(p.y, hi.y));
+	float dx = p.x - cx, dy = p.y - cy;
+	float d = Q_max(Q_fabs(dx), Q_fabs(dy));
+	if (away)
+	{
+		if (d > 0.01f)
+		{
+			// (away along the axis it's apart on - both, round a corner)
+			float len = sqrtf(dx * dx + dy * dy);
+			*away = Q_fabs(dx) > Q_fabs(dy) + 4.0f ? Vector2D(dx > 0 ? 1.0f : -1.0f, 0.0f) : (Q_fabs(dy) > Q_fabs(dx) + 4.0f ? Vector2D(0.0f, dy > 0 ? 1.0f : -1.0f) : Vector2D(dx / len, dy / len));
+		}
+		else
+		{
+			// (inside: out the nearest side)
+			Vector mid = (lo + hi) * 0.5f;
+			float ex = (hi.x - lo.x) * 0.5f - Q_fabs(p.x - mid.x), ey = (hi.y - lo.y) * 0.5f - Q_fabs(p.y - mid.y);
+			*away = ex < ey ? Vector2D(p.x >= mid.x ? 1.0f : -1.0f, 0.0f) : Vector2D(0.0f, p.y >= mid.y ? 1.0f : -1.0f);
+		}
+	}
+	return d;
+}
+
+// A player standing at this floor spot would be within pad of a live death crate (feet to head)
+bool LsDraceNearDeath(const Vector &floor, float pad)
+{
+	if (!LsDraceMap())
+		return false;
+	LsCratesRead();
+	for (const LsCrate &c : s_lsCrates)
+	{
+		if (c.kind != LSC_DEATH || c.lo.z > floor.z + HumanHeight + pad || c.hi.z < floor.z - pad || !LsCrateAlive(c))
+			continue;
+		if (LsBoxDist2D(floor, c.lo, c.hi) < 16.0f + pad)
+			return true;
+	}
+	return false;
+}
+
+// ---- nav learning ----------------------------------------------------------------------------
+
+struct LsDBox { Vector lo, hi; };
+static std::vector<LsDBox> s_lsLearnDeath;	// the death crates when learning began
+static const float LS_DEATH_LEARN_PAD = 4.0f;	// (no nav where a player's hull comes nearer than this)
+
+// Learning a deathrace_ map's nav: the death crates are remembered (no nav where a player would touch
+// one) and stay; every other crate is broken first - they break on touch, the floor under them is the way
+void LsDraceLearnStart()
+{
+	s_lsLearnDeath.clear();
+	if (!LsDraceMap())
+		return;
+	int broken = 0;
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_breakable")) != nullptr)
+	{
+		if (!LsDraceCrateEnt(pEnt->pev) || pEnt->pev->solid == SOLID_NOT)
+			continue;
+		if (LsCrateKindOf(pEnt->pev) == LSC_DEATH)
+		{
+			LsDBox b;
+			b.lo = pEnt->pev->absmin;
+			b.hi = pEnt->pev->absmax;
+			s_lsLearnDeath.push_back(b);
+			continue;
+		}
+		if (pEnt->pev->takedamage != DAMAGE_NO)
+			pEnt->TakeDamage(VARS(INDEXENT(0)), VARS(INDEXENT(0)), 100000.0f, DMG_GENERIC);
+		else
+			pEnt->Use(nullptr, nullptr, USE_TOGGLE, 0.0f);
+		broken++;
+	}
+	CONSOLE_ECHO("Loner-Strike nav learning: Death Race - %d death crates kept clear of, %d other crates broken first\n", int(s_lsLearnDeath.size()), broken);
+}
+
+bool LsDraceNoNode(const Vector &floor)
+{
+	if (s_lsLearnDeath.empty() || !LsDraceMap())
+		return false;
+	float r = 16.0f + LS_DEATH_LEARN_PAD;
+	for (const LsDBox &b : s_lsLearnDeath)
+		if (floor.x + r > b.lo.x && floor.x - r < b.hi.x && floor.y + r > b.lo.y && floor.y - r < b.hi.y && floor.z + HumanHeight > b.lo.z && floor.z + 1.0f < b.hi.z)
+			return true;
+	return false;
+}
+
+int LsDraceLearnBoxes()
+{
+	return int(s_lsLearnDeath.size());
+}
+
+void LsDraceLearnBox(int i, Vector *lo, Vector *hi)
+{
+	*lo = s_lsLearnDeath[i].lo;
+	*hi = s_lsLearnDeath[i].hi;
+}
+
+// ---- water: the world's, and func_water's (its skin is what it is: -3 water, -4 slime, -5 lava) --------
+
+struct LsWaterBox { Vector lo, hi; int contents; };
+static std::vector<LsWaterBox> s_lsWater;
+static char s_lsWaterMap[64] = "";
+
+int LsDraceWater(const Vector &p)
+{
+	int c = POINT_CONTENTS(p);
+	if (c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA)
+		return c;
+	if (Q_strcmp(s_lsWaterMap, STRING(gpGlobals->mapname)))
+	{
+		Q_strlcpy(s_lsWaterMap, STRING(gpGlobals->mapname));
+		s_lsWater.clear();
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_water")) != nullptr;)
+		{
+			LsWaterBox b;
+			b.lo = pEnt->pev->absmin;
+			b.hi = pEnt->pev->absmax;
+			b.contents = int(pEnt->pev->skin);
+			if (b.contents != CONTENTS_WATER && b.contents != CONTENTS_SLIME && b.contents != CONTENTS_LAVA)
+				b.contents = CONTENTS_WATER;
+			s_lsWater.push_back(b);
+		}
+	}
+	for (const LsWaterBox &b : s_lsWater)
+		if (p.x > b.lo.x && p.x < b.hi.x && p.y > b.lo.y && p.y < b.hi.y && p.z > b.lo.z && p.z < b.hi.z)
+			return b.contents;
+	return 0;
+}
+
+// The top of the water a point is in (the point itself when it isn't)
+float LsDraceWaterTop(const Vector &p)
+{
+	float top = p.z;
+	while (top < p.z + 400.0f && LsDraceWater(Vector(p.x, p.y, top + 4.0f)))
+		top += 4.0f;
+	return top;
+}
+
+// ---- path costs --------------------------------------------------------------------------------
+
+static std::vector<std::vector<int>> s_lsAreaCrates;	// area id -> crates near it
+static std::vector<char> s_lsAreaHurtWet;				// area id -> slime (1) or lava (2) on its floor
+static int s_lsAreaCratesLoads = -1;
+
+static void LsDraceIndexAreas()
+{
+	if (s_lsAreaCratesLoads == g_lsNavLoads && !s_lsAreaCrates.empty())
+		return;
+	s_lsAreaCratesLoads = g_lsNavLoads;
+	LsCratesRead();
+	unsigned int maxId = 0;
+	for (CNavArea *area : TheNavAreaList)
+		maxId = Q_max(maxId, area->GetID());
+	s_lsAreaCrates.assign(maxId + 1, std::vector<int>());
+	s_lsAreaHurtWet.assign(maxId + 1, 0);
+	for (CNavArea *area : TheNavAreaList)
+	{
+		int w = LsDraceWater(*area->GetCenter() + Vector(0, 0, 4.0f));
+		s_lsAreaHurtWet[area->GetID()] = w == CONTENTS_SLIME ? 1 : (w == CONTENTS_LAVA ? 2 : 0);
+	}
+	const float pad = 16.0f + 12.0f;
+	for (CNavArea *area : TheNavAreaList)
+	{
+		const Extent *e = area->GetExtent();
+		for (size_t i = 0; i < s_lsCrates.size(); i++)
+		{
+			const LsCrate &c = s_lsCrates[i];
+			// (death crates and bad ones: the good ones are taken on purpose, LsDrCratePick)
+			if (c.kind != LSC_DEATH && !LsCrateBad(c.kind))
+				continue;
+			if (e->hi.x < c.lo.x - pad || e->lo.x > c.hi.x + pad || e->hi.y < c.lo.y - pad || e->lo.y > c.hi.y + pad)
+				continue;
+			if (e->lo.z > c.hi.z + 8.0f || e->hi.z + HumanHeight < c.lo.z)
+				continue;
+			s_lsAreaCrates[area->GetID()].push_back(int(i));
+		}
+	}
+}
+
+// Godmode from a crate (10 s) with this much of it left (0 none)
+static float s_lsGodSince[MAX_CLIENTS + 1];
+float LsDraceGodLeft(CBasePlayer *p)
+{
+	int i = p->entindex();
+	if (i < 1 || i > MAX_CLIENTS || p->pev->takedamage != DAMAGE_NO || s_lsGodSince[i] <= 0.0f)
+		return 0.0f;
+	return Q_max(0.0f, 10.0f - (gpGlobals->time - s_lsGodSince[i]));
+}
+
+static float LsOverlap1(float alo, float ahi, float blo, float bhi)
+{
+	return Q_max(0.0f, Q_min(ahi, bhi) - Q_max(alo, blo));
+}
+
+// A walk through this area: the edge of a death crate dear (the share of it a player touching distance
+// from one), a bad crate's a little; with godmode left, nothing
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
+{
+	if (!LsDraceOn())
+		return 1.0f;
+	LsDraceIndexAreas();
+	unsigned int id = area->GetID();
+	if (id >= s_lsAreaCrates.size())
+		return 1.0f;
+	if (bot && LsDraceGodLeft(bot) > 3.0f)
+		return 1.0f;
+	// (slime and lava hurt the longer you're in them: round them when there's a way)
+	float cost = 1.0f + (s_lsAreaHurtWet[id] == 1 ? 2.0f : (s_lsAreaHurtWet[id] == 2 ? 6.0f : 0.0f));
+	if (s_lsAreaCrates[id].empty())
+		return cost;
+	const Extent *e = area->GetExtent();
+	float sx = Q_max(1.0f, e->hi.x - e->lo.x), sy = Q_max(1.0f, e->hi.y - e->lo.y);
+	for (int i : s_lsAreaCrates[id])
+	{
+		if (i < 0 || size_t(i) >= s_lsCrates.size())
+			continue;
+		const LsCrate &c = s_lsCrates[i];
+		if (!LsCrateAlive(c))
+			continue;
+		float pad = c.kind == LSC_DEATH ? 16.0f + 12.0f : 16.0f;
+		float f = LsOverlap1(e->lo.x, e->hi.x, c.lo.x - pad, c.hi.x + pad) * LsOverlap1(e->lo.y, e->hi.y, c.lo.y - pad, c.hi.y + pad) / (sx * sy);
+		cost += (c.kind == LSC_DEATH ? 6.0f : 1.2f) * f;
+	}
+	return Q_min(cost, 30.0f);
+}
+
+// ---- steering: clear of the death crates -------------------------------------------------------
+
+static float LsDraceMargin(CCSBot *me)
+{
+	// (a careful, skilled runner keeps more room; nobody keeps none)
+	return 5.0f + 9.0f * me->LsSkill() + 3.0f * (1.0f - me->LsAggro());
+}
+
+// Each command: the move toward a death crate too close is taken out, and a runner right at one is
+// moved off it, as a player keeps clear of one
+void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (!bot->IsBot() || !bot->IsAlive() || bot->m_iTeam != CT || !LsDraceOn())
+		return;
+	if (LsDraceGodLeft(bot) > 1.0f)
+		return;	// (godmode: they're nothing)
+	bool LsDrHurdleOn(int idx);
+	if (LsDrHurdleOn(bot->entindex()))
+		return;	// (a duck-jump over them: the jump's own line)
+	LsCratesRead();
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	float margin = LsDraceMargin(me);
+	// (in a lane between them: as much as the lane has - its line is down its middle)
+	float LsDrSqueezeRoom(int idx);
+	float room = LsDrSqueezeRoom(bot->entindex());
+	if (room >= 0.0f)
+		margin = Q_min(margin, Q_max(0.5f, room - 0.5f));
+	Vector o = bot->pev->origin;
+	Vector2D v = bot->pev->velocity.Make2D();
+	Vector ahead = o + Vector(v.x, v.y, 0.0f) * 0.18f;
+	float zlo = o.z - HalfHumanHeight - 8.0f, zhi = o.z + HalfHumanHeight + 8.0f;
+	if (bot->pev->velocity.z < -50.0f)
+		zlo -= 24.0f;	// (falling: what's below too)
+	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+	float c = cosf(yaw), s = sinf(yaw);
+	float wx = *forward * c + *strafe * s, wy = *forward * s - *strafe * c;
+	bool changed = false;
+	for (const LsCrate &k : s_lsCrates)
+	{
+		if (k.kind != LSC_DEATH || k.lo.z > zhi || k.hi.z < zlo)
+			continue;
+		if (k.lo.x > o.x + 120.0f || k.hi.x < o.x - 120.0f || k.lo.y > o.y + 120.0f || k.hi.y < o.y - 120.0f)
+			continue;
+		if (!LsCrateAlive(k))
+			continue;
+		Vector2D away;
+		float now = LsBoxDist2D(o, k.lo, k.hi, &away) - 16.0f;
+		float soon = LsBoxDist2D(ahead, k.lo, k.hi) - 16.0f;
+		if (Q_min(now, soon) >= margin)
+			continue;
+		// (the part of the move toward it goes; right at it, a step away as well)
+		float toward = -(wx * away.x + wy * away.y);
+		if (toward > 0.0f)
+		{
+			wx += toward * away.x;
+			wy += toward * away.y;
+			changed = true;
+		}
+		if (now < margin)
+		{
+			float push = 250.0f * Q_min(1.0f, (margin - now) / Q_max(1.0f, margin));
+			// (coming at it fast: brake against the run, not only stop pushing)
+			float closing = -(v.x * away.x + v.y * away.y);
+			if (closing > 60.0f)
+				push = Q_max(push, Q_min(250.0f, closing));
+			wx += push * away.x;
+			wy += push * away.y;
+			changed = true;
+		}
+	}
+	if (!changed)
+		return;
+	float len = sqrtf(wx * wx + wy * wy);
+	if (len > 250.0f)
+	{
+		wx *= 250.0f / len;
+		wy *= 250.0f / len;
+	}
+	*forward = wx * c + wy * s;
+	*strafe = wx * s - wy * c;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+	if (*forward > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (*forward < -1.0f)
+		*buttons |= IN_BACK;
+	if (*strafe > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (*strafe < -1.0f)
+		*buttons |= IN_MOVELEFT;
+}
+
+// ---- what happened (each frame) -----------------------------------------------------------------
+
+struct LsDraceLife
+{
+	bool alive = false;
+	bool held = false;				// standing still on purpose this frame (a gate, a crate being cleared)
+	float heldAt = -99.0f;
+	int uses[LSC_KINDS] = {};		// crates of each kind it got this life
+	int picks = 0;					// good crates this round
+	Vector last;
+	Vector stillFrom;				// where it was when it last moved off
+	float stillSince = 0.0f;
+	bool stuckNoted = false;
+	std::vector<int> close;			// death crates it's within 64 units of now
+};
+
+static LsDraceLife s_lsLife[MAX_CLIENTS + 1];
+
+struct LsDraceRound
+{
+	float start = -1.0f;
+	int number = 0;
+	bool summed = false;
+	char finisher[32] = "";
+	bool finisherBot = false;
+	float finishAt = 0.0f;
+	int runners = 0;
+	int passes = 0, crateDeaths = 0, otherDeaths = 0, playerDeaths = 0, stuck = 0, picks = 0;
+	int shotCrates = 0;
+};
+
+static LsDraceRound s_lsRound;
+static std::vector<EntityHandle<CBaseEntity>> s_lsWinButtons;
+static std::vector<char> s_lsWinDown;
+static char s_lsWinMap[64] = "";
+
+static void LsWinButtonsRead()
+{
+	if (!Q_strcmp(s_lsWinMap, STRING(gpGlobals->mapname)))
+		return;
+	Q_strlcpy(s_lsWinMap, STRING(gpGlobals->mapname));
+	s_lsWinButtons.clear();
+	const char *classes[] = { "func_button", "func_rot_button" };
+	for (const char *cls : classes)
+		for (CBaseEntity *pBtn = nullptr; (pBtn = UTIL_FindEntityByClassname(pBtn, cls)) != nullptr;)
+		{
+			// (Deathrace_Main's own test: the name's first letter 'w', its fourth 'b' - "winbut")
+			const char *name = STRING(pBtn->pev->targetname);
+			if (name && Q_strlen(name) >= 4 && name[0] == 'w' && name[3] == 'b')
+				s_lsWinButtons.push_back(pBtn);
+		}
+	s_lsWinDown.assign(s_lsWinButtons.size(), 0);
+}
+
+// The map's finish buttons (Deathrace_Main: pressing one wins)
+int LsDraceWinButtons()
+{
+	LsWinButtonsRead();
+	return int(s_lsWinButtons.size());
+}
+
+CBaseEntity *LsDraceWinButton(int i)
+{
+	LsWinButtonsRead();
+	return (i >= 0 && size_t(i) < s_lsWinButtons.size()) ? (CBaseEntity *)s_lsWinButtons[i] : nullptr;
+}
+
+void LsDraceHeld(int idx)
+{
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+		s_lsLife[idx].heldAt = gpGlobals->time;
+}
+
+int LsDraceUses(int idx, int kind)
+{
+	return (idx >= 1 && idx <= MAX_CLIENTS && kind >= 0 && kind < LSC_KINDS) ? s_lsLife[idx].uses[kind] : 0;
+}
+
+bool LsDraceUseLeft(int idx, int kind)
+{
+	return kind >= 0 && kind < LSC_KINDS && s_lsCrateMax[kind] > 0 && LsDraceUses(idx, kind) < s_lsCrateMax[kind];
+}
+
+int LsDraceShotCrate()
+{
+	return ++s_lsRound.shotCrates;
+}
+
+static void LsDraceSum(const char *why)
+{
+	LsDraceRound &R = s_lsRound;
+	if (R.summed || R.start < 0.0f)
+		return;
+	R.summed = true;
+	int alive = 0, bots = 0, minPicks = 999, sumPicks = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || p->m_iTeam != CT)
+			continue;
+		if (p->IsAlive())
+			alive++;
+		if (p->IsBot())
+		{
+			bots++;
+			minPicks = Q_min(minPicks, s_lsLife[i].picks);
+			sumPicks += s_lsLife[i].picks;
+		}
+	}
+	const char *end = R.finisher[0] ? "winbut" : (alive == 1 ? "survivor" : (alive == 0 ? "all-dead" : "time"));
+	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d (%s)\n",
+		R.number, STRING(gpGlobals->mapname), end, R.finisher, R.finisherBot ? 1 : 0, R.finishAt, R.runners, alive, R.picks, bots ? minPicks : 0,
+		bots ? float(sumPicks) / float(bots) : 0.0f, R.passes, R.crateDeaths, R.otherDeaths, R.playerDeaths, R.stuck, R.shotCrates, why);
+}
+
+void LsDraceStep()
+{
+	if (!LsDraceOn() || !CSGameRules())
+		return;
+	LsCratesRead();
+	LsWinButtonsRead();
+	float now = gpGlobals->time;
+	LsDraceRound &R = s_lsRound;
+	float rs = CSGameRules()->m_fRoundStartTime;
+	if (rs != R.start)
+	{
+		LsDraceSum("new round");
+		int number = R.number + 1;
+		R = LsDraceRound();
+		R.start = rs;
+		R.number = number;
+		for (int i = 1; i <= MAX_CLIENTS; i++)
+		{
+			s_lsLife[i].picks = 0;
+			s_lsLife[i].stuckNoted = false;
+			s_lsLife[i].stillSince = now;
+			s_lsLife[i].close.clear();
+		}
+		std::fill(s_lsWinDown.begin(), s_lsWinDown.end(), 0);
+	}
+	if (CSGameRules()->m_bRoundTerminating && !R.summed)
+		LsDraceSum("round over");
+	if (CSGameRules()->IsFreezePeriod() || R.summed)
+		return;
+
+	// the finish: who pressed it
+	for (size_t b = 0; b < s_lsWinButtons.size(); b++)
+	{
+		CBaseToggle *pBtn = static_cast<CBaseToggle *>((CBaseEntity *)s_lsWinButtons[b]);
+		bool down = pBtn && pBtn->m_toggle_state != TS_AT_BOTTOM;
+		if (down && !s_lsWinDown[b] && !R.finisher[0])
+		{
+			CBaseEntity *pWho = pBtn->m_hActivator;
+			if (pWho && pWho->IsPlayer())
+			{
+				Q_strlcpy(R.finisher, STRING(pWho->pev->netname));
+				R.finisherBot = static_cast<CBasePlayer *>(pWho)->IsBot();
+			}
+			else
+				Q_strlcpy(R.finisher, "?");
+			R.finishAt = now - R.start;
+		}
+		s_lsWinDown[b] = down ? 1 : 0;
+	}
+
+	// players: lives, godmode, near passes of death crates, standing still
+	int runners = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		LsDraceLife &L = s_lsLife[i];
+		bool alive = p && p->IsAlive() && p->m_iTeam == CT;
+		if (alive)
+			runners++;
+		if (alive && !L.alive)
+		{
+			// (a new life: its crate uses start over, as Deathrace_Crates' do)
+			for (int k = 0; k < LSC_KINDS; k++)
+				L.uses[k] = 0;
+			L.stillFrom = p->pev->origin;
+			L.stillSince = now;
+			L.close.clear();
+			s_lsGodSince[i] = 0.0f;
+		}
+		if (!alive && L.alive && p && p->m_iTeam == CT)
+		{
+			// how it died: a death crate that broke at it just now, a player, or the map
+			edict_t *infl = p->pev->dmg_inflictor;
+			bool byPlayer = infl && !FNullEnt(infl) && (infl->v.flags & FL_CLIENT) && infl != p->edict();
+			int crate = -1;
+			for (size_t k = 0; k < s_lsCrates.size(); k++)
+			{
+				const LsCrate &c = s_lsCrates[k];
+				if (c.kind == LSC_DEATH && s_lsCrateWas[k] && !LsCrateAlive(c) && LsBoxDist2D(L.last, c.lo, c.hi) < 40.0f
+					&& L.last.z + HalfHumanHeight + 8.0f > c.lo.z && L.last.z - HalfHumanHeight - 8.0f < c.hi.z)
+					crate = int(k);
+			}
+			if (crate >= 0)
+			{
+				R.crateDeaths++;
+				CONSOLE_ECHO("ls_drace: death crate death \"%s\" at %.0f %.0f %.0f (crate #%d at %.0f %.0f %.0f) %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z,
+					crate, s_lsCrates[crate].mid.x, s_lsCrates[crate].mid.y, s_lsCrates[crate].mid.z, now - R.start);
+				if (p->IsBot())
+					static_cast<CCSBot *>(p)->LsTraceNote(UTIL_VarArgs("drace: death crate death crate %d", crate));
+			}
+			else if (byPlayer)
+				R.playerDeaths++;
+			else
+			{
+				R.otherDeaths++;
+				CONSOLE_ECHO("ls_drace: died \"%s\" at %.0f %.0f %.0f %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z, now - R.start);
+			}
+		}
+		L.alive = alive;
+		if (!alive)
+			continue;
+		L.last = p->pev->origin;
+		if (p->pev->takedamage == DAMAGE_NO)
+		{
+			if (s_lsGodSince[i] <= 0.0f)
+				s_lsGodSince[i] = now;
+		}
+		else
+			s_lsGodSince[i] = 0.0f;
+		// (within 64 units of a live death crate: a pass, counted once each time it comes near)
+		std::vector<int> close;
+		for (size_t k = 0; k < s_lsCrates.size(); k++)
+		{
+			const LsCrate &c = s_lsCrates[k];
+			if (c.kind != LSC_DEATH || c.lo.z > L.last.z + HalfHumanHeight + 16.0f || c.hi.z < L.last.z - HalfHumanHeight - 16.0f)
+				continue;
+			if (LsBoxDist2D(L.last, c.lo, c.hi) - 16.0f < 64.0f && LsCrateAlive(c))
+			{
+				close.push_back(int(k));
+				if (std::find(L.close.begin(), L.close.end(), int(k)) == L.close.end() && p->IsBot())
+					R.passes++;
+			}
+		}
+		L.close.swap(close);
+		// (standing still 10 s, not on purpose and not in a fight: stuck - once till it moves on)
+		if ((L.last - L.stillFrom).Make2D().IsLengthGreaterThan(64.0f) || now - L.heldAt < 0.5f)
+		{
+			L.stillFrom = L.last;
+			L.stillSince = now;
+			L.stuckNoted = false;
+		}
+		else if (!L.stuckNoted && now - L.stillSince > 10.0f && p->IsBot() && !static_cast<CCSBot *>(p)->IsAttacking())
+		{
+			L.stuckNoted = true;
+			R.stuck++;
+			CONSOLE_ECHO("ls_drace: stuck \"%s\" at %.0f %.0f %.0f %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z, now - R.start);
+			static_cast<CCSBot *>(p)->LsTraceNote("drace: stuck 10 s");
+		}
+	}
+	R.runners = Q_max(R.runners, runners);
+
+	// crates that broke this frame: the good ones go to whoever touched them
+	for (size_t k = 0; k < s_lsCrates.size(); k++)
+	{
+		const LsCrate &c = s_lsCrates[k];
+		bool alive = LsCrateAlive(c);
+		if (s_lsCrateWas[k] && !alive && c.kind != LSC_DEATH && c.kind != LSC_OTHER)
+		{
+			int best = -1;
+			float bestD = 48.0f;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!p || !p->IsAlive() || p->m_iTeam != CT)
+					continue;
+				float d = LsBoxDist2D(p->pev->origin, c.lo, c.hi) - 16.0f;
+				if (d < bestD && p->pev->origin.z + HalfHumanHeight + 4.0f > c.lo.z && p->pev->origin.z - HalfHumanHeight - 4.0f < c.hi.z)
+				{
+					bestD = d;
+					best = i;
+				}
+			}
+			if (best > 0)
+			{
+				LsDraceLife &L = s_lsLife[best];
+				L.uses[c.kind]++;
+				if (LsCrateGood(c.kind) && L.uses[c.kind] <= s_lsCrateMax[c.kind])
+				{
+					L.picks++;
+					CBasePlayer *p = UTIL_PlayerByIndex(best);
+					if (p && p->IsBot())
+					{
+						R.picks++;
+						static_cast<CCSBot *>(p)->LsTraceNote(UTIL_VarArgs("drace: got %s", s_lsCrateName[c.kind]));
+					}
+				}
+			}
+		}
+		s_lsCrateWas[k] = alive ? 1 : 0;
+	}
+}
+
+// ---- fights: crate weapons ----------------------------------------------------------------------
+
+static CBasePlayerWeapon *LsDraceGun(CBasePlayer *p, int id)
+{
+	for (CBasePlayerItem *item : p->m_rgpPlayerItems)
+		for (; item; item = item->m_pNext)
+			if (item->m_iId == id)
+				return static_cast<CBasePlayerWeapon *>(item);
+	return nullptr;
+}
+
+// A gun with a bullet in it (a crate's uzi, a pistol someone dropped): its id, 0 none
+int LsDraceGunReady(CBasePlayer *p)
+{
+	for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
+		for (CBasePlayerItem *item = p->m_rgpPlayerItems[slot]; item; item = item->m_pNext)
+		{
+			CBasePlayerWeapon *w = static_cast<CBasePlayerWeapon *>(item);
+			int ammo = w->m_iPrimaryAmmoType >= 0 ? p->m_rgAmmo[w->m_iPrimaryAmmoType] : 0;
+			if (w->m_iClip > 0 || ammo > 0)
+				return w->m_iId;
+		}
+	return 0;
+}
+
+struct LsDraceFighter
+{
+	float nextAt = 0.0f;
+	int target = 0;
+	float until = 0.0f;
+	int weapon = 0;
+	float threwAt = -99.0f;
+};
+static LsDraceFighter s_lsFight[MAX_CLIENTS + 1];
+
+// Crate weapons at runners ahead or near, while running (cs_bot_ls_deathrun.cpp calls it each think).
+// behind: how far it is behind the leader (units of course). True while it's aiming or throwing
+bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePlayer *))
+{
+	int idx = entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return false;
+	LsDraceFighter &F = s_lsFight[idx];
+	float now = gpGlobals->time;
+	if (m_isWaitingToTossGrenade)
+		return true;
+	bool he = HasNamedPlayerItem("weapon_hegrenade"), frost = HasNamedPlayerItem("weapon_flashbang");
+	int gun = LsDraceGunReady(this);
+	if (!he && !frost && !gun)
+	{
+		F.target = 0;
+		return false;
+	}
+	CBasePlayer *pT = F.target ? UTIL_PlayerByIndex(F.target) : nullptr;
+	if (pT && (!pT->IsAlive() || now > F.until || !IsVisible(pT)))
+	{
+		F.target = 0;
+		pT = nullptr;
+		F.nextAt = now + RANDOM_FLOAT(0.6f, 1.6f);
+	}
+	if (!pT)
+	{
+		if (now < F.nextAt)
+			return false;
+		F.nextAt = now + RANDOM_FLOAT(0.3f, 0.7f);
+		// (who: a runner ahead in reach, or one right here; the far behind take anyone in reach)
+		float aggro = LsAggro(), skill = LsSkill();
+		float best = 1e9f;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT || p->pev->takedamage == DAMAGE_NO)
+				continue;
+			float d = (p->pev->origin - pev->origin).Length();
+			float reach = gun ? 650.0f : 900.0f;
+			if (d > reach || (!gun && d < 260.0f))
+				continue;
+			float theirs = toEndOf(p);
+			bool ahead = theirs >= 0.0f && myToEnd >= 0.0f && theirs < myToEnd - 40.0f;
+			if (!ahead && d > 300.0f && behind < 1500.0f)
+				continue;
+			if (!IsVisible(p))
+				continue;
+			// (the leader's worth most; then the nearest)
+			float score = d - (theirs >= 0.0f ? 0.3f * (myToEnd - theirs) : 0.0f);
+			if (score < best)
+			{
+				best = score;
+				pT = p;
+			}
+		}
+		if (!pT)
+			return false;
+		// (by personality: the aggressive use them, the focused keep running; the less skilled now and then)
+		float chance = 0.25f + 0.6f * aggro * LsTrait(0x4d01) + (behind > 1500.0f ? 0.3f : 0.0f);
+		if (RANDOM_FLOAT(0.0f, 1.0f) > chance)
+		{
+			F.nextAt = now + RANDOM_FLOAT(1.5f, 3.5f);
+			return false;
+		}
+		// (the less skilled lose interest sooner)
+		F.target = pT->entindex();
+		F.until = now + RANDOM_FLOAT(1.0f, 1.5f) + 1.5f * skill;
+		// (the weapon: the uzi near, a grenade at range or at a few together; frost at the leader)
+		float d = (pT->pev->origin - pev->origin).Length();
+		if (gun && (d < 500.0f || (!he && !frost)))
+			F.weapon = gun;
+		else if (he && d > 260.0f && now - F.threwAt > 4.0f)
+			F.weapon = WEAPON_HEGRENADE;
+		else if (frost && d > 260.0f && now - F.threwAt > 4.0f)
+			F.weapon = WEAPON_FLASHBANG;
+		else if (gun)
+			F.weapon = gun;
+		else
+		{
+			F.target = 0;
+			return false;
+		}
+		LsTraceNote(UTIL_VarArgs("drace: fights %s with %d", STRING(pT->pev->netname), F.weapon));
+	}
+	Vector at = pT->pev->origin + Vector(0, 0, 6.0f);
+	if (F.weapon == WEAPON_HEGRENADE || F.weapon == WEAPON_FLASHBANG)
+	{
+		// (lead the runner a little; not into a death crate's reach - an HE that breaks one with a
+		// knife in hand gives its thrower the crate)
+		Vector lead = pT->pev->origin + pT->pev->velocity * 0.7f;
+		if (F.weapon == WEAPON_HEGRENADE && LsDraceNearDeath(lead - Vector(0, 0, HalfHumanHeight), 300.0f))
+		{
+			F.target = 0;
+			return false;
+		}
+		const char *cls = F.weapon == WEAPON_HEGRENADE ? "weapon_hegrenade" : "weapon_flashbang";
+		CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
+		if (!pNade || pNade->m_iId != F.weapon)
+		{
+			SelectItem(cls);
+			SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f);
+			return false;
+		}
+		ThrowGrenade(&lead);
+		F.threwAt = now;
+		F.target = 0;
+		F.nextAt = now + RANDOM_FLOAT(2.0f, 4.0f);
+		LsWhy("drace: throws a crate grenade");
+		return true;
+	}
+	CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
+	if (!pGun || pGun->m_iId != F.weapon)
+	{
+		CBasePlayerWeapon *w = LsDraceGun(this, F.weapon);
+		if (!w)
+		{
+			F.target = 0;
+			return false;
+		}
+		SelectItem(STRING(w->pev->classname));
+		SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f);
+		return false;
+	}
+	SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f, false, 4.0f);
+	UTIL_MakeVectors(pev->v_angle + pev->punchangle);
+	Vector to = (at - (pev->origin + pev->view_ofs)).Normalize();
+	if (DotProduct(to, gpGlobals->v_forward) > 0.985f)
+	{
+		PrimaryAttack();
+		LsWhy("drace: shoots a runner");
+	}
+	if (pGun->m_iClip <= 0 && !LsDraceGunReady(this))
+	{
+		F.target = 0;
+		EquipKnife();
+	}
+	return true;
+}
+
+// ---- ls_drace -----------------------------------------------------------------------------------
+
+int LsDraceCrateKinds(int kind, int *alive)
+{
+	LsCratesRead();
+	int n = 0, a = 0;
+	for (const LsCrate &c : s_lsCrates)
+		if (c.kind == kind)
+		{
+			n++;
+			a += LsCrateAlive(c) ? 1 : 0;
+		}
+	*alive = a;
+	return n;
+}
+
+const char *LsDraceKindName(int kind)
+{
+	return (kind >= 0 && kind < LSC_KINDS) ? s_lsCrateName[kind] : "?";
+}
+
+void LsDraceCratesLine()
+{
+	LsCratesRead();
+	char line[1024] = "";
+	for (int k = 0; k < LSC_KINDS; k++)
+	{
+		int alive, n = LsDraceCrateKinds(k, &alive);
+		if (!n)
+			continue;
+		char one[64];
+		Q_snprintf(one, sizeof(one), " %s %d/%d", s_lsCrateName[k], alive, n);
+		Q_strlcat(line, one);
+	}
+	CONSOLE_ECHO("  crates (alive/all):%s\n", line[0] ? line : " none");
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || !p->IsAlive() || p->m_iTeam != CT)
+			continue;
+		const LsDraceLife &L = s_lsLife[i];
+		CONSOLE_ECHO("  runner %s: %d good crates this round, godmode %.1f s left, gun %d\n", STRING(p->pev->netname), L.picks, LsDraceGodLeft(p), LsDraceGunReady(p));
+	}
+}

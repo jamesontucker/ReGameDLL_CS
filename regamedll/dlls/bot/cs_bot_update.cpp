@@ -1124,8 +1124,8 @@ void CCSBot::Update()
 		// (Loner-Strike: Grenade War - the button stays down till the throw's let go: cleared with
 		// the movement, a fresh grenade's pin was never pulled (it was still being drawn when the
 		// throw was planned) and the throw waited out its three seconds for nothing - 94% of them)
-		if (LsNadeWar() && IsUsingGrenade())
-			PrimaryAttack();
+		if ((LsNadeWar() || LsDraceOn()) && IsUsingGrenade())
+			PrimaryAttack();	// (Death Race too: a crate grenade's throw)
 	}
 
 	// don't move while reloading unless we see an enemy

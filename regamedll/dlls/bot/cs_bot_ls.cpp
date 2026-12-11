@@ -93,6 +93,7 @@ extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course, cv_bot_ls_drtest, cv_bot_ls_drtest2, cv_bot_ls_drwatch;	// bot/cs_bot_ls_deathrun.cpp
+extern cvar_t cv_bot_ls_deathrace;	// bot/cs_bot_ls_deathrace.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
@@ -176,6 +177,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_airmove_hop);
 	CVAR_REGISTER(&cv_bot_ls_airmove);	// (cs_bot_ls_airmove.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
+	CVAR_REGISTER(&cv_bot_ls_deathrace);	// (cs_bot_ls_deathrace.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe);
 	CVAR_REGISTER(&cv_bot_ls_snipe_open);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
@@ -5836,6 +5838,9 @@ void CCSBot::LsDoorButton()
 		// (one that really breaks - not unbreakable glass, not a "wall" with a mountain of health
 		// - and not one it gave up on lately)
 		CBreakable *pB = static_cast<CBreakable *>(pHit);
+		// (Death Race's crates break at a touch, and a death crate kills whoever knifes it: never)
+		if (LsDraceOn() && LsDraceCrateEnt(pHit->pev))
+			return;
 		if (pHit->pev->takedamage != DAMAGE_NO && !(pHit->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && pHit->pev->health > 0.0f
 			&& pHit->pev->health <= 300.0f && pB->IsBreakable()
 			&& (s_breakTriedAt[pHit->entindex()] <= 0.0f || s_breakTriedAt[pHit->entindex()] > now || now - s_breakTriedAt[pHit->entindex()] > 20.0f))
@@ -6140,6 +6145,9 @@ void CCSBot::LsHoleCheck()
 void CCSBot::LsHeardBreak(CBaseEntity *pBreak)
 {
 	if (!LsFight() || !pBreak || IsBlind() || (CBaseEntity *)m_lsBreak == pBreak)
+		return;
+	// (Death Race: crates break all round all race long - nothing to look at)
+	if (LsDraceOn() && LsDraceCrateEnt(pBreak->pev))
 		return;
 	Vector at = BrushCenter(pBreak);
 	float dist = float((at - pev->origin).Length());
