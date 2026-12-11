@@ -3377,6 +3377,50 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 				continue;
 			const Extent *eb = B->GetExtent();
 			float dx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), dy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+			// (a jump down to a floor well below and out from the edge - dustrun's walkway ends 125 out and 194 over the
+			// water channel it drops into: a running jump off the end, as a player takes it)
+			if ((dx > 26.0f || dy > 26.0f) && !(dx > 0.5f && dy > 0.5f) && Q_max(dx, dy) <= 150.0f && eb->hi.z < ea->lo.z - 60.0f
+				&& eb->hi.z > ea->lo.z - 420.0f && !A->IsConnected(B, NUM_DIRECTIONS))
+			{
+				Vector cb = *B->GetCenter(), pa, pb;
+				A->GetClosestPointOnArea(&cb, &pa);
+				B->GetClosestPointOnArea(&pa, &pb);
+				float drop = pa.z - pb.z;
+				bool wetLanding = LsDraceWater(pb + Vector(0, 0, 4.0f)) == CONTENTS_WATER;
+				float gap = (pb - pa).Make2D().Length();
+				// (a running jump carries about 250 out for every 0.4 s of fall past the first 45 up: far enough, and a fall
+				// that doesn't hurt much - into water any height, else 200 at most)
+				float tFall = (268.3f + sqrtf(268.3f * 268.3f + 1600.0f * drop)) / 800.0f;
+				if (gap > 20.0f && gap < 240.0f * tFall && (wetLanding || drop <= 200.0f) && !s_deadly[j] && !DeadlyAt(s_hurts, pb))
+				{
+					Vector2D d2 = (pb - pa).Make2D() / gap;
+					TraceResult tr;
+					// (clear out from the edge at the jump's height, then down onto the landing)
+					// (at a jump's height, or, under a low ceiling, run off level)
+					Vector from(pa.x - d2.x * 4.0f, pa.y - d2.y * 4.0f, pa.z + HalfHumanHeight + 30.0f);
+					Vector over(pb.x + d2.x * 16.0f, pb.y + d2.y * 16.0f, pa.z + HalfHumanHeight + 30.0f);
+					UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
+					if (tr.fStartSolid || tr.flFraction < 1.0f)
+					{
+						from.z = over.z = pa.z + HalfHumanHeight + 2.0f;
+						UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
+					}
+					if (cv_bot_ls_trace.value >= 2.0f)
+						CONSOLE_ECHO("ls_drace drop: %d -> %d, %.0f out %.0f down, trace %s %.2f\n", A->GetID(), B->GetID(), gap, drop, tr.fStartSolid ? "start solid" : "frac", tr.flFraction);
+					if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+					{
+						UTIL_TraceHull(over, Vector(over.x, over.y, pb.z + HalfHumanHeight + 2.0f), ignore_monsters, human_hull, nullptr, &tr);
+						if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+						{
+							NavDirType dir = Q_fabs(d2.x) > Q_fabs(d2.y) ? (d2.x > 0 ? EAST : WEST) : (d2.y > 0 ? SOUTH : NORTH);
+							A->ConnectTo(B, dir);
+							s_out[i].push_back(int(j));
+							*down += 1;
+						}
+					}
+				}
+				continue;
+			}
 			if (dx > 26.0f || dy > 26.0f || (dx > 0.5f && dy > 0.5f))
 				continue;
 			if (eb->lo.z > ea->hi.z + 600.0f || eb->hi.z < ea->lo.z - 600.0f || A->IsConnected(B, NUM_DIRECTIONS))
@@ -5465,6 +5509,31 @@ int CCSBot::LsDraceRunTick()
 			// (to the nearest bit of the first dry floor on the way - not that floor's portal point, which on abo's pool
 			// is along the far edge, a long wade sideways)
 			Vector to = m_path[m_pathIndex].pos;
+			// (the way on is the dry floor next to the pool furthest along the course - not a path still starting from the
+			// floor it jumped from: abo's runners landed near the far side and waded back to the near one)
+			CNavArea *pool = AreaAt(pev->origin);
+			int ip = Index(pool);
+			int bestDry = -1;
+			if (ip >= 0 && size_t(ip) < s_out.size())
+				for (int nb : s_out[ip])
+				{
+					if (nb < 0 || size_t(nb) >= s_areas.size() || s_toEnd[nb] < 0.0f)
+						continue;
+					int w = LsDraceWater(*s_areas[nb]->GetCenter() + Vector(0, 0, 4.0f));
+					if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+						continue;
+					if (bestDry < 0 || s_toEnd[nb] < s_toEnd[bestDry])
+						bestDry = nb;
+				}
+			if (bestDry >= 0 && (s_toEnd[ip] < 0.0f || s_toEnd[bestDry] < s_toEnd[ip]))
+			{
+				CNavArea *K = s_areas[bestDry];
+				K->GetClosestPointOnArea(&pev->origin, &to);
+				Vector2D in = (*K->GetCenter() - to).Make2D();
+				if (in.IsLengthGreaterThan(1.0f))
+					to = to + Vector(in.x, in.y, 0.0f).Normalize() * 24.0f;
+			}
+			else
 			for (int k = m_pathIndex; k < m_pathLength && k <= m_pathIndex + 4; k++)
 			{
 				to = m_path[k].pos;
@@ -5484,6 +5553,7 @@ int CCSBot::LsDraceRunTick()
 			}
 			r.holdUntil = 0.0f;
 			r.crateGoal = -1;
+			r.gapArmed = false;	// (no jump armed from before: the climb out is below, at the lip)
 			Run();
 			LsSteer(to);
 			// (and out of the pit it's in: abo's pools are 48 below the floor round them - a duck-jump onto the edge
@@ -5528,11 +5598,47 @@ int CCSBot::LsDraceRunTick()
 				{
 					d = d / len;
 					float toEdge = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), d);
-					if (toEdge < 220.0f)
+					// (one at a time: someone in the pool, or on the run-up nearer the edge - it waits back from the edge,
+					// out of the run-up, for its own; abo's crowd at the lip jumped from a standstill and burned)
+					bool busy = false;
+					for (int c = 1; c <= gpGlobals->maxClients && !busy && toEdge < 360.0f; c++)
+					{
+						CBasePlayer *p = UTIL_PlayerByIndex(c);
+						if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT)
+							continue;
+						Vector po = p->pev->origin;
+						if ((po - takeoff).Make2D().IsLengthGreaterThan(420.0f))
+							continue;
+						int pw = LsDraceWater(Vector(po.x, po.y, po.z - HalfHumanHeight + 2.0f));
+						float theirEdge = DotProduct(takeoff.Make2D() - po.Make2D(), d);
+						float lat = Q_fabs((po.x - takeoff.x) * d.y - (po.y - takeoff.y) * d.x);
+						if (pw == CONTENTS_SLIME || pw == CONTENTS_LAVA)
+							busy = true;	// (in it)
+						else if (!(p->pev->flags & FL_ONGROUND) && theirEdge < 40.0f && theirEdge > -300.0f)
+							busy = true;	// (in the air over it)
+						else if (theirEdge >= -4.0f && theirEdge < toEdge - 8.0f && lat < 96.0f && p->pev->velocity.Make2D().IsLengthGreaterThan(60.0f))
+							busy = true;	// (on its run-up, ahead)
+					}
+					if (busy)
+					{
+						r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
+						r.holdLook = far;
+						if (toEdge < 200.0f)
+						{
+							r.stepTo = takeoff - Vector(d.x, d.y, 0.0f) * 230.0f;
+							r.stepUntil = now + 0.25f;
+						}
+						LsDraceHeld(idx);
+						LsWhy("drace: waits its turn at the slime");
+						return 1;
+					}
+					if (toEdge < 260.0f)
 					{
 						r.gapArmed = true;
 						r.tele = false;
-						r.hopSpeed = 0.0f;
+						// (flat out: the full run - with a speed crate's pace the jump clears it, without it lands short and
+						// wades the last of it)
+						r.hopSpeed = 248.0f;
 						r.climb = false;
 						r.armedAt = now;
 						r.takeoff = takeoff;
