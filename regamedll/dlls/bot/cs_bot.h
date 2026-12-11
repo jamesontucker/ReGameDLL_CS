@@ -2034,6 +2034,7 @@ private:
 	float m_lsModePushUntil = 0.0f;					// out pushing (or tagging along) till then: the station waits
 	float m_lsModePushAt = 0.0f;					// next push roll
 	bool LsModeShootTick();							// a mode enemy (a creature) in sight: shoot it (true: it is)
+	void LsModeAirLook();							// no mode enemy in sight: wings heard (a look up), the Last Stand air watch
 	float LsModeGreed();							// 0-1: how much loot and pickups pull it
 	bool LsModeCares(int kind, int prio, const Vector &at, float infl, int ent);	// a goal's taken up or not (once, by its persona)
 

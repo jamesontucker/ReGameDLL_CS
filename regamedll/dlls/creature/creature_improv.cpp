@@ -36,10 +36,48 @@
 CCreatureImprov::CCreatureImprov(CLsCreature *pCreature)
 {
 	m_creature = pCreature;
+	m_fly = nullptr;
 	m_walkSpeed = 100.0f;
 	m_runSpeed = 250.0f;
 	m_trafficCount = 0;
 	OnReset();
+}
+
+CCreatureImprov::~CCreatureImprov()
+{
+	ClearTraffic();
+	delete m_fly;
+	m_fly = nullptr;
+}
+
+// A flier gets the fly mover (creature_fly.cpp); a walker loses it
+void CCreatureImprov::SetFly(bool on)
+{
+	if (on && !m_fly)
+		m_fly = new CCreatureFly(m_creature, this);
+	else if (!on && m_fly)
+	{
+		delete m_fly;
+		m_fly = nullptr;
+	}
+	if (m_fly)
+		m_fly->Reset();
+}
+
+// A flier's goal in the air: flown to as it is (MoveTo's is a spot on the ground, flown at the band)
+void CCreatureImprov::MoveToAir(const Vector &goal)
+{
+	if (!m_fly)
+	{
+		MoveTo(goal);
+		return;
+	}
+
+	bool same = m_hasGoal && (goal - m_moveGoal).IsLengthLessThan(48.0f);
+	m_moveGoal = goal;
+	m_hasGoal = true;
+	if (!same)
+		m_fly->OnNewGoal(true);
 }
 
 // ---- spread: the routes hunters plan, shared -------------------------------------------------
@@ -97,6 +135,8 @@ void CCreatureImprov::OnReset()
 	m_traversingLadder = false;
 	m_wiggleDirection = FORWARD;
 	ClearTraffic();
+	if (m_fly)
+		m_fly->Reset();
 }
 
 bool CCreatureImprov::IsAlive() const
@@ -106,6 +146,17 @@ bool CCreatureImprov::IsAlive() const
 
 void CCreatureImprov::MoveTo(const Vector &goal)
 {
+	// (a flier: its mover keeps its route while the goal only creeps)
+	if (m_fly)
+	{
+		bool same = m_hasGoal && (goal - m_moveGoal).IsLengthLessThan(48.0f);
+		m_moveGoal = goal;
+		m_hasGoal = true;
+		if (!same)
+			m_fly->OnNewGoal(false);
+		return;
+	}
+
 	// (a goal that only crept a little - a target shuffling about - keeps the path it has)
 	if (m_hasGoal && m_path.IsValid() && (goal - m_moveGoal).IsLengthLessThan(48.0f))
 	{
@@ -164,7 +215,7 @@ private:
 };
 
 // Path searches across all creatures: at most two a frame, the rest wait their turn (a tick or two)
-static bool LsPathBudget()
+bool LsCreaturePathBudget()
 {
 	static float s_frame = -1.0f;
 	static int s_used = 0;
@@ -180,6 +231,16 @@ static bool LsPathBudget()
 
 	s_used++;
 	return true;
+}
+
+void CCreatureImprov::ForceRepath()
+{
+	m_path.Invalidate();
+	m_repathFails = 0;
+	m_repathTimer.Invalidate();
+	m_directStuckTimer.Invalidate();
+	if (m_fly)
+		m_fly->Invalidate();
 }
 
 void CCreatureImprov::Stop()
@@ -270,7 +331,7 @@ bool CCreatureImprov::DiscontinuityJump(float ground, bool onlyJumpDown, bool mu
 
 bool CCreatureImprov::Jump()
 {
-	if (IsCrouching() || !m_jumpTimer.IsElapsed())
+	if (m_fly || IsCrouching() || !m_jumpTimer.IsElapsed())
 		return false;
 
 	m_hasJumped = false;
@@ -298,7 +359,7 @@ void CCreatureImprov::ResetJump()
 
 void CCreatureImprov::Crouch()
 {
-	if (IsCrouching())
+	if (m_fly || IsCrouching())
 		return;
 
 	m_isCrouching = true;
@@ -558,6 +619,18 @@ void CCreatureImprov::ClearPath()
 
 void CCreatureImprov::OnTouch(CBaseEntity *pOther)
 {
+	// (a flier: a shove off whoever it bumped, in 3D; no steps to lift)
+	if (m_fly)
+	{
+		if (pOther->IsPlayer() || FClassnameIs(pOther->pev, "ls_creature"))
+		{
+			Vector to = m_creature->pev->origin - pOther->pev->origin;
+			to.NormalizeInPlace();
+			m_fly->SetVelocity(m_fly->Velocity() + to * 40.0f);
+		}
+		return;
+	}
+
 	if (FStrEq(STRING(pOther->pev->classname), "worldspawn"))
 	{
 		// a step it can't climb by itself: lift it up (the hostage's step check, shortened)
@@ -601,6 +674,13 @@ void CCreatureImprov::OnTouch(CBaseEntity *pOther)
 
 void CCreatureImprov::UpdatePosition(float deltaT)
 {
+	// a flier: its own mover (it keeps m_lastKnownArea itself, from the floor under it)
+	if (m_fly)
+	{
+		m_fly->Update(deltaT);
+		return;
+	}
+
 	CNavArea *area = TheNavAreaList.empty() ? nullptr : TheNavAreaGrid.GetNavArea(&m_creature->pev->origin);
 	if (area)
 		m_lastKnownArea = area;
@@ -653,7 +733,7 @@ void CCreatureImprov::UpdatePosition(float deltaT)
 
 		if (!direct && !m_path.IsValid() && m_repathTimer.IsElapsed())
 		{
-			if (!LsPathBudget())
+			if (!LsCreaturePathBudget())
 			{
 				waiting = true;
 			}

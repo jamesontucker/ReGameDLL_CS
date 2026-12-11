@@ -41,6 +41,12 @@ cvar_t cv_ls_mode_ver = { "ls_mode_ver", "6", 0, 6.0f, nullptr };	// the plugins
 
 bool g_lsModeTies = false;	// any friend / foe set (BotRelationship checks it, bot.h)
 
+// fliers: the Last Stand air watch (LsModeAirLook)
+static Vector s_lsAirAt;				// where fliers come in (the plugin's airwatch, or the last one's spawn)
+static float s_lsAirUntil = -1.0f;		// watched till then
+static bool s_lsAirByMode = false;		// the plugin said where (a spawn doesn't move it then)
+static int s_lsAirWatcher = 0;			// the defender watching it (player index)
+
 // ---- what the mode has said (shared by every bot) -------------------------------------------
 
 const int LS_MODE_ZONES = 32;		// avoids (bits in a path's "inside" mask: 32 at most)
@@ -359,6 +365,9 @@ static void LsModeReset(bool all, bool bots = true)
 		LsModeClearBotGoals(0, 0);
 	if (all)
 	{
+		s_lsAirUntil = -1.0f;
+		s_lsAirByMode = false;
+		s_lsAirWatcher = 0;
 		s_lsModeId[0] = '\0';
 		Q_memset(s_lsRole, 0, sizeof(s_lsRole));
 		for (int i = 0; i <= MAX_CLIENTS; i++)
@@ -1099,6 +1108,40 @@ static bool LsModeIsTarget(CBaseEntity *pThing)
 	return false;
 }
 
+// ---- fliers (creatures with movement = fly) ----------------------------------------------------
+// Bots never walk at one (a knife bot picks another or backs off), look up at their wings and
+// shoot them, and don't throw grenades at them. In Last Stand one defender watches where they come
+// in from (ls_mode airwatch, or where the last ones appeared)
+
+static bool LsModeFlies(CBaseEntity *pEntity)
+{
+	ILsCreature *c = pEntity ? LsCreatureOf(pEntity) : nullptr;
+	const LsCreatureType *t = c ? c->Type() : nullptr;
+	return t && t->fly && c->IsAlive();
+}
+
+// heard its wings (or its cry) a moment ago, within its noise's reach
+static bool LsModeHeardFlier(CBaseEntity *pEntity, const Vector &ear)
+{
+	ILsCreature *c = pEntity ? LsCreatureOf(pEntity) : nullptr;
+	const LsCreatureType *t = c ? c->Type() : nullptr;
+	if (!t || !t->fly)
+		return false;
+	Vector at;
+	float when, range;
+	return c->LastNoise(&at, &when, &range) && gpGlobals->time - when < 1.5f && (at - ear).IsLengthLessThan(range);
+}
+
+
+// a flier appeared here (creature_fly.cpp): the air watch looks this way a while
+void LsModeFlierSpawned(const Vector &at)
+{
+	if (s_lsAirByMode && gpGlobals->time < s_lsAirUntil)
+		return;
+	s_lsAirAt = at;
+	s_lsAirUntil = gpGlobals->time + 60.0f;
+}
+
 // A mode enemy in sight: a point on it seen from the eyes (a monster's middle and its upper
 // body; a brush creature's nearest side and its middle - a line to the middle of a brush
 // stops on its own surface, which counts). *at gets the point seen; *traces counts the lines
@@ -1160,6 +1203,52 @@ static bool LsLstKeepOff(CCSBot *me, CBaseEntity *pTarget, float gap, bool reach
 	return gap < 190.0f + 130.0f * me->LsSkill() + 60.0f * (1.0f - me->LsAggro()) && me->LsAggro() < 0.95f;
 }
 
+// No mode enemy in sight. Wings heard close by: a look that way (up, where the noise was). Last
+// Stand with fliers about: one defender keeps an eye on where they come in, a look there now and
+// then while nothing else is in sight
+static float s_lsAirLookAt[MAX_CLIENTS + 1];
+
+void CCSBot::LsModeAirLook()
+{
+	float now = gpGlobals->time;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS || now < s_lsAirLookAt[me])
+		return;
+	s_lsAirLookAt[me] = now + 0.3f;
+
+	const Vector eye = GetEyePosition();
+	for (int i = 0; i < LsCreatureCount(); i++)
+	{
+		ILsCreature *c = LsCreatureAt(i);
+		const LsCreatureType *t = c ? c->Type() : nullptr;
+		if (!t || !t->fly || !c->IsAlive() || !c->IsHostileTo(this))
+			continue;
+		Vector at;
+		float when, range;
+		if (!c->LastNoise(&at, &when, &range) || now - when > 1.5f || (at - eye).IsLengthGreaterThan(Q_min(range, 1500.0f)))
+			continue;
+		SetLookAt("Loner-Strike: wings", &at, PRIORITY_LOW, 1.0f, false, 6.0f);
+		LsWhy("heard wings: looking up");
+		s_lsAirLookAt[me] = now + 1.0f;
+		return;
+	}
+
+	if (!LsLastStand() || now >= s_lsAirUntil || m_iTeam != CT)
+		return;
+	CBasePlayer *pWatcher = (s_lsAirWatcher > 0 && s_lsAirWatcher <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(s_lsAirWatcher) : nullptr;
+	if (!pWatcher || !pWatcher->IsAlive() || !pWatcher->IsBot() || pWatcher->m_iTeam != m_iTeam)
+	{
+		s_lsAirWatcher = me;
+		pWatcher = this;
+		LsWhy("watching the air");
+	}
+	if (pWatcher != this)
+		return;
+	// (half the time: a look up there, then back to its own looking about)
+	if (Q_fmod(now + float(me) * 0.37f, 6.0f) < 3.5f)
+		SetLookAt("Loner-Strike: air watch", &s_lsAirAt, PRIORITY_LOW, 0.6f, false, 8.0f);
+}
+
 // No player enemy in sight, but a creature (an entity of a class the mode named) is: it gets
 // shot like an enemy would be - the view on it, the trigger when the aim's there. The most
 // threatening one for the distance is picked, and kept a moment (not flicking between them)
@@ -1215,7 +1304,13 @@ bool CCSBot::LsModeShootTick()
 			// nor one close by - its steps, its snarl - or one coming for this bot: it turns to them)
 			CBaseMonster *pMonster = pEntity->MyMonsterPointer();
 			bool comingForMe = pMonster && pMonster->m_hEnemy == this;
-			bool sensed = pEntity == pTarget || ranges[n] < 400.0f || (comingForMe && ranges[n] < 900.0f);
+			bool flies = LsModeFlies(pEntity);
+			// (a knife can't reach one in the air: another target, unless it's diving right at it)
+			if (flies && LsKnifeOnly() && ranges[n] > 100.0f)
+				continue;
+			// (its wings heard: it turns and looks up for it, wherever it's facing)
+			bool sensed = pEntity == pTarget || ranges[n] < 400.0f || (comingForMe && ranges[n] < 900.0f)
+				|| (flies && LsModeHeardFlier(pEntity, eye));
 			if (!LsModeSees(pEntity, !sensed, &seen, &traces))
 				continue;
 			float score = s_lsTargetThreat[k] / Q_max(ranges[n], 100.0f);
@@ -1226,12 +1321,15 @@ bool CCSBot::LsModeShootTick()
 			}
 		}
 		if (pBest && pBest != pTarget)
-			LsWhy("mode enemy");
+			LsWhy(LsModeFlies(pBest) ? "mode enemy: a flier" : "mode enemy");
 		m_lsModeTarget = pBest;
 		pTarget = pBest;
 	}
 	if (!pTarget)
+	{
+		LsModeAirLook();
 		return false;
+	}
 
 	Vector pos;
 	int traces = 0;
@@ -1276,6 +1374,15 @@ bool CCSBot::LsModeShootTick()
 	{
 		m_lsModeBackFrom = pTarget->pev->origin;
 		m_lsModeBackUntil = now + 0.35f;
+	}
+	else if (IsUsingKnife() && LsKnifeOnly() && LsModeFlies(pTarget))
+	{
+		// (never a walk at one in the air: a step back while it comes, the swing when it's in reach)
+		if (gap < 160.0f)
+		{
+			m_lsModeBackFrom = pTarget->pev->origin;
+			m_lsModeBackUntil = now + 0.35f;
+		}
 	}
 	else if (IsUsingKnife() && LsKnifeOnly() && gap > 60.0f && (gap >= 250.0f || reachable))
 	{
@@ -4021,5 +4128,23 @@ void Bot_LsModeCommand()
 		return;
 	}
 
-	CONSOLE_ECHO("ls_mode: reset set status phase nobuy goal hunt goal_clear offer offer_clear avoid attract forget block zone zone_clear layer role friend foe enemyclass enemyclass_clear enemyent heals heal zp\n");
+	// airwatch <x> <y> <z> [secs]: fliers come in here (one Last Stand defender keeps an eye on it);
+	// airwatch off
+	if (FStrEq(what, "airwatch"))
+	{
+		if (!Q_stricmp(CMD_ARGV(2), "off") || CMD_ARGC() < 5)
+		{
+			s_lsAirUntil = -1.0f;
+			s_lsAirByMode = false;
+			s_lsAirWatcher = 0;
+			return;
+		}
+		s_lsAirAt = Vector(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)));
+		float secs = (CMD_ARGC() > 5) ? Q_atof(CMD_ARGV(5)) : 0.0f;
+		s_lsAirUntil = gpGlobals->time + ((secs > 0.0f) ? secs : 100000.0f);
+		s_lsAirByMode = true;
+		return;
+	}
+
+	CONSOLE_ECHO("ls_mode: reset set status phase nobuy goal hunt goal_clear offer offer_clear avoid attract forget block zone zone_clear layer role friend foe enemyclass enemyclass_clear enemyent airwatch heals heal zp\n");
 }

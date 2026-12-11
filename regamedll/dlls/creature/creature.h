@@ -45,6 +45,8 @@
 #include "hostage/hostage_improv.h"
 
 class CLsCreature;
+class CCreatureImprov;
+class CCreatureFly;
 
 enum LsCreatureCategory
 {
@@ -101,6 +103,7 @@ enum LsCreatureAnim
 	LSAN_ATTACK,
 	LSAN_FLINCH,
 	LSAN_DIE,
+	LSAN_ROOST,			// a flier hanging from a ceiling (by activity: the model's idle)
 	LSAN_COUNT
 };
 
@@ -113,6 +116,7 @@ enum LsCreatureSound
 	LSS_MISS,
 	LSS_PAIN,
 	LSS_DIE,
+	LSS_FLY,			// a flier's wings, now and then while it flies (bots hear it and look up)
 	LSS_COUNT
 };
 
@@ -179,6 +183,21 @@ struct LsCreatureType
 	float enrageSpeed;		// times its speeds
 	float enrageDamage;		// times its damage
 	float enrageAnim;		// times its attack rate and animation speed
+	// fliers (creature_fly.cpp): moved by velocity on MOVETYPE_FLY, the ground nav flown at a height
+	bool fly;				// movement = fly
+	float cruiseHeight;		// how high over the floor it flies (capped by the ceiling)
+	float hoverMin;			// hover_range: the distance it keeps from its target (0 0 = it closes in)
+	float hoverMax;
+	bool roost;				// hangs from a ceiling while it has nobody to fight, drops when it notices someone
+	int flockMin;			// flock: how many a wave brings together (the plugins read it with ls_creature info)
+	int flockMax;
+	// ranged: a visible ball with travel time (ls_creature_ball) instead of a hit the moment it's made
+	bool projectile;
+	float projectileSpeed;
+	char projectileSprite[64];
+	int volley;				// shots an attack, about a fifth of a second apart
+	float headDamage;		// times damage to the head (Half-Life's own monsters take 3)
+
 	// tiers 2 and 3 (tougher variants a mode asks for, spawn key tier=2|3): the same look on every
 	// type (tier 2 a yellow shell, tier 3 a red-orange shell and a little bigger), a skin or body
 	// where the model has one, and health times (1 = the mode decides)
@@ -197,6 +216,8 @@ struct LsCreatureType
 	string_t iszName;
 	string_t iszModel;		// engine strings: the engine keeps the pointers it's given at precache
 	string_t iszSound[LSS_COUNT][LS_CREATURE_MAX_SOUNDS];
+	int projectileIndex;	// its projectile's sprite (0: none, the attack hits at once)
+	string_t iszProjectile;
 	int soundCount[LSS_COUNT];
 	char soundFile[LSS_COUNT][LS_CREATURE_MAX_SOUNDS][64];
 };
@@ -243,7 +264,7 @@ class CCreatureImprov: public CImprov
 {
 public:
 	CCreatureImprov(CLsCreature *pCreature);
-	~CCreatureImprov() { ClearTraffic(); }
+	~CCreatureImprov();
 
 	virtual void OnMoveToSuccess(const Vector &goal);
 	virtual void OnMoveToFailure(const Vector &goal, MoveToFailureType reason);
@@ -311,10 +332,20 @@ public:
 	const Vector &GetMoveGoal() const { return m_moveGoal; }
 	bool HasPath() const { return m_path.IsValid(); }
 	bool HasGoal() const { return m_hasGoal; }
-	void ForceRepath() { m_path.Invalidate(); m_repathFails = 0; m_repathTimer.Invalidate(); m_directStuckTimer.Invalidate(); }
+	void ForceRepath();
 	bool IsStuck() const { return m_follower.IsStuck() || (m_directStuckTimer.HasStarted() && m_directStuckTimer.GetElapsedTime() > 1.5f); }
 	void SetMoveAngle(float angle) { m_moveAngle = angle; }
 	void ClearTraffic();				// its planned route no longer counts in the shared traffic (spread)
+
+	// a flier (creature_fly.cpp): the same goals, flown. MoveTo's goal is a spot on the ground,
+	// flown at the type's height band; MoveToAir's is a point in the air, flown to as it is
+	void SetFly(bool on);
+	CCreatureFly *Fly() const { return m_fly; }
+	void MoveToAir(const Vector &goal);
+	float RunSpeed() const { return m_runSpeed; }
+	float WalkSpeed() const { return m_walkSpeed; }
+	float CurrentMaxSpeed() const { return MaxSpeed(); }
+	friend class CCreatureFly;
 
 private:
 	void UpdatePosition(float deltaT);
@@ -367,11 +398,112 @@ private:
 	CountdownTimer m_clearPathTimer;
 	bool m_traversingLadder;
 
+	CCreatureFly *m_fly;				// a flier's mover (null: it walks)
+
 	// spread: the nav areas of its planned route, counted in the shared traffic other spreaders avoid
 	enum { MAX_TRAFFIC_AREAS = 48 };
 	unsigned int m_trafficArea[MAX_TRAFFIC_AREAS];
 	int m_trafficCount;
 };
+
+
+// A flier's mover (creature_fly.cpp), beside CCreatureImprov: MOVETYPE_FLY + FL_FLY, moved only by
+// velocity (the engine moves it each frame and clips it on the world; players' games smooth it),
+// never by setting the origin. Where it goes:
+//   route   - the ground nav path, each corner flown at the height band: the floor there plus the
+//             type's cruise height, capped by the ceiling (a trace up) less its hull. Air over
+//             walkable ground is nearly always open, so there's no air nav
+//   direct  - straight in 3D when its hull fits all the way (a trace with its own hull)
+//   avoid   - hull feelers ahead (and four ways round when the way ahead is shut), room from
+//             other fliers, and a slight bob
+// The creature's stuck watch (UpdateFlyStuck) turns it to a free spot when it makes no headway.
+class CCreatureFly
+{
+public:
+	CCreatureFly(CLsCreature *pCreature, CCreatureImprov *pImprov);
+
+	void Reset();
+	void Update(float deltaT);					// the improv's upkeep (30 a second)
+	void OnNewGoal(bool air);					// MoveTo / MoveToAir
+	void Invalidate() { m_pathCount = 0; m_pathFails = 0; m_repathAt = 0.0f; }
+	bool HasPath() const { return m_pathCount > 0; }
+	bool Direct() const { return m_direct; }
+	float FloorZ() const { return m_floorZ; }	// the floor under it now (a trace down, 10 a second)
+	float CeilingZ() const { return m_ceilZ; }	// the ceiling over it (or how far a trace up got)
+	float BandZ(const Vector &ground);			// the height it flies at over this spot on the ground
+	bool HullClear(const Vector &from, const Vector &to) const;	// its hull fits all the way
+	bool HullFree(const Vector &at) const;		// its hull fits here (the world and players)
+	Vector Center(const Vector &origin) const;	// its hull's middle for an origin
+	Vector AimPoint();							// where it's steering now (the route's next corner, or the goal)
+	const Vector &Velocity() const { return m_vel; }
+	bool AtGate() const { return gpGlobals->time < m_gateUntil; }	// pressed against a mode's barricade (a gate: not stuck)
+	void SetVelocity(const Vector &v) { m_vel = v; }
+	void Hold(float seconds) { m_holdUntil = gpGlobals->time + seconds; }	// hover in place a moment
+	float SpeedScale() const { return m_speedScale; }
+	void SetSpeedScale(float s) { m_speedScale = s; }
+	int HullType() const;
+
+private:
+	void Senses();								// floor, ceiling, feelers (10 a second)
+	bool ComputePath(const Vector &goal);
+	Vector GoalPoint() const;					// the goal as it's flown (MoveTo's: on the band)
+
+	CLsCreature *m_creature;
+	CCreatureImprov *m_improv;
+	Vector m_vel;
+	bool m_air;							// the goal is a point in the air (MoveToAir)
+	bool m_direct;
+	float m_directAt;
+	float m_sensesAt;
+	float m_floorZ, m_ceilZ;
+	Vector m_avoid;						// the feelers' push, fading
+	float m_avoidUntil;
+	Vector m_sep;						// room from other fliers
+	float m_gateUntil;
+	float m_goalBand;					// a ground goal's flying height (a hull trace: kept a moment)
+	Vector m_goalBandFor;
+	float m_goalBandAt;
+	float m_phase;						// the bob
+	float m_holdUntil;
+	float m_speedScale;					// a swoop's burst (1 = its speed)
+
+	enum { MAX_FLY_PATH = 64 };
+	Vector m_path[MAX_FLY_PATH];			// the route's corners on the ground
+	float m_band[MAX_FLY_PATH];				// each corner's flying height (lazily; -1e9 = not yet)
+	int m_pathCount;
+	int m_pathIndex;
+	Vector m_pathGoal;					// what the route was made for
+	float m_pullAt;
+	float m_repathAt;
+	int m_pathFails;
+};
+
+// The energy ball a ranged creature fires with "projectile = 1" (the controller's; spitters can):
+// a sprite moved by velocity that hits the first solid thing or player in its way, never one of
+// its own side. One edict each, at most LS_PROJECTILE_MAX in flight
+class CLsProjectile: public CBaseEntity
+{
+public:
+	virtual void Spawn();
+	virtual int ObjectCaps() { return (CBaseEntity::ObjectCaps() & ~FCAP_ACROSS_TRANSITION) | FCAP_MUST_RELEASE; }
+#ifdef REGAMEDLL_API
+	virtual void OnDestroy();
+#endif
+	void EXPORT BallThink();
+	void EXPORT BallTouch(CBaseEntity *pOther);
+
+	static CLsProjectile *Fire(CLsCreature *pOwner, const Vector &from, const Vector &dir, float speed, float damage, int sprite, int team);
+
+	EHANDLE m_owner;
+	float m_damage;
+	float m_dieAt;
+	float m_frames;
+	int m_team;							// its side (pev->team of the creature): never hits that side
+	EHANDLE m_aimedAt;					// for the stats: whom it was fired at
+	float m_aimedSpeed;					// how fast they were moving across the line when it was fired
+};
+const int LS_PROJECTILE_MAX = 64;
+int LsProjectilesLive();
 
 // Our own creature entity, "ls_creature". A map can place it (keys below), the server command
 // and plugins can make it (create_entity + keys + DispatchSpawn, or ls_creature spawn).
@@ -549,6 +681,57 @@ public:
 	void PublishState();				// pev->iuser3 = its state (LsCreatureState), pev->enemy = whom it's after
 	bool Friendly() const { return m_friendly; }
 	bool Enraged() const { return m_enraged; }
+
+	// fliers (creature_fly.cpp)
+	bool Flies() const { const LsCreatureType *t = GetType(); return t && t->fly; }
+	bool Roosting() const { return m_roosting; }
+	const Vector &SpawnOrigin() const { return m_spawnOrigin; }
+	void FireProjectile(CBaseEntity *pTarget);		// a ranged type with projectile = 1: one ball at them
+	bool HeadHit(const TraceResult *ptr);			// a hit near its head bone (models whose hitboxes have no groups)
+private:
+	void FlySetup();				// Setup's part for a flier: MOVETYPE_FLY, FL_FLY, no drop to the floor
+	void FlyThink();				// the mode updates for a flier
+	void UpdateFlyHome();
+	void UpdateFlyChase();
+	void UpdateFlyAttack();
+	void UpdateFlyStuck();			// no headway: a free spot, then a fresh route; 20 s: removed
+	void UpdateFlyAnimation();
+	void FlyKilled(CBaseEntity *pKiller);	// falls out of the air
+	void FlyNoticed();				// roosting: drops from the ceiling
+	void FlyVolley();				// the rest of a volley (volley > 1)
+	void FlyFlap();					// wing sounds and the noise bots hear
+	bool FlyFree(const Vector &spot) const;
+	bool FindFlySpot(Vector *spot, float minR, float maxR, const Vector *hiddenFrom = nullptr) const;
+	bool FindRoost(const Vector &from, Vector *spot) const;
+	void SetFlyGoal(const Vector &spot, bool air);
+	void FlyLog(const char *fmt, ...);
+
+	bool m_roosting;				// hanging from the ceiling
+	bool m_hasRoost;
+	Vector m_roostSpot;
+	float m_roostUntil;				// a short hang between swoops (0: hangs until it notices someone)
+	int m_flyPhase;					// a swoop: 0 closing in, 1 diving, 2 pulling up; a hoverer: 0 closing, 1 holding, 2 to cover
+	float m_flyPhaseAt;
+	Vector m_flyPoint;
+	Vector m_flyGoal;				// the last goal given (SetFlyGoal: not again every think)
+	float m_flyGoalAt;
+	int m_flyStuckSecs;
+	float m_flyLastDist;
+	Vector m_flyLastPos;
+	float m_flyEscapeUntil;
+	int m_flyEscapes;
+	float m_flySpawnAt;
+	bool m_flyEngaged;
+	float m_nextFlap;
+	float m_solidCheckAt;
+	int m_volleyLeft;
+	float m_volleyAt;
+	int m_headBone;					// -2 not looked up yet, -1 none
+	float m_orbit;					// a hoverer drifts round its target this way (+1 / -1)
+	float m_dropUntil;				// dropping from the roost
+	int m_dirSeq[6];				// a model with forward/backward/left/right/up/down (the controller): -1 none
+	bool m_dirResolved;
+	float m_hangSince;				// on the roost since (the landing plays first)
 };
 
 // A barnacle: a ceiling hazard a mapper places ("ls_barnacle", Half-Life's barnacle.mdl). Its tongue
@@ -625,6 +808,14 @@ void LsPerfAddCreature(double seconds);
 void LsPerfAddBots(double seconds);
 void LsPerfFrame();
 float LsCreatureCapNow();
+bool LsCreaturePathBudget();									// path searches across all creatures: two a frame
+extern cvar_t ls_creature_flylog;
+void LsFlyStatsReset();
+void LsFlyStatsPrint();
+void LsFlyNoteEngaged(float after);
+bool LsCmdDirect();
+void LsModeFlierSpawned(const Vector &at);		// bot/cs_bot_ls_modes.cpp: the Last Stand air watch looks there							// inside an ls_cmd call (cs_bot_ls_api.cpp): the answer goes in a cvar, not the console
+const char *LsSequenceName(CBaseEntity *pEntity, int seq);
 bool LsCreatureIsFriendly(CBaseEntity *pEntity);			// a creature on the players' side (pev->team 1): bots never shoot it						// ls_creature_max, lowered while the server's fps is low (ls_creature_adaptive)						// StartFrame: a frame came
 
 // ls_perf sections: time spent in a named piece of code, summed over a report window (LS_PROF("name")

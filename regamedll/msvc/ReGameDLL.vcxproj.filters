@@ -459,6 +459,9 @@
     <ClCompile Include="..\dlls\creature\creature_improv.cpp">
       <Filter>dlls\creature</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\creature\creature_fly.cpp">
+      <Filter>dlls\creature</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\hostage\hostage.cpp">
       <Filter>dlls\hostage</Filter>
     </ClCompile>
