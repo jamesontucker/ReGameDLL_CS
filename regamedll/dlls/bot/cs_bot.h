@@ -1267,6 +1267,7 @@ public:
 	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
 	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality
 	bool LsHumanUnnoticed(CBasePlayer *threat);	// bot_ls_human 512: this new enemy not noticed yet (caught off guard by the peek)
+	bool LsHumanNoiseThere(CBasePlayer *threat) const;	//   the last noise came from where they are
 	float LsHumanNoticeDelay(CBasePlayer *threat);	//   how long it takes to notice them, from the situation
 	bool LsHumanCrouchHolder();					// bot_ls_human 4: one of the bots that hold an angle crouched
 	bool LsHumanCtSmoke(int team);

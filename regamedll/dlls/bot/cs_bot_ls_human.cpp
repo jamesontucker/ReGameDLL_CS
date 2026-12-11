@@ -377,6 +377,19 @@ float CCSBot::LsHumanEcon()
 //         alertness (by name; the careful, the campers and the AWPers sharper, the aggressive less watchful on the
 //         move).
 // Tuned to the demos: the top tier (skill 95+) to two thirds fired back, lower ones less sharp (the cup: 0.77)
+// The last noise it heard came from where this enemy is (within 45 degrees of them, or 400 units): it was expecting
+// someone there. Gunfire elsewhere on the map isn't a reason to see this one sooner
+bool CCSBot::LsHumanNoiseThere(CBasePlayer *threat) const
+{
+	if ((m_noisePosition - threat->pev->origin).IsLengthLessThan(400.0f))
+		return true;
+	Vector2D a = (m_noisePosition - pev->origin).Make2D();
+	Vector2D b = (threat->pev->origin - pev->origin).Make2D();
+	if (a.NormalizeInPlace() < 1.0f || b.NormalizeInPlace() < 1.0f)
+		return false;
+	return DotProduct(a, b) > 0.7071f;
+}
+
 float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 {
 	float now = gpGlobals->time;
@@ -395,7 +408,7 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 	// (info: a sighting, a hit or a shot close by a little while ago - not the one just now: that's the flinch below)
 	float shotAgo = now - m_lsShotAtAt;
 	bool info = GetTimeSinceLastSawEnemy() < 3.0f || (GetTimeSinceAttacked() > 0.5f && GetTimeSinceAttacked() < 3.0f) || (shotAgo > 0.5f && shotAgo < 3.0f)
-		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM);
+		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM && LsHumanNoiseThere(threat));
 	bool holding = off < 15.0f && speed < 40.0f;
 
 	// (where it's looking sets most of it: an enemy coming out on its crosshair - the peeker checking that corner, the
@@ -434,7 +447,7 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 		alert -= 0.05f;
 	alert = Q_max(0.0f, Q_min(1.0f, alert));
 
-	float caught = Q_min(0.9f, s * (1.3f - 0.5f * sk) * (1.2f - 0.4f * alert));
+	float caught = Q_min(0.9f, s * (1.4f - 0.55f * sk) * (1.2f - 0.4f * alert));
 	m_lsNoticeOff = offN;
 	m_lsNoticeAlert = alert;
 	float d = 0.03f * RANDOM_FLOAT(0.0f, 1.0f) * (1.0f - sk);
@@ -482,7 +495,7 @@ bool CCSBot::LsHumanUnnoticed(CBasePlayer *threat)
 		if (stingAt < 1e8f)
 		{
 			float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));
-			float sting = stingAt + 0.3f + 0.35f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.2f * m_lsNoticeOff;
+			float sting = stingAt + 0.35f + 0.5f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.5f * m_lsNoticeOff;
 			if (sting < m_lsNoticeUntil)
 			{
 				m_lsNoticeUntil = sting;
