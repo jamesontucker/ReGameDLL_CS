@@ -5533,8 +5533,9 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	int nd = 0;
 	if (wl > 1.0f)
 		dirs[nd++] = want / wl;
-	if (sp > 20.0f)
-		dirs[nd++] = v / sp;
+	Vector2D vb = v + bot->pev->basevelocity.Make2D();
+	if (vb.IsLengthGreaterThan(8.0f))
+		dirs[nd++] = vb.Normalize();
 	for (int k = 0; k < nd; k++)
 	{
 		Vector2D d = dirs[k];
@@ -5554,8 +5555,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		{
 			want = want - d * along;
 		}
-		float va = DotProduct(v, d);
-		if (va > 10.0f)
+		// (a slide that way stopped - a conveyor's push too: it moves the body through basevelocity, the velocity reads 0 - temple's
+		// spawn floor carried the held runners the last 15 units over its lip)
+		float va = DotProduct(v + bot->pev->basevelocity.Make2D(), d);
+		if (va > 4.0f)
 			want = want - d * 250.0f;
 		*forward = want.x * c + want.y * sn;
 		*strafe = want.x * sn - want.y * c;
