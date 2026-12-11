@@ -2841,6 +2841,30 @@ struct TrainsAside
 };
 // Death Race: the two sides of a wall of death crates (the nav stops short of them on both sides) linked across,
 // both ways - a way once they're shot (a hull from one floor to the other meets crates and nothing else)
+// (out from a wall of death crates along an axis to the first nav area, over floor all the way: a corridor the nav has
+// no areas in - one a hull just fits, which its 25-unit grid misses - up to a wall of them; dustrun's bottom corridor
+// ends at two death crates no area is next to. nullptr: none, or the floor gives out)
+static CNavArea *DraceAreaOut(Vector p, int axis, float sgn, Vector *at)
+{
+	for (float ext = 0.0f; ext <= 640.0f; ext += 16.0f)
+	{
+		Vector q = p;
+		q[axis] += sgn * ext;
+		float z;
+		Vector n;
+		if (!GroundBelow(q + Vector(0, 0, 24.0f), 24.0f + 64.0f, &z, &n) || n.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+			return nullptr;
+		Vector f(q.x, q.y, z + 20.0f);
+		CNavArea *X = TheNavAreaGrid.GetNavArea(&f, 60.0f);
+		if (X)
+		{
+			*at = f;
+			return X;
+		}
+	}
+	return nullptr;
+}
+
 static void DraceCrateLinks(size_t n)
 {
 	int crates = LsDraceCrateCount();
@@ -2859,6 +2883,19 @@ static void DraceCrateLinks(size_t n)
 			b[axis] += off;
 			a.z = b.z = lo.z + 40.0f;
 			CNavArea *A = TheNavAreaGrid.GetNavArea(&a, 80.0f), *B = TheNavAreaGrid.GetNavArea(&b, 80.0f);
+			// (no area right by it: on out along the way to one, past more crates in the row too)
+			if (!A)
+			{
+				LsDraceCratesSolid(false);
+				A = DraceAreaOut(a, axis, -1.0f, &a);
+				LsDraceCratesSolid(true);
+			}
+			if (!B)
+			{
+				LsDraceCratesSolid(false);
+				B = DraceAreaOut(b, axis, 1.0f, &b);
+				LsDraceCratesSolid(true);
+			}
 			if (!A || !B || A == B || A->IsConnected(B, NUM_DIRECTIONS))
 				continue;
 			int ia = Index(A), ib = Index(B);
