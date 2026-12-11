@@ -51,7 +51,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
 // blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block, 16 an edge jump's line
 // squared only to 16 like the rest, 32 no brake while told to wait on a floor that ends ahead, 64 a full jump's pace not
-// from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined)
+// from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined,
+// 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -240,6 +241,11 @@ static void DeadlyHurts(std::vector<Box> &out)
 	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_water")) != nullptr)
 	{
 		if ((pEnt->pev->skin != CONTENTS_LAVA && pEnt->pev->skin != CONTENTS_SLIME) || !FStringNull(pEnt->pev->targetname))
+			continue;
+		// (slime too shallow to come up to the middle of a body - feet only - burns, it doesn't kill: run through, it's a way.
+		// deathrun_crash_egypt's 15-deep strip is its course's way north - runners crossed it at a run for about 60 health
+		// and the course with it in counted as deadly ended at a dead end, 0 of 12 lives past it; drtest2 512 off)
+		if (pEnt->pev->skin == CONTENTS_SLIME && pEnt->pev->maxs.z - pEnt->pev->mins.z < 36.0f && !Dr2Off(512))
 			continue;
 		Box b;
 		b.lo = pEnt->pev->origin + pEnt->pev->mins;
@@ -1720,7 +1726,7 @@ struct Trap
 	int kills = 0;						// runners it got this map
 };
 
-struct Tele { int from, to; Vector at; };
+struct Tele { int from, to; Vector at; Vector dest; bool hasDest = false; };	// (dest: where the trigger puts you first)
 
 // A door between two learned floors (nav generation doesn't connect through a closed door): linked,
 // and the button that opens it (a trap whose wiring moves it), if a runner can get to that button
@@ -2698,6 +2704,8 @@ static void Build()
 				tl.from = int(i);
 				tl.to = to;
 				tl.at = at;
+				tl.dest = pDest->pev->origin;
+				tl.hasDest = true;
 				s_teles.push_back(tl);
 				linked++;
 				continue;
@@ -2722,6 +2730,8 @@ static void Build()
 			tl.from = int(i);
 			tl.to = to;
 			tl.at = at;
+			tl.dest = pDest->pev->origin;
+			tl.hasDest = true;
 			s_teles.push_back(tl);
 			linked++;
 		}
@@ -4840,6 +4850,13 @@ void CCSBot::LsDrPathTick()
 						CBasePlayer *p = UTIL_PlayerByIndex(c);
 						if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT)
 							continue;
+						// (and nobody still on the spot it puts you: two put on one spot are stuck in each other for good -
+						// deathrun_crash_egypt's teleport onto the lid over its shaft stacked whole rounds of runners there; drtest2 256 off)
+						if (tl.hasDest && !Dr2Off(256) && (p->pev->origin - tl.dest).IsLengthLessThan(100.0f))
+						{
+							wait = true;
+							continue;
+						}
 						float apart = (p->pev->origin - pev->origin).Make2D().Length();
 						if (apart > 170.0f)
 							continue;
