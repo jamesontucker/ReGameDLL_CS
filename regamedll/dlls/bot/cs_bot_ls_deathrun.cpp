@@ -54,7 +54,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined,
 // 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly,
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
-// 2048 a slow runner may walk off a floor into a deadly drop, 4096 past a gap area's edge the area's edge is still the takeoff,
+// 2048 a slow runner may walk off a floor into a deadly drop, 4096 (OPT-IN) past a gap area's edge the floor's real lip is the takeoff
+// and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
 // 8192 runners crowd a gap's edge, no waiting for the one in front)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
@@ -5854,7 +5855,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// (past the nav area's edge with floor still under it and ahead: the floor's real lip is the edge - from there it goes on
 		// to the lip and jumps at the pace that gap takes, not backing up for a run at the area's edge it's already past. temple's
 		// first gap: its area ends 35 short of the real lip; runners who came onto it slowly stood past that edge wanting a full
-		// run, never in the takeoff window - the spawn conveyor crept them over, or the edge guard held them for the round; drtest2 4096 off)
+		// run, never in the takeoff window - the spawn conveyor crept them over, or the edge guard held them for the round. OPT-IN,
+		// drtest2 4096: on it cost deathrun_death 30 points through its opening, temple no better)
 		bool pastArea = false;
 		// (only onto a floor that stays put - world or a still brush, not a turning pillar or a train: deathrun_death's start
 		// jumps onto its turning pillars want the area's edge and the full run, 82% -> 53% through its opening with the lip)
@@ -5867,7 +5869,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			return !hit || FNullEnt(hit) || hit == INDEXENT(0) || (VARS(hit)->avelocity.Length() < 1.0f && VARS(hit)->velocity.Length() < 1.0f
 				&& !FClassnameIs(VARS(hit), "func_rotating") && !FClassnameIs(VARS(hit), "func_train") && !FClassnameIs(VARS(hit), "func_tracktrain"));
 		};
-		if ((toEdge < -2.0f || now < r.lipRunUntil) && !r.climb && r.hopSpeed <= 0.0f && !Dr2Off(4096) && stillFloor(r.landing) && stillFloor(bot->pev->origin - Vector(0, 0, HalfHumanHeight)))
+		if ((toEdge < -2.0f || now < r.lipRunUntil) && !r.climb && r.hopSpeed <= 0.0f && Dr2Off(4096) && stillFloor(r.landing) && stillFloor(bot->pev->origin - Vector(0, 0, HalfHumanHeight)))
 		{
 			float feetZ = bot->pev->origin.z - HalfHumanHeight;
 			for (float a = 0.0f; a <= 64.0f; a += 4.0f)
@@ -6064,9 +6066,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				{
 					// (backing up for a run got nowhere - a crowd of runners behind, solid to each other: temple's first gap had a dozen
 					// at its edge backing into each other for whole rounds - or a mate right behind: on to the floor's real lip, which
-					// has run-up room before it, and judged from there; drtest2 4096 off)
+					// has run-up room before it, and judged from there; opt-in with the above, drtest2 4096)
 					bool blocked = false;
-					if (!Dr2Off(4096) && r.hopSpeed <= 0.0f && !r.climb)
+					if (Dr2Off(4096) && r.hopSpeed <= 0.0f && !r.climb)
 					{
 						if (now - r.backSetAt < 2.0f && DotProduct(r.backFrom - o, r.gapDir) < 12.0f)
 							blocked = true;
