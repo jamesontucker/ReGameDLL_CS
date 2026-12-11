@@ -284,6 +284,21 @@ def main():
     check("fight 1 hold still stays", m and float(m.group(1)) < 4.0, st)
     a("test god %d 1" % c)
     a("test god %d 1" % t)
+    # fight 1 against someone in god mode (practice's god tool): both still shoot - a skilled bot's
+    # "hold fire at spawn protection" left whole drills silent (the god target of the drill sims)
+    R.set("sv_restartround", 1)	# (the fight above may have killed one)
+    time.sleep(3)
+    a("test god %d 1" % c)
+    a("test god %d 1" % t)
+    a("place %d %.1f %.1f %.1f %.0f 0 stand hold 0" % (c, cx, cy, cz, yaw))
+    a("place %d %.1f %.1f %.1f %.0f 0 stand hold 0" % (t, tx, ty, tz, back))
+    time.sleep(1.5)
+    a("place %d %.1f %.1f %.1f %.0f 0 stand hold 1 0 48" % (c, cx, cy, cz, yaw))
+    a("place %d %.1f %.1f %.1f %.0f 0 stand hold 1 0 48" % (t, tx, ty, tz, back))
+    time.sleep(6)
+    st = a("test stats")
+    sh = re.findall(r"(\d+):hold:f1:[^ ]*shots=(\d+)", st)
+    check("fight 1 at a god-mode target: both holders fire", len(sh) == 2 and all(int(x[1]) > 0 for x in sh), st)
     ans = a("free all")
     check("free all", ans.startswith("free ") and ans != "free 0", ans)
 
@@ -403,6 +418,25 @@ def tuscan():
                 got = f
     check("tuscan CT to A fight 1 turns on the T that shoots it", got, got)
     check("tuscan CT to A stays on its spot while alive (drift %.1f u, %d samples)" % (dr, alive_s), dr < 4.0 and alive_s > 0)
+    a("free all")
+
+    # a long fight-1 hold at someone in god mode, as the drill sims' 45 s phase: still firing at the end
+    # (its gun used to run dry, and it stood there with the knife)
+    R.set("sv_restartround", 1)
+    time.sleep(3)
+    for i in ct + tt:
+        a("test god %d 1" % i)
+    a("place %d 209 -500 228 110 0 stand hold 1 0" % ct[1])	# (facing Top mid this time)
+    a("place %d 100 -200 228 -70 0 stand strafe 0 0 120" % tt[0])
+    def shots_of(i):
+        m = re.search(r"(?:^| )%d:[^ ]*shots=(\d+)" % i, a("test stats"))
+        return int(m.group(1)) if m else -1
+    time.sleep(35)
+    s35 = shots_of(ct[1])
+    time.sleep(12)
+    s47 = shots_of(ct[1])
+    check("tuscan 47 s fight-1 hold at a god-mode target: still firing at the end (%d -> %d shots)" % (s35, s47), s35 > 0 and s47 > s35,
+          a("test fight %d" % ct[1]))
     a("free all")
 
     # Banana, fight 1: on its spot at once (T side, a T bot near)

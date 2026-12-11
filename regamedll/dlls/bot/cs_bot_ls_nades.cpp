@@ -483,6 +483,10 @@ bool CCSBot::LsNadeGunUp()
 void CCSBot::LsNadeUpdate()
 {
 	LS_PROF("LsNadeUpdate");
+	// (Loner-Strike: practice - a bot held on a drill spot throws nothing of its own; a show's throw is
+	// the practice code's)
+	if (LS_PRAC && LsPracHolding(this))
+		return;
 	float now = gpGlobals->time;
 	CBasePlayerWeapon *pWeapon = GetActiveWeapon();
 

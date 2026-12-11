@@ -2286,6 +2286,8 @@ void LsPracTapFired(CBasePlayer *pPlayer);
 void LsPracTapUp(CBasePlayer *pPlayer);
 int LsPracThreat(const CBasePlayer *me, const CBasePlayer *pPlayer);	// 1: a placed bot that doesn't fight leaves them alone
 float LsPracReaction(const CBasePlayer *me, float reaction);
+bool LsPracHolding(const CBasePlayer *me);		// a bot placed on a drill spot (no grenades of its own)
+bool LsPracFightsBack(const CBasePlayer *me);	// a placed bot with fight 1 (it shoots at someone in god mode too)
 void LsPracDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void Bot_LsPlanCommand();				// ls_plan
 int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke

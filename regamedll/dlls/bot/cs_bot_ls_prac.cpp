@@ -129,7 +129,7 @@ struct Placed
 	float phaseUntil = 0.0f, offset = 0.0f, goalOffset = 0.0f;
 	Vector goal, peekAt;
 	float lookYaw = 0.0f, lookPitch = 0.0f, nextLook = 0.0f;
-	float nextJump = 0.0f, crouchUntil = 0.0f, nextCrouch = 0.0f, nextPath = 0.0f, counterUntil = 0.0f;
+	float nextJump = 0.0f, crouchUntil = 0.0f, nextCrouch = 0.0f, nextPath = 0.0f, counterUntil = 0.0f, nextGun = 0.0f;
 	bool jumpNow = false;
 	// for the tests
 	float maxDrift = 0.0f, maxOver = 0.0f, maxSide = 0.0f;
@@ -1095,6 +1095,17 @@ int LsPracThreat(const CBasePlayer *me, const CBasePlayer *pPlayer)
 	return b && !b->fight ? 1 : 0;
 }
 
+bool LsPracHolding(const CBasePlayer *me)
+{
+	return PlacedOf(me) != nullptr;
+}
+
+bool LsPracFightsBack(const CBasePlayer *me)
+{
+	Placed *b = PlacedOf(me);
+	return b && b->fight;
+}
+
 float LsPracReaction(const CBasePlayer *me, float reaction)
 {
 	Placed *b = PlacedOf(me);
@@ -1442,6 +1453,22 @@ void CCSBot::LsPracPostUpdate()
 		return;
 	float now = gpGlobals->time;
 	ResetStuckMonitor();
+	// (a held spot is held with the gun: a bot's own "knife out while it's quiet" left a fight-1 holder
+	// swinging a knife at someone 200 u off, never firing)
+	if (now >= b->nextGun)
+	{
+		b->nextGun = now + 0.5f;
+		// (and a fight-1 holder never runs dry: a drill's bot shoots back for as long as the drill goes -
+		// at someone in god mode it emptied its gun in under a minute and stood there with the knife)
+		for (int slot = PRIMARY_WEAPON_SLOT; b->fight && slot <= PISTOL_SLOT; slot++)
+		{
+			CBasePlayerWeapon *w = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[slot]);
+			if (w && w->pszAmmo1() && w->m_iPrimaryAmmoType > 0 && w->iMaxAmmo1() > 0 && m_rgAmmo[w->m_iPrimaryAmmoType] == 0)
+				GiveAmmo(w->iMaxAmmo1(), w->pszAmmo1(), w->iMaxAmmo1());
+		}
+		if (IsUsingKnife() || (IsUsingGrenade() && !m_isWaitingToTossGrenade))
+			EquipBestWeapon(MUST_EQUIP);
+	}
 	if (b->duck)
 		Crouch();
 	else if (!b->crouch || now >= b->crouchUntil)
@@ -2032,8 +2059,12 @@ void CmdTest()
 		{
 			CCSBot *me = static_cast<CCSBot *>(p);
 			CBasePlayer *e = me->GetEnemy();
-			Answer("fight enemy=%d vis=%d attacking=%d aiming=%d disp=%d wpn=%d", e ? e->entindex() : 0, me->IsEnemyVisible() ? 1 : 0,
-				me->IsAttacking() ? 1 : 0, me->IsAimingAtEnemy() ? 1 : 0, int(me->GetDisposition()), p->m_pActiveItem ? p->m_pActiveItem->m_iId : 0);
+			CBasePlayerWeapon *gun = static_cast<CBasePlayerWeapon *>(p->m_rgpPlayerItems[PISTOL_SLOT]);
+			CBasePlayerWeapon *prim = static_cast<CBasePlayerWeapon *>(p->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
+			Answer("fight enemy=%d vis=%d attacking=%d aiming=%d disp=%d wpn=%d pistol=%d:%d:%d primary=%d:%d", e ? e->entindex() : 0, me->IsEnemyVisible() ? 1 : 0,
+				me->IsAttacking() ? 1 : 0, me->IsAimingAtEnemy() ? 1 : 0, int(me->GetDisposition()), p->m_pActiveItem ? p->m_pActiveItem->m_iId : 0,
+				gun ? gun->m_iId : 0, gun ? gun->m_iClip : -1, gun && gun->m_iPrimaryAmmoType > 0 ? p->m_rgAmmo[gun->m_iPrimaryAmmoType] : -1,
+				prim ? prim->m_iId : 0, prim ? prim->m_iClip : -1);
 		}
 	}
 	else if (FStrEq(what, "open"))
