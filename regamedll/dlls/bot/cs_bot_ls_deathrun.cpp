@@ -5320,6 +5320,34 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 	bool wallAhead = DraceWallAhead(myToEnd, &wallNear);
 	bool needGun = stalled > 0.0f || (!LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && wallAhead);
 	float openerReach = 900.0f + 200.0f * stalled, openerBack = 700.0f + 200.0f * stalled;
+	// (stalled: the floors it can get to from here without going through a wall still standing - badday's uzi crates
+	// up past a wall of their own had its runners off to one, back, and off to the next, the round out)
+	std::vector<unsigned char> canReach;
+	if (stalled > 0.0f)
+	{
+		int from = Index(m_lastKnownArea ? m_lastKnownArea : AreaAt(pev->origin));
+		if (from >= 0 && size_t(from) < s_out.size())
+		{
+			canReach.assign(s_out.size(), 0);
+			std::vector<int> q(1, from);
+			canReach[from] = 1;
+			for (size_t h = 0; h < q.size() && q.size() < 4000; h++)
+				for (int nb : s_out[q[h]])
+				{
+					if (nb < 0 || size_t(nb) >= canReach.size() || canReach[nb])
+						continue;
+					int cl = CrateLinkOf(q[h], nb);
+					bool closed = false;
+					if (cl >= 0)
+						for (int c : s_crateLinks[cl].crates)
+							closed = closed || (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c));
+					if (closed)
+						continue;
+					canReach[nb] = 1;
+					q.push_back(nb);
+				}
+		}
+	}
 	bool god = LsDraceGodLeft(this) > 2.0f;
 	Vector eyes = pev->origin + pev->view_ofs;
 	float feet = pev->origin.z - HalfHumanHeight;
@@ -5375,6 +5403,8 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 			// (one on this side of the wall: past it, it's no use for it - and the way to it is through the wall;
 			// simple's stalled runners went for the uzi beyond theirs and turned back at once, over and over)
 			if (wallNear >= 0.0f && s_toEnd[ai] < wallNear - 50.0f)
+				continue;
+			if (!canReach.empty() && (size_t(ai) >= canReach.size() || !canReach[ai]))
 				continue;
 			want *= 0.25f;
 		}
@@ -5723,7 +5753,9 @@ int CCSBot::LsDraceRunTick()
 		else
 			return 0;
 	}
-	if (now >= r.crateNextAt && r.gateWait < 0)
+	// (on its feet on the floor it knows it's on: a pick made in the air, just over abo's pool, pathed from the pool's
+	// area - back to its edge and in again)
+	if (now >= r.crateNextAt && r.gateWait < 0 && (pev->flags & FL_ONGROUND) && m_lastKnownArea && m_lastKnownArea->Contains(&pev->origin))
 	{
 		r.crateNextAt = now + RANDOM_FLOAT(0.3f, 0.5f);
 		int c = LsDraceCratePick(myToEnd, leader);
@@ -6509,6 +6541,34 @@ void CCSBot::LsDrPathTick()
 						continue;
 					if (left(p->pev->origin, o.sqAt) < mineLeft)
 						queue = true;
+				}
+				// (tight going - a few units of room - and someone close ahead, on this lane or another through the same
+				// crates: a step back till they're on; bodies bumping in dustrun's maze pushed runners into its crates. The
+				// lower index goes when two face each other)
+				if (!queue && q.room < 10.0f)
+				{
+					Vector2D fwd = (q.pts[r.sqAt] - pev->origin).Make2D();
+					if (fwd.IsLengthGreaterThan(1.0f))
+					{
+						fwd = fwd.Normalize();
+						for (int c = 1; c <= gpGlobals->maxClients && !queue; c++)
+						{
+							CBasePlayer *p = UTIL_PlayerByIndex(c);
+							if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT)
+								continue;
+							Vector2D rel = (p->pev->origin - pev->origin).Make2D();
+							float dist = rel.Length();
+							if (dist > 44.0f || dist < 1.0f || Q_fabs(p->pev->origin.z - pev->origin.z) > 40.0f)
+								continue;
+							if (DotProduct(rel / dist, fwd) < 0.4f)
+								continue;
+							Vector2D theirFwd = p->pev->velocity.Make2D();
+							bool facing = theirFwd.IsLengthGreaterThan(20.0f) && DotProduct(theirFwd.Normalize(), fwd) < -0.4f;
+							if (facing && c > idx)
+								continue;
+							queue = true;
+						}
+					}
 				}
 				if (queue && q.room < 24.0f)
 				{
