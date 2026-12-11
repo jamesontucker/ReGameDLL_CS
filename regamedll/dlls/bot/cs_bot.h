@@ -2258,8 +2258,8 @@ void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
 struct LsLineup
 {
 	int id = 0, kind = 0, how = 0, n = 0, side = 0;
-	Vector at, vel, pv, land, src;
-	bool hasSrc = false;
+	Vector at, vel, pv, land, src, rel;	// (rel: a jump throw's origin when it left the hand)
+	bool hasSrc = false, hasRel = false;
 	float pitch = 0.0f, yaw = 0.0f, r = 0.0f;
 	char name[48] = "", tip[48] = "";
 };

@@ -16,7 +16,8 @@
 *           preview <pl> <0|1> | trail <pl> <secs> | clear [pl]
 *           place <bot> x y z yaw pitch <stand|duck> <hold|strafe|rush|peek> <fight 0|1> [react_ms] [width]
 *                 [speed=] [pattern=0-5] [jump=0|1] [crouch=0|1] [look=static|player|away]
-*           free <bot|all> | plant x y z | show <bot> <id> | simland <kind> x y z vx vy vz [1.6|1.7]
+*           free <bot|all> | plant x y z | break <*N|targetname> | show <bot> <id>
+*           simland <kind> x y z vx vy vz [1.6|1.7] | simland <id>
 *           tap|nospread|pen|hits <pl> <0|1> | ev | lineups
 *           test god|randspot|throw|bots|sites|tp|where|open|showst|fight|stats ... (bench tests only)
 *   Answers and events: docs in ~/loner-strike-bench/practice-plan/BUILD-SPEC.md section 1.
@@ -148,6 +149,8 @@ struct Show
 	Vector to;
 	bool letGo = false;
 	float fuse = 1.45f;			// (the fuse that pops it on the same think as the saved one)
+	Vector takeoff, dir;		// (a jump throw: where the jump starts, and the run-up's way)
+	bool runup = false, jumped = false;
 };
 
 Player s_pl[MAX_CLIENTS + 1];
@@ -336,10 +339,28 @@ bool Simulate(int kind, const Vector &src, const Vector &vel, float spawnTime, e
 	if (keepPath)
 		out->path.push_back(o);
 
+	// (a grenade that touches a see-through breakable - a vent grate, a window - breaks it: the
+	// breakable's BreakTouch. Its own BounceTouch has already turned it round at twice the speed, and the
+	// clip after turns it back on through the gap: from then on the flight goes through where it was)
+	std::vector<edict_t *> broke;
+	auto trace = [&](const Vector &a, const Vector &b, TraceResult *tr) {
+		UTIL_TraceLine(a, b, dont_ignore_monsters, owner, tr);
+		for (int k = 0; k < 4 && tr->pHit && std::find(broke.begin(), broke.end(), tr->pHit) != broke.end(); k++)
+		{
+			float f = tr->flFraction;
+			edict_t *gone = tr->pHit;
+			Vector from = tr->vecEndPos;
+			UTIL_TraceLine(from, b, dont_ignore_monsters, gone, tr);
+			tr->flFraction = f + (1.0f - f) * tr->flFraction;
+			tr->fStartSolid = tr->fAllSolid = 0;
+		}
+	};
 	auto touch = [&](TraceResult &tr) {
 		CBaseEntity *pHit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
 		if (pHit && FClassnameIs(pHit->pev, "func_breakable") && pHit->pev->rendermode != kRenderNormal)
 		{
+			if (pHit->pev->solid != SOLID_NOT && std::find(broke.begin(), broke.end(), tr.pHit) == broke.end())
+				broke.push_back(tr.pHit);
 			v = v * -2.0f;
 			return;
 		}
@@ -401,7 +422,7 @@ bool Simulate(int kind, const Vector &src, const Vector &vel, float spawnTime, e
 		CheckVel(v);
 		Vector move = v * dt;
 		TraceResult tr;
-		UTIL_TraceLine(o, o + move, dont_ignore_monsters, owner, &tr);
+		trace(o, o + move, &tr);
 		if (tr.flFraction != 0.0f)
 			o = tr.vecEndPos;
 		if (tr.flFraction < 1.0f || tr.fStartSolid)
@@ -442,7 +463,7 @@ bool Simulate(int kind, const Vector &src, const Vector &vel, float spawnTime, e
 			{
 				float scale = (1.0f - tr.flFraction) * dt * 0.9f;
 				TraceResult tr2;
-				UTIL_TraceLine(o, o + v * scale, dont_ignore_monsters, owner, &tr2);
+				trace(o, o + v * scale, &tr2);
 				if (tr2.flFraction != 0.0f)
 					o = tr2.vecEndPos;
 				if (tr2.flFraction < 1.0f || tr2.fStartSolid)
@@ -925,7 +946,7 @@ void LsPracThrow(CBasePlayer *pPlayer, int kind, Vector *src, Vector *vel)
 	if (!s || s->natural || s->l.kind != kind || s->state < SH_AIM)
 		return;
 	if (s->l.hasSrc)
-		*src = s->l.src;
+		*src = s->l.src;	// (with rel= and no src=: worked out in CmdShow)
 	*vel = s->l.vel;
 }
 
@@ -1139,12 +1160,24 @@ void CCSBot::LsPracDriveMe(float *forward, float *strafe, unsigned short *button
 		}
 		else if (s->state >= SH_GO && s->natural && s->l.how == HOW_RUN)
 			wish = Forward(0, s->l.yaw) * 250.0f;
+		else if (s->state >= SH_GO && s->l.how == HOW_JUMP && s->runup)
+			wish = s->dir * 250.0f;
 		if (s->state >= SH_SETTLE && s->state != SH_WALK)
 			Keys(this, wish, forward, strafe, buttons);
 		if (s->l.how == HOW_DUCK && s->state >= SH_AIM)
 			HoldDuck(this, buttons);
-		if (s->l.how == HOW_JUMP && s->state == SH_GO && (pev->flags & FL_ONGROUND) && now - s->phaseAt < 0.3f)
-			*buttons |= IN_JUMP;
+		if (s->l.how == HOW_JUMP && s->state == SH_GO)
+		{
+			bool ground = (pev->flags & FL_ONGROUND) != 0;
+			if (!ground && now - s->phaseAt > 0.05f)
+				s->jumped = true;
+			// (off the ground at the jump's start: at once standing, at the take-off spot after a run-up)
+			bool go = !s->runup ? now - s->phaseAt < 0.3f
+				: s->natural ? now - s->phaseAt > 0.45f
+				: DotProduct(pev->origin - s->takeoff, s->dir) > -8.0f || now - s->phaseAt > 1.2f;
+			if (ground && !s->jumped && go)
+				*buttons |= IN_JUMP;
+		}
 		return;
 	}
 	Placed *b = PlacedOf(this);
@@ -1440,7 +1473,8 @@ void CCSBot::LsPracPostUpdate()
 			}
 			else if (l.how == HOW_JUMP)
 			{
-				if ((!(pev->flags & FL_ONGROUND) && pev->velocity.z <= (s->natural ? RANDOM_FLOAT(-150.0f, 200.0f) : l.pv.z + 60.0f)) || now - s->phaseAt > 0.8f)
+				if ((!(pev->flags & FL_ONGROUND) && pev->velocity.z <= (s->natural ? RANDOM_FLOAT(-150.0f, 200.0f) : l.pv.z + 60.0f))
+					|| now - s->phaseAt > (s->runup ? 2.0f : 0.8f))
 					s->letGo = true;
 			}
 			break;
@@ -1702,6 +1736,24 @@ void LsPracStep()
 namespace
 {
 
+// A lineup's grenade start point. src= is the real one. A jump throw with no src= but its release
+// point (rel=): the game's own throw from there, the view and the thrower's speed then - exact too.
+// Neither: rebuilt from where they stood and the view (close, not exact). True when exact.
+bool LineupSrc(LsLineup &l)
+{
+	if (l.hasSrc)
+		return true;
+	Vector vel;
+	if (l.hasRel)
+	{
+		ThrowFrom(l.rel + VEC_VIEW, l.pitch, l.yaw, l.pv, &l.src, &vel);
+		l.hasSrc = true;
+		return true;
+	}
+	ThrowFrom(l.at + (l.how == HOW_DUCK ? VEC_DUCK_VIEW : VEC_VIEW), l.pitch, l.yaw, g_vecZero, &l.src, &vel);
+	return false;
+}
+
 bool LineupOrNone(int id, LsLineup *l, const char *word)
 {
 	if (id > 0 && LsPlansLineup(id, l))
@@ -1826,6 +1878,8 @@ void CmdShow(bool natural)
 				l.how = k;
 		l.at = p->pev->origin;
 	}
+	// (test throw ... jump run: a running jump - a few steps, then off)
+	bool natRun = natural && l.how == HOW_JUMP && FStrEq(CMD_ARGV(8), "run");
 	Show &s = s_sh[p->entindex()];
 	s = Show();
 	s.uid = Uid(p);
@@ -1839,14 +1893,14 @@ void CmdShow(bool natural)
 	{
 		s.to = p->pev->origin;
 		s.state = SH_AIM;
+		s.runup = natRun;
+		s.dir = Forward(0, l.yaw);
 	}
 	else
 	{
 		s.to = l.at;
-		Vector src = l.src, vel;
-		if (!l.hasSrc)
-			ThrowFrom(l.at + (l.how == HOW_DUCK ? VEC_DUCK_VIEW : VEC_VIEW), l.pitch, l.yaw, g_vecZero, &src, &vel);
-		s.fuse = FuseNear(l.kind, src, l.vel, l.land, p->edict());
+		s.exact = LineupSrc(s.l);	// (the grenade leaves from this exactly: LsPracThrow)
+		s.fuse = FuseNear(l.kind, s.l.src, l.vel, l.land, p->edict());
 		if (l.how == HOW_DUCK)
 			s.to.z += 18.0f;	// (a crouched origin: it walks there standing)
 		// a running throw: from a few steps back along it, if there's floor
@@ -1858,6 +1912,27 @@ void CmdShow(bool natural)
 			if (tr.flFraction >= 1.0f && !tr.fStartSolid)
 				s.to = back;
 		}
+		// a jump throw: it really jumps - from where the jump started (worked out from its release point
+		// and its speed then, when it has rel=), with a run-up along it when it was a running jump
+		if (l.how == HOW_JUMP)
+		{
+			s.takeoff = l.hasRel ? JumpStart(p, l.rel, l.pv) : l.at;
+			s.to = s.takeoff;
+			Vector flat(l.pv.x, l.pv.y, 0.0f);
+			if (flat.Length() > 50.0f)
+			{
+				s.dir = flat.Normalize();
+				// (the run-up: as long as the speed takes to build, if there's floor)
+				float need = clamp(float(flat.Length()) * 0.45f, 40.0f, 130.0f);
+				TraceResult tr;
+				UTIL_TraceHull(s.takeoff, s.takeoff - s.dir * need, ignore_monsters, human_hull, p->edict(), &tr);
+				if (!tr.fStartSolid && tr.flFraction * need >= 32.0f)
+				{
+					s.to = s.takeoff - s.dir * (need * tr.flFraction - 4.0f);
+					s.runup = true;
+				}
+			}
+		}
 		s.state = SH_WALK;
 		me->DestroyPath();
 	}
@@ -1866,6 +1941,39 @@ void CmdShow(bool natural)
 	if (b && !natural)
 		b->on = false;	// (a shown lineup frees it; a test throw leaves it on its spot after)
 	Answer(natural ? "throw ok" : "show ok");
+}
+
+// ls_prac break <*N|targetname>: that func_breakable broken now, as a shot breaks it - the gibs, the
+// sound, its targets fired - with no explosion damage to anyone. Already broken ones count as broken.
+void CmdBreak()
+{
+	const char *w = CMD_ARGV(2);
+	int found = 0;
+	CBaseEntity *e = nullptr;
+	while (*w && (e = UTIL_FindEntityByClassname(e, "func_breakable")))
+	{
+		bool match = w[0] == '*' ? (!FStringNull(e->pev->model) && FStrEq(STRING(e->pev->model), w))
+			: (!FStringNull(e->pev->targetname) && FStrEq(STRING(e->pev->targetname), w));
+		if (!match)
+			continue;
+		found++;
+		CBreakable *b = static_cast<CBreakable *>(e);
+		if (b->pev->solid == SOLID_NOT || b->pev->deadflag == DEAD_DEAD)
+			continue;
+		int magnitude = b->pev->impulse;
+		b->pev->impulse = 0;		// (an explosive one: no blast)
+		g_vecAttackDir = Vector(0, 0, -1);
+		b->pev->takedamage = DAMAGE_NO;
+		b->pev->deadflag = DEAD_DEAD;
+		b->pev->effects = EF_NODRAW;
+		b->Die();
+		b->pev->impulse = magnitude;	// (as it was, for the next round's)
+		b->pev->nextthink = b->pev->ltime + 0.1f;
+	}
+	if (found)
+		Answer("break ok %d", found);
+	else
+		Answer("break none");
 }
 
 void CmdPlant()
@@ -2035,6 +2143,21 @@ void CmdTest()
 		else
 			Answer("where none");
 	}
+	else if (FStrEq(what, "brk"))
+	{
+		// test brk <*N|targetname>: is that breakable whole
+		std::string out;
+		CBaseEntity *e = nullptr;
+		const char *w = CMD_ARGV(3);
+		while ((e = UTIL_FindEntityByClassname(e, "func_breakable")))
+		{
+			bool match = w[0] == '*' ? (!FStringNull(e->pev->model) && FStrEq(STRING(e->pev->model), w))
+				: (!FStringNull(e->pev->targetname) && FStrEq(STRING(e->pev->targetname), w));
+			if (match)
+				out += UTIL_VarArgs("%ssolid=%d dead=%d", out.empty() ? "" : " ", e->pev->solid != SOLID_NOT ? 1 : 0, e->pev->deadflag == DEAD_DEAD ? 1 : 0);
+		}
+		Answer("brk %s", out.empty() ? "none" : out.c_str());
+	}
 	else if (FStrEq(what, "showst"))
 	{
 		// test showst <bot>: where a show or test throw is up to
@@ -2153,14 +2276,8 @@ void LsPracCommand()
 				return;
 			r.kind = l.kind;
 			r.vel = l.vel;
+			exact = LineupSrc(l);
 			r.src = l.src;
-			if (!l.hasSrc)
-			{
-				// (no src= in it: rebuilt from where they stood and the view - close, not exact)
-				Vector vel;
-				ThrowFrom(l.at + (l.how == HOW_DUCK ? VEC_DUCK_VIEW : VEC_VIEW), l.pitch, l.yaw, g_vecZero, &r.src, &vel);
-				exact = false;
-			}
 			r.ev = EventFor(p, r.kind);
 			r.fuse = FuseNear(r.kind, r.src, r.vel, l.land, p->edict());
 		}
@@ -2307,9 +2424,30 @@ void LsPracCommand()
 		CmdPlant();
 		return;
 	}
+	if (FStrEq(what, "break"))
+	{
+		CmdBreak();
+		return;
+	}
 	if (FStrEq(what, "show"))
 	{
 		CmdShow(false);
+		return;
+	}
+	if (FStrEq(what, "simland") && CMD_ARGC() == 3 && !KindId(CMD_ARGV(2)))
+	{
+		// simland <throwid>: a lineup's landing as a rethrowid of it flies (its own start point and speed)
+		LsLineup l;
+		if (!LineupOrNone(Q_atoi(CMD_ARGV(2)), &l, "simland"))
+			return;
+		bool exact = LineupSrc(l);
+		Sim sim;
+		if (!Simulate(l.kind, l.src, l.vel, gpGlobals->time, nullptr, &sim, 0, FuseNear(l.kind, l.src, l.vel, l.land, nullptr)))
+		{
+			Answer("simland none");
+			return;
+		}
+		Answer("simland %.1f %.1f %.1f %.2f%s", sim.pop.x, sim.pop.y, sim.pop.z, sim.secs, exact ? "" : " inexact");
 		return;
 	}
 	if (FStrEq(what, "simland"))
@@ -2354,5 +2492,5 @@ void LsPracCommand()
 		CmdTest();
 		return;
 	}
-	Answer("usage rethrow|rethrowid|back|goto|mark|preview|trail|clear|place|free|plant|show|simland|tap|nospread|pen|hits|ev|lineups");
+	Answer("usage rethrow|rethrowid|back|goto|mark|preview|trail|clear|place|free|plant|break|show|simland|tap|nospread|pen|hits|ev|lineups");
 }

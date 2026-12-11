@@ -458,10 +458,161 @@ def tuscan():
     a("free all")
 
 
+def setup_two():
+    for k, v in [("bot_ls_practice", 1), ("ls_prac_test", 1), ("mp_round_infinite", 1), ("mp_freezetime", 0), ("bot_join_after_player", 0),
+                 ("bot_quota", 0), ("mp_autoteambalance", 0), ("mp_limitteams", 0)]:
+        R.set(k, v)
+    R.cmd("bot_kick")
+    R.cmd("bot_add_ct")
+    time.sleep(0.6)
+    R.cmd("bot_add_t")
+    time.sleep(1.5)
+    R.set("sv_restartround", 1)
+    time.sleep(3)
+    b = bots()
+    ct = [i for i, (t, al) in sorted(b.items()) if t == "ct"]
+    tt = [i for i, (t, al) in sorted(b.items()) if t == "t"]
+    for i in ct + tt:
+        a("test god %d 1" % i)
+    return (ct[0] if ct else 0), (tt[0] if tt else 0)
+
+
+def land_after(cmd, pl, secs=12):
+    pump()
+    EV.clear()
+    ans = a(cmd)
+    e = wait_ev(land_of(pl), secs)
+    return ans, (xyz(e)[0] if e else None)
+
+
+def jump():
+    """de_dust2: a running jump throw saved with /savethrow (rel=), then rethrown from its release point"""
+    c, t = setup_two()
+    check("jump: bots up", c and t)
+    if not (c and t):
+        return
+    sw = a("test where %d" % t).split()
+    a("place %d %s %s %s 0 0 stand hold 0" % (t, sw[1], sw[2], sw[3]))	# (the T out of the way, held)
+    home = a("test where %d" % c).split()
+    o = a("test open %s %s %s 280" % tuple(home[1:4])).split()
+    check("jump: room to run", len(o) == 5, " ".join(o))
+    if len(o) != 5:
+        return
+    yaw = float(o[4])
+    a("place %d %s %s %s %.0f 0 stand hold 0" % (c, home[1], home[2], home[3], yaw))
+    time.sleep(1)
+    ans, first = land_after("test throw %d he -15 %.0f jump run" % (c, yaw), c, 15)
+    check("jump: a running jump throw lands", first, ans)
+    if not first:
+        return
+    time.sleep(0.5)
+    sv = R.cmd("ls_plan savethrow %d jump check" % c)
+    lsp = os.path.join(CSTRIKE, "maps", "de_dust2.lsp")
+    line = ""
+    for _ in range(10):
+        if os.path.exists(lsp):
+            ls = [l for l in open(lsp, errors="replace") if l.startswith("throw") and "name=jump check" in l]
+            if ls:
+                line = ls[-1].strip()
+                break
+        time.sleep(0.3)
+    check("jump: /savethrow wrote it with rel=", "how=jump" in line and " rel=" in line, line[:300] or sv.strip()[:200])
+    if " rel=" not in line:
+        return
+    v = lambda k: [float(x) for x in re.search(r" %s=([-\d.,]+)" % k, line).group(1).split(",")]
+    tid = int(re.search(r"id=(\d+)", line).group(1))
+    at, src, rel = v("at"), v("src"), v("rel")
+    print("     at %s src %s rel %s  src-at %.1f u, src-rel %.1f u" % (at, src, rel, dist(src, at), dist(src, rel)))
+    ls = []
+    for k in range(2):
+        ans, p = land_after("rethrowid %d %d" % (c, tid), c)
+        check("jump: rethrowid %d answers exact" % k, ans == "rethrow ok he", ans)
+        if p:
+            ls.append(p)
+    check("jump: rethrowid twice lands at the same spot as the throw (%s vs %s)" % (ls, first),
+          len(ls) == 2 and max(dist(p, first) for p in ls) < TOL and dist(ls[0], ls[1]) < TOL)
+    sl = a("simland %d" % tid).split()
+    check("jump: simland <id> predicts it", len(sl) >= 4 and dist(tuple(map(float, sl[1:4])), first) < TOL, " ".join(sl))
+    # the library: the same throw with no src= (from rel=, the game's own throw - exact), and with its take-off
+    # spot far from where it left the hand (past the old 120 u reach of src=)
+    nosrc = re.sub(r" src=[-\d.,]+", "", line).replace("id=%d " % tid, "id=5101 ").replace("name=jump check", "name=no src")
+    far = re.sub(r" at=[-\d.,]+", " at=%.1f,%.1f,%.1f" % (rel[0] - 150.0, rel[1], rel[2]), line).replace("id=%d " % tid, "id=5102 ").replace("name=jump check", "name=far take-off")
+    with open(os.path.join(CSTRIKE, "maps", "de_dust2.lineups.lsp"), "w") as fh:
+        fh.write("lsp 1\n" + nosrc + "\n" + far + "\n")
+    check("jump: library lines read", "5101" in a("lineups") and "5102" in a("lineups"), a("lineups"))
+    for lid in (5101, 5102):
+        ans, p = land_after("rethrowid %d %d" % (c, lid), c)
+        check("jump: rethrowid %d exact and on it (%s)" % (lid, p), ans == "rethrow ok he" and p and dist(p, first) < TOL, ans)
+    # show: the bot runs up, really jumps and throws it
+    a("free %d" % c)
+    R.set("bot_stop", 0)
+    pump()
+    EV.clear()
+    ans = a("show %d %d" % (c, tid))
+    e = wait_ev(lambda e: e.startswith("shown %d %d" % (c, tid)), 40)
+    check("jump: show jumps and throws it", e, ans)
+    m = log_matches()
+    check("jump: the bot was in the air when it let go", m and "how=jump" in m[-1], m[-1].strip()[:120] if m else "")
+    e = wait_ev(land_of(c), 8)
+    check("jump: the shown throw lands on it", e and dist(xyz(e)[0], first) < TOL, "%s vs %s" % (e, first))
+
+
+GRATES = ("*29", "*30", "*52", "*53", "*63", "*64")	# (de_nuke's vent grates)
+
+
+def nuke():
+    """de_nuke: ls_prac break on the vent grates, and a throw down the vent that only gets through broken ones"""
+    c, t = setup_two()
+    check("nuke: bots up", c and t)
+    if not c:
+        return
+    # (along the lower vent, through grate *52: whole it stops at the grate, broken it carries on)
+    with open(os.path.join(CSTRIKE, "maps", "de_nuke.lineups.lsp"), "w") as fh:
+        fh.write("lsp 1\nthrow id=5201 kind=he at=464.0,-1204.0,-568.0 view=0.00,-90.00 vel=0.00,-500.00,80.00 pv=0.0,0.0,0.0 "
+                 "land=464,-1506,-600 how=stand src=464.00,-1204.00,-568.00 r=48 name=vent HE through the grate\n")
+    want = (464.0, -1506.0, -600.0)
+    check("nuke: whole grates at the round start", all(a("test brk " + g) == "brk solid=1 dead=0" for g in GRATES),
+          " ".join(a("test brk " + g) for g in GRATES))
+    # (whole, a grenade breaks the grate it touches - the game's BreakTouch - and is turned about by it on
+    # the way through: the preview has to know that)
+    sl = a("simland 5201").split()
+    ans, p = land_after("rethrowid %d 5201" % c, c)
+    check("nuke: with the grate whole, simland = the real throw that breaks it (%s vs %s)" % (" ".join(sl[1:4]), p),
+          p and len(sl) >= 4 and dist(tuple(map(float, sl[1:4])), p) < TOL)
+    check("nuke: ...and the grenade broke the grate", a("test brk *52") == "brk solid=0 dead=1", a("test brk *52"))
+    R.set("sv_restartround", 1)	# (the HE may have broken one)
+    time.sleep(3)
+    for i in (c, t):
+        a("test god %d 1" % i)
+    answers = [a("break " + g) for g in GRATES]
+    check("nuke: break answers ok 1 for each grate", all(x == "break ok 1" for x in answers), " / ".join(answers))
+    gone = [a("test brk " + g) for g in GRATES]
+    check("nuke: the grates are gone", all(x == "brk solid=0 dead=1" for x in gone), " ".join(gone))
+    ls = []
+    for k in range(2):
+        ans, p = land_after("rethrowid %d 5201" % c, c)
+        if p:
+            ls.append(p)
+    check("nuke: through the broken grate it lands on it, twice (%s)" % ls, len(ls) == 2 and all(dist(p, want) < 48.0 for p in ls))
+    check("nuke: break an already broken one: ok", a("break *52") == "break ok 1")
+    check("nuke: break a model that isn't a breakable: none", a("break *1") == "break none")
+    check("nuke: break a name nothing has: none", a("break nosuchthing") == "break none")
+    R.set("sv_restartround", 1)
+    time.sleep(3)
+    check("nuke: whole again next round", all(a("test brk " + g) == "brk solid=1 dead=0" for g in GRATES))
+    R.set("bot_ls_practice", 0)
+    check("nuke: off by default: break answers off", a("break *52") == "off")
+    R.set("bot_ls_practice", 1)
+
+
 if __name__ == "__main__":
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "tuscan":
             tuscan()
+        elif len(sys.argv) > 1 and sys.argv[1] == "jump":
+            jump()
+        elif len(sys.argv) > 1 and sys.argv[1] == "nuke":
+            nuke()
         else:
             main()
     finally:

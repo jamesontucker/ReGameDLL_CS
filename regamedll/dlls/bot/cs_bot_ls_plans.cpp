@@ -140,6 +140,8 @@ struct LsPlans
 		// count, the callouts, the side and where it came from - era, book, mine or community)
 		bool hasSrc = false;
 		Vector src;
+		bool hasRel = false;		// (a jump throw: rel=, the thrower's origin when it left the hand, in the air)
+		Vector rel;
 		std::string tip, from, to, lib;
 		float r = 0.0f;
 		int n = 0, side = 0;
@@ -690,7 +692,9 @@ bool P::ReadThrow(const std::vector<std::string> &w, const std::string &name, Th
 	t.pitch = view[0];
 	t.yaw = view[1];
 	t.name = name;
-	t.hasSrc = ReadVec(key("src"), &t.src) && (t.src - t.at).Length() < 120.0f;
+	// (src: within reach of where they stood - or, a jump throw, of where they were when it left the hand)
+	t.hasRel = ReadVec(key("rel"), &t.rel) && (t.rel - t.at).Length() < 600.0f;
+	t.hasSrc = ReadVec(key("src"), &t.src) && ((t.src - t.at).Length() < 120.0f || (t.hasRel && (t.src - t.rel).Length() < 48.0f));
 	t.tip = CleanName(key("tip"));
 	std::replace(t.tip.begin(), t.tip.end(), '_', ' ');
 	t.from = CleanName(key("from"));
@@ -4525,6 +4529,8 @@ static void ToLineup(const P::Throw &t, LsLineup *out)
 	out->land = t.land;
 	out->src = t.src;
 	out->hasSrc = t.hasSrc;
+	out->rel = t.rel;
+	out->hasRel = t.hasRel;
 	out->pitch = t.pitch;
 	out->yaw = t.yaw;
 	out->r = t.r;
@@ -4646,10 +4652,14 @@ void P::CmdSave()
 		}
 	}
 	// (src: where the grenade really left the hand, for an exact rethrow; the speed to the hundredth for the same)
-	char line[460];
-	Q_snprintf(line, sizeof(line), "throw id=%d kind=%s at=%.1f,%.1f,%.1f view=%.2f,%.2f vel=%.2f,%.2f,%.2f pv=%.1f,%.1f,%.1f land=%.0f,%.0f,%.0f how=%s src=%.2f,%.2f,%.2f name=%s\n",
+	char line[520];
+	// (a jump throw: at= is where the jump started - where to stand - and rel= where they were when it left the hand)
+	char rel[64] = "";
+	if (th->how == HOW_JUMP)
+		Q_snprintf(rel, sizeof(rel), " rel=%.2f,%.2f,%.2f", th->at.x, th->at.y, th->at.z);
+	Q_snprintf(line, sizeof(line), "throw id=%d kind=%s at=%.1f,%.1f,%.1f view=%.2f,%.2f vel=%.2f,%.2f,%.2f pv=%.1f,%.1f,%.1f land=%.0f,%.0f,%.0f how=%s src=%.2f,%.2f,%.2f%s name=%s\n",
 		id, NadeName(th->kind), at.x, at.y, at.z, th->pitch, th->yaw, th->vel.x, th->vel.y, th->vel.z, th->pv.x, th->pv.y, th->pv.z,
-		th->pos.x, th->pos.y, th->pos.z, s_howName[th->how], th->src.x, th->src.y, th->src.z, name.c_str());
+		th->pos.x, th->pos.y, th->pos.z, s_howName[th->how], th->src.x, th->src.y, th->src.z, rel, name.c_str());
 	if (!there)
 		text = "lsp 1\n// Loner-Strike tactics (the app's Tactics page; /savethrow in a game)\n";
 	if (!text.empty() && text[text.size() - 1] != '\n')
