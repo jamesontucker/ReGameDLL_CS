@@ -5437,6 +5437,51 @@ int CCSBot::LsDraceRunTick()
 			LsWhy("drace: out of the slime");
 			return 1;
 		}
+		// slime or lava next on the way, from dry floor: a running jump over it from its edge, as far as it carries - the
+		// rest waded out of at a run (above). abo's first pool is 224 across, 48 down: walked into, nobody lived
+		if (!(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
+			&& (pev->flags & FL_ONGROUND))
+		{
+			CNavArea *N = m_path[m_pathIndex].area;
+			int wN = N ? LsDraceWater(*N->GetCenter() + Vector(0, 0, 4.0f)) : 0;
+			if (N && N != m_lastKnownArea && (wN == CONTENTS_SLIME || wN == CONTENTS_LAVA))
+			{
+				Vector far = *N->GetCenter();
+				for (int k = m_pathIndex; k < m_pathLength && k <= m_pathIndex + 6; k++)
+				{
+					far = m_path[k].pos;
+					int w = LsDraceWater(far + Vector(0, 0, 2.0f));
+					if (w != CONTENTS_SLIME && w != CONTENTS_LAVA)
+						break;
+				}
+				Vector takeoff;
+				m_lastKnownArea->GetClosestPointOnArea(N->GetCenter(), &takeoff);
+				Vector2D d = (far - takeoff).Make2D();
+				float len = d.Length();
+				if (len > 1.0f)
+				{
+					d = d / len;
+					float toEdge = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), d);
+					if (toEdge < 220.0f)
+					{
+						r.gapArmed = true;
+						r.tele = false;
+						r.hopSpeed = 0.0f;
+						r.climb = false;
+						r.armedAt = now;
+						r.takeoff = takeoff;
+						r.landing = far;
+						r.gapDir = d;
+						r.edge = DotProduct(takeoff.Make2D(), d);
+						r.duckJump = true;
+						r.tightLine = false;
+						LsSteer(far);
+						LsWhy("drace: jumps the slime");
+						return 1;
+					}
+				}
+			}
+		}
 	}
 
 	// where it is in the race (the leader detours less; the far behind fight anyone)
@@ -8503,5 +8548,11 @@ float LsDrSqueezeRoom(int idx)
 	const Runner &r = s_run[idx];
 	if (r.sqLink < 0 || size_t(r.sqLink) >= s_squeezes.size() || gpGlobals->time - r.armedAt > 0.4f || s_navLoads != g_lsNavLoads)
 		return -1.0f;
-	return s_squeezes[r.sqLink].room;
+	// (on its way to the lane's mouth, not in it yet: the full margin - a runner coming back from an uzi crate cut
+	// the corner of calle's #10 to the mouth with the lane's half unit of room as its margin, twice)
+	const Squeeze &q = s_squeezes[r.sqLink];
+	CBasePlayer *p = UTIL_PlayerByIndex(idx);
+	if (p && r.sqAt <= 0 && !q.pts.empty() && (p->pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(10.0f))
+		return -1.0f;
+	return q.room;
 }
