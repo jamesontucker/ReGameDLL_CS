@@ -70,7 +70,8 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // the one it's on, 4 a hop onto still floor goes at any pace in its leeway, even short of the far floor's lip, 8 a full jump off a
 // small block finds it small only with no floor 44 behind (not 64), 16 a jump at a gap ahead is judged at the usual six paces only,
 // 32 waited at a hole too long, it goes on with no jump of its own rather than the best one there is, 64 a runner inside a brush
-// (a trap's door shut on it) isn't put beside it - cs_bot_ls_snipe.cpp)
+// (a trap's door shut on it) isn't put beside it - cs_bot_ls_snipe.cpp, 128 a runner stranded off the nav with no headway for 12 s
+// doesn't type kill)
 cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3755,6 +3756,15 @@ bool CCSBot::LsDrTick()
 		else if (now - r.wdSince > 12.0f)
 		{
 			r.wdSince = now;
+			// (stranded off the course - no nav floor under it, a trap's sweep threw it somewhere there's no way back from: temple's
+			// rotate1 left runners in the slot west of its corridor for 72 s, rounds held up by them - it does what a stranded player
+			// does on a deathrun server, types kill; drtest3 128 off)
+			if (!Dr3Off(128) && (pev->flags & FL_ONGROUND) && !TheNavAreaGrid.GetNavArea(&pev->origin) && !IsAttacking())
+			{
+				LsWhy("deathrun: stranded off the course, kill");
+				ClientKill(edict());
+				return true;
+			}
 			if (r.wdTries < 2)
 			{
 				r.wdTries++;
