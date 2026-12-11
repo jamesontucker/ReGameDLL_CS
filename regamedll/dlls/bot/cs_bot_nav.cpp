@@ -130,6 +130,12 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 	if (m_isJumpCrouching)
 		return false;
 
+	// (Loner-Strike: a deathrun gap jump armed is the gap code's to take - LsDrDrive lets go of this one on the ground, and
+	// having called it, the bot "was jumping" for a second and the gap code's own jump was refused: jigsaw2's runners came
+	// off the edge of the walkway before the first pillar without jumping, five in five)
+	if (m_iTeam == CT && LsDrJumpArmed() && (pev->flags & FL_ONGROUND))
+		return false;
+
 	real_t dz = ground - GetFeetZ();
 
 	if (dz > StepHeight && !onlyJumpDown)
@@ -215,8 +221,19 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 		// jump far short of it lands in the pit: deathrun_death's runners jumped 40-100 units early off this
 		// look). Then here only jumps up, and the last-moment one before a fall; other gaps as stock
 		bool drRunner = m_iTeam == CT && LsDrJumpArmed();
+		// (a deathrun runner up against a shut door: no stock jumps at it - the look ahead reads the door's top as a ledge, or the
+		// drop past it as a gap: jigsaw2's runners jumped at the shut puerta3 700 times a run till the floor under them fell)
+		bool doorAhead = false;
+		if (m_iTeam == CT && LsDrRunner())
+		{
+			TraceResult dt;
+			Vector a = pev->origin, b = pev->origin + 40.0f * aheadRay;
+			UTIL_TraceHull(a, b, ignore_monsters, human_hull, edict(), &dt);
+			if (dt.flFraction < 1.0f && dt.pHit && !FNullEnt(dt.pHit) && (FClassnameIs(VARS(dt.pHit), "func_door") || FClassnameIs(VARS(dt.pHit), "func_door_rotating")))
+				doorAhead = jumped = true;	// (as if jumped: the looks below are skipped)
+		}
 
-		if (IsRunning() && !drRunner)
+		if (IsRunning() && !drRunner && !doorAhead)
 		{
 			const float farLookAheadRange = 80.0f;
 			Vector normal;
@@ -280,6 +297,14 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 			{
 				jumped = DiscontinuityJump(ground, ONLY_JUMP_DOWN, MUST_JUMP);
 			}
+		}
+		// (a deathrun runner's jump by the stock look-ahead, not the gap code's: in the trace, to tell the two apart)
+		if (jumped && !doorAhead && m_iTeam == CT && cv_bot_ls_trace.value > 0.0f && LsDrRunner())
+		{
+			char note[128];
+			Q_snprintf(note, sizeof(note), "deathrun: stock jump from %.0f %.0f at %.0f, armed %d", pev->origin.x, pev->origin.y,
+				float(pev->velocity.Length2D()), drRunner ? 1 : 0);
+			LsTraceNote(note);
 		}
 	}
 

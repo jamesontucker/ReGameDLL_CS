@@ -1383,6 +1383,16 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 		m_goalPosition = m_path[newIndex].pos;
 	}
 
+	// (Loner-Strike: a point the modes steered it to last think - a jump's landing - is let go now unless they steer
+	// again: off the start of its path - just landed, behind the path's first point - the search above keeps the
+	// old goal, and temple's runners circled the landing of the jump onto the strip for the rest of the round)
+	if (m_lsSteered)
+	{
+		if ((m_goalPosition - m_lsSteer).IsLengthLessThan(0.5f))
+			m_goalPosition = m_path[Q_min(newIndex, m_pathLength - 1)].pos;
+		m_lsSteered = false;
+	}
+
 	// BOTPORT: Why is prevIndex sometimes -1?
 	if (prevIndex < 0)
 		prevIndex = 0;
