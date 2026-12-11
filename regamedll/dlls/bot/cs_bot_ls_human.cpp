@@ -10,6 +10,7 @@
 *   the run and the Q flick (32) - is everyone's, each bot its own by its name.
 *
 *   bot_ls_human_side 0  tests only: 1 the switches for the Ts only, 2 the CTs only (an A/B of one side against the other)
+*   bot_ls_human_sidebits 0  tests only: the switches bot_ls_human_side applies to (0 all; the others stay on for both)
 *
 *   bot_ls_human  1023  sum of switches (default 1023: every switch; 0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
 *   trades (16) - the 2008 pros killed 0.6 s from the first shot and traded 23% of deaths, the stock-shaped bots
@@ -60,11 +61,13 @@
 
 cvar_t cv_bot_ls_human = { "bot_ls_human", "1023", FCVAR_SERVER, 1023.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
+cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
 
 void LsHumanRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_human);
 	CVAR_REGISTER(&cv_bot_ls_human_side);
+	CVAR_REGISTER(&cv_bot_ls_human_sidebits);
 }
 
 // The demo habits are for competitive play: classic rounds (bomb or hostages, a de_/cs_/as_/es_ map, teams, the usual
@@ -111,6 +114,9 @@ bool CCSBot::LsHuman(int bit) const
 	if (!(int(cv_bot_ls_human.value) & bit) || !LsFight() || !LsHumanMode())
 		return false;
 	int side = int(cv_bot_ls_human_side.value);
+	int sided = int(cv_bot_ls_human_sidebits.value);
+	if (sided && !(sided & bit))
+		return true;
 	return side == 0 || (side == 1 && m_iTeam == TERRORIST) || (side == 2 && m_iTeam == CT);
 }
 
