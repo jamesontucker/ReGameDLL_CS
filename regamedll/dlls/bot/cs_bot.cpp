@@ -96,6 +96,12 @@ bool CCSBot::Jump(bool mustJump)
 	if (LsSoftCrouch(this))
 		return false;
 
+	// Loner-Strike: Death Race - no stock jump near a death crate (a stuck wiggle's, a look-ahead's): runners waiting in
+	// the lane at simple's 64-unit gap jumped as the stuck check wiggled them, and came down on its crates. The runner
+	// code's own jumps (gaps, low rows) press the key themselves when this says no
+	if (m_iTeam == CT && LsDraceOn() && !LsDrHurdleOn(entindex()) && LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, GetFeetZ()), 96.0f))
+		return false;
+
 	return CBot::Jump(mustJump);
 }
 

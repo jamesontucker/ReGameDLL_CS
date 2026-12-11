@@ -309,9 +309,32 @@ int LsDraceWater(const Vector &p)
 			b.hi = pEnt->pev->absmax;
 			b.contents = int(pEnt->pev->skin);
 			if (b.contents != CONTENTS_WATER && b.contents != CONTENTS_SLIME && b.contents != CONTENTS_LAVA)
+			{
+				// (no skin: what it is comes from its texture - abo's "!toxicgrn" pools, read as water, killed every
+				// runner that waded in, a round in 30 seconds)
 				b.contents = CONTENTS_WATER;
+				Vector mid = (b.lo + b.hi) * 0.5f;
+				const char *tex = TRACE_TEXTURE(pEnt->edict(), Vector(mid.x, mid.y, b.hi.z + 16.0f), Vector(mid.x, mid.y, b.lo.z + 1.0f));
+				if (tex)
+				{
+					char low[32];
+					int k = 0;
+					for (; tex[k] && k < 31; k++)
+						low[k] = char(tolower((unsigned char)tex[k]));
+					low[k] = 0;
+					if (Q_strstr(low, "lava"))
+						b.contents = CONTENTS_LAVA;
+					else if (Q_strstr(low, "slime") || Q_strstr(low, "toxic") || Q_strstr(low, "acid"))
+						b.contents = CONTENTS_SLIME;
+				}
+			}
 			s_lsWater.push_back(b);
 		}
+		int kinds[3] = {};
+		for (const LsWaterBox &b : s_lsWater)
+			kinds[b.contents == CONTENTS_LAVA ? 2 : b.contents == CONTENTS_SLIME ? 1 : 0]++;
+		if (!s_lsWater.empty())
+			CONSOLE_ECHO("Loner-Strike Death Race: func_water - %d water, %d slime, %d lava\n", kinds[0], kinds[1], kinds[2]);
 	}
 	for (const LsWaterBox &b : s_lsWater)
 		if (p.x > b.lo.x && p.x < b.hi.x && p.y > b.lo.y && p.y < b.hi.y && p.z > b.lo.z && p.z < b.hi.z)

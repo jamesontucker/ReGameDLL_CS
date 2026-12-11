@@ -2340,6 +2340,7 @@ bool LsDraceCrateLive(int i);
 void LsDraceCrateBox(int i, Vector *lo, Vector *hi);
 int LsDraceCrateOf(edict_t *e);
 int LsDracePicks(int idx);
+bool LsDrHurdleOn(int idx);
 void LsDraceCratesSolid(bool on);
 int LsDraceWater(const Vector &p);
 float LsDraceWaterTop(const Vector &p);
