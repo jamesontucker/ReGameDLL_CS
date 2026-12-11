@@ -56,7 +56,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
 // 2048 a slow runner may walk off a floor into a deadly drop, 4096 (OPT-IN) past a gap area's edge the floor's real lip is the takeoff
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
-// 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds)
+// 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
+// 32768 a hop down on a small block always brakes, no hopping on over the next hole)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3100,6 +3101,9 @@ struct Runner
 	Vector2D backFrom;				// ...from where, when
 	float backSetAt = -9.0f;
 	float lipRunUntil = 0.0f;		// backing up got nowhere: on to the floor's real lip for the run instead
+	float chainUntil = 0.0f;		// down on a small block at a pace that carries over the next hole: straight on and up again
+	Vector chainLand;
+	Vector2D chainDir;
 	float goForItUntil = 0.0f;		// stood at a gap with no headway too long: goes for it from the real lip, run-up or not
 	float stallSince = -1.0f, stallPatience = 0.0f;	// (since when no headway at this gap, and how long this runner stands that)
 	Vector2D stallAt;
@@ -5576,6 +5580,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			return;
 		if (gpGlobals->time < r.goForItUntil)
 			return;	// (going for it at a gap it stood at too long)
+		if (gpGlobals->time < r.chainUntil)
+			return;	// (hopping on over the next hole)
 	}
 	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
 	float c = cosf(yaw), sn = sinf(yaw);
@@ -5740,11 +5746,63 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				Vector q(bot->pev->origin.x + u.x * a, bot->pev->origin.y + u.y * a, bot->pev->origin.z);
 				if (!GroundBelow(q, 80.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				{
+					// (unless the pace it came down with carries it over the next hole the same way - a block between two holes, as a
+					// person runs it: hop, land, hop again without stopping. temple's strip after the terrorist breaks it: 68 hole, 44
+					// block, 92 hole - runners braked on the block, couldn't get a run for the 92 and hopped into it; drtest2 32768 off)
+					if (!Dr2Off(32768) && sp >= 120.0f)
+					{
+						Vector feet(bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z - HalfHumanHeight);
+						Vector land, ln;
+						s_jumpSpeed = Q_min(sp, 245.0f);
+						bool ok = GapJumpVec(feet, u, false, &land, &ln, false);
+						s_jumpSpeed = 0.0f;
+						if (ok && !DeadlyAt(s_hurts, land) && DotProduct((land - bot->pev->origin).Make2D(), u) > 48.0f)
+						{
+							r.chainUntil = now + 0.6f;
+							r.chainLand = land;
+							r.chainDir = u;
+							break;
+						}
+					}
 					r.brakeUntil = now + 0.4f;
 					break;
 				}
 			}
 		}
+	}
+	// (the chained hop: on at full pace to the block's lip, and up)
+	if (ground && now < r.chainUntil && bot->m_iTeam == CT && !Dr2Off(32768))
+	{
+		Vector2D u = r.chainDir;
+		float z;
+		Vector n;
+		Vector q(bot->pev->origin.x + u.x * 20.0f, bot->pev->origin.y + u.y * 20.0f, bot->pev->origin.z);
+		bool lip = !GroundBelow(q, HalfHumanHeight + StepHeight + 8.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z));
+		float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+		float c = cosf(yaw), sn = sinf(yaw);
+		*forward = 250.0f * (u.x * c + u.y * sn);
+		*strafe = 250.0f * (u.x * sn - u.y * c);
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		if (lip)
+		{
+			CCSBot *me = static_cast<CCSBot *>(bot);
+			if (!me->Jump(MUST_JUMP))
+				*buttons |= IN_JUMP;
+			r.jumpedAt = now;
+			r.hopTaken = 0.0f;
+			r.chainUntil = 0.0f;
+			if (cv_bot_ls_trace.value > 0.0f)
+			{
+				char note[128];
+				Q_snprintf(note, sizeof(note), "deathrun: hops on from %.0f %.0f at %.0f for %.0f %.0f", bot->pev->origin.x, bot->pev->origin.y,
+					float(bot->pev->velocity.Length2D()), r.chainLand.x, r.chainLand.y);
+				me->LsTraceNote(note);
+			}
+		}
+		r.wasAir = false;
+		return;
 	}
 	// (told to wait - a shut door, a trap, a floor not there yet - while still sliding: braked short of the floor's end, not
 	// carried off it. deathrun_death's upholo pillar is 64 deep: down on it at 150 from a full jump (no landing brake: that's
