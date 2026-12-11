@@ -58,7 +58,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
 // 32768 a hop down on a small block always brakes, no hopping on over the next hole, 65536 long waits stand still (no milling
-// about), 131072 the edge guard holds for ever)
+// about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5852,7 +5852,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					// (unless the pace it came down with carries it over the next hole the same way - a block between two holes, as a
 					// person runs it: hop, land, hop again without stopping. temple's strip after the terrorist breaks it: 68 hole, 44
 					// block, 92 hole - runners braked on the block, couldn't get a run for the 92 and hopped into it; drtest2 32768 off)
-					if (!Dr2Off(32768) && sp >= 120.0f)
+					if (!Dr2Off(32768) && sp >= 80.0f)
 					{
 						Vector feet(bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z - HalfHumanHeight);
 						Vector land, ln;
@@ -6215,6 +6215,11 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
 				// (going for it: at the lip it jumps with the pace it has)
 				if (goForIt && pastArea && toEdge < 8.0f)
+					paced = true;
+				// (a hop come at too fast, right at the lip: up anyway - over-running the far block beats running off into the hole
+				// with no jump at all. temple's strip after the trap: runners came off the 44 block at 160 for a 130 hop and ran
+				// straight into the 92 hole, every one; drtest2 262144 off)
+				if (!paced && !Dr2Off(262144) && r.hopSpeed > 0.0f && speed >= top * r.hopSpeed && toEdge < 4.0f)
 					paced = true;
 				// (a flat-out jump from the lip - the edge search's 250, its landing just over the far lip - wants the full run: taken at 180-210
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
