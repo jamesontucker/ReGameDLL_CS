@@ -3104,6 +3104,7 @@ struct Runner
 	float chainUntil = 0.0f;		// down on a small block at a pace that carries over the next hole: straight on and up again
 	Vector chainLand;
 	Vector2D chainDir;
+	float holeGoUntil = 0.0f;		// waited at a hole too long: on along the path, its own jump at the edge
 	float goForItUntil = 0.0f;		// stood at a gap with no headway too long: goes for it from the real lip, run-up or not
 	float stallSince = -1.0f, stallPatience = 0.0f;	// (since when no headway at this gap, and how long this runner stands that)
 	Vector2D stallAt;
@@ -5287,7 +5288,7 @@ void CCSBot::LsDrPathTick()
 	}
 	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
 	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
-	if (!DrOff(64) && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength)
+	if (!DrOff(64) && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength && gpGlobals->time >= s_run[entindex()].holeGoUntil)
 	{
 		Vector2D d = (m_path[m_pathIndex].pos - pev->origin).Make2D();
 		float len = d.Length();
@@ -5324,6 +5325,15 @@ void CCSBot::LsDrPathTick()
 					r.floorWaitSince = now;
 				if (now - r.floorWaitSince > 0.3f + 1.2f * (1.0f - LsAggro()) && LsDrJumpGap(m_pathIndex - 1))
 					return;
+				// (no jump found and waited long enough: on along the path, taking the edge's own jump - a person tries; crash_egypt
+				// had runners stand at one for the rest of the round; drtest2 16384 off with the go-for-it)
+				if (!Dr2Off(16384) && now - r.floorWaitSince > 8.0f + 4.0f * (1.0f - LsAggro()))
+				{
+					r.holeGoUntil = now + 2.5f;
+					r.floorWaitSince = 0.0f;
+					LsWhy("deathrun: goes for the hole");
+					return;
+				}
 				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 				r.holdLook = q;
 				LsWhy("deathrun: a hole ahead");
@@ -5582,6 +5592,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			return;	// (going for it at a gap it stood at too long)
 		if (gpGlobals->time < r.chainUntil)
 			return;	// (hopping on over the next hole)
+		if (gpGlobals->time < r.holeGoUntil)
+			return;	// (going for a hole it waited at too long)
 	}
 	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
 	float c = cosf(yaw), sn = sinf(yaw);
