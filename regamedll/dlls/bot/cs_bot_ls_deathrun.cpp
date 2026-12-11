@@ -309,6 +309,79 @@ static std::vector<unsigned char> s_scannedEdge;	// ...and jumps off its floor's
 static int s_edgeSeeds = 0, s_edgeScans = 0;
 static std::vector<Box> s_learnHurts;
 static std::vector<int> s_teleSeeded;			// trigger_teleports whose destination has been seeded
+static std::vector<int> s_pushSeeded;			// (Death Race) trigger_pushes whose landing has been seeded
+
+// Where a push sends a player who walks into it at from (feet on the floor): the push's field carries it while it's in it (as
+// the game does - its velocity plus the push), the push's speed stays with it as it leaves (the engine's momentum), then it
+// falls; landing: the floor it comes down on (a wall on the way slides it). False: nowhere (no floor in 4 s, the push lets it
+// down where it started - a conveyor on the floor - or it's switched off)
+static bool PushFlight(CBaseEntity *pPush, const Vector &from, Vector *land)
+{
+	if (!pPush || pPush->pev->solid == SOLID_NOT || pPush->pev->speed <= 0.0f)
+		return false;
+	Vector lo = pPush->pev->absmin, hi = pPush->pev->absmax;
+	Vector push = pPush->pev->movedir * pPush->pev->speed;
+	bool once = (pPush->pev->spawnflags & SF_TRIGGER_PUSH_ONCE) != 0;
+	Vector p(from.x, from.y, from.z + HalfHumanHeight + 1.0f);
+	Vector2D walk = push.Make2D().IsLengthGreaterThan(1.0f) ? push.Make2D().Normalize() * 120.0f : Vector2D(0, 0);
+	Vector v(walk.x, walk.y, 0.0f);
+	bool was = false, gotOnce = false;
+	const float dt = 0.01f;
+	for (float t = 0.0f; t < 4.0f; t += dt)
+	{
+		bool in = p.x + 16.0f > lo.x && p.x - 16.0f < hi.x && p.y + 16.0f > lo.y && p.y - 16.0f < hi.y && p.z + HalfHumanHeight > lo.z && p.z - HalfHumanHeight < hi.z;
+		Vector eff = v;
+		if (once)
+		{
+			if (in && !gotOnce)
+			{
+				v = v + push;
+				gotOnce = true;
+			}
+			eff = v;
+		}
+		else if (in)
+			eff = v + push;
+		else if (was)
+		{
+			v = v + push * (1.0f + dt * 0.5f);
+			eff = v;
+		}
+		was = in && !once;
+		v.z -= 800.0f * dt;
+		Vector np = p + eff * dt;
+		TraceResult tr;
+		UTIL_TraceHull(p, np, ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid)
+			return false;
+		if (tr.flFraction < 1.0f)
+		{
+			if (tr.vecPlaneNormal.z >= 0.7f && eff.z <= 0.0f)
+			{
+				Vector feet(tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z - HalfHumanHeight);
+				if ((feet - from).Make2D().IsLengthLessThan(64.0f) && Q_fabs(feet.z - from.z) < StepHeight)
+					return false;	// (back down where it started: a floor push)
+				if (in)
+				{
+					// (on a floor inside the push: carried along it - on)
+					p = tr.vecEndPos + Vector(0, 0, 1.0f);
+					v.z = 0.0f;
+					continue;
+				}
+				*land = feet;
+				return true;
+			}
+			// (a wall or a ceiling: along it)
+			p = tr.vecEndPos;
+			float into = DotProduct(v, tr.vecPlaneNormal);
+			if (into < 0.0f)
+				v = v - tr.vecPlaneNormal * into;
+			continue;
+		}
+		p = np;
+	}
+	return false;
+}
 static std::vector<int> s_ioSeeded;			// teleport destinations seeded for the map I/O (bot_ls_mapio)
 static int s_gapSeeds = 0, s_teleSeeds = 0;
 static size_t s_draceSeedAt = 0;	// (Death Race: the death crate sides looked at for a seed)
@@ -1075,6 +1148,7 @@ void LsCourseLearnStart()
 	s_scannedEdge.clear();
 	s_edgeSeeds = s_edgeScans = 0;
 	s_teleSeeded.clear();
+	s_pushSeeded.clear();
 	s_ioSeeded.clear();
 	s_gapSeeds = s_teleSeeds = s_slideSeeds = s_bodySeeds = 0;
 	s_slid.clear();
@@ -1227,6 +1301,33 @@ CNavNode *LsCourseSeedSearch()
 			continue;
 		s_teleSeeds++;
 		return new CNavNode(&pos, &n, nullptr);
+	}
+
+	// (Death Race: where each push sends you - a launch pad's landing, the floor a push throws you onto - once each)
+	if (LsDraceMap())
+	{
+		for (CBaseEntity *pPush = nullptr; (pPush = UTIL_FindEntityByClassname(pPush, "trigger_push")) != nullptr;)
+		{
+			int idx = pPush->entindex();
+			if (std::find(s_pushSeeded.begin(), s_pushSeeded.end(), idx) != s_pushSeeded.end())
+				continue;
+			s_pushSeeded.push_back(idx);
+			Vector c = (pPush->pev->absmin + pPush->pev->absmax) * 0.5f, land;
+			float gz;
+			Vector n;
+			if (!GroundBelow(Vector(c.x, c.y, pPush->pev->absmax.z), pPush->pev->absmax.z - pPush->pev->absmin.z + 120.0f, &gz, &n))
+				continue;
+			if (!PushFlight(pPush, Vector(c.x, c.y, gz), &land))
+				continue;
+			Vector pos(floorf(land.x / GenerationStepSize + 0.5f) * GenerationStepSize, floorf(land.y / GenerationStepSize + 0.5f) * GenerationStepSize, land.z);
+			if (!GroundBelow(pos + Vector(0, 0, 30.0f), 80.0f, &gz, &n) || n.z < 0.7f)
+				continue;
+			pos.z = gz;
+			if (DeadlyAt(s_learnHurts, pos) || LsDraceNoNode(pos) || CNavNode::GetNode(&pos) || TheNavAreaGrid.GetNavArea(&pos, HumanHeight))
+				continue;
+			s_teleSeeds++;
+			return new CNavNode(&pos, &n, nullptr);
+		}
 	}
 
 	// (the map I/O on: every place a teleport can be rewired to send you, as well)
@@ -1839,6 +1940,8 @@ struct CrateLink
 };
 struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; };	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
+struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
+static std::vector<PushLink> s_pushes;
 static std::vector<Finish> s_finish;
 static int s_finishPick = -1;
 static std::vector<Gate> s_gates;
@@ -3034,6 +3137,52 @@ static int DraceSqueezes()
 	return made;
 }
 
+// Death Race: pushes as ways - from each floor under a trigger_push (always on) to the floor it throws you onto, one way;
+// walked into at its middle (LsDrPathTick), then the push does the rest
+static int DracePushLinks(size_t n)
+{
+	int made = 0;
+	for (CBaseEntity *pPush = nullptr; (pPush = UTIL_FindEntityByClassname(pPush, "trigger_push")) != nullptr && s_pushes.size() < 400;)
+	{
+		if (pPush->pev->solid == SOLID_NOT)
+			continue;
+		Vector lo = pPush->pev->absmin, hi = pPush->pev->absmax;
+		for (size_t i = 0; i < n; i++)
+		{
+			const Extent *e = s_areas[i]->GetExtent();
+			const Vector *c = s_areas[i]->GetCenter();
+			if (s_deadly[i] || e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y || c->z < lo.z - HumanHeight || c->z > hi.z)
+				continue;
+			float ox = Q_min(e->hi.x, hi.x) - Q_max(e->lo.x, lo.x), oy = Q_min(e->hi.y, hi.y) - Q_max(e->lo.y, lo.y);
+			if (ox < 16.0f || oy < 16.0f)
+				continue;
+			Vector at((Q_max(e->lo.x, lo.x) + Q_min(e->hi.x, hi.x)) * 0.5f, (Q_max(e->lo.y, lo.y) + Q_min(e->hi.y, hi.y)) * 0.5f, 0.0f);
+			at.z = s_areas[i]->GetZ(&at);
+			Vector land;
+			if (!PushFlight(pPush, at, &land))
+				continue;
+			CNavArea *B = TheNavAreaGrid.GetNavArea(&land, 120.0f);
+			int j = Index(B);
+			if (j < 0 || j == int(i) || s_deadly[j] || DeadlyAt(s_hurts, land))
+				continue;
+			if (!s_areas[i]->IsConnected(B, NUM_DIRECTIONS))
+			{
+				Vector d = land - at;
+				s_areas[i]->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
+				s_out[i].push_back(j);
+			}
+			PushLink pl;
+			pl.from = int(i);
+			pl.to = j;
+			pl.at = at;
+			pl.land = land;
+			s_pushes.push_back(pl);
+			made++;
+		}
+	}
+	return made;
+}
+
 // Death Race: the steps the learner's walk leaves unlinked between two floors a grid step apart (its line from one
 // node to the next meets the edge): out of a pool onto the edge beside it (swum up, a jump at the wall:
 // LsSwimDrive) when that's within a jump of the water's top; up a ledge a jump climbs (20-56 up); off an edge down
@@ -3268,6 +3417,7 @@ static void Build()
 	s_crateLinks.clear();
 	s_crateLinkOut.clear();
 	s_squeezes.clear();
+	s_pushes.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
 	s_course = 0.0f;
 
@@ -3538,6 +3688,9 @@ static void Build()
 		if (squeezes)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d gaps between death crates linked through\n", squeezes);
 		DraceCrateLinks(n);
+		int pushed = DracePushLinks(n);
+		if (pushed)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d push links (launch pads, pushes onto another floor)\n", pushed);
 		int wet, up, down;
 		if (DraceStepLinks(n, &wet, &up, &down))
 			CONSOLE_ECHO("Loner-Strike Death Race: steps linked - %d out of water, %d ledges, %d drops\n", wet, up, down);
@@ -4247,6 +4400,9 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 	int ia = Index(fromArea), ib = Index(area);
 	for (const Tele &tl : s_teles)
 		if (tl.from == ia && tl.to == ib)
+			return 0.0f;
+	for (const PushLink &pl : s_pushes)
+		if (pl.from == ia && pl.to == ib)
 			return 0.0f;
 	// (a jump whose line goes through a hurt standing up off the floor - starwars' 100-damage laser across the channel: the nav's
 	// gap link #150 -> #125 jumps straight through it, and with the slime dip crossed 61 runners died on it; drtest 1073741824 off)
@@ -6081,6 +6237,12 @@ void CCSBot::LsDrPathTick()
 							{
 								r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
 								r.holdLook = L.b;
+								// (clear of the hole while waiting: back along the way in, not in its mouth)
+								if ((pev->origin - L.a).Make2D().IsLengthLessThan(100.0f))
+								{
+									r.stepTo = L.a - Vector(dir.x, dir.y, 0.0f) * 110.0f;
+									r.stepUntil = now + 0.25f;
+								}
 								LsDraceHeld(idx);
 								LsWhy("drace: lets one through the hole first");
 								return;
@@ -6192,6 +6354,32 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: out of a pool - swum up and climbed out, LsSwimDrive - not a jump from the bottom)
 		if (LsDraceOn() && LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)) && LsDraceWaterTop(*A->GetCenter() + Vector(0, 0, 4.0f)) > A->GetCenter()->z + 30.0f)
 			continue;
+		// (Death Race: a push link - walked into at its middle, straight; in the air on it, the push's own flight)
+		{
+			int pa = Index(A), pb = Index(B);
+			bool pushed = false;
+			for (const PushLink &pl : s_pushes)
+				if (pl.from == pa && pl.to == pb)
+				{
+					pushed = true;
+					if ((pev->flags & FL_ONGROUND) && (pev->origin - pl.at).Make2D().IsLengthLessThan(300.0f))
+					{
+						r.landing = pl.at;
+						r.gapArmed = true;
+						r.tele = true;
+						r.hopSpeed = 0.0f;
+						r.climb = false;
+						r.armedAt = now;
+						r.jumpedAt = -9.0f;
+						LsSteer(pl.at);
+						LsWhy("drace: into the push");
+						return;
+					}
+					break;
+				}
+			if (pushed)
+				return;
+		}
 		// a teleport link: walk into the trigger
 		int ia = Index(A), ib = Index(B);
 		for (const Tele &tl : s_teles)
