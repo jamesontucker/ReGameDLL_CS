@@ -3212,6 +3212,66 @@ static int DraceSqueezes()
 								sq.pts.push_back(way[far]);
 								at = far;
 							}
+							// (down the middle: every 16 units along it, each point moved across the way to where it's
+							// furthest from the crates either side - the straightened line hugged one side, half a unit
+							// off a crate's touch at calle's diagonal gaps, and runners a few units off it died there)
+							if (sq.pts.size() >= 2)
+							{
+								std::vector<Vector> fine;
+								for (size_t t = 0; t + 1 < sq.pts.size(); t++)
+								{
+									Vector d = sq.pts[t + 1] - sq.pts[t];
+									int parts = Q_max(1, int(d.Make2D().Length() / 16.0f + 0.999f));
+									for (int k = 0; k < parts; k++)
+										fine.push_back(sq.pts[t] + d * (float(k) / float(parts)));
+								}
+								fine.push_back(sq.pts.back());
+								auto clearance = [&field](const Vector &p) {
+									float c = 64.0f;
+									for (int kc : field)
+									{
+										Vector klo, khi;
+										LsDraceCrateBox(kc, &klo, &khi);
+										if (klo.z > p.z + HumanHeight || khi.z < p.z + 1.0f)
+											continue;
+										float cx = Q_max(klo.x, Q_min(p.x, khi.x)), cy = Q_max(klo.y, Q_min(p.y, khi.y));
+										c = Q_min(c, Q_max(Q_fabs(p.x - cx), Q_fabs(p.y - cy)));
+									}
+									return c;
+								};
+								for (size_t t = 1; t + 1 < fine.size(); t++)
+								{
+									Vector2D d = (fine[t + 1] - fine[t - 1]).Make2D();
+									if (d.Length() < 1.0f)
+										continue;
+									d = d.Normalize();
+									Vector2D perp(-d.y, d.x);
+									Vector best = fine[t];
+									float bestC = clearance(best);
+									if (bestC >= 40.0f)
+										continue;	// (plenty of room: as it is)
+									for (float o = -8.0f; o <= 8.0f; o += 1.0f)
+									{
+										Vector q(fine[t].x + perp.x * o, fine[t].y + perp.y * o, fine[t].z);
+										float c = clearance(q);
+										if (c <= bestC + 0.25f)
+											continue;
+										TraceResult ht;
+										Vector body(q.x, q.y, q.z + HalfHumanHeight + 1.0f);
+										UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &ht);
+										if (ht.fStartSolid || ht.fAllSolid)
+											continue;
+										float gz2;
+										Vector gn2;
+										if (!GroundBelow(q + Vector(0, 0, 20.0f), 20.0f + StepHeight, &gz2, &gn2) || gn2.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz2)))
+											continue;
+										best = q;
+										bestC = c;
+									}
+									fine[t] = best;
+								}
+								sq.pts = fine;
+							}
 							// (the room along it: the least clearance from a death crate, past the hull)
 							sq.room = 64.0f;
 							for (size_t t = 0; t + 1 < sq.pts.size(); t++)
@@ -5278,7 +5338,10 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 			continue;
 		Vector lo, hi;
 		LsDraceCrateBox(c, &lo, &hi);
-		if (lo.z > feet + 40.0f || lo.z < feet - 40.0f)
+		bool openerKind = needGun && (kind == LSC_UZI || kind == LSC_HE);
+		// (on its own floor - an uzi or an HE for a wall from any floor: badday's runners stood out the round at the
+		// wall below the spawn field with twenty uzi crates up on it)
+		if (!(openerKind && stalled > 0.0f) && (lo.z > feet + 40.0f || lo.z < feet - 40.0f))
 			continue;
 		Vector mid = (lo + hi) * 0.5f;
 		float d = (Vector(Q_max(lo.x, Q_min(pev->origin.x, hi.x)), Q_max(lo.y, Q_min(pev->origin.y, hi.y)), 0.0f) - Vector(pev->origin.x, pev->origin.y, 0.0f)).Length();
@@ -5361,6 +5424,16 @@ int CCSBot::LsDraceRunTick()
 			r.crateGoal = -1;
 			Run();
 			LsSteer(to);
+			// (and out of the pit it's in: abo's pools are 48 below the floor round them - a duck-jump onto the edge
+			// ahead, hop after hop till it's up)
+			if (pev->flags & FL_ONGROUND)
+			{
+				if (IsCrouching())
+					StandUp();
+				Jump(MUST_JUMP);
+			}
+			else if (pev->velocity.z < 120.0f)
+				Crouch();
 			LsWhy("drace: out of the slime");
 			return 1;
 		}
