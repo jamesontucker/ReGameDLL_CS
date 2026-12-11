@@ -69,7 +69,8 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // strip: that point sits in its third hole, 200 on), 2 a jump at a gap ahead must land in an area nearer the end, never further along
 // the one it's on, 4 a hop onto still floor goes at any pace in its leeway, even short of the far floor's lip, 8 a full jump off a
 // small block finds it small only with no floor 44 behind (not 64), 16 a jump at a gap ahead is judged at the usual six paces only,
-// 32 waited at a hole too long, it goes on with no jump of its own rather than the best one there is)
+// 32 waited at a hole too long, it goes on with no jump of its own rather than the best one there is, 64 a runner inside a brush
+// (a trap's door shut on it) isn't put beside it - cs_bot_ls_snipe.cpp)
 cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)

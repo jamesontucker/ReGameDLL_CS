@@ -706,7 +706,8 @@ void CCSBot::LsArrivalPostUpdate()
 // Teleported onto the spot someone else was just put down on (fun_allinone's sniper towers: everyone lands on
 // the one spot): stuck inside each other, neither able to move - whole rounds stood there in a stack. After a
 // moment the bot's put beside them, on the same floor, with nothing between
-extern cvar_t cv_bot_ls_drtest2;	// (cs_bot_ls_deathrun.cpp)
+extern cvar_t cv_bot_ls_drtest2, cv_bot_ls_drtest3;	// (cs_bot_ls_deathrun.cpp)
+bool LsDrDeadlySpot(const Vector &floor);
 void CCSBot::LsUnstackTick()
 {
 	Claim &c = s_claim[entindex()];
@@ -754,6 +755,16 @@ void CCSBot::LsUnstackTick()
 		if (g && !FNullEnt(g) && g != INDEXENT(0) && (VARS(g)->flags & FL_CLIENT))
 			in = true;
 	}
+	// (deathrun: getting nowhere inside a brush - a trap's turning door swept it off the course and shut on it: temple's rotate1 left
+	// runners inside it on the ledge west of the corridor for a minute and more, every key going nowhere; drtest3 64 off)
+	bool inBrush = false;
+	if (!in && IsAlive() && still && LsDrOn() && !(int(cv_bot_ls_drtest3.value) & 64))
+	{
+		TraceResult st;
+		UTIL_TraceHull(pev->origin, pev->origin, ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, edict(), &st);
+		if ((st.fStartSolid || st.fAllSolid) && c.pinSince >= 0.0f && now - c.pinSince > 1.0f)
+			in = inBrush = true;
+	}
 	if (!in)
 	{
 		c.inSince = 0.0f;
@@ -772,14 +783,20 @@ void CCSBot::LsUnstackTick()
 		{
 			Vector to = pev->origin + Vector(BotCOS(turn + k * 45.0f), BotSIN(turn + k * 45.0f), 0.0f) * out;
 			TraceResult tr;
-			UTIL_TraceLine(pev->origin, to, ignore_monsters, edict(), &tr);
-			if (tr.flFraction < 1.0f)
-				continue;
+			// (out of a brush: the line from inside it says nothing - the spot itself, its floor, and not onto a deadly one)
+			if (!inBrush)
+			{
+				UTIL_TraceLine(pev->origin, to, ignore_monsters, edict(), &tr);
+				if (tr.flFraction < 1.0f)
+					continue;
+			}
 			UTIL_TraceHull(to, to, dont_ignore_monsters, hull, edict(), &tr);
 			if (tr.fStartSolid || tr.fAllSolid)
 				continue;
 			UTIL_TraceLine(to, to - Vector(0, 0, 160.0f), ignore_monsters, edict(), &tr);
 			if (tr.flFraction >= 1.0f)
+				continue;
+			if (inBrush && LsDrDeadlySpot(tr.vecEndPos))
 				continue;
 			UTIL_SetOrigin(pev, to);
 			ResetStuckMonitor();
