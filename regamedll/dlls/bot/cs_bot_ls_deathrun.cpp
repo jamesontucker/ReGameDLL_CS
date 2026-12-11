@@ -2943,6 +2943,30 @@ static bool DraceClear2D(const std::vector<int> &field, const Vector &p)
 	return true;
 }
 
+// One spot of a field's grid: -2 no room (no floor, a wall, a death crate within the margin, deadly), -1 room and no area,
+// else the area it's in; gz its floor
+static int DraceCell(const std::vector<int> &field, float x, float y, float floorZ, float *gz)
+{
+	Vector p(x, y, floorZ + 40.0f);
+	TraceResult tr;
+	UTIL_TraceLine(p, p - Vector(0, 0, 90.0f), ignore_monsters, nullptr, &tr);
+	if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f || (tr.pHit && LsDraceCrateEnt(VARS(tr.pHit))))
+		return -2;
+	Vector feet = tr.vecEndPos;
+	if (!DraceClear2D(field, feet) || DeadlyAt(s_hurts, feet))
+		return -3;
+	Vector body(feet.x, feet.y, feet.z + HalfHumanHeight + 1.0f);
+	UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
+	if (tr.fStartSolid || tr.fAllSolid)
+		return -4;
+	*gz = feet.z;
+	CNavArea *A = TheNavAreaGrid.GetNavArea(&body, 60.0f);
+	int ia = A ? Index(A) : -1;
+	if (A && Q_fabs(A->GetZ(&feet) - feet.z) > 18.0f)
+		ia = -1;
+	return (ia >= 0 && !s_deadly[ia]) ? ia : -1;
+}
+
 static int DraceSqueezes()
 {
 	ResetBots();	// (the runners' lane indices are into the old list)
@@ -3011,24 +3035,7 @@ static int DraceSqueezes()
 		for (int y = 0; y < ny; y++)
 			for (int x = 0; x < nx; x++)
 			{
-				Vector p(lo.x + x * DRACE_CELL, lo.y + y * DRACE_CELL, floorZ + 40.0f);
-				TraceResult tr;
-				UTIL_TraceLine(p, p - Vector(0, 0, 90.0f), ignore_monsters, nullptr, &tr);
-				if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f || (tr.pHit && LsDraceCrateEnt(VARS(tr.pHit))))
-					continue;
-				Vector feet = tr.vecEndPos;
-				if (!DraceClear2D(field, feet) || DeadlyAt(s_hurts, feet))
-					continue;
-				Vector body(feet.x, feet.y, feet.z + HalfHumanHeight + 1.0f);
-				UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
-				if (tr.fStartSolid || tr.fAllSolid)
-					continue;
-				gz[y * nx + x] = feet.z;
-				CNavArea *A = TheNavAreaGrid.GetNavArea(&body, 60.0f);
-				int ia = A ? Index(A) : -1;
-				if (A && Q_fabs(A->GetZ(&feet) - feet.z) > 18.0f)
-					ia = -1;
-				area[y * nx + x] = (ia >= 0 && !s_deadly[ia]) ? ia : -1;
+				area[y * nx + x] = DraceCell(field, lo.x + x * DRACE_CELL, lo.y + y * DRACE_CELL, floorZ, &gz[y * nx + x]);
 			}
 		// each area's flood over the free spots to the other areas it reaches
 		std::vector<int> areas;
@@ -3057,10 +3064,10 @@ static int DraceSqueezes()
 					if (x2 < 0 || y2 < 0 || x2 >= nx || y2 >= ny)
 						continue;
 					int k2 = y2 * nx + x2;
-					if (area[k2] == -2 || from[k2] != -2 || Q_fabs(gz[k2] - gz[k]) > StepHeight)
+					if (area[k2] < -1 || from[k2] != -2 || Q_fabs(gz[k2] - gz[k]) > StepHeight)
 						continue;
 					// (a diagonal step only past two free spots: not round a crate's corner)
-					if (d >= 4 && (area[y * nx + x2] == -2 || area[y2 * nx + x] == -2))
+					if (d >= 4 && (area[y * nx + x2] < -1 || area[y2 * nx + x] < -1))
 						continue;
 					from[k2] = k;
 					int ib = area[k2];
@@ -3090,7 +3097,7 @@ static int DraceSqueezes()
 										Vector p = way[at] + (way[t] - way[at]) * f;
 										ok = DraceClear2D(field, p);
 										int cx = int((p.x - lo.x) / DRACE_CELL + 0.5f), cy = int((p.y - lo.y) / DRACE_CELL + 0.5f);
-										ok = ok && cx >= 0 && cy >= 0 && cx < nx && cy < ny && area[cy * nx + cx] != -2;
+										ok = ok && cx >= 0 && cy >= 0 && cx < nx && cy < ny && area[cy * nx + cx] >= -1;
 									}
 									if (ok)
 									{
@@ -6233,7 +6240,11 @@ void CCSBot::LsDrPathTick()
 							if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT || (p->pev->origin - pev->origin).IsLengthGreaterThan(80.0f))
 								continue;
 							float theirs = (p->pev->origin - L.b).Make2D().Length();
-							if (theirs < mine && theirs < len + 40.0f)
+							// (only behind one going through it now - not one standing near it for something else, which held
+							// the whole queue at simple's wall)
+							const Runner &o = s_run[c];
+							bool going = o.tele && now - o.armedAt < 0.4f && ((o.landing - L.b).Make2D().IsLengthLessThan(8.0f) || (o.landing - L.a).Make2D().IsLengthLessThan(8.0f));
+							if (going && theirs < mine && theirs < len + 40.0f)
 							{
 								r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
 								r.holdLook = L.b;
@@ -8094,6 +8105,37 @@ void LsDraceCommand()
 	{
 		CONSOLE_ECHO("ls_drace: no course on this nav (%d areas)\n", int(TheNavAreaList.size()));
 		LsDraceCratesLine();
+		return;
+	}
+	// ls_drace field <x> <y> <z> [radius]: the lane grid round a spot (a row per 8 units, north up): '#' a death crate's
+	// margin, 'W' a wall or no standing room, ' ' no floor, '.' room off the nav, a letter the area (by id)
+	if (CMD_ARGC() >= 5 && FStrEq(CMD_ARGV(1), "field"))
+	{
+		float cx = Q_atof(CMD_ARGV(2)), cy = Q_atof(CMD_ARGV(3)), cz = Q_atof(CMD_ARGV(4)), rad = CMD_ARGC() >= 6 ? Q_atof(CMD_ARGV(5)) : 160.0f;
+		std::vector<int> field;
+		for (int c = 0; c < LsDraceCrateCount(); c++)
+		{
+			Vector lo, hi;
+			LsDraceCrateBox(c, &lo, &hi);
+			if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c) && hi.x > cx - rad - 64 && lo.x < cx + rad + 64 && hi.y > cy - rad - 64 && lo.y < cy + rad + 64)
+				field.push_back(c);
+		}
+		LsDraceCratesSolid(false);
+		for (float y = cy + rad; y >= cy - rad; y -= DRACE_CELL)
+		{
+			char row[256];
+			int k = 0;
+			for (float x = cx - rad; x <= cx + rad && k < 250; x += DRACE_CELL)
+			{
+				float gz;
+				int v = DraceCell(field, x, y, cz, &gz);
+				row[k++] = v == -2 ? ' ' : v == -3 ? '#' : v == -4 ? 'W' : v == -1 ? '.' : char('a' + s_areas[v]->GetID() % 26);
+			}
+			row[k] = 0;
+			CONSOLE_ECHO("%6.0f %s\n", y, row);
+		}
+		LsDraceCratesSolid(true);
+		CONSOLE_ECHO("ls_drace field: x from %.0f, 8 a column, %d death crates\n", cx - rad, int(field.size()));
 		return;
 	}
 	// ls_drace dump: the brain's course into maps/<map>.drdump (area id, along, to the end; then its own links)
