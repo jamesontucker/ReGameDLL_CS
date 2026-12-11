@@ -62,8 +62,14 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // holds a runner whose hop was armed within the last second, 1048576 a runner stood on another's head isn't unstacked -
 // cs_bot_ls_snipe.cpp, 2097152 a hole ahead only looked for inside the area it's on, never in a broken trap floor next,
 // 4194304 a hole ahead always waits its look-it-over pause, even on the move, 8388608 a full jump off a small block wants
-// a full run's pace, 16777216 no watchdog over a runner with no headway for 12 s)
+// a full run's pace, 16777216 no watchdog over a runner with no headway for 12 s, 33554432 the edge guard lets a stray jump
+// (the stock bot's stuck wiggle) go over a deadly edge)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (bot_ls_drtest3: more of the same, a bit a fix - 1 a hole ahead is only looked for short of a next path point that has floor (temple's
+// strip: that point sits in its third hole, 200 on), 2 a jump at a gap ahead must land in an area nearer the end, never further along
+// the one it's on, 4 a hop onto still floor goes at any pace in its leeway, even short of the far floor's lip, 8 a full jump off a
+// small block finds it small only with no floor 44 behind (not 64))
+cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
 cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
@@ -73,6 +79,7 @@ cvar_t cv_bot_ls_drframes = { "bot_ls_drframes", "", FCVAR_SERVER, 0.0f, nullptr
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 static inline bool Dr2Off(int bit) { return (int(cv_bot_ls_drtest2.value) & bit) != 0; }
+static inline bool Dr3Off(int bit) { return (int(cv_bot_ls_drtest3.value) & bit) != 0; }
 
 // A crusher the map sends that comes back to where it waits: resting on a path_corner that waits for the next trigger, it rolls
 // its round and stops there again - deathrun_death's two spinning crushers on the west ledge. There nearly all the time: a
@@ -5409,7 +5416,10 @@ void CCSBot::LsDrPathTick()
 		// (inside the area it's on only: across into the next one it cost deathrun_death half its finishes)
 		bool walk = m_lastKnownArea && !nx.ladder && nx.how <= GO_WEST && (nx.area == m_lastKnownArea || !LsDrSeparated(m_lastKnownArea, nx.area));
 		const Extent *here = m_lastKnownArea ? m_lastKnownArea->GetExtent() : nullptr;
-		if (len > 8.0f && pointFloor && walk)
+		// (or one too far off for the stretch wait below to look at - temple's strip is one area, its next point 200 on in the third
+		// hole: a runner down on the block between the first two holes had nothing armed for the second and ran off into it, or
+		// stood at its lip till the stock bot's stuck jump dropped it in; drtest3 1 off)
+		if (len > 8.0f && (pointFloor || (!Dr3Off(1) && len > 120.0f)) && walk)
 		{
 			d = d / len;
 			for (float a = 16.0f; a <= Q_min(96.0f, len); a += 8.0f)
@@ -5561,7 +5571,10 @@ bool CCSBot::LsDrJumpGap(int i)
 				continue;
 			Vector at = land + Vector(0, 0, 8.0f);
 			int li = Index(TheNavAreaGrid.GetNavArea(&at));
-			if (li < 0 || size_t(li) >= s_deadly.size() || size_t(li) >= s_toEnd.size() || s_deadly[li] || (hereToEnd >= 0.0f && s_toEnd[li] >= 0.0f && s_toEnd[li] >= hereToEnd))
+			// (or further along the area it's on, well ahead toward the path's next point: temple's strip is one area with three holes, and
+			// the block between the second and third is in it - no jump from the first block was ever "nearer the end"; drtest3 2 off)
+			bool alongHere = !Dr3Off(2) && li == here && DotProduct((land - pev->origin).Make2D(), d) > 48.0f;
+			if (li < 0 || size_t(li) >= s_deadly.size() || size_t(li) >= s_toEnd.size() || s_deadly[li] || (hereToEnd >= 0.0f && s_toEnd[li] >= 0.0f && s_toEnd[li] >= hereToEnd && !alongHere))
 				continue;
 			hop = sp;
 			break;
@@ -5703,8 +5716,17 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	using namespace LsDr;
 	if (Dr2Off(2048) || !LsDrOn() || !s_ready || s_navLoads != g_lsNavLoads || !bot->IsBot() || !bot->IsAlive() || bot->m_iTeam != CT)
 		return;
-	if (!(bot->pev->flags & FL_ONGROUND) || (*buttons & IN_JUMP) || bot->pev->movetype == MOVETYPE_FLY || bot->pev->waterlevel >= 2)
+	if (!(bot->pev->flags & FL_ONGROUND) || bot->pev->movetype == MOVETYPE_FLY || bot->pev->waterlevel >= 2)
 		return;
+	// (a jump this code made on purpose - the gap's, a hop on, a climb onto a block - is its own; a stray one isn't: the stock bot, held
+	// at an edge and pushing on, reads itself stuck and wiggles with a jump now and then - temple's strip block, runners held at its
+	// lip hopped into the 88 hole at 30 u/s, frame after frame of it; drtest2 33554432 off)
+	if (*buttons & IN_JUMP)
+	{
+		const Runner &rj = s_run[bot->entindex()];
+		if (Dr2Off(33554432) || rj.jumpedAt == gpGlobals->time || rj.lowClimbAt == gpGlobals->time)
+			return;
+	}
 	edict_t *gEnt = bot->pev->groundentity;
 	if (gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f))
 		return;	// (a moving floor: the ride's own rules)
@@ -5785,6 +5807,22 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 				return;
 			}
 		}
+		// (a stray jump that way that does land - floor under where its pace carries the body, not deadly - goes: a stock jump over a
+		// crack is still a jump)
+		if (*buttons & IN_JUMP)
+		{
+			float reach = Q_max(sp, 40.0f) * 0.66f;
+			bool lands = false;
+			for (float off = -8.0f; off <= 8.0f && !lands; off += 8.0f)
+			{
+				float lz;
+				Vector ln;
+				Vector lq(bot->pev->origin.x + d.x * (reach + off), bot->pev->origin.y + d.y * (reach + off), bot->pev->origin.z);
+				lands = GroundBelow(lq, HalfHumanHeight + 60.0f, &lz, &ln) && !DeadlyAt(s_hurts, Vector(lq.x, lq.y, lz));
+			}
+			if (lands)
+				return;
+		}
 		// (held: no push that way, and a slide that way stopped)
 		float along = want.x * d.x + want.y * d.y;
 		if (along > 0.0f)
@@ -5798,9 +5836,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			want = want - d * 250.0f;
 		*forward = want.x * c + want.y * sn;
 		*strafe = want.x * sn - want.y * c;
-		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
 		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
 		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		s_run[bot->entindex()].guardHeldAt = gpGlobals->time;
 		if (cv_bot_ls_trace.value > 0.0f)
 		{
 			Runner &r = s_run[bot->entindex()];
@@ -6285,7 +6324,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				{
 					float bz;
 					Vector bn;
-					Vector behind(o.x - r.gapDir.x * 44.0f, o.y - r.gapDir.y * 44.0f, bot->pev->origin.z);
+					// (a block a step deeper - temple's 48 between its second and third holes - is still small: 64 back; drtest3 8 off)
+					float bk = Dr3Off(8) ? 44.0f : 64.0f;
+					Vector behind(o.x - r.gapDir.x * bk, o.y - r.gapDir.y * bk, bot->pev->origin.z);
 					if (!GroundBelow(behind, HalfHumanHeight + StepHeight + 8.0f, &bz, &bn) || DeadlyAt(s_hurts, Vector(behind.x, behind.y, bz)))
 						needSpeed = Q_min(needSpeed, Q_max(110.0f, lipNeed));
 				}
@@ -6336,6 +6377,37 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					TraceResult tb;
 					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 					paced = tb.fStartSolid || tb.flFraction >= 1.0f;
+				}
+				// (a hop onto floor that stays put, with floor behind to back up onto for a run: at least the pace that carries the body over
+				// the far floor's lip - the leeway down to 0.6 of the hop's pace dropped runners short: temple's strip, hops at 80 for its
+				// first hole fell in at the block's face; drtest3 4 off)
+				if (paced && !goForIt && !Dr3Off(4) && !LsZeOn() && r.hopSpeed > 0.0f && !r.climb && !flatOut && stillFloor(r.landing))
+				{
+					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
+					TraceResult tb;
+					UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
+					if (!tb.fStartSolid && tb.flFraction < 1.0f)
+					{
+						float feet = bot->pev->origin.z - HalfHumanHeight;
+						float dz = r.landing.z - feet;
+						float tAir = (268.3f + sqrtf(Q_max(0.0f, 268.3f * 268.3f - 1600.0f * dz))) / 800.0f;
+						float farD = DotProduct((r.landing.Make2D() - o), r.gapDir);
+						float hopLip = 0.0f;
+						for (float a = Q_max(8.0f, toEdge + 8.0f); a < farD; a += 4.0f)
+						{
+							float gz;
+							Vector gn;
+							Vector q(o.x + r.gapDir.x * a, o.y + r.gapDir.y * a, r.landing.z + 24.0f);
+							if (GroundBelow(q, 48.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+							{
+								hopLip = (a - 8.0f) / tAir;
+								break;
+							}
+						}
+						// (only a pace the hop's keys reach: one past its leeway leaves it as it was)
+						if (hopLip > 0.0f && hopLip < top * r.hopSpeed - 5.0f && speed < hopLip)
+							paced = false;
+					}
 				}
 				// (not into a shut door: a jump whose way a door stands across - jigsaw2's door1, met by its walkway's first
 				// gap from the start side - waits for the door instead)
