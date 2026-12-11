@@ -5700,7 +5700,7 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			{
 				CCSBot *me = static_cast<CCSBot *>(bot);
 				rg.guardSince = t;
-				if (rg.guardRepaths < 1 && me->m_lastKnownArea)
+				if (rg.guardRepaths < 1 && me->GetLastKnownArea())
 				{
 					rg.guardRepaths++;
 					me->LsDrAvoidAhead();
