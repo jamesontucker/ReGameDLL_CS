@@ -3050,6 +3050,9 @@ struct Runner
 	bool done = false;				// got to the end: the plain brain from here
 	bool endHold = false;			// ...or, where the end doesn't join the terrorist's side, waits there
 	float edgeNoteAt = -9.0f;		// (trace: held back at an edge)
+	float keyFwd = 0.0f, keySide = 0.0f;	// (ls_dr path: the keys the last command went out with)
+	unsigned short keyBtn = 0;
+	float keyAt = -9.0f;
 	int waypoint = -1;				// the area it's walking to now (a stretch of the course at a time)
 	float moveState = -1.0f;		// the MoveTo it sent (its state time)
 	float airAt = -9.0f;			// a strafe jump ahead (cs_bot_ls_airmove.cpp)
@@ -5587,6 +5590,15 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 {
 	LsDrDriveKeys(bot, forward, strafe, buttons);
 	LsDrEdgeGuard(bot, forward, strafe, buttons);
+	int idx = bot->entindex();
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+	{
+		LsDr::Runner &r = LsDr::s_run[idx];
+		r.keyFwd = *forward;
+		r.keySide = *strafe;
+		r.keyBtn = *buttons;
+		r.keyAt = gpGlobals->time;
+	}
 }
 
 static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
@@ -6448,6 +6460,8 @@ void CCSBot::LsDrDumpPath()
 		r.gapArmed ? 1 : 0, r.takeoff.x, r.takeoff.y, r.landing.x, r.landing.y, r.landing.z, r.edge, r.hopSpeed, r.climb ? 1 : 0, r.tele ? 1 : 0,
 		Q_max(0.0f, r.backUntil - gpGlobals->time), r.floorWaitSince > 0.0f ? gpGlobals->time - r.floorWaitSince : 0.0f, r.gaveUpArea,
 		Q_max(0.0f, r.noWayJumpUntil - gpGlobals->time), r.waypoint);
+	CONSOLE_ECHO("   keys fwd %.0f side %.0f buttons %x %.2f ago, basevel %.0f %.0f, solid %d, lipRun %.1f\n", r.keyFwd, r.keySide, unsigned(r.keyBtn), gpGlobals->time - r.keyAt,
+		pev->basevelocity.x, pev->basevelocity.y, int(pev->solid), Q_max(0.0f, r.lipRunUntil - gpGlobals->time));
 	CONSOLE_ECHO("   t %.2f armedAgo %.2f jumpedAgo %.2f hold %.2f airJump %d pathIndex %d/%d goalBy '%s' %.2f ago jumping %d\n", gpGlobals->time,
 		gpGlobals->time - r.armedAt, gpGlobals->time - r.jumpedAt, Q_max(0.0f, r.holdUntil - gpGlobals->time), LsAirJumping(idx) ? 1 : 0,
 		m_pathIndex, m_pathLength, r.goalBy, gpGlobals->time - r.goalByAt, IsJumping() ? 1 : 0);
