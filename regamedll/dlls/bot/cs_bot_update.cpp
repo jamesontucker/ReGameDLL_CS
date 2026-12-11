@@ -488,6 +488,10 @@ void CCSBot::Update()
 
 	// "threat" may be the same as our current enemy
 	CBasePlayer* threat = GetRecognizedEnemy();
+	// (Loner-Strike, bot_ls_human 512: a new enemy out of the quiet may not be noticed yet - caught off guard by the
+	// peek; it carries on as it was for that moment, LsHumanUnnoticed)
+	if (threat && LsHumanUnnoticed(threat))
+		threat = nullptr;
 	if (threat)
 	{
 		// adjust our personal "safe" time

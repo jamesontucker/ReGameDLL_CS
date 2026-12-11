@@ -11,8 +11,7 @@
 *
 *   bot_ls_human_side 0  tests only: 1 the switches for the Ts only, 2 the CTs only (an A/B of one side against the other)
 *
-*   bot_ls_human  255  sum of switches (default 255: every switch but the economy, 256, which waits for its own test;
-*   0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
+*   bot_ls_human  1023  sum of switches (default 1023: every switch; 0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
 *   trades (16) - the 2008 pros killed 0.6 s from the first shot and traded 23% of deaths, the stock-shaped bots
 *   1.5-2 s and 8-9%; it closes part of that gap at the top only, so a lower Career division plays as before.
 *   Classic competitive play only (LsHumanMode: classic / match modes and Career); every other mode plays as before:
@@ -46,13 +45,20 @@
 *        1.5-2 s / 7-10 even with bursts; head hits 7-11% of hits). Watch the headshot guard (yardguard.py)
 *   256  economy: a bot that can't afford the team's buy forces only from $1900-2500 (by skill; was $1500), and a force
 *        is a cheap rifle or a Deagle and armour, not an SMG, for most (CT forces: people 13-17% of rounds, bots
-*        29-46%; SMG kills 1% vs 4-10%). Team saves and save/force calls stay the doctrine's (bot_ls_doctrine)
+*        29-46%; SMG kills 1% vs 4-10%). Team saves and save/force calls stay the doctrine's (bot_ls_doctrine).
+*        Scaled by LsHumanEcon: skill (35 -> 95) and the person - disciplined saving at the top, pub forcing lower
+*        down, and the aggressive, rushers and tilty force more at any level ($1500-2500, no-SMG 15-90%)
+*   512  noticing a peek: a new enemy out of the quiet may take a moment to be noticed (LsHumanUnnoticed) - more when
+*        looking elsewhere, on the move, mid-reload, far off or with nothing going on; less holding that angle, with
+*        info, or hit by them; the top tier about half as often as a pub player, and each bot its own alertness
+*        (people fired back in 67% of kills, the cup's 77%, these bots 85-90%; a kill took people 0.6 s from the
+*        first shot, the bots' mutual duels 1.5-2 s)
 *
 */
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_human = { "bot_ls_human", "255", FCVAR_SERVER, 255.0f, nullptr };
+cvar_t cv_bot_ls_human = { "bot_ls_human", "1023", FCVAR_SERVER, 1023.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 
 void LsHumanRegister()
@@ -317,4 +323,135 @@ void CCSBot::LsHumanQuirks()
 	SelectItem(to);
 	m_lsqBackTo = slot;
 	m_lsqBackAt = now + RANDOM_FLOAT(0.12f, 0.4f);
+}
+
+// ---- 256: money discipline ----------------------------------------------------------------------------------------
+
+// How disciplined this bot's money is: 0 forces whenever it can, like a pub; 1 saves with the team and forces only with
+// the money for it, like the 2008 pros. Skill sets most of it (from 35 to 95; wider than LsHumanPro, so pub levels still
+// differ), the person the rest: the aggressive, the rushers and the tilty force more at any level, the careful, the
+// campers and the AWPers save more; at the top the person shows half as much
+float CCSBot::LsHumanEcon()
+{
+	float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.35f) / 0.6f));
+	float lean = 0.15f * (LsTrait(821) - 0.5f);
+	float aggro = LsAggro();
+	if (aggro > 0.55f)
+		lean -= 0.35f * Q_min(1.0f, (aggro - 0.55f) / 0.4f);
+	else if (aggro < 0.35f)
+		lean += 0.1f;
+	switch (LsStyle())
+	{
+	case LS_STYLE_RUSHER: case LS_STYLE_WEIRDGUN: case LS_STYLE_KNIFER: lean -= 0.15f; break;
+	case LS_STYLE_CAREFUL: case LS_STYLE_CAMPER: case LS_STYLE_AWPER: case LS_STYLE_OBJECTIVE: lean += 0.1f; break;
+	default: break;
+	}
+	if (LsTemper() == 2)
+		lean -= 0.1f;
+	else if (LsTemper() == 0)
+		lean += 0.05f;
+	return Q_max(0.0f, Q_min(1.0f, 0.15f + 0.85f * sk + lean * (1.0f - 0.5f * sk)));
+}
+
+// ---- 512: noticing a peek -----------------------------------------------------------------------------------------
+
+// Real players get caught. In the 2008 demos the victim fired back in two kills of three (the 2024 cup: three of four)
+// and a kill took 0.6 s from the first shot; these bots fired back in nine of ten and the kills were 1.5-2 s duels,
+// because every bot saw everyone in its view the moment they appeared (profile reaction 0.1 s for all). Now a new enemy
+// - not the one it's fighting, nobody it saw in the last second - may take a moment to be noticed: until then the bot
+// carries on with what it was doing (looking where it was looking, walking where it was going). Whether and how long
+// comes from the situation and the player:
+//   more: looking elsewhere (the further off the crosshair, the more), on the move, mid-reload, nothing going on (no
+//         contact expected), far off;
+//   less: holding that angle (still, the crosshair on them), with info (an enemy seen, a shot, a hit or a noise just
+//         now), and hit by them (the sting turns the head: noticed soon after);
+//   the player: skill (the top gets caught about half as often as a pub player, and for less long), and its own
+//         alertness (by name; the careful, the campers and the AWPers sharper, the aggressive less watchful on the
+//         move).
+// Tuned to the demos: the top tier (skill 95+) to two thirds fired back, lower ones less sharp (the cup: 0.77)
+float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
+{
+	float now = gpGlobals->time;
+	float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));	// 0 at 30, 1 at 95
+
+	// where it's looking, against where they are
+	Vector2D to = (threat->pev->origin - pev->origin).Make2D();
+	float range = to.NormalizeInPlace();
+	Vector2D fwd(BotCOS(pev->v_angle.y), BotSIN(pev->v_angle.y));
+	float dot = Q_max(-1.0f, Q_min(1.0f, float(DotProduct(to, fwd))));
+	float off = float(acos(dot) * 180.0 / M_PI);
+	float offN = Q_max(0.0f, Q_min(1.0f, (off - 12.0f) / 45.0f));
+
+	float speed = float(pev->velocity.Length2D());
+	bool reloading = IsActiveWeaponReloading();
+	bool info = GetTimeSinceLastSawEnemy() < 3.0f || GetTimeSinceAttacked() < 3.0f || now - m_lsShotAtAt < 3.0f
+		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM);
+	bool holding = off < 15.0f && speed < 40.0f;
+
+	float s = 0.25f + 0.45f * offN;
+	if (speed > 150.0f)
+		s += 0.2f;
+	else if (speed > 80.0f)
+		s += 0.1f;
+	if (reloading)
+		s += 0.25f;
+	if (LsCalm())
+		s += 0.2f;
+	if (range > 1500.0f)
+		s += 0.1f;
+	if (info)
+		s -= 0.3f;
+	if (holding)
+		s -= 0.35f;
+	s = Q_max(0.0f, Q_min(1.0f, s));
+
+	// its own alertness: by name, then the person
+	float alert = LsTrait(820);
+	switch (LsStyle())
+	{
+	case LS_STYLE_CAREFUL: case LS_STYLE_CAMPER: case LS_STYLE_AWPER: case LS_STYLE_LURKER: alert += 0.2f; break;
+	case LS_STYLE_RUSHER: case LS_STYLE_KNIFER: case LS_STYLE_WEIRDGUN: alert -= 0.15f; break;
+	default: break;
+	}
+	if (speed > 80.0f)
+		alert -= 0.3f * Q_max(0.0f, LsAggro() - 0.5f);	// the aggressive push looking ahead
+	if (LsTemper() == 2)
+		alert -= 0.05f;
+	alert = Q_max(0.0f, Q_min(1.0f, alert));
+
+	float caught = s * (1.05f - 0.5f * sk) * (1.2f - 0.4f * alert);
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= caught)
+		return 0.03f * RANDOM_FLOAT(0.0f, 1.0f) * (1.0f - sk);
+	float d = RANDOM_FLOAT(0.3f, 0.75f) * (1.6f - 0.6f * sk) + 0.25f * offN + (reloading ? 0.1f : 0.0f);
+	PrintIfWatched("Caught off guard: %.2f s to notice (off %.0f deg, speed %.0f, s %.2f, alert %.2f)\n", d, off, speed, s, alert);
+	return Q_min(1.6f, d);
+}
+
+// Called with the enemy the reaction queue hands up: true = not noticed yet (the update carries on as if nobody were
+// there). Only a new enemy out of the quiet: once a fight is on, the threat pick decides
+bool CCSBot::LsHumanUnnoticed(CBasePlayer *threat)
+{
+	if (!threat || !LsHuman(LSH_PEEK))
+		return false;
+	float now = gpGlobals->time;
+	if (threat == static_cast<CBasePlayer *>(m_enemy) && (IsAttacking() || GetTimeSinceLastSawEnemy() < 1.0f))
+		return false;
+	if (IsAttacking() && IsEnemyVisible())
+		return false;
+	int who = threat->entindex();
+	if (who != m_lsNoticeWho || now - m_lsNoticeSeen > 1.0f)
+	{
+		m_lsNoticeWho = who;
+		m_lsNoticeFrom = now;
+		m_lsNoticeUntil = now + LsHumanNoticeDelay(threat);
+	}
+	m_lsNoticeSeen = now;
+	// hit by them (or anyone) since it came into view: the sting turns the head - noticed a moment later
+	if (GetTimeSinceAttacked() < now - m_lsNoticeFrom)
+	{
+		float sting = gpGlobals->time - GetTimeSinceAttacked() + 0.12f + 0.2f * (1.0f - LsTrait(820)) * (1.0f - 0.5f * LsHumanPro());
+		if (sting < m_lsNoticeUntil)
+			m_lsNoticeUntil = sting;
+	}
+	return now < m_lsNoticeUntil;
 }

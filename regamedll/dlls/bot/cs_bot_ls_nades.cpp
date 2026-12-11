@@ -1086,7 +1086,7 @@ void CCSBot::LsPlanBuy()
 		// (bot_ls_human 256: real players with $1500-2500 mostly saved - CTs ecoed 60% of rounds at that money, forced
 		// 25%; these bots' CTs forced twice as often as people. The better the player, the more money it wants first)
 		if (LsHuman(LSH_ECON))
-			least = Q_max(least, 1500 + int(1000.0f * (0.4f + 0.6f * LsHumanPro())));
+			least = Q_max(least, 1500 + int(1000.0f * LsHumanEcon()));
 		m_lsBuyPlan = (m_iAccount >= least) ? LS_FORCE : LS_SAVE;
 	}
 	else if (LsMatch())
@@ -1097,7 +1097,7 @@ void CCSBot::LsPlanBuy()
 		float skill = LsSkill();
 		bool spender = LsTrait(45) < 0.3f || (skill < 0.4f && LsTrait(45) < 0.55f);
 		// (bot_ls_human 256: on the team's save, the better players save with it - fewer buy-anyway spenders)
-		if (spender && LsHuman(LSH_ECON) && LsTrait(712) < 0.4f + 0.5f * LsHumanPro())
+		if (spender && LsHuman(LSH_ECON) && LsTrait(712) < 0.2f + 0.7f * LsHumanEcon())
 			spender = false;
 		m_lsBuyPlan = spender ? LS_BUY : LS_SAVE;
 	}
@@ -1157,7 +1157,7 @@ void CCSBot::LsBuyForce()
 
 	// (bot_ls_human 256: people forced with a Deagle and armour or a cheap rifle, hardly ever an SMG - SMG kills were 1%
 	// of real kills, 5-10% of these bots'. The better the player, the surer)
-	bool lsNoSmg = LsHuman(LSH_ECON) && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.6f * LsHumanPro();
+	bool lsNoSmg = LsHuman(LSH_ECON) && RANDOM_FLOAT(0.0f, 1.0f) < 0.15f + 0.75f * LsHumanEcon();
 	for (int pass = 0; pass < 2 && !m_bHasPrimary; pass++)
 	{
 		int budget = m_iAccount - (pass == 0 ? 650 : 0);

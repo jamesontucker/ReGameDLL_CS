@@ -1265,6 +1265,9 @@ public:
 	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
 	float LsHumanPro() const;						// bot_ls_human: how far toward the pro end (0 up to skill 70, 1 at 95+)
 	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
+	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality
+	bool LsHumanUnnoticed(CBasePlayer *threat);	// bot_ls_human 512: this new enemy not noticed yet (caught off guard by the peek)
+	float LsHumanNoticeDelay(CBasePlayer *threat);	//   how long it takes to notice them, from the situation
 	bool LsHumanCrouchHolder();					// bot_ls_human 4: one of the bots that hold an angle crouched
 	bool LsHumanCtSmoke(int team);
 	void LsHumanQuirks();							// bot_ls_human 32: each think
@@ -1811,6 +1814,10 @@ private:
 	float m_lsThrowUrgentUntil = 0.0f;				//   ...asked for mid-fight (a frost into a breach): a fight doesn't call it off
 	int m_lsBuyPlan = 0;							// this round: 0 the usual buy, 1 save, 2 force
 	float m_lsDoctrineAt = 0.0f;					// next doctrine look
+	int m_lsNoticeWho = 0;							// bot_ls_human 512: the new enemy being noticed (entity index; 0 none)
+	float m_lsNoticeUntil = 0.0f;					//   noticed at
+	float m_lsNoticeSeen = -10.0f;					//   last in view at
+	float m_lsNoticeFrom = 0.0f;					//   first in view at
 	int m_lsBurstLeft = 0;							// bot_ls_human 1: shots left in this burst
 	float m_lsBurstShotAt = -10.0f;					//   the last one's time
 	float m_lsBurstPause = 0.25f;					//   the stop after it
@@ -2255,7 +2262,8 @@ void LsPlansRegister();
 void LsDoctrineRegister();
 void LsHumanRegister();
 // bot_ls_human switches (cs_bot_ls_human.cpp): small polish from real 1.6 demos, each its own bit, default 0
-enum { LSH_BURST = 1, LSH_NADES = 2, LSH_POSTURE = 4, LSH_CALMVIEW = 8, LSH_TRADE = 16, LSH_QUIRKS = 32, LSH_STOP = 64, LSH_AIM = 128, LSH_ECON = 256 };
+enum { LSH_BURST = 1, LSH_NADES = 2, LSH_POSTURE = 4, LSH_CALMVIEW = 8, LSH_TRADE = 16, LSH_QUIRKS = 32, LSH_STOP = 64, LSH_AIM = 128, LSH_ECON = 256,
+	LSH_PEEK = 512 };
 // bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
 enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256, LSD_EXITKILL = 512, LSD_FAKEDEFUSE = 1024, LSD_RETAKEECO = 2048, LSD_RETAKESPLIT = 4096, LSD_RETAKEGROUP = 8192 };
 bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
