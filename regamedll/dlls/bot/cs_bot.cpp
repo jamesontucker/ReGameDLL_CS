@@ -105,20 +105,22 @@ bool CCSBot::Jump(bool mustJump)
 	// 70 short of its pool's lip and landed in the middle of it. The run-up jump at the lip presses the key itself
 	if (m_iTeam == CT && LsDraceOn() && (pev->flags & FL_ONGROUND))
 	{
-		Vector2D v = pev->velocity.Make2D();
-		if (v.IsLengthGreaterThan(20.0f))
+		// (the way it moves and the way it faces - backing off for a run-up it faces the pool, and the look-ahead looks
+		// the way it faces)
+		float yaw = pev->v_angle.y * float(M_PI / 180.0);
+		Vector2D dirs[2] = { pev->velocity.Make2D(), Vector2D(cosf(yaw), sinf(yaw)) };
+		int here = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
+		for (int k = 0; k < 2 && here != CONTENTS_SLIME && here != CONTENTS_LAVA; k++)
 		{
-			v = v.Normalize();
-			int here = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
-			if (here != CONTENTS_SLIME && here != CONTENTS_LAVA)
-				for (float a = 24.0f; a <= 120.0f; a += 24.0f)
+			if (!dirs[k].IsLengthGreaterThan(0.5f))
+				continue;
+			Vector2D v = dirs[k].Normalize();
+			for (float a = 24.0f; a <= 120.0f; a += 24.0f)
+				for (float dz = 8.0f; dz <= 72.0f; dz += 16.0f)
 				{
-					for (float dz = 8.0f; dz <= 72.0f; dz += 16.0f)
-					{
-						int w = LsDraceWater(Vector(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() - dz));
-						if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
-							return false;
-					}
+					int w = LsDraceWater(Vector(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() - dz));
+					if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+						return false;
 				}
 		}
 	}

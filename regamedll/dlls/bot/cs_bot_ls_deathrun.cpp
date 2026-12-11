@@ -5570,7 +5570,7 @@ int CCSBot::LsDraceRunTick()
 			// ahead, hop after hop till it's up)
 			// (a run to the edge, then a duck-jump up it - hopping all the way, crouched between hops, crawled: abo's
 			// runners made 80 a second through the pool and burned)
-			bool atLip = (to - pev->origin).Make2D().IsLengthLessThan(56.0f) && to.z > GetFeetZ() + StepHeight;
+			bool atLip = (to - pev->origin).Make2D().IsLengthLessThan(96.0f) && to.z > GetFeetZ() + StepHeight;
 			if (pev->flags & FL_ONGROUND)
 			{
 				if (IsCrouching())
@@ -5607,6 +5607,21 @@ int CCSBot::LsDraceRunTick()
 				if (len > 1.0f)
 				{
 					d = d / len;
+					// (the real lip: the dry floor runs on past the area's edge - abo's pool's lip is 60 past it, and a jump
+					// from the area's edge came down in the slime short of the far side)
+					for (float a = 4.0f; a <= 160.0f; a += 4.0f)
+					{
+						Vector q(takeoff.x + d.x * a, takeoff.y + d.y * a, takeoff.z);
+						float gz;
+						Vector gn;
+						if (!GroundBelow(q + Vector(0, 0, 24.0f), 24.0f + StepHeight, &gz, &gn) || gz < takeoff.z - StepHeight)
+							break;
+						int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+						if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+							break;
+						if (a >= 20.0f)
+							takeoff = Vector(q.x - d.x * 16.0f, q.y - d.y * 16.0f, gz);	// (the hull's half back from it)
+					}
 					float toEdge = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), d);
 					// (one at a time: someone in the pool, or on the run-up nearer the edge - it waits back from the edge,
 					// out of the run-up, for its own; abo's crowd at the lip jumped from a standstill and burned)
