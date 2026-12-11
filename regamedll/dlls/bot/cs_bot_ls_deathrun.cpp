@@ -50,7 +50,8 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
 // blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block, 16 an edge jump's line
-// squared only to 16 like the rest)
+// squared only to 16 like the rest, 32 no brake while told to wait on a floor that ends ahead, 64 a full jump's pace not
+// from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -1750,6 +1751,7 @@ static std::vector<Box> s_hurts;
 static std::vector<Trap> s_traps;
 static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
+static Vector s_endLook;					// (runners waiting at the course end look there)
 static std::set<std::pair<unsigned int, unsigned int>> s_crouchLinks;	// (area pairs walked crouched)
 static int s_pressOwner[160];			// (the runner a door's button is left to, by trap, and when it last was)
 static float s_pressOwnerAt[160];
@@ -2854,6 +2856,21 @@ static void Build()
 		return;
 	}
 	s_end = *s_areas[s_endIdx]->GetCenter();
+	// (where runners waiting at the end look: the nearest floor of the terrorist's side, else on along the course)
+	s_endLook = s_end + Vector(0, 0, HalfHumanHeight);
+	{
+		float best = -1.0f;
+		for (size_t i = 0; i < n; i++)
+			if (s_progT[i] >= 0.0f)
+			{
+				float d = (*s_areas[i]->GetCenter() - s_end).Length();
+				if (best < 0.0f || d < best)
+				{
+					best = d;
+					s_endLook = *s_areas[i]->GetCenter() + Vector(0, 0, HalfHumanHeight);
+				}
+			}
+	}
 	Flood(s_endIdx, true, s_toEnd, &s_next);
 
 	// the traps
@@ -3019,6 +3036,7 @@ struct Runner
 	float roundStart = -1.0f;
 	float startAt = 0.0f;			// leaves then
 	bool done = false;				// got to the end: the plain brain from here
+	bool endHold = false;			// ...or, where the end doesn't join the terrorist's side, waits there
 	int waypoint = -1;				// the area it's walking to now (a stretch of the course at a time)
 	float moveState = -1.0f;		// the MoveTo it sent (its state time)
 	float airAt = -9.0f;			// a strafe jump ahead (cs_bot_ls_airmove.cpp)
@@ -3632,14 +3650,43 @@ bool CCSBot::LsDrTick()
 		LsWhy("deathrun: start");
 	}
 	if (r.done)
-		return false;
+	{
+		// (a course end that doesn't join the terrorist's side - the nav goes no further: waits there, watching his way, and
+		// fights him if he comes. The plain brain's hunt from there walked the course back over its gaps after a noise: on
+		// deathrun_death 105 of 134 deaths in a run came after the end, temple's runners ran back west into its pits; drtest2 128 off)
+		if (!r.endHold)
+			return false;
+		// (him near enough to fight is the brain's, as on the course; seen far across the pit, he's shot at from here)
+		bool fightNow = false;
+		if (IsAttacking() || m_isEnemyVisible)
+		{
+			CBasePlayer *pEnemy = static_cast<CBasePlayer *>(GetEnemy());
+			fightNow = !pEnemy || (pEnemy->pev->origin - pev->origin).IsLengthLessThan(600.0f);
+		}
+		if (fightNow || IsOnLadder() || !LsFree() || !(pev->origin - s_end).Make2D().IsLengthLessThan(400.0f))
+			return false;
+		r.holdUntil = now + 0.5f;
+		r.holdLook = s_endLook;
+		LsWhy("deathrun: waits at the end");
+		return true;
+	}
 	if (now < r.startAt)
 		return true;
 
-	// at the end: the plain brain hunts the terrorist from here
-	if ((pev->origin - s_end).Make2D().IsLengthLessThan(250.0f) && Q_fabs(pev->origin.z - s_end.z) < 140.0f)
+	// at the end: the plain brain hunts the terrorist from here. The end's own area, or a short walk from it - not 250 units
+	// short across a gap: deathrun_death's end is a pillar (upholo1) 150 over a pit from the one before, and runners counted
+	// "done" on that one jumped it with the plain brain's pace and slid off
+	bool atEnd = (pev->origin - s_end).Make2D().IsLengthLessThan(250.0f) && Q_fabs(pev->origin.z - s_end.z) < 140.0f;
+	if (atEnd && !Dr2Off(128) && m_lastKnownArea)
+	{
+		int ai = Index(m_lastKnownArea);
+		if (ai >= 0 && ai != s_endIdx && size_t(ai) < s_toEnd.size() && s_toEnd[ai] >= 0.0f && s_toEnd[ai] > 100.0f)
+			atEnd = false;
+	}
+	if (atEnd)
 	{
 		r.done = true;
+		r.endHold = !Dr2Off(128) && s_endIdx >= 0 && size_t(s_endIdx) < s_progT.size() && s_progT[s_endIdx] < 0.0f;
 		LsWhy("deathrun: end");
 		return false;
 	}
@@ -4338,7 +4385,7 @@ void CCSBot::LsDrPostUpdate()
 	if (m_iTeam == CT)
 	{
 		Runner &r = s_run[idx];
-		if (r.done || now >= r.holdUntil || m_isEnemyVisible)
+		if ((r.done && !r.endHold) || now >= r.holdUntil || m_isEnemyVisible)
 			return;
 		LsHoldStill();	// (a hold keeps its trigger and use keys: ClearMovement let go of them, door buttons were never shot)
 		// (waiting on a floor that carries you - a conveyor, a push, a moving platform's edge - isn't
@@ -5530,6 +5577,31 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			}
 		}
 	}
+	// (told to wait - a shut door, a trap, a floor not there yet - while still sliding: braked short of the floor's end, not
+	// carried off it. deathrun_death's upholo pillar is 64 deep: down on it at 150 from a full jump (no landing brake: that's
+	// for paced hops), waiting for the terrorist's upholo1 to sink back, runners slid off its far side into the lava - 50 of
+	// 134 deaths in a 7-minute run, one spot; drtest2 32 off)
+	if (!Dr2Off(32) && ground && bot->m_iTeam == CT && now < r.holdUntil && !movingFloor)
+	{
+		Vector2D v = bot->pev->velocity.Make2D();
+		float sp = v.Length();
+		if (sp > 40.0f)
+		{
+			Vector2D u = v / sp;
+			float stopIn = 16.0f + sp * sp / 1600.0f;
+			for (float a = 8.0f; a <= stopIn + 8.0f; a += 8.0f)
+			{
+				float z;
+				Vector n;
+				Vector q(bot->pev->origin.x + u.x * a, bot->pev->origin.y + u.y * a, bot->pev->origin.z);
+				if (!GroundBelow(q, 80.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+				{
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
+					break;
+				}
+			}
+		}
+	}
 	if (ground && r.wasAir)
 	{
 		r.landedAt = now;
@@ -5690,7 +5762,31 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				// couldn't back up for one, stood "stuck" and the stuck jump dropped them in)
 				float shortNeed = Q_max(120.0f, Q_min(200.0f, Q_max(0.0f, need + toEdge) / 0.6f));
 				float needSpeed = LsZeOn() ? shortNeed : 200.0f;
-				
+				// (a full jump: at least the pace that carries the body over the far floor's real lip, from where it is - the flat 200
+				// fell short of a long one: deathrun_death's jump from the upholo pillar (64 deep) to upholo1 is 150 lip to lip, and of
+				// the runners taking it at 200-221 most met upholo1's face and fell; at 238+ every one landed. Air time from the jump's
+				// arc down to the landing's height; the body 8 over the lip (its box half on it); at most 242, flat-out; drtest2 64 off)
+				float lipNeed = 0.0f;
+				if (!LsZeOn() && r.hopSpeed <= 0.0f && !r.climb && !Dr2Off(64))
+				{
+					float feet = bot->pev->origin.z - HalfHumanHeight;
+					float dz = r.landing.z - feet;
+					float tAir = (268.3f + sqrtf(Q_max(0.0f, 268.3f * 268.3f - 1600.0f * dz))) / 800.0f;
+					float farD = DotProduct((r.landing.Make2D() - o), r.gapDir);
+					for (float a = Q_max(8.0f, toEdge + 8.0f); a < farD; a += 4.0f)
+					{
+						float gz;
+						Vector gn;
+						Vector q(o.x + r.gapDir.x * a, o.y + r.gapDir.y * a, r.landing.z + 24.0f);
+						if (GroundBelow(q, 48.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+						{
+							lipNeed = Q_min(242.0f, (a - 8.0f) / tAir);
+							break;
+						}
+					}
+					needSpeed = Q_max(needSpeed, lipNeed);
+				}
+
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
 				if (!LsZeOn() && toEdge < 6.0f && !DrOff(128))
@@ -5703,7 +5799,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 						Vector2D rel = p->pev->origin.Make2D() - o;
 						if (DotProduct(rel, r.gapDir) < 0.0f && rel.IsLengthLessThan(48.0f))
 						{
-							needSpeed = shortNeed;
+							needSpeed = Q_max(shortNeed, lipNeed);	// (never under what the far lip takes)
 							break;
 						}
 					}
