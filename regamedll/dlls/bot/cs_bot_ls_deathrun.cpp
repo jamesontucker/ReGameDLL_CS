@@ -3104,6 +3104,7 @@ struct Runner
 	float stallSince = -1.0f, stallPatience = 0.0f;	// (since when no headway at this gap, and how long this runner stands that)
 	Vector2D stallAt;
 	Vector stallLand;
+	float stallSeen = -9.0f;		// (last looked at: a wait elsewhere - a trap, a hold - starts the count over)
 	bool tele = false;				// walking into a teleport rather than jumping
 	float hopSpeed = 0.0f;			// a hop at this pace (small blocks), 0: a full running jump
 	bool climb = false;				// a jump up onto a ledge: from right at its foot
@@ -5877,7 +5878,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		{
 			if (r.stallPatience <= 0.0f)
 				r.stallPatience = RANDOM_FLOAT(3.0f, 6.5f) + 2.0f * (1.0f - me->LsAggro());
-			if (r.stallSince < 0.0f || (o - r.stallAt).IsLengthGreaterThan(24.0f) || (r.landing - r.stallLand).IsLengthGreaterThan(48.0f) || now < r.goForItUntil)
+			bool fresh2 = now - r.stallSeen < 0.5f && now >= r.holdUntil;
+			r.stallSeen = now;
+			if (!fresh2 || r.stallSince < 0.0f || (o - r.stallAt).IsLengthGreaterThan(24.0f) || (r.landing - r.stallLand).IsLengthGreaterThan(48.0f) || now < r.goForItUntil)
 			{
 				r.stallSince = now;
 				r.stallAt = o;
