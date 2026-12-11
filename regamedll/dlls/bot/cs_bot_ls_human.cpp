@@ -14,7 +14,8 @@
 *   bot_ls_human  255  sum of switches (default 255: every switch but the economy, 256, which waits for its own test;
 *   0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
 *   trades (16) - the 2008 pros killed 0.6 s from the first shot and traded 23% of deaths, the stock-shaped bots
-*   1.5-2 s and 8-9%; it closes part of that gap at the top only, so a lower Career division plays as before:
+*   1.5-2 s and 8-9%; it closes part of that gap at the top only, so a lower Career division plays as before.
+*   Classic competitive play only (LsHumanMode: classic / match modes and Career); every other mode plays as before:
 *     1  bursts: a rifle at mid and long range fires short bursts (3-5 shots mid, 2-3 far, a tap or two very far),
 *        each bot its own length, with a short stop between, the way people shoot - the stock aim tapped one
 *        bullet and waited 0.15-0.7 s every shot past 400 units: 44% of the gaps between a killer's shots were
@@ -60,9 +61,48 @@ void LsHumanRegister()
 	CVAR_REGISTER(&cv_bot_ls_human_side);
 }
 
+// The demo habits are for competitive play: classic rounds (bomb or hostages, a de_/cs_/as_/es_ map, teams, the usual
+// guns) - Quick play's classic and match modes and Career. Off in every other mode the brain can tell: Zombie Escape /
+// Plague, deathrun, Hide and Seek, surf / kz (bot_ls_fight 0), race / Death Race and rides, soccer, the Fun mode, jail
+// maps, deathmatch-type modes (bot_deathmatch: CSDM, Gun Game, BR, Last Stand, race, Jailbreak), free-for-all, a
+// scripted ls_mode (Base Builder, knife arena, a ring or peace), the one-gun modes (gm_weapons: knife, pistols, Deagle,
+// AWP, scout, grenades) and paintball (gm_nobomb). A knife out on a calm run or a slow calm turn costs a life where
+// survival is about reacting at once (ZE: 2.0 humans out a round against 4.4 with the habits on, ze_jurassicpark4)
+static float LsCvarNum(const char *name)
+{
+	cvar_t *cv = CVAR_GET_POINTER(name);
+	return cv ? cv->value : 0.0f;
+}
+
+bool LsHumanMode()
+{
+	static float s_at = -1.0f;
+	static bool s_on = false;
+	if (gpGlobals->time == s_at)
+		return s_on;
+	s_at = gpGlobals->time;
+	s_on = false;
+	if (!LsFight() || !TheCSBots())
+		return false;
+	int scen = TheCSBots()->GetScenario();
+	if (scen != CCSBotManager::SCENARIO_DEFUSE_BOMB && scen != CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
+		return false;
+	int kind = LsModeKind();
+	if (kind != LSK_CLASSIC_STOCK && kind != LSK_CLASSIC_CUSTOM)
+		return false;
+	if (LsSolo() || LsModeActs() || LsHnsOn() || LsRaceOn() || LsRideOn() || LsSjOn() || LsDrOn() || LsZpOn() || LsZeOn()
+		|| (CSGameRules() && CSGameRules()->IsFreeForAll()))
+		return false;
+	if (LsCvarNum("bot_deathmatch") > 0.0f || LsCvarNum("gm_weapons") > 0.0f || LsCvarNum("gm_nobomb") > 0.0f
+		|| LsCvarNum("bot_ls_surf") > 0.0f || LsCvarNum("bot_ls_deathrun") > 0.0f)
+		return false;
+	s_on = true;
+	return true;
+}
+
 bool CCSBot::LsHuman(int bit) const
 {
-	if (!(int(cv_bot_ls_human.value) & bit) || !LsFight())
+	if (!(int(cv_bot_ls_human.value) & bit) || !LsFight() || !LsHumanMode())
 		return false;
 	int side = int(cv_bot_ls_human_side.value);
 	return side == 0 || (side == 1 && m_iTeam == TERRORIST) || (side == 2 && m_iTeam == CT);

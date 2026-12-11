@@ -2210,6 +2210,7 @@ extern const char LS_STEP_OUT[];				// the look-at of a stepping-out check
 extern const char LS_PEEK[];					// the look-at of a corner peek
 bool LsFight();
 bool LsHnsOn();							// Hide and Seek is the mode (ls_plan_mode, gm_tactics)
+bool LsHumanMode();						// bot_ls_human applies: classic competitive play only (cs_bot_ls_human.cpp)
 bool LsSpotCrowded(CBaseEntity *me, const Vector *pos);	// a teammate at or heading to somewhere right by it
 bool LsBulletGetsThrough(CBasePlayer *shooter, int weaponId, const Vector &from, const Vector &to, TraceResult *first);	// by the game's penetration rule
 // Loner-Strike: what's known about each map (cs_bot_ls.cpp, "map knowledge"), worked out a
