@@ -301,6 +301,9 @@ void CBot::ExecuteCommand()
 	LsZeBoostDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: Zombie Escape, along the middle of a beam (bot/cs_bot_ls_ze.cpp)
 	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: practice - a placed bot's spot, stance and strafes; a shown lineup's last steps (bot/cs_bot_ls_prac.cpp)
+	if (LS_PRAC)
+		LsPracDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present

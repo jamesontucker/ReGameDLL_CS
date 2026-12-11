@@ -22,6 +22,8 @@ void PlayerBlind(CBasePlayer *pPlayer, entvars_t *pevInflictor, entvars_t *pevAt
 
 	float flDurationTime = fadeTime * 0.33;
 	pPlayer->Blind(flDurationTime, fadeHold, fadeTime, alpha);
+	if (LS_PRAC)
+		LsPracBlind(pPlayer, pevAttacker, fadeTime, fadeHold, alpha);	// Loner-Strike: practice (the flash report)
 
 	if (TheBots)
 	{

@@ -576,8 +576,8 @@ void CCSBot::LsNadeUpdate()
 			m_lsNadePhase = 0;
 		return;
 	case LS_NADE_PLAN:
-		// (a plan's saved throw: cs_bot_ls_plans.cpp sees to it)
-		if (!LsPlanThrowing())
+		// (a plan's saved throw: cs_bot_ls_plans.cpp sees to it; a practice show's: cs_bot_ls_prac.cpp)
+		if (!LsPlanThrowing() && !(LS_PRAC && LsPracToss()))
 			m_lsNadePhase = 0;
 		return;
 	}

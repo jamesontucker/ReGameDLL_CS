@@ -44,6 +44,8 @@ void CCSBot::Upkeep()
 		;	// (Loner-Strike: an exact aim a person's order holds - aimat, shootmate, face, a boost's stillness)
 	else if (LsPlanAimTick())
 		;	// (Loner-Strike: a plan's saved throw)
+	else if (LS_PRAC && LsPracAimTick())
+		;	// (Loner-Strike: practice - a placed bot's look, a shown lineup's view)
 	else if (LsRunnerGlance())
 		;
 	else if (IsAimingAtEnemy())
@@ -768,6 +770,9 @@ void CCSBot::Update()
 		// (Loner-Strike: a plan's saved throw: let go when it says)
 		if (LsPlanLetGo())
 			doToss = true;
+		// (Loner-Strike: practice - a shown lineup's grenade: kept till it's on the spot and aimed, then let go)
+		if (LS_PRAC && LsPracToss())
+			doToss = LsPracToss() > 0;
 		if (doToss)
 		{
 			ClearPrimaryAttack();
@@ -1093,6 +1098,8 @@ void CCSBot::Update()
 	LsApiPostUpdate();	// Loner-Strike: a plugin's freeze, look, knife, trigger (ls_bot freeze ...; nothing unless one asked)
 
 	LsPlanPostUpdate();	// Loner-Strike: a plan's throw
+	if (LS_PRAC)
+		LsPracPostUpdate();	// Loner-Strike: practice - a placed bot, a shown lineup (bot_ls_practice)
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();

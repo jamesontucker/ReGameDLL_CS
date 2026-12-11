@@ -160,6 +160,10 @@ void CCSBotManager::StartFrame()
 	if (UTIL_BotsInGame() > 0)
 		LsPlansStep();
 
+	// (Loner-Strike: practice - throw history, previews, trails, marks, placed bots; bot_ls_practice)
+	if (LS_PRAC)
+		LsPracStep();
+
 	// (Loner-Strike: on a surf map with bot_ls_surf, where surfing gets you, worked out a little at a time)
 	if (UTIL_BotsInGame() > 0)
 		LsSurfStep();
@@ -262,6 +266,7 @@ void CCSBotManager::ServerActivate()
 	m_gameScenario = SCENARIO_DEATHMATCH;
 	LsModeMapStart();	// Loner-Strike: a mode's goals and zones were for the last map
 	LsApiMapStart();
+	LsPracMapStart();	// Loner-Strike: practice
 	LsWeaponsReset();	// Loner-Strike: the last map's custom weapons (the plugin tells this map's, if it's here)
 	LsStuntMapStart();	// Loner-Strike: and the fun orders' state	// Loner-Strike: and a plugin's overrides
 
@@ -305,6 +310,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_kick");
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
 	AddServerCommand("ls_plan");	// Loner-Strike (cs_bot_ls_plans.cpp)
+	AddServerCommand("ls_prac");	// Loner-Strike: practice (cs_bot_ls_prac.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
 	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
 	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
@@ -752,6 +758,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_plan"))
 	{
 		Bot_LsPlanCommand();
+	}
+	else if (FStrEq(pcmd, "ls_prac"))
+	{
+		LsPracCommand();
 	}
 	else if (FStrEq(pcmd, "ls_mode"))
 	{

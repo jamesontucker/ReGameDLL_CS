@@ -1356,6 +1356,8 @@ VectorRef CBaseEntity::__API_HOOK(FireBullets3)(VectorRef vecSrc, VectorRef vecD
 	Vector vecDir, vecEnd;
 	Vector vecOldSrc, vecNewSrc;
 
+	if (LS_PRAC)
+		vecSpread = LsPracSpread(this, vecSpread);	// Loner-Strike: practice (ls_prac nospread)
 	vecDir = vecDirShooting + x * vecSpread * vecRight + y * vecSpread * vecUp;
 	vecEnd = vecSrc + vecDir * flDistance;
 
@@ -1468,6 +1470,9 @@ VectorRef CBaseEntity::__API_HOOK(FireBullets3)(VectorRef vecSrc, VectorRef vecD
 			pEntity->SetDmgPenetrationLevel(iStartPenetration - iPenetrationCur);
 			pEntity->TraceAttack(pevAttacker, iCurrentDamage, vecDir, &tr, (DMG_BULLET | DMG_NEVERGIB));
 			iCurrentDamage *= flDamageModifier;
+			// Loner-Strike: practice (ls_prac pen): through a wall, and how much is left
+			if (LS_PRAC && iPenetration && VARS(tr.pHit)->solid == SOLID_BSP)
+				LsPracPen(this, cTextureType, iCurrentDamage, iDamage);
 		}
 		else
 			iPenetration = 0;

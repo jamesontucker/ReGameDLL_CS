@@ -1378,6 +1378,8 @@ CBasePlayer *CCSBot::FindMostDangerousThreat()
 			int lsApi = LsApiThreat(this, pPlayer);
 			if (lsApi == 0)
 				lsApi = LsStuntThreat(pPlayer);	// (a duel, a game held fire for, a trader's killer)
+			if (lsApi == 0 && LS_PRAC)
+				lsApi = LsPracThreat(this, pPlayer);	// (practice: a placed bot that doesn't fight)
 			if (lsApi == 1)
 				continue;
 			// (Loner-Strike: a person's forced order - asked a third time - breaking off a fight: no
@@ -1842,6 +1844,8 @@ void CCSBot::UpdateReactionQueue()
 	float reactionTime = GetProfile()->GetReactionTime();
 	// (Loner-Strike: an aimbot doesn't wait to know)
 	reactionTime = LsHackReaction(reactionTime);
+	if (LS_PRAC)
+		reactionTime = LsPracReaction(this, reactionTime);	// (Loner-Strike: practice - a placed bot's react_ms)
 	float maxReactionTime = (MAX_ENEMY_QUEUE * g_flBotFullThinkInterval) - 0.01f;
 	if (reactionTime > maxReactionTime)
 		reactionTime = maxReactionTime;
