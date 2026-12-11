@@ -5488,13 +5488,17 @@ int CCSBot::LsDraceRunTick()
 			LsSteer(to);
 			// (and out of the pit it's in: abo's pools are 48 below the floor round them - a duck-jump onto the edge
 			// ahead, hop after hop till it's up)
+			// (a run to the edge, then a duck-jump up it - hopping all the way, crouched between hops, crawled: abo's
+			// runners made 80 a second through the pool and burned)
+			bool atLip = (to - pev->origin).Make2D().IsLengthLessThan(56.0f) && to.z > GetFeetZ() + StepHeight;
 			if (pev->flags & FL_ONGROUND)
 			{
 				if (IsCrouching())
 					StandUp();
-				Jump(MUST_JUMP);
+				if (atLip)
+					Jump(MUST_JUMP);
 			}
-			else if (pev->velocity.z < 120.0f)
+			else if (atLip && pev->velocity.z < 150.0f)
 				Crouch();
 			LsWhy("drace: out of the slime");
 			return 1;
