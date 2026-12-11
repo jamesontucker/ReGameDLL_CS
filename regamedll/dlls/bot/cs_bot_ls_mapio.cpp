@@ -3304,7 +3304,16 @@ static void Update()
 	if (now < s_updAt && s_updAt < now + 1.0f)
 		return;
 	s_updAt = now + 0.2f;
-	s_zones.erase(std::remove_if(s_zones.begin(), s_zones.end(), [](const Zone &z) { return !Ent(z); }), s_zones.end());
+	// (Zombie Escape: the map's end - a trigger_hurt that starts off, 1000+ damage, switched on by name - is the ZE mode's to
+	// read (cs_bot_ls_ze.cpp): its box takes in the escape it spares, so as a zone here the humans at the escape walked out
+	// of it into the kill as it came due, and no path led into the escape once it was pressed)
+	size_t had = s_zones.size();
+	s_zones.erase(std::remove_if(s_zones.begin(), s_zones.end(), [](const Zone &z) {
+		CBaseEntity *p = Ent(z);
+		return !p || (LsZeOn() && p->pev->dmg >= 1000.0f && (p->pev->spawnflags & SF_TRIGGER_HURT_START_OFF) && !FStringNull(p->pev->targetname));
+	}), s_zones.end());
+	if (s_zones.size() != had)
+		s_areaNavLoads = -1;
 	if (s_zones.empty())
 		return;
 	// what's counting down now
