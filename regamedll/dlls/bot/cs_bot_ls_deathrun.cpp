@@ -5812,7 +5812,18 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// first gap: its area ends 35 short of the real lip; runners who came onto it slowly stood past that edge wanting a full
 		// run, never in the takeoff window - the spawn conveyor crept them over, or the edge guard held them for the round; drtest2 4096 off)
 		bool pastArea = false;
-		if ((toEdge < -2.0f || now < r.lipRunUntil) && !r.climb && r.hopSpeed <= 0.0f && !Dr2Off(4096))
+		// (only onto a floor that stays put - world or a still brush, not a turning pillar or a train: deathrun_death's start
+		// jumps onto its turning pillars want the area's edge and the full run, 82% -> 53% through its opening with the lip)
+		auto stillFloor = [&](const Vector &at) -> bool {
+			float gz;
+			Vector gn;
+			edict_t *hit = nullptr;
+			if (!GroundBelow(Vector(at.x, at.y, at.z + 24.0f), 64.0f, &gz, &gn, &hit))
+				return false;
+			return !hit || FNullEnt(hit) || hit == INDEXENT(0) || (VARS(hit)->avelocity.Length() < 1.0f && VARS(hit)->velocity.Length() < 1.0f
+				&& !FClassnameIs(VARS(hit), "func_rotating") && !FClassnameIs(VARS(hit), "func_train") && !FClassnameIs(VARS(hit), "func_tracktrain"));
+		};
+		if ((toEdge < -2.0f || now < r.lipRunUntil) && !r.climb && r.hopSpeed <= 0.0f && !Dr2Off(4096) && stillFloor(r.landing) && stillFloor(bot->pev->origin - Vector(0, 0, HalfHumanHeight)))
 		{
 			float feetZ = bot->pev->origin.z - HalfHumanHeight;
 			for (float a = 0.0f; a <= 64.0f; a += 4.0f)
