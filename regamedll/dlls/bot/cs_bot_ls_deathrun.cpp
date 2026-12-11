@@ -56,7 +56,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
 // 2048 a slow runner may walk off a floor into a deadly drop, 4096 (OPT-IN) past a gap area's edge the floor's real lip is the takeoff
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
-// 8192 runners crowd a gap's edge, no waiting for the one in front)
+// 8192 (OPT-IN) one runner at a time at a gap's edge)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5231,8 +5231,9 @@ void CCSBot::LsDrPathTick()
 		// (one at a time at a gap's edge: another runner on the takeoff's ground ahead of it, nearer the edge - it waits a body's
 		// length or two back till that one's gone. A crowd at the edge leaves the one in front no room to back up for its run,
 		// solid runners behind it: temple's first gap, on a floor pushing toward the pit, squeezed its front runners over the
-		// lip a dozen times a run; drtest2 8192 off)
-		if (!climb && !Dr2Off(8192) && (pev->flags & FL_ONGROUND))
+		// lip a dozen times a run. OPT-IN, drtest2 8192: temple's progress 13% -> 28% with it, but deathrun_death's opening
+		// 81% -> 63% (its runners go pillar after pillar close behind each other), and temple's finishes no better)
+		if (!climb && Dr2Off(8192) && (pev->flags & FL_ONGROUND))
 		{
 			float mineAlong = edgeAlong - DotProduct(pev->origin.Make2D(), d);
 			bool ahead = false;
