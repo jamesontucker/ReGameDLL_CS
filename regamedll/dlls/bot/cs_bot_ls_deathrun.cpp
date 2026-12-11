@@ -5279,10 +5279,11 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// (nowhere near a death crate)
 		if (!god && LsDraceNearDeath(floor, 0.5f * Q_max(hi.x - lo.x, hi.y - lo.y) + 12.0f))
 			continue;
-		// (seen: nothing but crates between)
+		// (seen: nothing but crates between - but an uzi or an HE for a wall ahead it knows is there, as a player knows
+		// the map: simple's runners stood out rounds at its wall with one a corner away)
 		TraceResult tr;
 		UTIL_TraceLine(eyes, mid, ignore_monsters, ENT(pev), &tr);
-		if (tr.flFraction < 1.0f && !(tr.pHit && LsDraceCrateEnt(VARS(tr.pHit)) && !LsDraceDeathEnt(VARS(tr.pHit))))
+		if (!opener && tr.flFraction < 1.0f && !(tr.pHit && LsDraceCrateEnt(VARS(tr.pHit)) && !LsDraceDeathEnt(VARS(tr.pHit))))
 			continue;
 		float score = d * want;
 		if (score < bestScore)
