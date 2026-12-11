@@ -1818,6 +1818,8 @@ private:
 	float m_lsNoticeUntil = 0.0f;					//   noticed at
 	float m_lsNoticeSeen = -10.0f;					//   last in view at
 	float m_lsNoticeFrom = 0.0f;					//   first in view at
+	float m_lsNoticeOff = 0.0f;					//   how far off the crosshair they were (0-1)
+	float m_lsNoticeAlert = 0.5f;					//   its alertness then
 	int m_lsBurstLeft = 0;							// bot_ls_human 1: shots left in this burst
 	float m_lsBurstShotAt = -10.0f;					//   the last one's time
 	float m_lsBurstPause = 0.25f;					//   the stop after it

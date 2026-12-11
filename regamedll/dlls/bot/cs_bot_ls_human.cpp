@@ -62,12 +62,14 @@
 cvar_t cv_bot_ls_human = { "bot_ls_human", "1023", FCVAR_SERVER, 1023.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
+cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log)
 
 void LsHumanRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_human);
 	CVAR_REGISTER(&cv_bot_ls_human_side);
 	CVAR_REGISTER(&cv_bot_ls_human_sidebits);
+	CVAR_REGISTER(&cv_bot_ls_human_log);
 }
 
 // The demo habits are for competitive play: classic rounds (bomb or hostages, a de_/cs_/as_/es_ map, teams, the usual
@@ -394,7 +396,7 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM);
 	bool holding = off < 15.0f && speed < 40.0f;
 
-	float s = 0.25f + 0.45f * offN;
+	float s = 0.3f + 0.5f * offN;
 	if (speed > 150.0f)
 		s += 0.2f;
 	else if (speed > 80.0f)
@@ -406,7 +408,7 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 	if (range > 1500.0f)
 		s += 0.1f;
 	if (info)
-		s -= 0.3f;
+		s -= 0.2f;
 	if (holding)
 		s -= 0.35f;
 	s = Q_max(0.0f, Q_min(1.0f, s));
@@ -425,12 +427,20 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 		alert -= 0.05f;
 	alert = Q_max(0.0f, Q_min(1.0f, alert));
 
-	float caught = s * (1.05f - 0.5f * sk) * (1.2f - 0.4f * alert);
-	if (RANDOM_FLOAT(0.0f, 1.0f) >= caught)
-		return 0.03f * RANDOM_FLOAT(0.0f, 1.0f) * (1.0f - sk);
-	float d = RANDOM_FLOAT(0.3f, 0.75f) * (1.6f - 0.6f * sk) + 0.25f * offN + (reloading ? 0.1f : 0.0f);
-	PrintIfWatched("Caught off guard: %.2f s to notice (off %.0f deg, speed %.0f, s %.2f, alert %.2f)\n", d, off, speed, s, alert);
-	return Q_min(1.6f, d);
+	float caught = s * (1.15f - 0.45f * sk) * (1.2f - 0.4f * alert);
+	m_lsNoticeOff = offN;
+	m_lsNoticeAlert = alert;
+	float d = 0.03f * RANDOM_FLOAT(0.0f, 1.0f) * (1.0f - sk);
+	bool isCaught = RANDOM_FLOAT(0.0f, 1.0f) < caught;
+	if (isCaught)
+	{
+		d = Q_min(1.6f, RANDOM_FLOAT(0.35f, 0.8f) * (1.6f - 0.6f * sk) + 0.3f * offN + (reloading ? 0.1f : 0.0f));
+		PrintIfWatched("Caught off guard: %.2f s to notice (off %.0f deg, speed %.0f, s %.2f, alert %.2f)\n", d, off, speed, s, alert);
+	}
+	if (cv_bot_ls_human_log.value > 0.0f)
+		ALERT(at_logged, "LSN roll \"%s\" sk %.2f off %.0f spd %.0f rel %d calm %d info %d hold %d rng %.0f s %.2f al %.2f p %.2f caught %d d %.2f\n",
+			STRING(pev->netname), LsSkill(), off, speed, int(reloading), int(LsCalm()), int(info), int(holding), range, s, alert, caught, int(isCaught), d);
+	return d;
 }
 
 // Called with the enemy the reaction queue hands up: true = not noticed yet (the update carries on as if nobody were
@@ -452,12 +462,18 @@ bool CCSBot::LsHumanUnnoticed(CBasePlayer *threat)
 		m_lsNoticeUntil = now + LsHumanNoticeDelay(threat);
 	}
 	m_lsNoticeSeen = now;
-	// hit by them (or anyone) since it came into view: the sting turns the head - noticed a moment later
-	if (GetTimeSinceAttacked() < now - m_lsNoticeFrom)
+	// hit by them (or anyone) since it came into view: the sting turns the head - noticed a moment after the first hit
+	// (the flinch, then finding where it came from: longer from the side, for the less alert and the weaker players)
+	if (now < m_lsNoticeUntil && GetTimeSinceAttacked() < now - m_lsNoticeFrom)
 	{
-		float sting = gpGlobals->time - GetTimeSinceAttacked() + 0.12f + 0.2f * (1.0f - LsTrait(820)) * (1.0f - 0.5f * LsHumanPro());
+		float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));
+		float sting = now - GetTimeSinceAttacked() + 0.25f + 0.3f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.15f * m_lsNoticeOff;
 		if (sting < m_lsNoticeUntil)
+		{
 			m_lsNoticeUntil = sting;
+			if (cv_bot_ls_human_log.value > 0.0f)
+				ALERT(at_logged, "LSN sting \"%s\" left %.2f\n", STRING(pev->netname), sting - now);
+		}
 	}
 	return now < m_lsNoticeUntil;
 }
