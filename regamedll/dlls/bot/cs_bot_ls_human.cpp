@@ -412,11 +412,11 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 	float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));	// 0 at 30, 1 at 95
 	float alertBase = LsTrait(820);
 
-	// shot at from out of view just now: finding them takes 0.45-0.8 s from the first bullet at the top, 0.65-1.15 s
+	// shot at from out of view just now: finding them takes 0.55-0.9 s from the first bullet at the top, 0.75-1.3 s
 	// for a pub player, a little longer for the less alert
 	if (threat->entindex() == m_lsBlindBy && now - m_lsBlindAt < 1.5f)
 	{
-		float find = RANDOM_FLOAT(0.5f, 0.9f) * (1.4f - 0.5f * sk) * (1.15f - 0.3f * alertBase);
+		float find = RANDOM_FLOAT(0.6f, 1.0f) * (1.4f - 0.5f * sk) * (1.15f - 0.3f * alertBase);
 		float d = Q_max(0.0f, m_lsBlindAt + find - now);
 		m_lsNoticeOff = 1.0f;
 		m_lsNoticeAlert = alertBase;
@@ -525,7 +525,7 @@ bool CCSBot::LsHumanUnnoticed(CBasePlayer *threat)
 		if (stingAt < 1e8f)
 		{
 			float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));
-			float sting = stingAt + 0.35f + 0.5f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.5f * m_lsNoticeOff;
+			float sting = stingAt + 0.4f + 0.5f * (1.0f - m_lsNoticeAlert) * (1.0f - 0.4f * sk) + 0.5f * m_lsNoticeOff;
 			if (sting < m_lsNoticeUntil)
 			{
 				m_lsNoticeUntil = sting;
