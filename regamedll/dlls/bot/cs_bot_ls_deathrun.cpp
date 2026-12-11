@@ -56,7 +56,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
 // 2048 a slow runner may walk off a floor into a deadly drop, 4096 (OPT-IN) past a gap area's edge the floor's real lip is the takeoff
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
-// 8192 (OPT-IN) one runner at a time at a gap's edge)
+// 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3100,6 +3100,10 @@ struct Runner
 	Vector2D backFrom;				// ...from where, when
 	float backSetAt = -9.0f;
 	float lipRunUntil = 0.0f;		// backing up got nowhere: on to the floor's real lip for the run instead
+	float goForItUntil = 0.0f;		// stood at a gap with no headway too long: goes for it from the real lip, run-up or not
+	float stallSince = -1.0f, stallPatience = 0.0f;	// (since when no headway at this gap, and how long this runner stands that)
+	Vector2D stallAt;
+	Vector stallLand;
 	bool tele = false;				// walking into a teleport rather than jumping
 	float hopSpeed = 0.0f;			// a hop at this pace (small blocks), 0: a full running jump
 	bool climb = false;				// a jump up onto a ledge: from right at its foot
@@ -5569,6 +5573,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		const Runner &r = s_run[bot->entindex()];
 		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f))
 			return;
+		if (gpGlobals->time < r.goForItUntil)
+			return;	// (going for it at a gap it stood at too long)
 	}
 	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
 	float c = cosf(yaw), sn = sinf(yaw);
@@ -5864,6 +5870,33 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// first gap: its area ends 35 short of the real lip; runners who came onto it slowly stood past that edge wanting a full
 		// run, never in the takeoff window - the spawn conveyor crept them over, or the edge guard held them for the round. OPT-IN,
 		// drtest2 4096: on it cost deathrun_death 30 points through its opening, temple no better)
+		// (no headway at a gap for a few seconds - held at its edge, backing into the runners behind, waiting for a pace it can't
+		// get - and it goes for it, as a person would: on to the floor's real lip and jumps with what run-up there is, sometimes
+		// falling. temple's first gap held runners at its edge for whole rounds; drtest2 16384 off)
+		if (!Dr2Off(16384) && r.hopSpeed <= 0.0f && !r.climb)
+		{
+			if (r.stallPatience <= 0.0f)
+				r.stallPatience = RANDOM_FLOAT(3.0f, 6.5f) + 2.0f * (1.0f - me->LsAggro());
+			if (r.stallSince < 0.0f || (o - r.stallAt).IsLengthGreaterThan(24.0f) || (r.landing - r.stallLand).IsLengthGreaterThan(48.0f) || now < r.goForItUntil)
+			{
+				r.stallSince = now;
+				r.stallAt = o;
+				r.stallLand = r.landing;
+			}
+			else if (now - r.stallSince > r.stallPatience)
+			{
+				r.goForItUntil = now + 2.5f;
+				r.stallSince = now;
+				r.backUntil = 0.0f;
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					char note[128];
+					Q_snprintf(note, sizeof(note), "deathrun: goes for it at %.0f %.0f after %.1f s at the gap", o.x, o.y, r.stallPatience);
+					me->LsTraceNote(note);
+				}
+			}
+		}
+		bool goForIt = now < r.goForItUntil;
 		bool pastArea = false;
 		// (only onto a floor that stays put - world or a still brush, not a turning pillar or a train: deathrun_death's start
 		// jumps onto its turning pillars want the area's edge and the full run, 82% -> 53% through its opening with the lip)
@@ -5876,7 +5909,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			return !hit || FNullEnt(hit) || hit == INDEXENT(0) || (VARS(hit)->avelocity.Length() < 1.0f && VARS(hit)->velocity.Length() < 1.0f
 				&& !FClassnameIs(VARS(hit), "func_rotating") && !FClassnameIs(VARS(hit), "func_train") && !FClassnameIs(VARS(hit), "func_tracktrain"));
 		};
-		if ((toEdge < -2.0f || now < r.lipRunUntil) && !r.climb && r.hopSpeed <= 0.0f && Dr2Off(4096) && stillFloor(r.landing) && stillFloor(bot->pev->origin - Vector(0, 0, HalfHumanHeight)))
+		if ((((toEdge < -2.0f || now < r.lipRunUntil) && Dr2Off(4096)) || goForIt) && !r.climb && r.hopSpeed <= 0.0f && stillFloor(r.landing) && stillFloor(bot->pev->origin - Vector(0, 0, HalfHumanHeight)))
 		{
 			float feetZ = bot->pev->origin.z - HalfHumanHeight;
 			for (float a = 0.0f; a <= 64.0f; a += 4.0f)
@@ -6016,6 +6049,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
 				float top = (smallBlock && !DrOff(2)) ? 1.15f : 1.35f;
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
+				// (going for it: at the lip it jumps with the pace it has)
+				if (goForIt && pastArea && toEdge < 8.0f)
+					paced = true;
 				// (a flat-out jump from the lip - the edge search's 250, its landing just over the far lip - wants the full run: taken at 180-210
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
 				bool flatOut = r.hopSpeed >= 245.0f && !DrOff(4096);
@@ -6069,7 +6105,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						}
 					}
 				}
-				else if (toEdge < 6.0f)
+				else if (toEdge < 6.0f && !goForIt)
 				{
 					// (backing up for a run got nowhere - a crowd of runners behind, solid to each other: temple's first gap had a dozen
 					// at its edge backing into each other for whole rounds - or a mate right behind: on to the floor's real lip, which
