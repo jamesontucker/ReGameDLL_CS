@@ -3149,6 +3149,11 @@ static void ResetBots()
 		s_run[i].waypoint = s_run[i].waitTrap = s_run[i].passedTrap = -1;
 		Q_memset(s_run[i].passed, 0, sizeof(s_run[i].passed));
 		s_run[i].gapArmed = false;
+		// (and every other index into this nav's tables: door links, an area given up on, a teleport walked into)
+		s_run[i].openDoor = s_run[i].doorLink = s_run[i].gaveUpArea = -1;
+		s_run[i].tele = false;
+		s_run[i].lipRunUntil = s_run[i].backUntil = 0.0f;
+		s_run[i].done = s_run[i].endHold = false;
 	}
 	s_act.target = -1;
 }
