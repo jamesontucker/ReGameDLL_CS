@@ -1249,6 +1249,54 @@ void CCSBot::LsModeAirLook()
 		SetLookAt("Loner-Strike: air watch", &s_lsAirAt, PRIORITY_LOW, 0.6f, false, 8.0f);
 }
 
+// A creature's ball (a controller's energy ball: ls_creature_ball) coming at it: a sidestep out of
+// its line with the trigger let go a moment, as a person does when they see one coming - not
+// everyone, not every ball (the better ones more often), and only once it's close enough to read
+static int s_lsDodgeBall[MAX_CLIENTS + 1];
+static float s_lsDodgeAt[MAX_CLIENTS + 1];
+
+bool CCSBot::LsModeDodgeBall()
+{
+	float now = gpGlobals->time;
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS || IsOnLadder())
+		return false;
+	if (now < s_lsDodgeAt[me])
+		return now < m_lsModeStrafeUntil;
+
+	const Vector my = pev->origin;
+	CBaseEntity *pBall = nullptr;
+	while ((pBall = UTIL_FindEntityByClassname(pBall, "ls_creature_ball")))
+	{
+		Vector v = pBall->pev->velocity;
+		float speed = v.Length();
+		if (speed < 1.0f || pBall->entindex() == s_lsDodgeBall[me])
+			continue;
+		Vector dir = v / speed;
+		Vector rel = my - pBall->pev->origin;
+		float along = DotProduct(rel, dir);
+		// (coming: in front of it, within about 0.8 s of it)
+		if (along < 40.0f || along > speed * 0.8f)
+			continue;
+		Vector closest = pBall->pev->origin + dir * along;
+		Vector off = my - closest;
+		if (off.Length() > 44.0f)
+			continue;
+		s_lsDodgeBall[me] = pBall->entindex();
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.35f + 0.5f * LsSkill())
+			continue;
+		UTIL_MakeVectors(Vector(0, pev->v_angle.y, 0));
+		float side = DotProduct(off, gpGlobals->v_right);
+		m_lsModeStrafeLeft = (Q_fabs(side) < 4.0f) ? RANDOM_LONG(0, 1) != 0 : side < 0.0f;
+		m_lsModeStrafeUntil = now + RANDOM_FLOAT(0.35f, 0.5f);
+		m_lsModeStillUntil = 0.0f;
+		s_lsDodgeAt[me] = now + 0.3f;
+		LsWhy("mode enemy: sidestep a ball");
+		return true;
+	}
+	return false;
+}
+
 // No player enemy in sight, but a creature (an entity of a class the mode named) is: it gets
 // shot like an enemy would be - the view on it, the trigger when the aim's there. The most
 // threatening one for the distance is picked, and kept a moment (not flicking between them)
@@ -1346,6 +1394,10 @@ bool CCSBot::LsModeShootTick()
 		EquipBestWeapon(true);
 
 	SetLookAt("Loner-Strike: mode enemy", &pos, PRIORITY_HIGH, 0.5f, false, 3.0f);
+
+	// (a ball coming at it: out of its line first)
+	if (LsModeDodgeBall())
+		return true;
 
 	// how it fights: a gun is fired standing still (on the move it sprays wide, and the creatures
 	// close in); one right up close, a step or two back (the bolder hold their ground); hurt, from
