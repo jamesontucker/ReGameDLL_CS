@@ -61,7 +61,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip, 524288 the edge guard
 // holds a runner whose hop was armed within the last second, 1048576 a runner stood on another's head isn't unstacked -
 // cs_bot_ls_snipe.cpp, 2097152 a hole ahead only looked for inside the area it's on, never in a broken trap floor next,
-// 4194304 a hole ahead always waits its look-it-over pause, even on the move)
+// 4194304 a hole ahead always waits its look-it-over pause, even on the move, 8388608 a full jump off a small block wants
+// a full run's pace)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5675,7 +5676,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			return;
 		// (a hop armed this last second - the hole-ahead hop off a small block between two holes re-arms only now and then: held
 		// at the block's lip in between, runners never got the step of run the hop takes; drtest2 524288 off)
-		if (!Dr2Off(524288) && r.gapArmed && r.hopSpeed > 0.0f && gpGlobals->time - r.armedAt < 1.0f)
+		if (!Dr2Off(524288) && r.gapArmed && gpGlobals->time - r.armedAt < 1.0f
+			&& (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f))
 			return;
 		if (gpGlobals->time < r.goForItUntil)
 			return;	// (going for it at a gap it stood at too long)
@@ -6214,6 +6216,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// (from the real lip, past the area's edge: the pace this gap takes, at least a short run's)
 				if (pastArea)
 					needSpeed = Q_max(120.0f, lipNeed);
+				// (on a small block - a hole a step behind, no backing up for a run: the pace the gap itself takes from here, as
+				// much as the block's few steps give; temple's strip block, 44 deep before a 92 hole: runners stood at its lip
+				// wanting a full run's 200 and hopped in at 37; drtest2 8388608 off)
+				if (!Dr2Off(8388608) && !LsZeOn() && lipNeed > 0.0f && toEdge < 24.0f)
+				{
+					float bz;
+					Vector bn;
+					Vector behind(o.x - r.gapDir.x * 44.0f, o.y - r.gapDir.y * 44.0f, bot->pev->origin.z);
+					if (!GroundBelow(behind, HalfHumanHeight + StepHeight + 8.0f, &bz, &bn) || DeadlyAt(s_hurts, Vector(behind.x, behind.y, bz)))
+						needSpeed = Q_min(needSpeed, Q_max(110.0f, lipNeed));
+				}
 
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
