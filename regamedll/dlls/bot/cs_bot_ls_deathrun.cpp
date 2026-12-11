@@ -54,7 +54,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined,
 // 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly,
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
-// 2048 a slow runner may walk off a floor into a deadly drop)
+// 2048 a slow runner may walk off a floor into a deadly drop, 4096 past a gap area's edge the area's edge is still the takeoff)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5804,6 +5804,31 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	{
 		float toEdge = r.edge - DotProduct(o, r.gapDir);
 		float speed = DotProduct(bot->pev->velocity.Make2D(), r.gapDir);
+		// (past the nav area's edge with floor still under it and ahead: the floor's real lip is the edge - from there it goes on
+		// to the lip and jumps at the pace that gap takes, not backing up for a run at the area's edge it's already past. temple's
+		// first gap: its area ends 35 short of the real lip; runners who came onto it slowly stood past that edge wanting a full
+		// run, never in the takeoff window - the spawn conveyor crept them over, or the edge guard held them for the round; drtest2 4096 off)
+		bool pastArea = false;
+		if (toEdge < -2.0f && !r.climb && r.hopSpeed <= 0.0f && !Dr2Off(4096))
+		{
+			float feetZ = bot->pev->origin.z - HalfHumanHeight;
+			for (float a = 0.0f; a <= 64.0f; a += 4.0f)
+			{
+				float gz;
+				Vector gn;
+				Vector q(o.x + r.gapDir.x * a, o.y + r.gapDir.y * a, bot->pev->origin.z);
+				if (!GroundBelow(q, HalfHumanHeight + StepHeight, &gz, &gn) || gz < feetZ - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+				{
+					if (a > 0.0f)
+					{
+						pastArea = true;
+						r.edge = DotProduct(o, r.gapDir) + a;
+						toEdge = a;
+					}
+					break;
+				}
+			}
+		}
 		if (now < r.backUntil)
 		{
 			wish = -r.gapDir;
@@ -5893,6 +5918,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					}
 					needSpeed = Q_max(needSpeed, lipNeed);
 				}
+				// (from the real lip, past the area's edge: the pace this gap takes, at least a short run's)
+				if (pastArea)
+					needSpeed = Q_max(120.0f, lipNeed);
 
 				// (deathrun keeps the full run - its pillars want the margin - unless there's no backing up for one: a mate
 				// right behind, as in temple's crowd at its first gap)
