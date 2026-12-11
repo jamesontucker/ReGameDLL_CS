@@ -101,6 +101,27 @@ bool CCSBot::Jump(bool mustJump)
 	// code's own jumps (gaps, low rows) press the key themselves when this says no
 	if (m_iTeam == CT && LsDraceOn() && !LsDrHurdleOn(entindex()) && LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, GetFeetZ()), 96.0f))
 		return false;
+	// Loner-Strike: Death Race - nor a stock jump toward slime or lava close ahead: abo's runners took the look-ahead jump
+	// 70 short of its pool's lip and landed in the middle of it. The run-up jump at the lip presses the key itself
+	if (m_iTeam == CT && LsDraceOn() && (pev->flags & FL_ONGROUND))
+	{
+		Vector2D v = pev->velocity.Make2D();
+		if (v.IsLengthGreaterThan(20.0f))
+		{
+			v = v.Normalize();
+			int here = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
+			if (here != CONTENTS_SLIME && here != CONTENTS_LAVA)
+				for (float a = 24.0f; a <= 120.0f; a += 24.0f)
+				{
+					for (float dz = 8.0f; dz <= 72.0f; dz += 16.0f)
+					{
+						int w = LsDraceWater(Vector(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() - dz));
+						if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+							return false;
+					}
+				}
+		}
+	}
 
 	return CBot::Jump(mustJump);
 }

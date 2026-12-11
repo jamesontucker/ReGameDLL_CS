@@ -3380,13 +3380,21 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 			// (a jump down to a floor well below and out from the edge - dustrun's walkway ends 125 out and 194 over the
 			// water channel it drops into: a running jump off the end, as a player takes it)
 			if ((dx > 26.0f || dy > 26.0f) && !(dx > 0.5f && dy > 0.5f) && Q_max(dx, dy) <= 150.0f && eb->hi.z < ea->lo.z - 60.0f
-				&& eb->hi.z > ea->lo.z - 420.0f && !A->IsConnected(B, NUM_DIRECTIONS))
+				&& eb->hi.z > ea->lo.z - 800.0f && !A->IsConnected(B, NUM_DIRECTIONS))
 			{
 				Vector cb = *B->GetCenter(), pa, pb;
 				A->GetClosestPointOnArea(&cb, &pa);
 				B->GetClosestPointOnArea(&pa, &pb);
 				float drop = pa.z - pb.z;
 				bool wetLanding = LsDraceWater(pb + Vector(0, 0, 4.0f)) == CONTENTS_WATER;
+				// (or water on the way down that breaks the fall - abo's ramp ends over a pool that hangs over the floor below)
+				for (float z = pa.z - 40.0f; !wetLanding && z > pb.z + 40.0f; z -= 16.0f)
+				{
+					Vector mid((pa.x + pb.x) * 0.5f, (pa.y + pb.y) * 0.5f, z);
+					wetLanding = LsDraceWater(mid) == CONTENTS_WATER && LsDraceWater(mid - Vector(0, 0, 48.0f)) == CONTENTS_WATER;
+				}
+				if (!wetLanding && pa.z - pb.z > 420.0f)
+					continue;
 				float gap = (pb - pa).Make2D().Length();
 				// (a running jump carries about 250 out for every 0.4 s of fall past the first 45 up: far enough, and a fall
 				// that doesn't hurt much - into water any height, else 200 at most)
@@ -5326,8 +5334,10 @@ bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
 // (*near: the course left at the near side of the nearest such wall)
 static bool DraceWallAhead(float myToEnd, float *near = nullptr)
 {
+	// (where it is isn't on the course - simple's spawn pads: any wall still standing counts, so a gun got there is kept
+	// for it; runners fresh off the pads spent their uzi on the runners round them and stood out the round at the wall)
 	if (myToEnd < 0.0f)
-		return false;
+		myToEnd = 1e9f;
 	bool any = false;
 	float best = -1.0f;
 	for (const CrateLink &l : s_crateLinks)
@@ -7672,11 +7682,18 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		Vector q(bot->pev->origin.x + d.x * ahead, bot->pev->origin.y + d.y * ahead, bot->pev->origin.z);
 		float z;
 		Vector n;
+		bool burns = false;
 		if (GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
 			continue;
 		float z2;
 		bool below = GroundBelow(q, 800.0f, &z2, &n);
-		if (below && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
+		// (Death Race: slime or lava down there is no floor that holds - held at the lip unless at a run for the jump)
+		if (below && LsDraceOn())
+		{
+			int w = LsDraceWater(Vector(q.x, q.y, z2 + 2.0f));
+			burns = w == CONTENTS_SLIME || w == CONTENTS_LAVA;
+		}
+		if (below && !burns && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
 			continue;	// (a drop onto floor that holds: as before)
 		// (held: no push that way, and a slide that way stopped)
 		float along = want.x * d.x + want.y * d.y;
