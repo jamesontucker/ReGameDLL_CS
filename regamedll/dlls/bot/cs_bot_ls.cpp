@@ -2262,18 +2262,22 @@ float CCSBot::LsDodgeChance()
 }
 
 // How long it keeps one strafe or stop: some tap, some hold a direction
+// (bot_ls_human 64, the very top: a pro's duel is short taps off the angle and long stops to shoot - every strafe
+// is time it can't shoot straight; the top bots spent half a fight sliding and killed 1.5 s from the first shot)
 float CCSBot::LsDodgeDuration(bool steady)
 {
 	float lo = 0.15f + 0.35f * LsTrait(11);
 	float hi = lo + 0.25f + 0.75f * LsTrait(12);
 	float d = RANDOM_FLOAT(lo, hi);
-	return steady ? d * 0.6f : d;
+	float top = LsHuman(LSH_STOP) ? LsHumanTop() : 0.0f;
+	return steady ? d * 0.6f * (1.0f + 1.5f * top) : d * (1.0f - 0.4f * top);
 }
 
-// A stop between strafes: more for the ones who stop to shoot
+// A stop between strafes: more for the ones who stop to shoot (and the very top, bot_ls_human 64)
 bool CCSBot::LsPickSteady()
 {
-	return RANDOM_FLOAT(0.0f, 1.0f) < 0.2f + 0.4f * LsTrait(13);
+	float top = LsHuman(LSH_STOP) ? LsHumanTop() : 0.0f;
+	return RANDOM_FLOAT(0.0f, 1.0f) < 0.2f + 0.4f * LsTrait(13) + 0.4f * top;
 }
 
 // Some bots back off when an enemy gets close; only with room behind (not into a wall or
@@ -2449,7 +2453,9 @@ bool CCSBot::LsHoldFireToStop(float range)
 	// (by its habit: the counter-strafers and crouch-stoppers hold the shot to stop; the walkers
 	// slow down instead (shift), the run-and-gunners just shoot. Up close everyone just shoots)
 	int stop = LsStopStyle();
-	if (stop == 0 || stop == 2 || range < ((LsHuman(LSH_STOP) && LsHumanPro() > 0.5f) ? 250.0f : stop == 3 ? 500.0f : 350.0f) || !LsStopGun())
+	// (bot_ls_human 64: from 250 units at the pro end; the very top stops for the shot nearly whatever the range)
+	float from = (LsHuman(LSH_STOP) && LsHumanPro() > 0.5f) ? 250.0f - 170.0f * LsHumanTop() : stop == 3 ? 500.0f : 350.0f;
+	if (stop == 0 || stop == 2 || range < from || !LsStopGun())
 		return false;
 	// moving fast enough to spoil the shot (half its top speed: follows a mode's speeds)
 	return pev->velocity.Length2D() > 0.5f * pev->maxspeed;

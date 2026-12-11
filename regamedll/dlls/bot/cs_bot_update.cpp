@@ -169,7 +169,7 @@ void CCSBot::Upkeep()
 
 			// Loner-Strike: pulling down against the recoil, as well as its skill allows
 			if (LsFight())
-				idealAngle.x -= (0.2f + 0.6f * GetProfile()->GetSkill()) * pev->punchangle.x;
+				idealAngle.x -= (0.2f + 0.6f * GetProfile()->GetSkill() + (LsHuman(LSH_AIM) ? 0.1f * LsHumanTop() : 0.0f)) * pev->punchangle.x;
 
 			// Loner-Strike: a hand's tremor on the aim, never quite still (smooth, drifting back
 			// to centre; the steadier the better the player)

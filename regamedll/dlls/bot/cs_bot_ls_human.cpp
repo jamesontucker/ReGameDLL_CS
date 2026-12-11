@@ -11,7 +11,10 @@
 *
 *   bot_ls_human_side 0  tests only: 1 the switches for the Ts only, 2 the CTs only (an A/B of one side against the other)
 *
-*   bot_ls_human  0  sum of switches:
+*   bot_ls_human  255  sum of switches (default 255: every switch but the economy, 256, which waits for its own test;
+*   0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
+*   trades (16) - the 2008 pros killed 0.6 s from the first shot and traded 23% of deaths, the stock-shaped bots
+*   1.5-2 s and 8-9%; it closes part of that gap at the top only, so a lower Career division plays as before:
 *     1  bursts: a rifle at mid and long range fires short bursts (3-5 shots mid, 2-3 far, a tap or two very far),
 *        each bot its own length, with a short stop between, the way people shoot - the stock aim tapped one
 *        bullet and waited 0.15-0.7 s every shot past 400 units: 44% of the gaps between a killer's shots were
@@ -48,7 +51,7 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_human = { "bot_ls_human", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_human = { "bot_ls_human", "255", FCVAR_SERVER, 255.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 
 void LsHumanRegister()
@@ -72,6 +75,14 @@ bool CCSBot::LsHuman(int bit) const
 float CCSBot::LsHumanPro() const
 {
 	return Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.7f) / 0.25f));
+}
+
+// The very top only (0 up to skill 85, 1 at 95 and over): the duel speed and the sure trade. The pros' 0.6 s from the
+// first shot to the kill and their 23% trades are out of reach for a bot a person still has to be able to beat, so this
+// closes part of that gap for the top divisions and the top Quick play styles and leaves every lower level as it was
+float CCSBot::LsHumanTop() const
+{
+	return Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.85f) / 0.1f));
 }
 
 // ---- 1: bursts ---------------------------------------------------------------------------------------------------
@@ -108,8 +119,8 @@ float CCSBot::LsHumanBurstDelay(float range)
 	{
 		lo = 1; hi = 2; plo = 0.28f; phi = 0.5f;
 	}
-	// (the stop between bursts: longer for a weaker player - it takes a moment more to settle)
-	float slow = 1.3f - 0.3f * LsHumanPro();
+	// (the stop between bursts: longer for a weaker player - it takes a moment more to settle; the very top a bit shorter)
+	float slow = (1.3f - 0.3f * LsHumanPro()) * (1.0f - 0.2f * LsHumanTop());
 	plo *= slow; phi *= slow;
 	int n = RANDOM_LONG(lo, hi) + (habit > 0.8f ? 1 : 0) - (habit < 0.2f ? 1 : 0);
 	if (n <= 1)
