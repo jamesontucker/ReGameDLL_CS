@@ -58,7 +58,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
 // 32768 a hop down on a small block always brakes, no hopping on over the next hole, 65536 long waits stand still (no milling
-// about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip)
+// about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip, 524288 the edge guard
+// holds a runner whose hop was armed within the last second)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5647,6 +5648,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	{
 		const Runner &r = s_run[bot->entindex()];
 		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f))
+			return;
+		// (a hop armed this last second - the hole-ahead hop off a small block between two holes re-arms only now and then: held
+		// at the block's lip in between, runners never got the step of run the hop takes; drtest2 524288 off)
+		if (!Dr2Off(524288) && r.gapArmed && r.hopSpeed > 0.0f && gpGlobals->time - r.armedAt < 1.0f)
 			return;
 		if (gpGlobals->time < r.goForItUntil)
 			return;	// (going for it at a gap it stood at too long)
