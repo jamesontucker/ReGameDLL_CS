@@ -396,21 +396,26 @@ float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 		|| (m_noiseTimestamp > 0.0f && now - m_noiseTimestamp < 2.5f && m_noisePriority >= PRIORITY_MEDIUM);
 	bool holding = off < 15.0f && speed < 40.0f;
 
-	float s = 0.35f + 0.5f * offN;
+	// (where it's looking sets most of it: an enemy coming out on its crosshair - the peeker checking that corner, the
+	// holder on that angle - is seen at once; one at the edge of its view while it looks elsewhere is the one who gets
+	// caught. Moving and the quiet count mostly when it's looking away: someone walking with the crosshair on the corner
+	// is the peeker, not the one caught)
+	float away = 0.25f + 0.75f * offN;
+	float s = 0.1f + 0.6f * offN;
 	if (speed > 150.0f)
-		s += 0.2f;
+		s += 0.2f * away;
 	else if (speed > 80.0f)
-		s += 0.1f;
+		s += 0.1f * away;
 	if (reloading)
 		s += 0.25f;
 	if (LsCalm())
-		s += 0.25f;
+		s += 0.3f * away;
 	if (range > 1500.0f)
 		s += 0.1f;
 	if (info)
 		s -= 0.15f;
 	if (holding)
-		s -= 0.35f;
+		s -= 0.3f;
 	s = Q_max(0.0f, Q_min(1.0f, s));
 
 	// its own alertness: by name, then the person
