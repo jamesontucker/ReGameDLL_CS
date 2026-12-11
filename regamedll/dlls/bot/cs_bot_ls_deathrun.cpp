@@ -2848,12 +2848,15 @@ static CNavArea *DraceAreaOut(Vector p, int axis, float sgn, Vector *at)
 {
 	for (float ext = 0.0f; ext <= 640.0f; ext += 16.0f)
 	{
-		Vector q = p;
-		q[axis] += sgn * ext;
-		float z;
-		Vector n;
+		Vector q(p.x + (axis == 0 ? sgn * ext : 0.0f), p.y + (axis == 1 ? sgn * ext : 0.0f), p.z);
+		float z = 0.0f;
+		Vector n(0, 0, 0);
 		if (!GroundBelow(q + Vector(0, 0, 24.0f), 24.0f + 64.0f, &z, &n) || n.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+		{
+			if (cv_bot_ls_trace.value >= 2.0f)
+				CONSOLE_ECHO("ls_drace wall: out from %.0f %.0f %.0f: floor gives out at %.0f %.0f (%.0f out)\n", p.x, p.y, p.z, q.x, q.y, ext);
 			return nullptr;
+		}
 		Vector f(q.x, q.y, z + 20.0f);
 		CNavArea *X = TheNavAreaGrid.GetNavArea(&f, 60.0f);
 		if (X)
@@ -2896,10 +2899,15 @@ static void DraceCrateLinks(size_t n)
 				B = DraceAreaOut(b, axis, 1.0f, &b);
 				LsDraceCratesSolid(true);
 			}
+			bool dbg = cv_bot_ls_trace.value >= 2.0f;
+			if (dbg)
+				CONSOLE_ECHO("ls_drace wall: crate %d axis %d: %s %.0f %.0f / %s %.0f %.0f\n", c, axis, A ? "area" : "none", a.x, a.y, B ? "area" : "none", b.x, b.y);
 			if (!A || !B || A == B || A->IsConnected(B, NUM_DIRECTIONS))
 				continue;
 			int ia = Index(A), ib = Index(B);
 			float za = A->GetZ(&a), zb = B->GetZ(&b);
+			if (dbg)
+				CONSOLE_ECHO("ls_drace wall: crate %d: areas %d %d at z %.0f %.0f%s\n", c, A->GetID(), B->GetID(), za, zb, (ia < 0 || ib < 0 || s_deadly[ia] || s_deadly[ib]) ? " (deadly)" : "");
 			if (ia < 0 || ib < 0 || Q_fabs(za - zb) > 18.0f || s_deadly[ia] || s_deadly[ib])
 				continue;
 			// (only crates between, one of them a death crate: the crates out of the way for the one trace, then the
@@ -2923,6 +2931,8 @@ static void DraceCrateLinks(size_t n)
 			UTIL_TraceHull(from, to, ignore_monsters, human_hull, nullptr, &tr);
 			LsDraceCratesSolid(true);
 			bool clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
+			if (dbg)
+				CONSOLE_ECHO("ls_drace wall: crate %d: trace %s %.2f, %d crates through, death %d\n", c, tr.fStartSolid ? "start solid" : "frac", tr.flFraction, int(through.size()), death ? 1 : 0);
 			if (!clear || !death)
 				continue;
 			NavDirType ab = axis == 0 ? EAST : SOUTH, ba = axis == 0 ? WEST : NORTH;
@@ -6293,7 +6303,16 @@ void CCSBot::LsDrPathTick()
 					r.sqAt++;
 				// (one at a time down a lane: one further along it, close, goes first - two in a lane push each other
 				// into the crates)
-				float mineLeft = (pev->origin - q.pts[r.sqAt]).Make2D().Length();
+				// (who's further along: the way left to the lane's end, from where each one is - not the point each one's
+				// steering for, which runs ahead of one pushed back behind another: two at simple's 64-unit gap waited on
+				// each other, the one in front for the one behind it)
+				auto left = [&q](const Vector &at, int k) {
+					float d = (at - q.pts[k]).Make2D().Length();
+					for (size_t t = k; t + 1 < q.pts.size(); t++)
+						d += (q.pts[t + 1] - q.pts[t]).Make2D().Length();
+					return d;
+				};
+				float mineLeft = left(pev->origin, r.sqAt);
 				bool queue = false;
 				for (int c = 1; c <= gpGlobals->maxClients && !queue; c++)
 				{
@@ -6303,8 +6322,7 @@ void CCSBot::LsDrPathTick()
 					const Runner &o = s_run[c];
 					if (o.sqLink != sq || now - o.armedAt > 0.4f || o.sqAt < 0 || o.sqAt >= int(q.pts.size()))
 						continue;
-					float theirsLeft = (p->pev->origin - q.pts[o.sqAt]).Make2D().Length();
-					if (o.sqAt > r.sqAt || (o.sqAt == r.sqAt && theirsLeft < mineLeft))
+					if (left(p->pev->origin, o.sqAt) < mineLeft)
 						queue = true;
 				}
 				if (queue && q.room < 24.0f)
