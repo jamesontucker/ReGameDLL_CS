@@ -5374,6 +5374,23 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 	bool wallAhead = DraceWallAhead(myToEnd, &wallNear);
 	bool needGun = stalled > 0.0f || (!LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && wallAhead);
 	float openerReach = 900.0f + 200.0f * stalled, openerBack = 700.0f + 200.0f * stalled;
+	// (a wall ahead and nobody in the race with a gun or an HE for it: one further off is worth the trip - simple's
+	// runners passed the uzi 1100 off the course and stood out the round at its wall)
+	if (needGun)
+	{
+		bool someone = false;
+		for (int i = 1; i <= gpGlobals->maxClients && !someone; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && p != this && p->IsAlive() && p->m_iTeam == CT && (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade")))
+				someone = true;
+		}
+		if (!someone)
+		{
+			openerReach = Q_max(openerReach, 1700.0f);
+			openerBack = Q_max(openerBack, 1000.0f);
+		}
+	}
 	// (stalled: the floors it can get to from here without going through a wall still standing - badday's uzi crates
 	// up past a wall of their own had its runners off to one, back, and off to the next, the round out)
 	std::vector<unsigned char> canReach;
