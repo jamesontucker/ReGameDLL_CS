@@ -1096,6 +1096,9 @@ void CCSBot::LsPlanBuy()
 		// a pub: some always buy whatever they can (the stock buy does exactly that)
 		float skill = LsSkill();
 		bool spender = LsTrait(45) < 0.3f || (skill < 0.4f && LsTrait(45) < 0.55f);
+		// (bot_ls_human 256: on the team's save, the better players save with it - fewer buy-anyway spenders)
+		if (spender && LsHuman(LSH_ECON) && LsTrait(712) < 0.4f + 0.5f * LsHumanPro())
+			spender = false;
 		m_lsBuyPlan = spender ? LS_BUY : LS_SAVE;
 	}
 }

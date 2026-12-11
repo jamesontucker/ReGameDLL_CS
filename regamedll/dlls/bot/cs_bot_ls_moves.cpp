@@ -1386,9 +1386,10 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 				&& now - m_lsShotAtAt > 3.0f && now - m_lsPreAimAt > 1.5f && !IsUsingLadder();
 			if (lsSlow)
 			{
-				// (a top speed of 130-230 deg/s - a person's unhurried wrist - whatever its skill)
-				vmax = Q_min(vmax, 130.0f + 100.0f * LsTrait(703));
-				dur *= 1.8f;
+				// (a top speed of 80-140 deg/s - a person's unhurried wrist - whatever its skill; 130-230 still left the
+				// calm p90 at ~166 deg/s against people's 55-85)
+				vmax = Q_min(vmax, 80.0f + 60.0f * LsTrait(703));
+				dur *= 2.2f;
 			}
 			dur = Q_max(dur, 1.875f * off / vmax);
 			if (m_lsPuppet.fast && now < m_lsPuppet.lookUntil)
