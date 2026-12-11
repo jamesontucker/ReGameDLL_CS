@@ -57,7 +57,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 2048 a slow runner may walk off a floor into a deadly drop, 4096 (OPT-IN) past a gap area's edge the floor's real lip is the takeoff
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
-// 32768 a hop down on a small block always brakes, no hopping on over the next hole)
+// 32768 a hop down on a small block always brakes, no hopping on over the next hole, 65536 long waits stand still (no milling
+// about), 131072 the edge guard holds for ever)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3105,6 +3106,12 @@ struct Runner
 	Vector chainLand;
 	Vector2D chainDir;
 	float holeGoUntil = 0.0f;		// waited at a hole too long: on along the path, its own jump at the edge
+	float holdStartAt = -1.0f, holdSeenAt = -9.0f;	// (a hold's start: a long one mills about)
+	float millUntil = 0.0f, millNext = 0.0f;
+	Vector millTo;
+	float guardSince = -1.0f, guardSeenAt = -9.0f, guardOffUntil = 0.0f;	// (held at an edge: since when, and let go after too long)
+	Vector2D guardAt;
+	int guardRepaths = 0;
 	float goForItUntil = 0.0f;		// stood at a gap with no headway too long: goes for it from the real lip, run-up or not
 	float stallSince = -1.0f, stallPatience = 0.0f;	// (since when no headway at this gap, and how long this runner stands that)
 	Vector2D stallAt;
@@ -4424,6 +4431,59 @@ void CCSBot::LsDrPostUpdate()
 		if ((r.done && !r.endHold) || now >= r.holdUntil || m_isEnemyVisible)
 			return;
 		LsHoldStill();	// (a hold keeps its trigger and use keys: ClearMovement let go of them, door buttons were never shot)
+		// (a long wait - a shut gate, the course's end - isn't standing like a post: after 8 s it mills about, a few steps to
+		// floor nearby that holds and back, looking round, as people do waiting; temple's runners stood at its second gate for
+		// four minutes; drtest2 65536 off)
+		if (now - r.holdSeenAt > 0.6f)
+			r.holdStartAt = now;
+		r.holdSeenAt = now;
+		if (!Dr2Off(65536) && now - r.holdStartAt > 8.0f && (pev->flags & FL_ONGROUND))
+		{
+			if (now >= r.millNext)
+			{
+				r.millNext = now + RANDOM_FLOAT(3.0f, 6.0f);
+				r.millUntil = 0.0f;
+				float ang = RANDOM_FLOAT(0.0f, 2.0f * float(M_PI));
+				for (int k = 0; k < 6 && r.millUntil <= 0.0f; k++, ang += 1.05f)
+				{
+					float dist = RANDOM_FLOAT(40.0f, 90.0f);
+					Vector to(pev->origin.x + cosf(ang) * dist, pev->origin.y + sinf(ang) * dist, pev->origin.z);
+					TraceResult tr;
+					UTIL_TraceHull(pev->origin, to, ignore_monsters, human_hull, edict(), &tr);
+					if (tr.flFraction < 1.0f || tr.fStartSolid)
+						continue;
+					bool ok = true;
+					for (float f = 0.25f; f <= 1.0f && ok; f += 0.25f)
+					{
+						float gz;
+						Vector gn;
+						Vector q = pev->origin + (to - pev->origin) * f;
+						ok = GroundBelow(q, HalfHumanHeight + StepHeight + 4.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz))
+							&& gz > pev->origin.z - HalfHumanHeight - StepHeight;
+						// (and a body's width either side of the way still floor: not along a lip)
+						for (float side : { -20.0f, 20.0f })
+						{
+							Vector2D dd = (to - pev->origin).Make2D().Normalize();
+							Vector qs(q.x - dd.y * side, q.y + dd.x * side, q.z);
+							ok = ok && GroundBelow(qs, HalfHumanHeight + StepHeight + 4.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(qs.x, qs.y, gz));
+						}
+					}
+					if (ok)
+					{
+						r.millTo = to;
+						r.millUntil = now + 1.2f;
+					}
+				}
+			}
+			if (now < r.millUntil)
+			{
+				MoveTowardsPosition(&r.millTo);
+				ResetStuckMonitor();
+				Vector look = r.millTo + Vector(0, 0, HalfHumanHeight);
+				SetLookAt("Loner-Strike: deathrun mills about", &look, PRIORITY_MEDIUM, 0.5f);
+				return;
+			}
+		}
 		// (waiting on a floor that carries you - a conveyor, a push, a moving platform's edge - isn't
 		// standing still: walk against the drift so the wait doesn't end in the pit it carries you to)
 		Vector2D drift = pev->basevelocity.Make2D();
@@ -5620,6 +5680,37 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		bool below = GroundBelow(q, 800.0f, &z2, &n);
 		if (below && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
 			continue;	// (a drop onto floor that holds: as before)
+		// (held there too long - the way on goes over this edge with nothing to jump to, or the guard's wrong: first another
+		// way (the path dropped, that area avoided a while), then let go - it tries, and may fall. crash_egypt's start held a
+		// runner at its pit's edge for the whole round; drtest2 131072 off)
+		{
+			Runner &rg = s_run[bot->entindex()];
+			float t = gpGlobals->time;
+			if (t < rg.guardOffUntil && !Dr2Off(131072))
+				return;
+			if (t - rg.guardSeenAt > 1.0f || (bot->pev->origin.Make2D() - rg.guardAt).IsLengthGreaterThan(32.0f))
+			{
+				rg.guardSince = t;
+				rg.guardAt = bot->pev->origin.Make2D();
+				if (t - rg.guardSeenAt > 15.0f)
+					rg.guardRepaths = 0;
+			}
+			rg.guardSeenAt = t;
+			if (!Dr2Off(131072) && t - rg.guardSince > 5.0f)
+			{
+				CCSBot *me = static_cast<CCSBot *>(bot);
+				rg.guardSince = t;
+				if (rg.guardRepaths < 1 && me->m_lastKnownArea)
+				{
+					rg.guardRepaths++;
+					me->LsDrAvoidAhead();
+					return;
+				}
+				rg.guardOffUntil = t + 3.0f;
+				rg.guardRepaths = 0;
+				return;
+			}
+		}
 		// (held: no push that way, and a slide that way stopped)
 		float along = want.x * d.x + want.y * d.y;
 		if (along > 0.0f)
@@ -6596,6 +6687,18 @@ void LsDrCommand()
 	}
 	for (const Death &d : s_deaths)
 		CONSOLE_ECHO("  death x%d at %.0f %.0f %.0f (%s)\n", d.count, d.at.x, d.at.y, d.at.z, d.trap ? "trap" : "fall/hazard");
+}
+
+void CCSBot::LsDrAvoidAhead()
+{
+	const CNavArea *ahead = nullptr;
+	for (int k = m_pathIndex; k < m_pathLength && k <= m_pathIndex + 1 && !ahead; k++)
+		if (m_path[k].area && m_path[k].area != m_lastKnownArea)
+			ahead = m_path[k].area;
+	if (ahead)
+		LsForceBadArea(ahead, 20.0f);
+	DestroyPath();
+	LsWhy("deathrun: held at an edge, another way");
 }
 
 void CCSBot::LsDrDumpPath()
