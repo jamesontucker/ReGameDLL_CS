@@ -60,7 +60,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 32768 a hop down on a small block always brakes, no hopping on over the next hole, 65536 long waits stand still (no milling
 // about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip, 524288 the edge guard
 // holds a runner whose hop was armed within the last second, 1048576 a runner stood on another's head isn't unstacked -
-// cs_bot_ls_snipe.cpp, 2097152 a hole ahead only looked for inside the area it's on, never in a broken trap floor next)
+// cs_bot_ls_snipe.cpp, 2097152 a hole ahead only looked for inside the area it's on, never in a broken trap floor next,
+// 4194304 a hole ahead always waits its look-it-over pause, even on the move)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5400,8 +5401,15 @@ void CCSBot::LsDrPathTick()
 					continue;
 				if (r.floorWaitSince <= 0.0f)
 					r.floorWaitSince = now;
-				if (now - r.floorWaitSince > 0.3f + 1.2f * (1.0f - LsAggro()) && LsDrJumpGap(m_pathIndex - 1))
+				// (just down from a hop, or still at a run: the next hole's jump at once - the look-it-over pause is for a runner come
+				// up to it walking. temple's strip: down on the 44 block at 90 from the first hop, the pause ran the runner on into the
+				// second hole; drtest2 4194304 off)
+				bool onTheMove = !Dr2Off(4194304) && (now - r.jumpedAt < 1.2f || pev->velocity.Make2D().IsLengthGreaterThan(110.0f));
+				if ((onTheMove || now - r.floorWaitSince > 0.3f + 1.2f * (1.0f - LsAggro())) && LsDrJumpGap(m_pathIndex - 1))
 					return;
+				// (on the move with no jump found: braked short of the hole, not carried in by a hold that doesn't stop it)
+				if (onTheMove)
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.3f);
 				// (no jump found and waited long enough: on along the path, taking the edge's own jump - a person tries; crash_egypt
 				// had runners stand at one for the rest of the round; drtest2 16384 off with the go-for-it)
 				if (!Dr2Off(16384) && now - r.floorWaitSince > 8.0f + 4.0f * (1.0f - LsAggro()))
