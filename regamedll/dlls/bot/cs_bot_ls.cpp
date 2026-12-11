@@ -91,15 +91,21 @@ const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 
 extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
+extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
-extern cvar_t cv_bot_ls_snipe;	// bot/cs_bot_ls_snipe.cpp
+extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
 extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
 extern cvar_t cv_bot_ls_ze_pass;
+extern cvar_t cv_bot_ls_ze_shut;
+extern cvar_t cv_bot_ls_ze_commit;
+extern cvar_t cv_bot_ls_ze_wallboost;
+extern cvar_t cv_bot_ls_ze_boostq;
+extern cvar_t cv_bot_ls_swim;
 extern cvar_t cv_bot_ls_ze_off;
 extern cvar_t cv_bot_ls_ze_steps;
 extern cvar_t cv_bot_ls_ze_end_step;
@@ -143,6 +149,7 @@ void Bot_LsRegisterCVars()
 {
 	LsApiRegisterCVars();
 	LsStuntRegisterCVars();	// (cs_bot_ls_orders.cpp)
+	LsTacticsRegisterCVars();	// (cs_bot_ls_tactics.cpp)
 	CVAR_REGISTER(&cv_bot_ls_melee);
 	CVAR_REGISTER(&cv_bot_ls_trade);
 	CVAR_REGISTER(&cv_bot_ls_pairs);
@@ -166,8 +173,11 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
+	CVAR_REGISTER(&cv_bot_ls_airmove_hop);
+	CVAR_REGISTER(&cv_bot_ls_airmove);	// (cs_bot_ls_airmove.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe);
+	CVAR_REGISTER(&cv_bot_ls_snipe_open);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
 	CVAR_REGISTER(&cv_bot_ls_mapio);	// (cs_bot_ls_mapio.cpp)
@@ -183,6 +193,11 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
 	CVAR_REGISTER(&cv_bot_ls_ze_pass);
+	CVAR_REGISTER(&cv_bot_ls_ze_shut);
+	CVAR_REGISTER(&cv_bot_ls_ze_commit);
+	CVAR_REGISTER(&cv_bot_ls_ze_wallboost);
+	CVAR_REGISTER(&cv_bot_ls_ze_boostq);
+	CVAR_REGISTER(&cv_bot_ls_swim);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
 	CVAR_REGISTER(&cv_bot_ls_ze_end_step);
@@ -328,6 +343,7 @@ bool CCSBot::LsTeamGame() const
 bool CCSBot::LsFree() const
 {
 	return !IsAttacking() && !IsBusy() && !IsCarryingBomb() && !m_lsSaving && !LsPuppetActive() && !LsOrderActive() && !IsDefusingBomb() && !m_bIsVIP
+		&& !LsOpeningOn()	// (a sniper's opening hold: cs_bot_ls_snipe.cpp)
 		&& GetTask() != VIP_ESCAPE && GetTask() != GUARD_VIP_ESCAPE_ZONE
 		&& !IsEscapingFromBomb() && GetHostageEscortCount() == 0 && !m_isWaitingToTossGrenade
 		&& GetTask() != GUARD_TICKING_BOMB && !IsUsingLadder() && m_state != &m_plantBombState && m_state != &m_defuseBombState;
@@ -647,6 +663,9 @@ static int s_tSiteRound = -1;
 static int s_tSiteZone = 0;
 static int s_tSiteDeaths = 0;
 static float s_tSiteLastDeath = -1.0f;
+// (a person's call for the site: LsTeamCall, below)
+static int s_callRound = -1;
+static bool s_callRush = false;
 
 const CCSBotManager::Zone *LsTSite()
 {
@@ -654,8 +673,11 @@ const CCSBotManager::Zone *LsTSite()
 		return nullptr;
 	if (s_tSiteRound != LsRoundSerial())
 	{
+		// (what worked lately leans it: cs_bot_ls_tactics.cpp. Where a person sent them isn't their
+		// own choice: nothing's learned from it)
+		bool counts = s_tSiteRound == LsRoundSerial() - 1 && s_callRound != s_tSiteRound;
 		s_tSiteRound = LsRoundSerial();
-		s_tSiteZone = RANDOM_LONG(0, TheCSBots()->GetZoneCount() - 1);
+		s_tSiteZone = LsPickTSite(s_tSiteZone, counts);
 		s_tSiteDeaths = 0;
 	}
 	return TheCSBots()->GetZone(Q_min(s_tSiteZone, TheCSBots()->GetZoneCount() - 1));
@@ -671,8 +693,6 @@ void LsTSiteSet(int zone)
 
 // A person called the site for the team ("rush b", "go a"): the team's site this round, kept
 // (two deaths there don't switch it); a rush goes in at once, without gathering first
-static int s_callRound = -1;
-static bool s_callRush = false;
 
 void LsTeamCall(const CCSBotManager::Zone *zone, bool rush)
 {
@@ -1557,8 +1577,19 @@ static float LsOrderNum(int i, float fallback)
 
 void CCSBot::LsAskThrow(const char *item, const Vector &at, bool urgent)
 {
-	SelectItem(item);
 	m_lsThrowAt = at;
+	// (the brain's own throw - cs_bot_ls_nades.cpp - which waits for the pin, and keeps the grenade
+	// in hand till it's gone: put away again as soon as the button was let go, most never left it)
+	if (LsFight() && !LsSolo())
+	{
+		int id = FStrEq(item, "weapon_flashbang") ? WEAPON_FLASHBANG : FStrEq(item, "weapon_smokegrenade") ? WEAPON_SMOKEGRENADE : WEAPON_HEGRENADE;
+		m_lsThrowUntil = 0.0f;
+		m_lsThrowUrgentUntil = urgent ? gpGlobals->time + 6.0f : 0.0f;
+		m_lsNadeBurst = at;
+		LsNadeStart(id, at, 3.0f, true);
+		return;
+	}
+	SelectItem(item);
 	m_lsThrowUntil = gpGlobals->time + 3.0f;
 	m_lsThrowUrgentUntil = urgent ? m_lsThrowUntil : 0.0f;
 }
@@ -2773,7 +2804,8 @@ bool CCSBot::LsShirksObjective()
 // players walk straight in looking ahead; nearly everyone else peeks, a few only now and then
 bool CCSBot::LsCornerPeek()
 {
-	if (!LsFight() || IsSafe() || IsUsingLadder() || IsOnLadder() || IsAttacking())
+	// (on the way to the opening hold: a race to the spot, corners taken at a run)
+	if (!LsFight() || IsSafe() || IsUsingLadder() || IsOnLadder() || IsAttacking() || LsOpeningOn())
 		return false;
 
 	// (decided once for each corner, not every frame near it)
@@ -3195,7 +3227,9 @@ void CCSBot::LsShotAt(CBasePlayer *pShooter, const Vector &impact)
 		m_lsShotAtAt = gpGlobals->time;
 		m_lsShotBy = pShooter;
 		m_lsShotFrom = pShooter->pev->origin;
-		if (miss < 30.0f && IsVisible(pShooter, false) && RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + 0.4f * LsSkill())
+		// (a zombie keeps after its own, as above - LsFlankCheck)
+		bool zpKeep = LsZpZombie() && GetEnemy() && (pShooter->pev->origin - pev->origin).Length() > 0.6f * (GetEnemy()->pev->origin - pev->origin).Length();
+		if (!zpKeep && miss < 30.0f && IsVisible(pShooter, false) && RANDOM_FLOAT(0.0f, 1.0f) < 0.25f + 0.4f * LsSkill())
 		{
 			Attack(pShooter);
 			LsWhy("second-shooter");
@@ -3665,7 +3699,7 @@ void CCSBot::LsHeard(GameEventType event, CBasePlayer *pPlayer, float dist)
 		Vector vel = pPlayer->pev->velocity;
 		Vector toMe = pev->origin - pPlayer->pev->origin;
 		if (vel.Length2D() > 180.0f && vel.x * toMe.x + vel.y * toMe.y > 0.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.1f + 0.85f * skill
-			&& !IsVisible(pPlayer, true))
+			&& !IsVisible(pPlayer, true) && !LsZeCommitted(&pPlayer->pev->origin))
 		{
 			// (only if the runner gets there first, or the one in front isn't looking its way;
 			// never turning away from one nearly dead in front of it)
@@ -5501,7 +5535,7 @@ void CCSBot::LsCrouchWalk()
 			StandUp();
 		}
 	};
-	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
+	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || LsOpeningOn() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
 		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE))
 	{
 		stop();
@@ -6577,6 +6611,9 @@ bool CCSBot::LsRushed(const Vector *threat)
 {
 	float now = gpGlobals->time;
 	if (!LsFight() || LsSolo() || now < m_lsRushCheckAt || now - m_lsRushedAt < 6.0f || IsUsingLadder() || IsBlind() || LsRushing())
+		return false;
+	// (Zombie Escape: on the escape's job - its button, getting on - nothing short of knife range sends it to cover)
+	if (LsZeCommitted(threat))
 		return false;
 	m_lsRushCheckAt = now + 0.4f;
 	if (m_state == &m_plantBombState || m_state == &m_defuseBombState || IsEscapingFromBomb())
@@ -7732,6 +7769,10 @@ bool CCSBot::LsStepOutCheck()
 		return false;
 	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
 	if (LsZpOn() && !LsZpZombie())
+		return false;
+	// (a sniper racing to its opening hold: it has to be there before they cross - dust2's T, slowed to a walk
+	// clearing angles, got to mid at 14 s for a crossing due at 6-10 s)
+	if (LsOpeningOn())
 		return false;
 	m_lsExposeNext = now + 0.25f;
 	float skill = LsSkill();

@@ -62,6 +62,9 @@ Vector CBot::GetAutoaimVector(float flDelta)
 	return gpGlobals->v_forward;
 }
 
+bool LsAirFast(CBasePlayer *bot);
+void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
+
 void CBot::BotThink()
 {
 	LS_PROF("BotThink");
@@ -84,6 +87,9 @@ void CBot::BotThink()
 		ExecuteCommand();
 		LsMark("bot think end", entindex());
 	}
+	// Loner-Strike: on a strafe jump, a command every server frame, as a person's game sends (bot/cs_bot_ls_airmove.cpp)
+	else if (LsAirFast(this) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
+		ExecuteCommand();
 }
 
 void CBot::MoveForward()
@@ -267,6 +273,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 
 void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
 
@@ -301,6 +308,10 @@ void CBot::ExecuteCommand()
 	LsZeBoostDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: Zombie Escape, along the middle of a beam (bot/cs_bot_ls_ze.cpp)
 	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: a strafe jump (bot/cs_bot_ls_airmove.cpp)
+	LsAirDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: in deep water, swum up to what's above - a human at the surface, the way out (bot/cs_bot_ls_ze.cpp)
+	LsSwimDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present
@@ -332,7 +343,11 @@ void CBot::ExecuteCommand()
 	pev->angles.x /= -3.0f;
 
 	// save the command time
-	m_flPreviousCommandTime = gpGlobals->time;
+	// (Loner-Strike: a command a frame keeps the part of a millisecond it can't send for the next)
+	if (LsAirFast(this) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
+		m_flPreviousCommandTime += adjustedMSec * 0.001f;
+	else
+		m_flPreviousCommandTime = gpGlobals->time;
 
 	// Run the command
 	PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, 0, adjustedMSec);

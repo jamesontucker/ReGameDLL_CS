@@ -56,6 +56,7 @@ public:
 	virtual bool IsImportantPlayer(CBasePlayer *pPlayer) const;				// return true if pPlayer is important to scenario (VIP, bomb carrier, etc)
 
 public:
+	bool LsServerActive() const { return m_bServerActive; }	// Loner-Strike: between ServerActivate's end and ServerDeactivate (ls_cmd's direct calls)
 	bool LoadNavigationMap();
 	void DetermineMapScenario();
 	void OnFreeEntPrivateData(CBaseEntity *pEntity);

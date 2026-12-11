@@ -411,6 +411,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_ride.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_airmove.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_race.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
@@ -436,6 +439,9 @@
       <Filter>dlls\bot</Filter>
     </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nadewar.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_tactics.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_mapio.cpp">

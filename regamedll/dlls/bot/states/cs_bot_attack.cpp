@@ -131,6 +131,7 @@ void AttackState::OnEnter(CCSBot *me)
 	}
 
 	m_scopeTimestamp = 0;
+	m_lsUnscopedMoveSince = 0.0f;
 	m_didAmbushCheck = false;
 
 	float skill = me->GetProfile()->GetSkill();
@@ -202,6 +203,8 @@ void AttackState::OnUpdate(CCSBot *me)
 				keep = true;
 			// (nor Zombie Plague's frost or fire on its way out at the holdout)
 			keep = keep || (LsFight() && LsZpOn() && me->LsNadeBusy());
+			// (nor a CT's smoke on its way out at them in a lull of the fight)
+			keep = keep || (LsFight() && me->LsSmokeInFight() && !me->IsEnemyVisible());
 			if (!keep)
 			{
 				if (LsFight() && me->LsNadeOnly())
@@ -542,11 +545,25 @@ void AttackState::OnUpdate(CCSBot *me)
 			targetRange = Q_max(targetRange, 400.0f);
 
 		// dont adjust zoom level if we're already zoomed in - just fire
-		if (me->GetZoomLevel() == CCSBot::NO_ZOOM && me->AdjustZoom(targetRange))
+		// (Loner-Strike: not at the wall they went behind)
+		if (me->GetZoomLevel() == CCSBot::NO_ZOOM && me->LsScopeUseful() && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
 		// (Loner-Strike: the far zoom for a long way off, for the ones who know to)
-		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && me->AdjustZoom(targetRange))
+		else if (LsFight() && me->GetZoomLevel() == CCSBot::LOW_ZOOM && targetRange > 1700.0f && me->LsSkill() > 0.45f && LsScopeHelp() > 0.0f && me->AdjustZoom(targetRange))
 			m_scopeTimestamp = gpGlobals->time;
+
+		// (Loner-Strike: someone far off in view and it's still moving - the stop after a peek, a step: no shot from the
+		// hip with a sniper rifle, it stops and scopes first; not held long if it can't stop)
+		if (LsFight() && me->GetZoomLevel() == CCSBot::NO_ZOOM && !me->LsScopesClose() && targetRange > 500.0f
+			&& me->pev->velocity.Make2D().IsLengthGreaterThan(60.0f) && (me->pev->flags & FL_ONGROUND))
+		{
+			if (m_lsUnscopedMoveSince <= 0.0f)
+				m_lsUnscopedMoveSince = gpGlobals->time;
+			if (gpGlobals->time - m_lsUnscopedMoveSince < 0.8f)
+				return;
+		}
+		else
+			m_lsUnscopedMoveSince = 0.0f;
 
 		const float waitScopeTime = 0.2f + me->GetProfile()->GetReactionTime();
 		if (gpGlobals->time - m_scopeTimestamp < waitScopeTime)

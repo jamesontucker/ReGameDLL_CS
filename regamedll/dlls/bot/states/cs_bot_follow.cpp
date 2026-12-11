@@ -48,6 +48,11 @@ void FollowState::OnEnter(CCSBot *me)
 	// set re-pathing frequency
 	m_repathInterval.Invalidate();
 
+	m_lsFrom = me->pev->origin;
+	m_lsFromAt = gpGlobals->time;
+	m_lsStalls = 0;
+	me->m_lsFollowFreeUntil = 0.0f;
+
 	m_isSneaking = false;
 
 	m_walkTime.Invalidate();
@@ -98,6 +103,37 @@ void FollowState::ComputeLeaderMotionState(float leaderSpeed)
 	}
 }
 
+// Loner-Strike: left behind by a leader who's gone on, and not getting anywhere (a step it has to
+// jump, a teammate in the doorway). The path made again twice a second here started everything
+// over each time - the stuck check, the give-up time, the wait behind a friend - so none of them
+// ever came of anything, and it stood there for good. For a few seconds the path it has is kept and
+// it's let get free of it the usual way (a second go: another way round); true meanwhile
+bool FollowState::LsStalled(CCSBot *me, float away)
+{
+	float now = gpGlobals->time;
+	if (!LsFight())
+		return false;
+	// (close by, getting somewhere, or standing for a reason: nothing to get free of)
+	if (away < 400.0f || (me->pev->origin - m_lsFrom).Make2D().IsLengthGreaterThan(80.0f) || me->LsHeldStill())
+	{
+		m_lsFrom = me->pev->origin;
+		m_lsFromAt = now;
+		m_lsStalls = 0;
+		me->m_lsFollowFreeUntil = 0.0f;
+		return false;
+	}
+	if (now < me->m_lsFollowFreeUntil)
+		return true;
+	if (now - m_lsFromAt > 1.2f + 3.2f * m_lsStalls)
+	{
+		m_lsStalls++;
+		me->m_lsFollowFreeUntil = now + 3.0f;
+		me->LsFollowUnstick(away, m_lsStalls);
+		return true;
+	}
+	return false;
+}
+
 // Follow our leader
 // TODO: Clean up this nasty mess
 void FollowState::OnUpdate(CCSBot *me)
@@ -109,6 +145,9 @@ void FollowState::OnUpdate(CCSBot *me)
 		me->Idle();
 		return;
 	}
+
+	float lsAway = float((m_leader->pev->origin - me->pev->origin).Length());
+	bool lsStalled = LsStalled(me, lsAway);
 
 	// Loner-Strike: a conga line - single file on the leader's own trail, a set gap behind
 	if (me->LsCongaTick(m_leader))
@@ -209,7 +248,8 @@ void FollowState::OnUpdate(CCSBot *me)
 		repath = true;
 
 		// always walk when we move such a short distance
-		m_isSneaking = true;
+		if (!LsFight() || lsAway < 600.0f)
+			m_isSneaking = true;
 	}
 
 	// if our leader has moved, repath (don't repath if leading is stopping)
@@ -224,6 +264,20 @@ void FollowState::OnUpdate(CCSBot *me)
 		repath = true;
 	}
 
+	if (LsFight() && lsAway > 600.0f)
+	{
+		// (Loner-Strike: left well behind with no path, the leader standing or not: after them now,
+		// not when it gets bored)
+		if (!me->HasPath())
+			repath = true;
+		// (and one that still leads to about where they are is kept: not made again twice a second
+		// the whole way across the map)
+		else if ((m_leader->pev->origin - m_lastLeaderPos).IsLengthLessThan(0.25f * lsAway))
+			repath = false;
+	}
+	if (lsStalled && me->HasPath())
+		repath = false;
+
 	// move along our path
 	if (me->UpdatePathMovement(NO_SPEED_CHANGE) != CCSBot::PROGRESSING)
 	{
@@ -236,7 +290,9 @@ void FollowState::OnUpdate(CCSBot *me)
 		// recompute our path to keep us near our leader
 		m_lastLeaderPos = m_leader->pev->origin;
 
-		me->ResetStuckMonitor();
+		// (Loner-Strike: not one that's trying to get free)
+		if (!lsStalled)
+			me->ResetStuckMonitor();
 
 		// (Loner-Strike: already a few steps off a leader who's hardly moving: it stays and looks
 		// round, rather than shuffling up to them)
@@ -285,7 +341,7 @@ void FollowState::OnUpdate(CCSBot *me)
 			int poolCount = spacedCount ? spacedCount : collector.m_targetAreaCount;
 
 			// if we are idle, pick a random area
-			if (m_idleTimer.IsElapsed())
+			if (m_idleTimer.IsElapsed() && !(LsFight() && lsAway > 600.0f))
 			{
 				target = pool[RANDOM_LONG(0, poolCount - 1)];
 				targetPos = *target->GetCenter();
@@ -323,6 +379,12 @@ void FollowState::OnUpdate(CCSBot *me)
 			// throttle how often we repath
 			m_repathInterval.Start(0.5f);
 			m_idleTimer.Reset();
+		}
+		// (Loner-Strike: nowhere ahead of them - running at a wall, into a dead end: to them)
+		else if (LsFight() && lsAway > 400.0f)
+		{
+			me->ComputePath(TheNavAreaGrid.GetNearestNavArea(&m_lastLeaderPos), &m_lastLeaderPos, FASTEST_ROUTE);
+			m_repathInterval.Start(0.5f);
 		}
 	}
 }

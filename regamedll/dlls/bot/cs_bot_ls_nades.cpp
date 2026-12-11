@@ -65,10 +65,13 @@ bool CCSBot::LsHasNade(int id)
 
 void CCSBot::LsNadeReset()
 {
+	if (LsFight())
+		LsCtSmokeUnused("round over");
 	m_lsNadePhase = 0;
 	m_lsNadeNextAt = 0.0f;
 	m_lsNadeNextThink = 0.0f;
 	m_lsNadeSmokeRolled = false;
+	m_lsCtSmokeAt = 0.0f;
 	m_lsPistolBought = false;
 	m_lsNadeCornerRolled = false;
 	m_lsSaving = false;
@@ -434,11 +437,16 @@ static bool LsCtLine(int zoneIndex, Vector *spot)
 // ---- throwing ---------------------------------------------------------------------------
 
 // Gets the grenade out and throws it at the view (aim) it worked out
-void CCSBot::LsNadeStart(int id, const Vector &aim, float pause)
+void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 {
+	// (told to save them: only one that's asked for)
+	if (!asked && LsApiNoNades(this))
+		return;
 	if (!IsUsingGrenade() || GetActiveWeapon()->m_iId != id)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
+	m_lsNadeAsked = asked;
+	m_lsNadeInFight = false;
 	m_lsNadeAim = aim;
 	// (kept as a direction from here: it keeps walking while the pin comes out)
 	m_lsNadeFrom = pev->origin;
@@ -475,6 +483,10 @@ bool CCSBot::LsNadeGunUp()
 	// throw - not put away again for it)
 	if (LsZpOn() && m_lsNadePhase && m_lsNadeId == WEAPON_FLASHBANG)
 		return false;
+	// (asked for, urgently: thrown first)
+	if (m_lsNadePhase && m_lsNadeAsked && LsThrowUrgent())
+		return true;
+	// (a CT's smoke mid-fight on them as they show again: the gun)
 	m_lsNadePhase = 0;
 	EquipBestWeapon(MUST_EQUIP);
 	return true;
@@ -504,7 +516,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		}
 		// (Zombie Plague, a human: one nearly on it before the throw's away - the gun again)
-		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && LsZpZombieClose(280.0f))
+		if (LsZpOn() && !LsZpZombie() && !m_isWaitingToTossGrenade && !m_lsNadeAsked && LsZpZombieClose(280.0f))
 		{
 			LsNadeStop();
 			LsWhy("zp: too close for the throw: the gun");
@@ -517,7 +529,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		// walked on too far since it planned this (the flight, and who'd be facing a flash,
 		// were worked out from there): called off; otherwise the same direction from here
-		if ((pev->origin - m_lsNadeFrom).IsLengthGreaterThan(180.0f))
+		if (!m_lsNadeAsked && (pev->origin - m_lsNadeFrom).IsLengthGreaterThan(180.0f))
 		{
 			LsNadeStop();
 			if (!m_lsSneaking && !IsRunning())
@@ -525,7 +537,7 @@ void CCSBot::LsNadeUpdate()
 			return;
 		}
 		UTIL_MakeVectors(m_lsNadeAng);
-		m_lsNadeAim = GetEyePosition() + gpGlobals->v_forward * 300.0f;
+		m_lsNadeAim = m_lsNadeAsked ? m_lsThrowAt : GetEyePosition() + gpGlobals->v_forward * 300.0f;
 
 		m_lsNadeAmmoType = pWeapon->m_iPrimaryAmmoType;
 		m_lsNadeAmmo = m_rgAmmo[m_lsNadeAmmoType];
@@ -599,6 +611,14 @@ void CCSBot::LsNadeUpdate()
 	if (IsUsingGrenade() && !m_isWaitingToTossGrenade && !dumping && !IsSafe())
 	{
 		EquipBestWeapon(MUST_EQUIP);
+		return;
+	}
+
+	// (a CT mid-fight, its enemy just out of sight: the smoke now - cs_bot_ls_tactics.cpp)
+	if (m_iTeam == CT && IsAttacking() && !IsEnemyVisible() && HasGrenade() && now >= m_lsNadeNextAt && !m_isWaitingToTossGrenade && !IsUsingLadder()
+		&& !IsBlind() && !IsActiveWeaponReloading() && LsCtSmoke())
+	{
+		s_lsTeamNadeAt[LsTeamSlot(m_iTeam)][LS_SMOKE] = now;
 		return;
 	}
 
@@ -686,6 +706,13 @@ void CCSBot::LsNadeUpdate()
 				}
 			}
 		}
+	}
+
+	// a CT's, on the way the Ts are coming in or on the bomb (cs_bot_ls_tactics.cpp)
+	if (LsCtSmoke())
+	{
+		s_lsTeamNadeAt[team][LS_SMOKE] = now;
+		return;
 	}
 
 	if (IsSafe())
@@ -1190,7 +1217,7 @@ void CCSBot::LsBuyExtras()
 		}
 		else
 		{
-			// (no smoke: CTs have no smoke plan, and one never thrown is money wasted)
+			// (a smoke: LsBuyCtSmoke, once the rest is bought)
 			list[n++] = "flash";
 			list[n++] = "hegren";
 			if (user > 0.75f) list[n++] = "flash";
@@ -1211,6 +1238,7 @@ void CCSBot::LsBuyExtras()
 
 	for (int k = 0; k < n; k++)
 		ClientCommand(list[k]);
+	LsBuyCtSmoke();
 }
 
 // ---- keeping the gun in a lost round --------------------------------------------------------
@@ -1478,6 +1506,12 @@ bool CCSBot::LsBuyPistolRound()
 		if (spare)
 			ClientCommand("secammo");
 		return false;					// the usual: a vest
+	}
+	// (buys it can pay for: cs_bot_ls_tactics.cpp)
+	if (cv_bot_ls_pistol_buy.value > 0.0f)
+	{
+		LsPistolCombo();
+		return true;
 	}
 	if (t < 0.55f && TheCSBots()->AllowPistols())
 	{

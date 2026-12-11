@@ -91,8 +91,22 @@ void CCSBot::Upkeep()
 				}
 
 				// (Loner-Strike: crouched, they're half as tall: a scoped shot at where the chest would be stood up goes over)
-				if (aimBlocked)
-					m_aimSpot.z -= feetOffset * 0.25f + (LsFight() && IsUsingSniperRifle() && (m_enemy->pev->flags & FL_DUCKING) ? 8.0f : 0.0f);
+				// (Loner-Strike: a scoped rifle at someone standing out in the open: the AWP at the middle of the chest - stock's
+				// "chest" sat a quarter of the feet below the middle, the stomach and the legs, and a leg shot doesn't kill;
+				// the scout, which needs the head, at the head for a good player and the chest for a newer one)
+				bool lsScopedAim = LsFight() && IsUsingSniperRifle() && IsUsingScope() && LsScopeHelp() > 0.0f && IsEnemyPartVisible(CHEST);
+				if (lsScopedAim)
+				{
+					bool ducked = (m_enemy->pev->flags & FL_DUCKING) != 0;
+					float eyes = m_enemy->pev->view_ofs.z;
+					// (the view's angle is worked out from its feet's height, not its eyes': the crosshair lands its
+					// own eye height above the spot - stock's "below the middle" put it on the chest by that)
+					float want = (IsUsingAWP() || !IsEnemyPartVisible(HEAD)) ? (ducked ? 4.0f : 10.0f) - 3.0f * (1.0f - LsSkill())
+						: eyes + 1.0f - (ducked ? 6.0f : 14.0f) * Q_max(0.0f, 0.7f - LsSkill()) / 0.7f;
+					m_aimSpot.z += want - pev->view_ofs.z;
+				}
+				else if (aimBlocked)
+					m_aimSpot.z -= feetOffset * 0.25f;
 
 				// (Loner-Strike: the head showing: aimed about the middle of the chest, a little
 				// higher for a good player; the recoil climbs from there. Stomach height (stock) gave
@@ -281,12 +295,14 @@ void CCSBot::Update()
 	if (LsDrTick())	// Loner-Strike: deathrun runners and the activator (bot_ls_deathrun)
 		m_lsStillOnPurposeAt = gpGlobals->time;	// (waiting at a trap: not stuck)
 	LsUnstackTick();	// Loner-Strike: two on a teleport's one landing spot
+	LsOpeningTick();	// Loner-Strike: a sniper's opening hold (bot_ls_snipe_open)
 	LsSnipeTick();	// Loner-Strike: sniper spots (bot_ls_snipe)
 	LsNwRoomTick();	// Loner-Strike: a grenade room with a wall down its middle (bot_ls_nadewar)
 	LsIoTick();	// Loner-Strike: a fun map's buttons, teleports, equips and arenas (bot_ls_mapio)
 	LsRideTick();	// Loner-Strike: trains and lifts to ride (bot_ls_ride)
 	LsRaceTick();	// Loner-Strike: a race, to the next checkpoint (ls_mode race)
 	LsSjTick();	// Loner-Strike: SoccerJam (bot_ls_soccer)
+	LsAirHopTick();	// Loner-Strike: hopping along where that's faster (bot_ls_airmove_hop)
 	LsStuckTick();	// Loner-Strike: soft floors, links it's stuck at (Zombie Escape's moves in every mode: cs_bot_ls_stuck.cpp)
 	LsFlankCheck();	// Loner-Strike: shot from the side
 	// (Loner-Strike: a retake against the clock, or the Ts' push into a site, is run, not walked)
@@ -730,7 +746,7 @@ void CCSBot::Update()
 	// (every style: the bomb is the game, solo pub players included)
 	if (LsFight())
 		LsPostPlantAware();
-	else if (IsEndOfSafeTime() && IsUsingGrenade() && (IsWellPastSafe() || !IsUsingHEGrenade()) && !m_isWaitingToTossGrenade)
+	else if (IsEndOfSafeTime() && IsUsingGrenade() && (IsWellPastSafe() || !IsUsingHEGrenade()) && !m_isWaitingToTossGrenade && !LsApiNoNades(this))
 	{
 		Vector target;
 		if (FindGrenadeTossPathTarget(&target))
@@ -1018,8 +1034,8 @@ void CCSBot::Update()
 
 		// decide whether to continue following them
 		const float highTeamwork = 0.85f;
-		// (Loner-Strike: a trade partner stays with its entry: LsPairTick says when it's over)
-		if (LsTeamwork() < highTeamwork && !LsPairMate())
+		// (Loner-Strike: not of one a person told it to follow: that's till the order's over; a trade partner stays with its entry: LsPairTick says when it's over)
+		if (LsTeamwork() < highTeamwork && !(LsFight() && LsOrderActive() && m_lsOrder.kind == 2) && !LsPairMate())
 		{
 			float minFollowDuration = 15.0f;
 			if (GetFollowDuration() > minFollowDuration + 40.0f * LsTeamwork())
@@ -1088,6 +1104,8 @@ void CCSBot::Update()
 	LsRidePostUpdate();	// Loner-Strike: riding something (bot_ls_ride)
 	LsSjPostUpdate();	// Loner-Strike: SoccerJam movement, look and kicks (bot_ls_soccer)
 	LsZeZombieQueue();	// Loner-Strike: Zombie Escape's zombies at a ladder (bot_ls_ze_ladder_queue)
+	LsArrivalPostUpdate();	// Loner-Strike: a step off a teleport's landing pad (bot_ls_snipe)
+	LsScopeTick();	// Loner-Strike: what a sniper looks at down the scope (bot_ls_snipe)
 	LsNwPostUpdate();	// Loner-Strike: Grenade War - out of a grenade's way, a lob over cover (bot_ls_nadewar)
 	LsStuntPostUpdate();	// Loner-Strike: a person's fun order or party game (ls_bot boost / duel / seek ...)
 	LsApiPostUpdate();	// Loner-Strike: a plugin's freeze, look, knife, trigger (ls_bot freeze ...; nothing unless one asked)

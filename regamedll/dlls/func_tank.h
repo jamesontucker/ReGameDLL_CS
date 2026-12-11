@@ -106,6 +106,7 @@ public:
 
 	// Loner-Strike: for the bots and ls_vehicles.cpp (mounted guns)
 	CBasePlayer *LsController() const { return m_pController; }
+	void LsForgetController() { m_pController = nullptr; }	// (its player gone: ls_vehicles.cpp LsVehForgetPlayer)
 	float LsYawCenter() const { return m_yawCenter; }
 	float LsYawRange() const { return m_yawRange; }
 	float LsPitchCenter() const { return m_pitchCenter; }

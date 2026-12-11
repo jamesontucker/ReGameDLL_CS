@@ -57,6 +57,7 @@
 */
 
 #include "precompiled.h"
+#include <map>
 #include <vector>
 #include <algorithm>
 
@@ -440,13 +441,119 @@ static bool LsStOnTarget(CCSBot *me, const Vector &at, float degrees)
 
 static void LsStFire(CCSBot *me)
 {
-	if (me->IsUsingPistol())
-		me->TogglePrimaryAttack();
-	else
+	// (a pistol: pressed and let go in turn - a toggle of the buttons, which start over every think,
+	// held it)
+	if (!me->IsUsingPistol() || me->LsTriggerTap())
 		me->PrimaryAttack();
 }
 
 // ---- conga: single file on the leader's trail (FollowState) --------------------------------
+
+// A link down (one way) with a wall at its edge too high to step over: several followers at once
+// jumped at dust2's over the tunnel ramp and got in each other's way, with the ramp round the corner.
+// Worked out once a link per map
+float LsLipCost(CNavArea *area, CNavArea *fromArea)
+{
+	if (area->IsConnected(fromArea, NUM_DIRECTIONS))
+		return 0.0f;
+	static std::map<unsigned int, bool> s_lip;
+	static int s_for = -1;
+	if (s_for != g_lsNavLoads)
+	{
+		s_for = g_lsNavLoads;
+		s_lip.clear();
+	}
+	unsigned int key = fromArea->GetID() * 65536u + area->GetID();
+	auto it = s_lip.find(key);
+	if (it != s_lip.end())
+		return it->second ? 2500.0f : 0.0f;
+	bool lip = false;
+	Vector a, b;
+	fromArea->GetClosestPointOnArea(area->GetCenter(), &a);
+	area->GetClosestPointOnArea(&a, &b);
+	fromArea->GetClosestPointOnArea(&b, &a);
+	a.z = fromArea->GetZ(&a);
+	b.z = area->GetZ(&b);
+	Vector dir = b - a;
+	dir.z = 0.0f;
+	if (dir.NormalizeInPlace() < 1.0f)
+	{
+		dir = *area->GetCenter() - *fromArea->GetCenter();
+		dir.z = 0.0f;
+		dir.NormalizeInPlace();
+	}
+	if (b.z < a.z - 30.0f)
+	{
+		Vector from = a - dir * 32.0f, to = b + dir * 32.0f;
+		from.z = to.z = a.z + StepHeight + 4.0f;
+		TraceResult tr;
+		UTIL_TraceLine(from, to, ignore_monsters, ignore_glass, nullptr, &tr);
+		lip = tr.fStartSolid || (tr.flFraction < 1.0f && tr.vecPlaneNormal.z < 0.7f);
+	}
+	s_lip[key] = lip;
+	return lip ? 2500.0f : 0.0f;
+}
+
+// (a jump down is two spots on the path in the area below: the edge, and the bottom)
+static bool LsDropAt(const Vector &edge, const Vector &bottom, float feet)
+{
+	return bottom.z < feet - 30.0f && bottom.z < edge.z - 30.0f;
+}
+
+bool CCSBot::LsAtDrop() const
+{
+	int i = m_pathIndex;
+	return i > 0 && i + 1 < m_pathLength && m_path[i].area == m_path[i + 1].area && !m_path[i].ladder
+		&& LsDropAt(m_path[i].pos, m_path[i + 1].pos, GetFeetZ()) && (m_path[i].pos - pev->origin).Make2D().IsLengthLessThan(40.0f);
+}
+
+// Pushing at a low wall along the edge of a drop it means to jump down (too high to step up, and the
+// nav doesn't say to jump): jumped, as a person would, not found out by getting stuck on it
+void CCSBot::LsLipJump()
+{
+	float now = gpGlobals->time;
+	if ((now >= m_lsLipAt || m_lsLipAt > now + 1.0f) && LsFight() && !LsZeOn() && !LsDrRunner() && (pev->flags & FL_ONGROUND) && !IsUsingLadder())
+	{
+		m_lsLipAt = now + 0.2f;
+		int i = m_pathIndex;
+		if (i <= 0 || i >= m_pathLength || pev->velocity.Make2D().IsLengthGreaterThan(100.0f))
+			return;
+		float feet = GetFeetZ();
+		bool edge = i + 1 < m_pathLength && m_path[i].area == m_path[i + 1].area && LsDropAt(m_path[i].pos, m_path[i + 1].pos, feet);
+		bool bottom = m_path[i - 1].area == m_path[i].area && LsDropAt(m_path[i - 1].pos, m_path[i].pos, feet);
+		if (!edge && !bottom)
+			return;
+		Vector dir = m_goalPosition - pev->origin;
+		dir.z = 0.0f;
+		if (dir.NormalizeInPlace() < 4.0f)
+			return;
+		Vector at(pev->origin.x, pev->origin.y, feet);
+		TraceResult low, high;
+		UTIL_TraceLine(at + Vector(0, 0, StepHeight + 2.0f), at + Vector(0, 0, StepHeight + 2.0f) + dir * 40.0f, ignore_monsters, edict(), &low);
+		UTIL_TraceLine(at + Vector(0, 0, JumpCrouchHeight), at + Vector(0, 0, JumpCrouchHeight) + dir * 60.0f, ignore_monsters, edict(), &high);
+		if (low.flFraction < 1.0f && low.vecPlaneNormal.z < 0.7f && high.flFraction >= 1.0f)
+			Jump(MUST_JUMP);
+	}
+}
+
+bool CCSBot::LsHeldStill() const
+{
+	float now = gpGlobals->time;
+	return now < m_lsPuppet.holdUntil || IsAttacking() || IsUsingLadder() || m_isWaitingToTossGrenade || (CSGameRules() && CSGameRules()->IsFreezePeriod());
+}
+
+void CCSBot::LsFollowUnstick(float away, int n)
+{
+	char note[120];
+	Q_snprintf(note, sizeof(note), "follow: stalled %d, leader %.0f off (path %d of %d, behind a friend %d)", n, away, m_pathIndex, m_pathLength, m_isWaitingBehindFriend ? 1 : 0);
+	LsTraceNote(note);
+	// the way again from here (it may have dropped or been pushed off the one it has); that didn't
+	// help either: not through the next spot on it for a while
+	CNavArea *pNext = m_pathIndex > 0 && m_pathIndex < m_pathLength ? m_path[m_pathIndex].area : nullptr;
+	if (n >= 2 && pNext && pNext != m_lastKnownArea)
+		LsForceBadArea(pNext, 10.0f);
+	DestroyPath();
+}
 
 bool CCSBot::LsCongaTick(CBasePlayer *pLeader)
 {
@@ -526,7 +633,11 @@ bool CCSBot::LsCongaTick(CBasePlayer *pLeader)
 		if (acc >= s->gap)
 			break;
 	}
-	if (now >= s->congaRepathAt || !HasPath() || (target - s->crumb[(s->crumbHead + s->crumbCount - 1) % N]).IsLengthGreaterThan(1e6f))
+	// (one that's stuck keeps the path it has, to get free of it: FollowState)
+	// (and far behind, one that still ends about where they are is kept)
+	if (HasPath() && (now < m_lsFollowFreeUntil || (toLeader > 600.0f && (target - GetPathEndpoint()).IsLengthLessThan(0.25f * toLeader))))
+		s->congaRepathAt = now + 0.1f;
+	else if (now >= s->congaRepathAt || !HasPath() || (target - s->crumb[(s->crumbHead + s->crumbCount - 1) % N]).IsLengthGreaterThan(1e6f))
 	{
 		s->congaRepathAt = now + 0.4f;
 		CNavArea *pArea = TheNavAreaGrid.GetNearestNavArea(&target);

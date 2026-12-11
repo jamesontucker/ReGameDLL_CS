@@ -375,6 +375,13 @@ void DispatchKeyValue(edict_t *pentKeyvalue, KeyValueData *pkvd)
 	if (!pkvd || !pentKeyvalue)
 		return;
 
+	// Loner-Strike: a plugin's direct call into the brain (cs_bot_ls_api.cpp) - not a key for any entity
+	if (pkvd->szClassName && !Q_strcmp(pkvd->szClassName, "ls_cmd"))
+	{
+		LsDirectKeyValue(pkvd);
+		return;
+	}
+
 	EntvarsKeyvalue(VARS(pentKeyvalue), pkvd);
 
 	// If the key was an entity variable, or there's no class set yet, don't look for the object, it may
@@ -1620,6 +1627,13 @@ void OnFreeEntPrivateData(edict_t *pEnt)
 	CBaseEntity *pEntity = GET_PRIVATE<CBaseEntity>(pEnt);
 	if (!pEntity)
 		return;
+
+	// Loner-Strike: a player's memory freed (its slot reused by a new bot, a map's end): no kart or mounted gun points at it
+	if (pEntity->IsPlayer())
+	{
+		int LsVehForgetPlayer(CBaseEntity *pPlayer);
+		LsVehForgetPlayer(pEntity);
+	}
 
 #ifdef REGAMEDLL_FIXES
 	// FIXED: Ensure this item will be removed from the owner player's inventory 'm_rgpPlayerItems[]'

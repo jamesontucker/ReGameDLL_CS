@@ -65,6 +65,9 @@ void LsCtSiteDeath(CBasePlayer *pVictim)
 	}
 	s_hitCount++;
 	s_hitAt = now;
+	// (the CTs remember where they've been dying: bot_ls_site_memory)
+	if (TheCSBots()->GetElapsedRoundTime() < 70.0f)
+		LsCtSiteHeat(z, 0.35f);
 }
 
 // ---- threat memory: after backing off from someone ---------------------------------------
@@ -390,7 +393,7 @@ void CCSBot::LsTeamTick()
 	// feed): a CT elsewhere goes over to help, or not, by who it is - team players and the
 	// careful mostly go, a camper anchoring its own site mostly stays, a newer player often
 	// doesn't read it at all; in a match nearly all of them go. Decided once per hit
-	if (m_iTeam == CT && s_hitRound == round && s_hitCount >= 2 && now - s_hitAt < 12.0f && m_lsRotateHitAt != s_hitStart
+	if (m_iTeam == CT && s_hitRound == round && s_hitCount >= (LsCtSiteRead(this, s_hitZone) > 0.3f ? 1 : 2) && now - s_hitAt < 12.0f && m_lsRotateHitAt != s_hitStart
 		&& !TheCSBots()->IsBombPlanted() && LsFree() && !IsAttacking() && !LsOrderActive() && !LsSolo() && !LsPlanStays())
 	{
 		m_lsRotateHitAt = s_hitStart;
@@ -506,7 +509,7 @@ void CCSBot::LsTeamTick()
 
 	// a CT AWPer early in the round takes a perch over the site it's going to hold (once a
 	// round; a sniper who knows the map; not with an order on, nor in a fight)
-	if (m_iTeam == CT && m_lsPerchRound != round && LsGunClass(this) == LSG_SNIPER && !TheCSBots()->IsBombPlanted() && LsFree() && !LsPlanOn()
+	if (m_iTeam == CT && m_lsPerchRound != round && !LsOpeningOn() && LsGunClass(this) == LSG_SNIPER && !TheCSBots()->IsBombPlanted() && LsFree() && !LsPlanOn()
 		&& TheCSBots()->GetElapsedRoundTime() < 25.0f && LsSkill() > 0.3f && !CSGameRules()->IsFreezePeriod() && now >= m_lsPerchTryAt)
 	{
 		m_lsPerchTryAt = now + 2.0f;
@@ -558,6 +561,9 @@ void CCSBot::LsTeamTick()
 	// hiding would (LsDefuseHeard), once per defuse
 	// (not one running from the blast, nor for a defuse that can't finish in time)
 	CBasePlayer *pDefuser = TheCSBots()->GetBombDefuser();
+	// (that defuse stopped - a fake, maybe: the next one is a new one, heard like the first)
+	if (!pDefuser && cv_bot_ls_fake_defuse.value > 0.0f)
+		m_lsDefuseActedAt = -100.0f;
 	if (m_iTeam == TERRORIST && pDefuser && !IsHiding() && !IsAttacking() && !LsOrderActive() && !IsEscapingFromBomb()
 		&& TheCSBots()->GetBombTimeLeft() > (pDefuser->m_bHasDefuser ? 5.0f : 10.0f) && now - m_lsDefuseActedAt > 12.0f
 		&& now >= m_lsDefuseCheckAt)
@@ -2470,7 +2476,8 @@ const CCSBotManager::Zone *CCSBot::LsQuietZone()
 	for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
 	{
 		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
-		float score = RANDOM_FLOAT(0.0f, 0.5f);
+		// (the site the Ts have been hitting, for the ones who read it: one or two more there)
+		float score = RANDOM_FLOAT(0.0f, 0.5f) - LsCtSiteRead(this, z);
 		// (where they are, or for a bot on its way, where it's going: at spawn they're all far
 		// from both sites)
 		// (by the site each is closest to: on nuke the two are stacked, a radius would count both)

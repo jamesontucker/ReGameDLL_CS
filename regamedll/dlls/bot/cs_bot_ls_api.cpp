@@ -16,6 +16,7 @@
 *   ls_bot <index> lookent <ent> <secs>                ...on an entity, following it
 *   ls_bot <index> nopickup <secs>                     touches no weapon (nor the bomb)
 *   ls_bot <index> noreload <secs>                     never presses reload
+*   ls_bot <index> nonades <secs>                      keeps its grenades (one asked for - throw - still goes)
 *   ls_bot <index> knifeonly <secs>                    the knife out, even in a fight
 *   ls_bot <index> fire <secs> [2]                     the trigger held (2: the secondary attack)
 *   ls_bot <index> api_clear                           all of the above off
@@ -30,14 +31,16 @@
 *   ends, the enemy a plugin set (0 none), and the name the bot really is (gm_people's, when
 *   the shown one is a variant; else the shown one). The name is last: it may hold spaces.
 *
-*   ls_api_ver: the API's version, for plugins to check before sending any of this (1).
+*   ls_api_ver: the API's version, for plugins to check before sending any of this (2: nonades too).
 *
 */
 
 #include "precompiled.h"
 
-cvar_t cv_ls_api_ver = { "ls_api_ver", "1", 0, 1.0f, nullptr };
+cvar_t cv_ls_api_ver = { "ls_api_ver", "2", 0, 2.0f, nullptr };
 cvar_t cv_ls_bot_q = { "ls_bot_q", "", 0, 0.0f, nullptr };
+cvar_t cv_ls_cmd_direct = { "ls_cmd_direct", "1", 0, 1.0f, nullptr };	// ls_cmd (below): 1 when this brain takes direct calls
+cvar_t cv_ls_cmd_err = { "ls_cmd_err", "", 0, 0.0f, nullptr };		// why the last direct call was turned down ("" when it ran)
 
 struct LsApiBot
 {
@@ -56,6 +59,7 @@ struct LsApiBot
 	bool lookFollows = false;		// on an entity (gone: the look ends)
 	float noPickupUntil = 0.0f;
 	float noReloadUntil = 0.0f;
+	float noNadeUntil = 0.0f;
 	float knifeUntil = 0.0f;
 	float fireUntil = 0.0f;
 	bool fireSecondary = false;
@@ -117,6 +121,8 @@ void LsApiRegisterCVars()
 {
 	CVAR_REGISTER(&cv_ls_api_ver);
 	CVAR_REGISTER(&cv_ls_bot_q);
+	CVAR_REGISTER(&cv_ls_cmd_direct);
+	CVAR_REGISTER(&cv_ls_cmd_err);
 }
 
 void LsApiMapStart()
@@ -183,6 +189,12 @@ bool LsApiNoReload(const CBasePlayer *me)
 	return a && LsApiOn(a->noReloadUntil);
 }
 
+bool LsApiNoNades(const CBasePlayer *me)
+{
+	LsApiBot *a = LsApiOf(me);
+	return a && LsApiOn(a->noNadeUntil);
+}
+
 bool LsApiKnifeOnly(const CBasePlayer *me)
 {
 	LsApiBot *a = LsApiOf(me);
@@ -221,7 +233,13 @@ void CCSBot::LsApiPostUpdate()
 		if (a->fireSecondary)
 			SecondaryAttack();
 		else if (IsUsingPistol())
-			TogglePrimaryAttack();
+		{
+			// (the buttons start over every think: a toggle is a press each time, the trigger held)
+			if (LsTriggerTap())
+				PrimaryAttack();
+			else
+				ClearPrimaryAttack();
+		}
 		else
 			PrimaryAttack();
 	}
@@ -249,7 +267,7 @@ bool LsApiCommand()
 {
 	const char *what = CMD_ARGV(2);
 	if (!FStrEq(what, "enemy") && !FStrEq(what, "ignore") && !FStrEq(what, "freeze") && !FStrEq(what, "lookat")
-		&& !FStrEq(what, "lookent") && !FStrEq(what, "nopickup") && !FStrEq(what, "noreload") && !FStrEq(what, "knifeonly")
+		&& !FStrEq(what, "lookent") && !FStrEq(what, "nopickup") && !FStrEq(what, "noreload") && !FStrEq(what, "nonades") && !FStrEq(what, "knifeonly")
 		&& !FStrEq(what, "fire") && !FStrEq(what, "api_clear") && !FStrEq(what, "query"))
 		return false;
 
@@ -358,6 +376,8 @@ bool LsApiCommand()
 		a->noPickupUntil = LsApiUntil(secsArg(3, 10.0f));
 	else if (FStrEq(what, "noreload"))
 		a->noReloadUntil = LsApiUntil(secsArg(3, 10.0f));
+	else if (FStrEq(what, "nonades"))
+		a->noNadeUntil = LsApiUntil(secsArg(3, 10.0f));
 	else if (FStrEq(what, "knifeonly"))
 	{
 		a->knifeUntil = LsApiUntil(secsArg(3, 10.0f));
@@ -370,5 +390,186 @@ bool LsApiCommand()
 		a->fireUntil = LsApiUntil(secsArg(3, 1.0f));
 		a->fireSecondary = Q_atoi(CMD_ARGV(4)) == 2;
 	}
+	return true;
+}
+
+// ---- ls_cmd: a brain command run now, without the engine's command queue ---------------------------
+//
+// A plugin that needs the brain's answer at once (gm_botapi's query, gm_tactics' plans, a turret
+// spawned) used to queue the command and run the queue: server_cmd + server_exec. That runs the WHOLE
+// queue, and a map change waiting in it (engine_changelevel and the game's own end of map only queue
+// "changelevel") then happens inside the plugin's call: every plugin is unloaded and the next map loads
+// under it, and the plugin's code - gone - crashes the server when the call returns (the ZE/jail map
+// change crash, 2026-12-08).
+//
+// So the brain takes the one command directly, through the game DLL's KeyValue entry (fakemeta's
+// dllfunc(DLLFunc_KeyValue, 0, kvd)): classname "ls_cmd", value the command line ("ls_bot 5 query").
+// Only the brain's own ls_ commands; one per call; not inside another (no re-entry); not while no map
+// is up (from ServerDeactivate to the end of the next ServerActivate). Its result is whatever the command
+// writes (ls_bot_q, ls_plan_ev, ls_creature_last: cvars, read right after). fHandled 1: it ran; 0: it
+// was turned down, ls_cmd_err says why. The command's arguments are tokenized as the engine does
+// (Cmd_TokenizeString / COM_Parse), and the handlers read them through this DLL's own g_engfuncs
+// Cmd_Argv/Argc/Args, pointed at them for the call (AMXX's fake commands do the same).
+
+void LsCreature_f();
+void LsVeh_f();
+
+namespace LsDirect
+{
+const int MAX_TOKENS = 80;
+const int TOKEN_LEN = 1024;
+
+static bool s_in = false;
+static char s_line[2048];
+static char s_tokens[MAX_TOKENS][TOKEN_LEN];
+static int s_argc = 0;
+static const char *s_args = "";
+
+static const char *Argv(int i)
+{
+	return (i >= 0 && i < s_argc) ? s_tokens[i] : "";
+}
+
+static int Argc()
+{
+	return s_argc;
+}
+
+static const char *Args()
+{
+	return s_args;
+}
+
+static bool Single(char c)
+{
+	return c == '{' || c == '}' || c == ')' || c == '(' || c == '\'' || c == ',' || c == ':';
+}
+
+// COM_Parse's rules: // comments, "quoted" strings, the single characters above as their own tokens
+static const char *Parse(const char *data, char *out)
+{
+	int len = 0;
+	out[0] = 0;
+	for (;;)
+	{
+		while (*data && (unsigned char)*data <= ' ')
+			data++;
+		if (!*data)
+			return nullptr;
+		if (data[0] == '/' && data[1] == '/')
+		{
+			while (*data && *data != '\n')
+				data++;
+			continue;
+		}
+		break;
+	}
+	char c = *data;
+	if (c == '\"')
+	{
+		data++;
+		while (*data && *data != '\"' && len < TOKEN_LEN - 1)
+			out[len++] = *data++;
+		out[len] = 0;
+		return *data == '\"' ? data + 1 : data;
+	}
+	if (Single(c))
+	{
+		out[0] = c;
+		out[1] = 0;
+		return data + 1;
+	}
+	do
+	{
+		out[len++] = c;
+		data++;
+		c = *data;
+	} while (len < TOKEN_LEN - 1 && !Single(c) && (unsigned char)c > ' ');
+	out[len] = 0;
+	return data;
+}
+
+// Cmd_TokenizeString's: up to the line's end; args are the raw rest after the first token
+static void Tokenize(const char *text)
+{
+	s_argc = 0;
+	s_args = "";
+	while (s_argc < MAX_TOKENS)
+	{
+		while (*text && (unsigned char)*text <= ' ' && *text != '\n')
+			text++;
+		if (*text == '\n' || !*text)
+			break;
+		if (s_argc == 1)
+			s_args = text;
+		text = Parse(text, s_tokens[s_argc]);
+		if (!text)
+			break;
+		s_argc++;
+	}
+}
+
+static bool Refuse(KeyValueData *pkvd, const char *why)
+{
+	CVAR_SET_STRING("ls_cmd_err", why);
+	pkvd->fHandled = FALSE;
+	return false;
+}
+}
+
+bool LsDirectKeyValue(KeyValueData *pkvd)
+{
+	using namespace LsDirect;
+	if (s_in)
+		return Refuse(pkvd, "busy: called from inside another ls_cmd");
+	if (!TheCSBots() || !TheCSBots()->LsServerActive())
+		return Refuse(pkvd, "no map up: the map is changing");
+	if (!pkvd->szValue || !pkvd->szValue[0])
+		return Refuse(pkvd, "empty command");
+
+	Q_strlcpy(s_line, pkvd->szValue);
+	// (one command: a ; or a line break would be a second one, which only the queue runs)
+	for (const char *c = s_line; *c; c++)
+	{
+		if (*c == ';' || *c == '\n' || *c == '\r')
+			return Refuse(pkvd, "one command per call");
+	}
+	Tokenize(s_line);
+	if (s_argc < 1)
+		return Refuse(pkvd, "empty command");
+
+	const char *name = s_tokens[0];
+	static const char *const BOT_CMDS[] = { "ls_bot", "ls_plan", "ls_mode", "ls_weapon", "ls_dr", "ls_air", "ls_ride", "ls_io", "ls_sj", "ls_mark" };
+	void (*run)() = nullptr;
+	bool botCmd = false;
+	for (const char *b : BOT_CMDS)
+		botCmd = botCmd || !Q_stricmp(name, b);
+	if (!Q_stricmp(name, "ls_creature"))
+		run = LsCreature_f;
+	else if (!Q_stricmp(name, "ls_veh"))
+		run = LsVeh_f;
+	else if (!botCmd)
+		return Refuse(pkvd, "not a brain command");
+
+	// the handlers read this command's words, through this DLL's engine table, for the call only
+	const char *(*oldArgv)(int) = g_engfuncs.pfnCmd_Argv;
+	int (*oldArgc)() = g_engfuncs.pfnCmd_Argc;
+	const char *(*oldArgs)() = g_engfuncs.pfnCmd_Args;
+	g_engfuncs.pfnCmd_Argv = Argv;
+	g_engfuncs.pfnCmd_Argc = Argc;
+	g_engfuncs.pfnCmd_Args = Args;
+	s_in = true;
+	CVAR_SET_STRING("ls_cmd_err", "");
+
+	if (run)
+		run();
+	else if (TheBots)
+		TheBots->ServerCommand(s_tokens[0]);
+
+	s_in = false;
+	g_engfuncs.pfnCmd_Argv = oldArgv;
+	g_engfuncs.pfnCmd_Argc = oldArgc;
+	g_engfuncs.pfnCmd_Args = oldArgs;
+	pkvd->fHandled = TRUE;
 	return true;
 }

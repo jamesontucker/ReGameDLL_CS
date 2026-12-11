@@ -41,6 +41,8 @@ cvar_t cv_bot_ls_vcombat = { "bot_ls_vcombat", "0", FCVAR_SERVER, 0.0f, nullptr 
 bool LsVehWrecked(CBaseEntity *pEnt);
 float LsVehHealth(CBaseEntity *pEnt, float *maxHp);
 float LsGunReloadLeft(CBaseEntity *pTank);
+CBasePlayer *LsLivePlayer(CBaseEntity *pEnt);
+int LsVehForgetPlayer(CBaseEntity *pPlayer);
 
 #ifndef SF_TRAIN_WAIT_RETRIGGER
 #define SF_TRAIN_WAIT_RETRIGGER 1
@@ -56,6 +58,23 @@ namespace LsRide
 
 enum { K_TRAIN, K_TRACK, K_PLAT, K_VEHICLE };
 static const char *const s_kindName[] = { "train", "track train", "lift", "vehicle" };
+
+// An entity the ride code holds across frames: by handle (a removed one - or one from before a map change - is never followed),
+// and one being removed this frame (FL_KILLME) counts as gone already
+struct LiveEnt
+{
+	EntityHandle<CBaseEntity> h;
+	LiveEnt() {}
+	LiveEnt(CBaseEntity *p) { h = p; }
+	LiveEnt &operator=(CBaseEntity *p) { h = p; return *this; }
+	CBaseEntity *Get() const
+	{
+		CBaseEntity *p = h;
+		return (p && p->pev && !(p->pev->flags & FL_KILLME)) ? p : nullptr;
+	}
+	operator CBaseEntity *() const { return Get(); }
+	CBaseEntity *operator->() const { return Get(); }
+};
 
 struct Stop
 {
@@ -73,7 +92,7 @@ struct Stop
 
 struct Mover
 {
-	EntityHandle<CBaseEntity> ent;
+	LiveEnt ent;
 	int kind = K_TRAIN;
 	char name[48] = "";
 	std::vector<Stop> stops;	// in the order it goes
@@ -105,7 +124,7 @@ struct Mover
 enum { SW_USE, SW_SHOOT, SW_WALK };
 struct Switch
 {
-	EntityHandle<CBaseEntity> ent;
+	LiveEnt ent;
 	int kind = SW_USE;
 	Vector at;
 };
@@ -123,6 +142,7 @@ static float s_roundFor = -2.0f;
 static bool s_ready = false;
 static std::vector<CNavArea *> s_areas;
 static std::vector<Mover> s_movers;
+static int s_moversGen = 0;		// (each read of the movers: a bot's mover, stop and link indexes are only for its own)
 static std::vector<Switch> s_switches;
 static std::vector<Link> s_links;
 static std::vector<std::vector<int>> s_linkFrom;	// per area: links out of it
@@ -132,8 +152,8 @@ static float s_rebuildAt = -1.0f;
 // mounted guns: a map's func_tank family a player can use, through its func_tankcontrols
 struct Gun
 {
-	EntityHandle<CBaseEntity> tank;
-	EntityHandle<CBaseEntity> controls;
+	LiveEnt tank;
+	LiveEnt controls;
 	Vector useAt;				// the middle of the controls
 	bool cannon = false;
 	int by = 0;					// the bot going to it or on it
@@ -187,7 +207,9 @@ static Counts s_count;
 
 static int Index(const CNavArea *area)
 {
-	if (!area)
+	// (only for the nav it was read from: on a new map's first frames, before the read, the old one's areas are gone -
+	// a ZE map's upkeep asked about its links 2 s after ze_jurassicpark4 loaded and read freed memory)
+	if (!area || s_navFor != g_lsNavLoads)
 		return -1;
 	// (areas are numbered from 1 in the order they were read)
 	auto it = std::lower_bound(s_areas.begin(), s_areas.end(), area, [](const CNavArea *a, const CNavArea *b) { return a->GetID() < b->GetID(); });
@@ -797,6 +819,7 @@ static void Build()
 	std::sort(s_areas.begin(), s_areas.end(), [](const CNavArea *a, const CNavArea *b) { return a->GetID() < b->GetID(); });
 	s_ghostOf.assign(s_areas.size(), -1);
 	s_movers.clear();
+	s_moversGen++;
 	ReadSwitches();
 	const char *classes[] = { "func_train", "func_tracktrain", "func_plat", "func_platrot", "func_vehicle" };
 	for (const char *cls : classes)
@@ -954,7 +977,7 @@ using namespace LsRide;
 
 bool LsRideCosts()
 {
-	return LsRideOn() && s_ready;
+	return LsRideOn() && (s_ready && s_navFor == g_lsNavLoads);
 }
 
 static int LinkOf(const CNavArea *area, const CNavArea *fromArea)
@@ -966,6 +989,16 @@ static int LinkOf(const CNavArea *area, const CNavArea *fromArea)
 		if (s_links[k].aTo == ib)
 			return k;
 	return -1;
+}
+
+// (a link a train rides, not a ferry or a lift)
+bool LsRideTrainLink(const CNavArea *area, const CNavArea *fromArea)
+{
+	int k = LsRideOn() ? LinkOf(area, fromArea) : -1;
+	if (k < 0)
+		return false;
+	const Mover &m = s_movers[s_links[k].mover];
+	return (m.kind == K_TRAIN || m.kind == K_TRACK) && !m.ferry;
 }
 
 bool LsRideLink(const CNavArea *area, const CNavArea *fromArea)
@@ -1014,6 +1047,7 @@ static const char *const s_vmName[] = { "", "ram", "flee", "chase", "escape" };
 
 struct RBot
 {
+	int gen = -1;				// (the read of the movers its indexes are for: s_moversGen)
 	int phase = P_NONE;
 	int mover = -1;
 	int link = -1;				// the ride it's taking (-1 a joyride or one it found itself on)
@@ -1031,7 +1065,7 @@ struct RBot
 	Vector useAt;				// a switch it's pressing from here
 	int press = -1;				// ...which
 	bool helper = false;		// pressing it for the riders, not riding
-	EntityHandle<CBaseEntity> pressDoor;	// ...the door it opens, shut across the way on (none: the ride's starter)
+	LiveEnt pressDoor;	// ...the door it opens, shut across the way on (none: the ride's starter)
 	float gateCheckAt = 0.0f;
 	char lastHit[32] = "";		// (ls_ride: what the way on ran into last)
 	float lastOn = -1.0f;		// last stood on it
@@ -1107,6 +1141,19 @@ struct RBot
 	float noPassUntil = 0.0f;
 };
 static RBot s_bot[MAX_CLIENTS + 1];
+// (a bot's ride state from another read of the movers: nothing)
+static RBot &Fresh(int i)
+{
+	RBot &b = s_bot[i];
+	if (b.gen != s_moversGen)
+	{
+		b.phase = P_NONE;
+		b.mover = b.link = b.from = b.to = b.press = b.gun = -1;
+		b.helper = false;
+		b.gen = s_moversGen;
+	}
+	return b;
+}
 static char s_pathDump[32] = "";
 static float s_pathDumpAt = 0.0f;
 
@@ -1324,6 +1371,8 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 // A Zombie Escape human's ferry that only goes back the way it came: ze_dustwood_lb's humans, over the pit with a path left
 // from before, took it back to the zombies
 bool LsZeEscapeAt(Vector *at);
+bool LsZeRideCalled(int mover);
+bool LsZeRideGo(int mover);
 static int s_offMover[MAX_CLIENTS + 1];
 static float s_offAt[MAX_CLIENTS + 1];
 static bool GoesBack(CCSBot *me, int k)
@@ -1469,7 +1518,8 @@ static bool TimeToGo(const Mover &m, float waited)
 static CFuncVehicle *VehOf(const Mover &m)
 {
 	CBaseEntity *p = m.ent;
-	return p && m.kind == K_VEHICLE ? static_cast<CFuncVehicle *>(p) : nullptr;
+	// (and still a vehicle: never a cast on whatever else has that slot now)
+	return p && m.kind == K_VEHICLE && p->Classify() == CLASS_VEHICLE ? static_cast<CFuncVehicle *>(p) : nullptr;
 }
 
 // Where a driver stands: the middle of its controls, in the world
@@ -1499,7 +1549,8 @@ static bool Taken(int mi, int me)
 	CFuncVehicle *v = VehOf(s_movers[mi]);
 	if (!v || LsVehWrecked(v))
 		return true;
-	if (v->m_pDriver && v->m_pDriver->entindex() != me)
+	CBasePlayer *d = LsLivePlayer(v->m_pDriver);	// (a driver no longer in the game holds nothing)
+	if (d && d->entindex() != me)
 		return true;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 		if (i != me && s_bot[i].mover == mi && s_bot[i].phase >= P_GETIN)
@@ -2087,7 +2138,7 @@ static bool GunFree(int gi, int me)
 	CBaseEntity *pt = g.tank;
 	if (!pt || !g.reach || gpGlobals->time < g.failUntil)
 		return false;
-	CBasePlayer *c = static_cast<CFuncTank *>(pt)->LsController();
+	CBasePlayer *c = LsLivePlayer(static_cast<CFuncTank *>(pt)->LsController());
 	if (c && c->entindex() != me)
 		return false;
 	if (g.by && g.by != me)
@@ -2116,7 +2167,7 @@ static bool GunCovers(const Gun &g, const Vector &at)
 // The player driving it, alive and at the wheel (null: none)
 static CBasePlayer *DriverOfVeh(CFuncVehicle *v)
 {
-	CBaseEntity *d = v->m_pDriver;
+	CBaseEntity *d = LsLivePlayer(v->m_pDriver);
 	if (!d || !d->IsPlayer() || !d->IsAlive())
 		return nullptr;
 	CBasePlayer *p = static_cast<CBasePlayer *>(d);
@@ -2407,7 +2458,7 @@ void CCSBot::LsRideTick()
 	RBot &b = s_bot[me];
 	if (!LsRideOn() || !Ready() || !IsAlive())
 	{
-		if (b.phase != P_NONE && s_ready)
+		if (b.phase != P_NONE && (s_ready && s_navFor == g_lsNavLoads))
 			SetPhase(this, b, P_NONE, nullptr);
 		b.phase = P_NONE;
 		return;
@@ -2427,8 +2478,20 @@ void CCSBot::LsRideTick()
 		b.lastHp = pev->health;
 		b.noGunUntil = now + RANDOM_FLOAT(5.0f, 15.0f);
 	}
-	if (b.mover >= int(s_movers.size()))
-		SetPhase(this, b, P_NONE, nullptr);
+	// (its indexes are for another read of the movers - a new round's, a new map's - or out of range: dropped, with no
+	// counts kept for movers that aren't these. An ASan run caught a stop read past a mover's list at a map change)
+	if (b.gen != s_moversGen || b.mover >= int(s_movers.size()) || (b.phase != P_NONE && (b.mover < 0
+		|| b.from >= int(s_movers[b.mover].stops.size()) || b.to >= int(s_movers[b.mover].stops.size())
+		|| ((b.phase == P_WAIT || b.phase == P_BOARD) && b.from < 0) || b.gun >= int(s_guns.size())
+		|| b.link >= int(s_links.size()))))
+	{
+		if (b.gen == s_moversGen && b.mover >= 0 && b.mover < int(s_movers.size()))
+			SetPhase(this, b, P_NONE, nullptr);
+		b.phase = P_NONE;
+		b.mover = b.link = b.from = b.to = b.press = b.gun = -1;
+		b.helper = false;
+		b.gen = s_moversGen;
+	}
 	b.move = b.jump = b.use = b.duck = false;
 	b.walk = false;
 	// (where the fighting is, for the drives: what it sees)
@@ -3041,7 +3104,7 @@ void CCSBot::LsRideTick()
 			float waited = now - b.startedAt;
 			int si = StarterInReach(m, EyePosition(), 150.0f);
 			// (none in reach: the one aboard nearest a starter off to press it, once it's time)
-			if (si < 0 && TimeToGo(m, waited) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
+			if (si < 0 && TimeToGo(m, waited) && LsZeRideGo(b.mover) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
 			{
 				int bestSi = -1;
 				float bestD = 3000.0f;
@@ -3062,7 +3125,8 @@ void CCSBot::LsRideTick()
 				for (int i = 1; i <= gpGlobals->maxClients && bestSi >= 0; i++)
 				{
 					CBasePlayer *p2 = UTIL_PlayerByIndex(i);
-					if (!p2 || !p2->IsBot() || !p2->IsAlive() || s_bot[i].phase != P_NONE || static_cast<CCSBot *>(p2)->IsAttacking())
+					if (!p2 || !p2->IsBot() || !p2->IsAlive() || s_bot[i].phase != P_NONE || static_cast<CCSBot *>(p2)->IsAttacking()
+						|| (LsZeOn() && LsZpSide(i) != LsZpSide(me)))
 						continue;
 					float d = (s_switches[bestSi].at - p2->pev->origin).Length();
 					if (d < helperD)
@@ -3626,7 +3690,7 @@ void CCSBot::LsRideTick()
 	{
 		CBaseEntity *pDoor = b.pressDoor;
 		bool doorOpen = pDoor && static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_BOTTOM;
-		if (b.press < 0 || b.press >= int(s_switches.size()) || !AtStop(m, b.from, 48.0f) || now - b.since > 25.0f || doorOpen)
+		if (b.press < 0 || b.press >= int(s_switches.size()) || !AtStop(m, b.from, 48.0f) || now - b.since > 25.0f || doorOpen || LsZeRideCalled(b.mover))
 		{
 			b.pressDoor = nullptr;
 			if (m.pressBy == me)
@@ -3689,7 +3753,7 @@ void CCSBot::LsRidePostUpdate()
 bool LsRideBusy(CBasePlayer *bot)
 {
 	int me = bot->entindex();
-	return me >= 1 && me <= MAX_CLIENTS && s_bot[me].phase != P_NONE && LsRideOn();
+	return me >= 1 && me <= MAX_CLIENTS && s_bot[me].phase != P_NONE && s_bot[me].gen == s_moversGen && LsRideOn();
 }
 
 // Each command: the moves of a ride - to the stop, on, standing still, off (true: done here)
@@ -3700,7 +3764,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	int me = bot->entindex();
 	if (me < 1 || me > MAX_CLIENTS)
 		return false;
-	RBot &b = s_bot[me];
+	RBot &b = Fresh(me);
 	if (b.phase == P_NONE)
 		return false;
 	CCSBot *pBot = static_cast<CCSBot *>(bot);
@@ -3784,13 +3848,13 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		for (size_t mi = 0; mi < s_movers.size(); mi++)
 		{
 			const Mover &om = s_movers[mi];
-			CBaseEntity *pe = om.ent;
-			if (int(mi) == b.mover || om.kind != K_VEHICLE || !pe)
+			CFuncVehicle *pe = VehOf(om);
+			if (int(mi) == b.mover || !pe)
 				continue;
 			Vector2D rel = pe->pev->origin.Make2D() - o;
 			float ahead = DotProduct(rel, nose), lat = DotProduct(rel, side);
 			float reach = v->m_length * 0.5f + 60.0f + Q_max(0.0f, speed) * 0.6f;
-			float half = Q_max(v->m_width, 48.0f) * 0.5f + Q_max(static_cast<CFuncVehicle *>(pe)->m_width, 48.0f) * 0.5f + 12.0f;
+			float half = Q_max(v->m_width, 48.0f) * 0.5f + Q_max(pe->m_width, 48.0f) * 0.5f + 12.0f;
 			if (ahead < 20.0f || ahead > reach || Q_fabs(lat) > half)
 				continue;
 			float its = DotProduct(pe->pev->velocity.Make2D(), nose);
@@ -4024,8 +4088,56 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 }
 
 // Each frame: where the movers stand still (a stop learned), who's on them
+// (tests) ls_ride gonetest: what's checked a moment after the kick or the removal
+static int s_goneTest = 0;
+static float s_goneTestAt = 0.0f;
+static int s_goneTestSlot = 0;
+static const void *s_goneTestWas = nullptr;	// (the kicked driver's old pointer: compared only, never followed)
+static int s_goneTestStage = 0;
+
+static void GoneTestStep()
+{
+	if (!s_goneTest || gpGlobals->time < s_goneTestAt)
+		return;
+	if (s_goneTest == 1 && s_goneTestStage == 0)
+	{
+		// (a second after the kick: no vehicle or gun may still point at it)
+		int still = 0;
+		for (int i = gpGlobals->maxClients + 1; i < gpGlobals->maxEntities; i++)
+		{
+			edict_t *pEdict = INDEXENT(i);
+			if (!pEdict || pEdict->free || !pEdict->pvPrivateData)
+				continue;
+			CBaseEntity *pEnt = GET_PRIVATE<CBaseEntity>(pEdict);
+			if (pEnt && pEnt->Classify() == CLASS_VEHICLE && static_cast<const void *>(static_cast<CFuncVehicle *>(pEnt)->m_pDriver) == s_goneTestWas)
+				still++;
+		}
+		CONSOLE_ECHO("ls_ride gonetest 1: %s - %d vehicles still name the kicked driver (slot %d)\n", still ? "FAIL" : "PASS", still, s_goneTestSlot);
+		s_goneTestStage = 1;
+		s_goneTestAt = gpGlobals->time + 4.0f;	// (time for the quota to fill the slot again)
+		return;
+	}
+	// (the bots look the vehicles over again - the crash's own path - and the server is still here)
+	int looked = 0, found = 0;
+	if (Ready())
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsBot() || !p->IsAlive())
+				continue;
+			looked++;
+			found += FreeVehicle(p, 99999.0f) >= 0;
+		}
+	CBasePlayer *pSlot = s_goneTestSlot ? UTIL_PlayerByIndex(s_goneTestSlot) : nullptr;
+	CONSOLE_ECHO("ls_ride gonetest %d: server up; %d bots looked for a free vehicle (%d found one)%s\n", s_goneTest, looked, found,
+		s_goneTest == 1 ? (pSlot ? ", the kicked one's slot is filled again" : ", the kicked one's slot is still empty") : "");
+	s_goneTest = 0;
+	s_goneTestStage = 0;
+}
+
 void LsRideStep()
 {
+	GoneTestStep();
 	if (!LsRideOn() || !Ready())
 		return;
 	float now = gpGlobals->time;
@@ -4158,7 +4270,7 @@ bool LsRideJoin(CCSBot *me, int mover, int stop)
 	int idx = me->entindex();
 	if (idx < 1 || idx > MAX_CLIENTS || mover < 0 || mover >= int(s_movers.size()))
 		return false;
-	RBot &b = s_bot[idx];
+	RBot &b = Fresh(idx);
 	if (b.phase != P_NONE && b.mover == mover)
 	{
 		b.stay = true;
@@ -4192,7 +4304,7 @@ void LsRideLeave(CCSBot *me, float secs)
 	int idx = me->entindex();
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
-	RBot &b = s_bot[idx];
+	RBot &b = Fresh(idx);
 	if (b.phase != P_NONE)
 		SetPhase(me, b, P_NONE, "ride: off a moment, to set it going");
 	s_rideAwayUntil[idx] = gpGlobals->time + secs;
@@ -4223,7 +4335,7 @@ bool LsRidePad(int mover, int stop, Vector *at)
 bool LsRideWaitSpot(CCSBot *me, Vector *at)
 {
 	int idx = me->entindex();
-	if (idx < 1 || idx > MAX_CLIENTS || s_bot[idx].phase == P_NONE)
+	if (idx < 1 || idx > MAX_CLIENTS || s_bot[idx].phase == P_NONE || s_bot[idx].gen != s_moversGen)
 		return false;
 	*at = s_bot[idx].boardFrom;
 	return true;
@@ -4236,7 +4348,7 @@ void LsDriveGoal(CCSBot *me, const Vector &goal, bool stay)
 	int idx = me->entindex();
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
-	RBot &b = s_bot[idx];
+	RBot &b = Fresh(idx);
 	b.driveGoal = goal;
 	b.driveStay = stay;
 	if (!b.haveGoal || (b.route.size() && (b.route.back() - goal).IsLengthGreaterThan(64.0f)))
@@ -4257,7 +4369,7 @@ void LsDriveStop(CCSBot *me)
 bool LsDriving(CCSBot *me)
 {
 	int idx = me->entindex();
-	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() && s_bot[idx].phase >= P_GETIN && s_bot[idx].phase <= P_GETOUT;
+	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() && s_bot[idx].gen == s_moversGen && s_bot[idx].phase >= P_GETIN && s_bot[idx].phase <= P_GETOUT;
 }
 
 // Off the ride it's staying on (an escape ride that got there): true when it was on one standing still
@@ -4266,7 +4378,7 @@ bool LsRideArrived(CCSBot *me)
 	int idx = me->entindex();
 	if (idx < 1 || idx > MAX_CLIENTS || !LsRideOn())
 		return false;
-	RBot &b = s_bot[idx];
+	RBot &b = Fresh(idx);
 	if (b.phase != P_RIDE || b.mover < 0 || b.mover >= int(s_movers.size()))
 		return false;
 	CBaseEntity *pM = s_movers[b.mover].ent;
@@ -4339,7 +4451,7 @@ int LsRideBoardNear(int mover, const Vector &at)
 int LsRidePhase(CCSBot *me)
 {
 	int idx = me->entindex();
-	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() ? s_bot[idx].phase : 0;
+	return idx >= 1 && idx <= MAX_CLIENTS && LsRideOn() && s_bot[idx].gen == s_moversGen ? s_bot[idx].phase : 0;
 }
 
 // ---- ls_ride ------------------------------------------------------------------------------------------
@@ -4366,6 +4478,77 @@ void LsRideCommand()
 			s_count.passFight, s_count.passFire);
 		CONSOLE_ECHO("ls_ride guns: %d mounted guns, manned %d, gave up getting on %d, let go %d, on them %.0f s, trigger down %d thinks\n", int(s_guns.size()), s_count.gunMans, s_count.gunFails,
 			s_count.gunLeaves, s_count.gunTime, s_count.gunShots);
+		return;
+	}
+	// (tests) ls_ride gonetest 1|2|3: a ride's entities going away under it; the server stays up.
+	// 1: a bot is made a vehicle's driver and kicked (its slot's memory freed when the quota fills it again: the kart must not
+	//    keep pointing at it - the he_kart-race crash); 2: a mover with bots on or heading for it is removed mid-ride;
+	// 3: a bot is made a vehicle's driver and the map changes (to the same one) at once
+	if (FStrEq(what, "gonetest") && CMD_ARGC() > 2)
+	{
+		int kind = Q_atoi(CMD_ARGV(2));
+		// (the vehicle: one a bot is in or heading for, else any)
+		int vi = -1, mi = -1;
+		for (int i = 1; i <= gpGlobals->maxClients && mi < 0; i++)
+			if (UTIL_PlayerByIndex(i) && s_bot[i].phase != P_NONE && s_bot[i].mover >= 0 && s_bot[i].mover < int(s_movers.size()) && s_movers[s_bot[i].mover].ent)
+				mi = s_bot[i].mover;
+		for (size_t k = 0; k < s_movers.size() && vi < 0; k++)
+			if (VehOf(s_movers[k]))
+				vi = int(k);
+		if (kind == 2)
+		{
+			if (mi < 0)
+				mi = vi >= 0 ? vi : (s_movers.empty() ? -1 : 0);
+			CBaseEntity *pm = mi >= 0 ? (CBaseEntity *)s_movers[mi].ent : nullptr;
+			if (!pm)
+			{
+				CONSOLE_ECHO("ls_ride gonetest 2: no mover on this map\n");
+				return;
+			}
+			int on = 0;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+				on += UTIL_PlayerByIndex(i) && s_bot[i].mover == mi && s_bot[i].phase != P_NONE;
+			UTIL_Remove(pm);
+			CONSOLE_ECHO("ls_ride gonetest 2: mover %d (%s) removed with %d bots on or heading for it; reads as gone this frame: %s\n", mi,
+				s_kindName[s_movers[mi].kind], on, s_movers[mi].ent ? "no" : "yes");
+			s_goneTest = 2;
+			s_goneTestSlot = 0;
+			s_goneTestAt = gpGlobals->time + 3.0f;
+			return;
+		}
+		CFuncVehicle *v = vi >= 0 ? VehOf(s_movers[vi]) : nullptr;
+		CBasePlayer *pBot = nullptr;
+		for (int i = 1; i <= gpGlobals->maxClients && !pBot; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && p->IsBot() && p->IsAlive())
+				pBot = p;
+		}
+		if (!v || !pBot)
+		{
+			CONSOLE_ECHO("ls_ride gonetest %d: %s\n", kind, !v ? "no vehicle on this map" : "no bot alive");
+			return;
+		}
+		v->m_pDriver = pBot;	// (as if it got in; the stock code clears it only when the driver gets out)
+		if (kind == 1)
+		{
+			s_goneTestSlot = pBot->entindex();
+			s_goneTestWas = pBot;
+			s_goneTest = 1;
+			s_goneTestStage = 0;
+			s_goneTestAt = gpGlobals->time + 1.0f;
+			CONSOLE_ECHO("ls_ride gonetest 1: %s made driver of mover %d, kicked\n", STRING(pBot->pev->netname), vi);
+			char cmd[64];
+			Q_snprintf(cmd, sizeof(cmd), "kick #%d\n", GETPLAYERUSERID(pBot->edict()));
+			SERVER_COMMAND(cmd);
+		}
+		else
+		{
+			CONSOLE_ECHO("ls_ride gonetest 3: %s made driver of mover %d; changing map now\n", STRING(pBot->pev->netname), vi);
+			char cmd[96];
+			Q_snprintf(cmd, sizeof(cmd), "changelevel %s\n", STRING(gpGlobals->mapname));
+			SERVER_COMMAND(cmd);
+		}
 		return;
 	}
 	// (tests) ls_ride go <mover> [stop] [bots]: the nearest bots off to ride it from that stop to its next
@@ -4560,5 +4743,39 @@ void LsRideCommand()
 			continue;
 		CONSOLE_ECHO("  %s: %s mover %d stop %d -> %d%s%s at %.0f %.0f %.0f, to %.0f %.0f %.0f, hit %s\n", STRING(p->pev->netname), s_phaseName[b.phase], b.mover, b.from, b.to,
 			b.joy ? " (joyride)" : "", b.stay ? " (staying on)" : "", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, b.spot.x, b.spot.y, b.spot.z, b.lastHit);
+	}
+}
+
+// A new map: nothing read is kept - a ride's areas, links and stops were the last nav's, its entities the last map's
+// (ServerDeactivate, as the old map goes, and ServerActivate, before the new nav loads)
+void LsRideMapStart()
+{
+	s_ready = false;
+	s_map[0] = 0;
+	s_navFor = -1;
+	s_roundFor = -2.0f;
+	s_rebuildAt = -1.0f;
+	s_areas.clear();
+	s_links.clear();
+	s_linkFrom.clear();
+	s_ghostOf.clear();
+	s_movers.clear();
+	s_moversGen++;		// (every bot's mover, stop, link and gun indexes dropped at its next tick)
+	s_switches.clear();	// (handles to the last map's entities: a new map's edicts can match one - same slot, same serial)
+	s_guns.clear();
+	s_clear.clear();
+	for (Hot &h : s_hot)
+		h = Hot();		// (times from the last map: the clock starts over)
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+	{
+		s_bot[i].phase = P_NONE;
+		s_bot[i].mover = -1;
+		s_bot[i].link = -1;
+		s_bot[i].gun = -1;
+		s_bot[i].backTo = -1;
+		s_bot[i].pressDoor = nullptr;
+		s_offMover[i] = -1;
+		s_offAt[i] = 0.0f;
+		s_rideAwayUntil[i] = 0.0f;
 	}
 }

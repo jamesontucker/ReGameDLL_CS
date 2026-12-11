@@ -1374,6 +1374,15 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	if (LsZeOn())
 		newIndex = LsZePathStep(newIndex, &m_goalPosition);
 
+	// (Loner-Strike: over the edge of a drop, or up on the lip before it: on to the bottom. Its way made
+	// again from up there began at the edge each time - right under it - and it stood there:
+	// dust2's wall over the tunnel ramp)
+	if (LsFight() && !LsZeOn() && !LsDrRunner() && (pev->flags & FL_ONGROUND) && newIndex <= m_pathIndex && LsAtDrop())
+	{
+		newIndex = m_pathIndex + 1;
+		m_goalPosition = m_path[newIndex].pos;
+	}
+
 	// BOTPORT: Why is prevIndex sometimes -1?
 	if (prevIndex < 0)
 		prevIndex = 0;
@@ -1399,6 +1408,8 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 
 	// Loner-Strike deathrun: a gap to jump, a teleport to walk into, a floor to wait for
 	LsDrPathTick();
+	// Loner-Strike: a gap only a strafe jump makes (fun and hide and seek maps)
+	LsAirPathTick();
 	// Loner-Strike map I/O: a teleport to walk into, a gate shut since
 	LsIoPathTick();
 
@@ -1543,8 +1554,11 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	}
 
 	// dont use adjustedGoal, as it can vary wildly from the feeler adjustment
-	// (Loner-Strike: deathrun runners pass through each other)
-	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && IsFriendInTheWay(&m_goalPosition))
+	// (Loner-Strike: deathrun runners pass through each other; a follower stuck behind someone goes round; a sniper
+	// racing to its opening hold doesn't queue behind the side leaving spawn - it waited, gave up, worked out a new
+	// way and got to dust2's mid 3-7 s late)
+	if (!IsAttacking() && !LsDrRunner() && !LsZeWalksThrough(this) && gpGlobals->time >= m_lsFollowFreeUntil && !(LsFight() && LsOpeningOn())
+		&& IsFriendInTheWay(&m_goalPosition))
 	{
 		if (!m_isWaitingBehindFriend)
 		{
@@ -1577,6 +1591,7 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	{
 		// Move along path
 		MoveTowardsPosition(&adjustedGoal);
+		LsLipJump();	// Loner-Strike
 
 		// Stuck check
 		if (m_isStuck && !IsJumping())

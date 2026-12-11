@@ -2996,7 +2996,7 @@ void CCSBot::LsModeGoalTick(LsModeGoal &g)
 		if (reviveThreat > tolerance || (reviveThreat > 0 && away > 1600.0f))
 		{
 			// (a smoke on them, if it has one and isn't too far to throw it)
-			if (away < 1200.0f && LsHasNade(WEAPON_SMOKEGRENADE) && now - m_lsModeSmokeAt > 15.0f && !IsAttacking())
+			if (away < 1200.0f && LsHasNade(WEAPON_SMOKEGRENADE) && now - m_lsModeSmokeAt > 15.0f && !IsAttacking() && !LsApiNoNades(this))
 			{
 				m_lsModeSmokeAt = now;
 				m_lsModeSmokeOn = pGoalThing->pev->origin;

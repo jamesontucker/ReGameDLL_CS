@@ -167,6 +167,7 @@ void CCSBotManager::StartFrame()
 	// (Loner-Strike: deathrun - who died where, which trap buttons went down)
 	if (UTIL_BotsInGame() > 0)
 		LsDrStep();
+		LsAirStep();	// Loner-Strike: the strafe jumps' links (cs_bot_ls_airmove.cpp)
 		LsIoStep();	// Loner-Strike: a fun map's presses (bot_ls_mapio)
 	if (UTIL_BotsInGame() > 0)
 		LsRideStep();	// Loner-Strike: where trains and lifts stop (bot_ls_ride)
@@ -263,7 +264,14 @@ void CCSBotManager::ServerActivate()
 	LsModeMapStart();	// Loner-Strike: a mode's goals and zones were for the last map
 	LsApiMapStart();
 	LsWeaponsReset();	// Loner-Strike: the last map's custom weapons (the plugin tells this map's, if it's here)
-	LsStuntMapStart();	// Loner-Strike: and the fun orders' state	// Loner-Strike: and a plugin's overrides
+	LsStuntMapStart();	// Loner-Strike: and the fun orders' state
+	{
+		void LsRideMapStart(); void LsIoMapStart(); void LsDrMapStart(); void LsRaceMapStart();
+		LsRideMapStart();	// Loner-Strike: rides, map I/O and deathrun forget the last map's nav (its areas are freed by the load)
+		LsIoMapStart();
+		LsDrMapStart();
+		LsRaceMapStart();	// Loner-Strike: and no race (Racing turns it on again; its plugin_end "off" can't reach the brain)
+	}	// Loner-Strike: and a plugin's overrides
 
 	LoadNavigationMap();
 	RestartRound();
@@ -306,6 +314,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
 	AddServerCommand("ls_plan");	// Loner-Strike (cs_bot_ls_plans.cpp)
 	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
+	AddServerCommand("ls_air");	// Loner-Strike: air movement's test bench (cs_bot_ls_airmove.cpp)
 	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
 	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
 	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
@@ -353,6 +362,12 @@ void CCSBotManager::AddServerCommands()
 void CCSBotManager::ServerDeactivate()
 {
 	m_bServerActive = false;
+	// Loner-Strike: the old map's entities and nav are about to go - nothing held on to them past here (ServerActivate
+	// clears again before the new nav loads)
+	void LsRideMapStart(); void LsIoMapStart(); void LsDrMapStart();
+	LsRideMapStart();
+	LsIoMapStart();
+	LsDrMapStart();
 }
 
 void CCSBotManager::ClientDisconnect(CBasePlayer *pPlayer)
@@ -397,7 +412,14 @@ void PrintAllEntities()
 void CCSBotManager::ServerCommand(const char *pcmd)
 {
 	if (!m_bServerActive || !AreBotsAllowed())
+	{
+		// Loner-Strike: said, not dropped silently. A plugin's plugin_end command queued at a map change runs
+		// while the next map loads (InstallGameRules execs game.cfg and runs the queue); every mode the
+		// brain plays is off at a new map's start anyway (LsModeMapStart, LsRaceMapStart...)
+		if (!Q_strncmp(pcmd, "ls_", 3) && AreBotsAllowed())
+			CONSOLE_ECHO("%s %s: not taken while a map loads (a new map starts with every bot mode off)\n", pcmd, CMD_ARGV(1));
 		return;
+	}
 
 	char buffer[400];
 	const char *msg = CMD_ARGV(1);
@@ -764,6 +786,10 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "ls_dr"))
 	{
 		LsDrCommand();
+	}
+	else if (FStrEq(pcmd, "ls_air"))
+	{
+		LsAirCommand();
 	}
 	else if (FStrEq(pcmd, "ls_io"))
 	{
@@ -1816,6 +1842,7 @@ void CCSBotManager::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEnti
 	case EVENT_BOMB_PLANTED:
 		m_isBombPlanted = true;
 		m_bombPlantTimestamp = gpGlobals->time;
+		LsTSitePlanted(pEntity);	// Loner-Strike
 		break;
 
 	case EVENT_BOMB_DEFUSING:

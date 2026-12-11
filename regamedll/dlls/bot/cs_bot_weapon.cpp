@@ -309,7 +309,7 @@ void CCSBot::SetAimOffset(float accuracy)
 	float range = (m_lastEnemyPosition - pev->origin).Length();
 	// (Loner-Strike: between a sniper's shots, the scope it's about to look down again - worked out from the
 	// bare view while the bolt came back, the next shot was aimed more than twice as wildly as a scoped one)
-	int fov = (LsFight() && m_bResumeZoom) ? m_iLastZoom : m_iFOV;
+	int fov = (LsFight() && m_bResumeZoom && LsSkill() > 0.4f && LsScopeHelp() > 0.0f) ? m_iLastZoom : m_iFOV;
 	const real_t maxOffset = range * (real_t(fov) / DEFAULT_FOV) * 0.1;
 	float error = maxOffset * (1 - accuracy);
 	// (Loner-Strike: a Zombie Plague human on a zombie running straight at it - no strafing,
@@ -586,6 +586,13 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 		return;
 	}
 
+	// (Loner-Strike: flying at somebody with the knife, cs_bot_ls_airmove.cpp)
+	if (LsAirKnife(this))
+	{
+		EquipKnife();
+		return;
+	}
+
 	// throttle how often equipping is allowed
 	// (Loner-Strike: caught with a knife or grenade out near an enemy, the gun comes out fast)
 	float interval = (LsFight() && (IsUsingKnife() || IsUsingGrenade()) && GetTimeSinceLastSawEnemy() < 5.0f) ? 0.5f : minEquipInterval;
@@ -665,6 +672,10 @@ bool CCSBot::EquipGrenade(bool noSmoke)
 {
 	// (Loner-Strike: locked to a gun, a race or a duel: no grenades)
 	if (LsStuntLockItem())
+		return false;
+
+	// (Loner-Strike: told to save them - but for a mode of nothing but grenades)
+	if (LsApiNoNades(this) && !LsNadeOnly())
 		return false;
 
 	// snipers don't use grenades
@@ -945,7 +956,7 @@ void CCSBot::ReloadCheck()
 		{
 			// (Loner-Strike: the better ones count on someone still being about for longer)
 			const float safeTime = LsFight() ? 2.0f + 2.0f * LsSkill() : 5.0f;
-			if (GetTimeSinceLastSawEnemy() < safeTime)
+			if (GetTimeSinceLastSawEnemy() < safeTime && !LsZeCommitted())
 			{
 				PrintIfWatched("Retreating to a safe spot to reload!\n");
 				// (Loner-Strike: the nearest spot out of their line, held while it reloads)
