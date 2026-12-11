@@ -68,7 +68,8 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // (bot_ls_drtest3: more of the same, a bit a fix - 1 a hole ahead is only looked for short of a next path point that has floor (temple's
 // strip: that point sits in its third hole, 200 on), 2 a jump at a gap ahead must land in an area nearer the end, never further along
 // the one it's on, 4 a hop onto still floor goes at any pace in its leeway, even short of the far floor's lip, 8 a full jump off a
-// small block finds it small only with no floor 44 behind (not 64))
+// small block finds it small only with no floor 44 behind (not 64), 16 a jump at a gap ahead is judged at the usual six paces only,
+// 32 waited at a hole too long, it goes on with no jump of its own rather than the best one there is)
 cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3120,6 +3121,7 @@ struct Runner
 	Vector chainLand;
 	Vector2D chainDir;
 	float holeGoUntil = 0.0f;		// waited at a hole too long: on along the path, its own jump at the edge
+	float holeTryUntil = 0.0f;		// ...or the best jump there is at it, kept armed till then
 	float holdStartAt = -1.0f, holdSeenAt = -9.0f;	// (a hold's start: a long one mills about)
 	float millUntil = 0.0f, millNext = 0.0f;
 	Vector millTo;
@@ -5455,6 +5457,15 @@ void CCSBot::LsDrPathTick()
 					continue;
 				if (r.floorWaitSince <= 0.0f)
 					r.floorWaitSince = now;
+				// (the best jump there is, tried after a long wait: kept armed while it runs up and goes - an arm not renewed is let go)
+				if (!Dr3Off(32) && now < r.holeTryUntil)
+				{
+					s_jumpRelaxed = true;
+					bool jumped = LsDrJumpGap(m_pathIndex - 1);
+					s_jumpRelaxed = false;
+					if (jumped)
+						return;
+				}
 				// (just down from a hop, or still at a run: the next hole's jump at once - the look-it-over pause is for a runner come
 				// up to it walking. temple's strip: down on the 44 block at 90 from the first hop, the pause ran the runner on into the
 				// second hole; drtest2 4194304 off)
@@ -5468,6 +5479,21 @@ void CCSBot::LsDrPathTick()
 				// had runners stand at one for the rest of the round; drtest2 16384 off with the go-for-it)
 				if (!Dr2Off(16384) && now - r.floorWaitSince > 8.0f + 4.0f * (1.0f - LsAggro()))
 				{
+					// (a jump at it first, the best there is - landing at the far side's near edge, as a person would try - not a run off
+					// the lip with no jump at all: temple's strip block, runners went for its second hole at 160 and ran straight in;
+					// drtest3 32 off)
+					if (!Dr3Off(32))
+					{
+						s_jumpRelaxed = true;
+						bool jumped = LsDrJumpGap(m_pathIndex - 1);
+						s_jumpRelaxed = false;
+						if (jumped)
+						{
+							r.holeTryUntil = now + 3.0f;
+							LsWhy("deathrun: tries the jump");
+							return;
+						}
+					}
 					r.holeGoUntil = now + 2.5f;
 					r.floorWaitSince = 0.0f;
 					LsWhy("deathrun: goes for the hole");
@@ -5562,8 +5588,14 @@ bool CCSBot::LsDrJumpGap(int i)
 		// a full running jump, or else a hop at walking pace: small blocks with gaps between them (temple's
 		// strip) are hopped one at a time - a full run carries past them into the next hole
 		float hop = -1.0f;
-		for (float sp : s_jumpPaces)
+		// (the usual paces, then the ones between: a small block to land on has a window of pace a step wide - temple's 48 block
+		// between its second and third holes takes 151-175 from where runners stand on the first, between the 150 and the 180;
+		// drtest3 16 off)
+		static const float finer[] = { 0.0f, 150.0f, 130.0f, 110.0f, 180.0f, 210.0f, 160.0f, 170.0f, 140.0f, 190.0f, 120.0f, 200.0f, 220.0f };
+		int paces = Dr3Off(16) ? int(sizeof(s_jumpPaces) / sizeof(s_jumpPaces[0])) : int(sizeof(finer) / sizeof(finer[0]));
+		for (int pi = 0; pi < paces; pi++)
 		{
+			float sp = Dr3Off(16) ? s_jumpPaces[pi] : finer[pi];
 			s_jumpSpeed = sp;
 			bool ok = GapJumpVec(take, d, true, &land, &n, false);
 			s_jumpSpeed = 0.0f;
