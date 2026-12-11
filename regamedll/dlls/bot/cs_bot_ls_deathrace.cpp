@@ -585,6 +585,11 @@ int LsDraceUses(int idx, int kind)
 	return (idx >= 1 && idx <= MAX_CLIENTS && kind >= 0 && kind < LSC_KINDS) ? s_lsLife[idx].uses[kind] : 0;
 }
 
+int LsDracePicks(int idx)
+{
+	return (idx >= 1 && idx <= MAX_CLIENTS) ? s_lsLife[idx].picks : 0;
+}
+
 bool LsDraceUseLeft(int idx, int kind)
 {
 	return kind >= 0 && kind < LSC_KINDS && s_lsCrateMax[kind] > 0 && LsDraceUses(idx, kind) < s_lsCrateMax[kind];
@@ -631,7 +636,9 @@ void LsDraceStep()
 	float now = gpGlobals->time;
 	LsDraceRound &R = s_lsRound;
 	float rs = CSGameRules()->m_fRoundStartTime;
-	if (rs != R.start)
+	// (the round start time is set twice a round - at the restart, then again as the freeze time ends: count the second only,
+	// or every round showed up twice, the first with nobody running)
+	if (rs != R.start && !CSGameRules()->IsFreezePeriod())
 	{
 		LsDraceSum("new round");
 		int number = R.number + 1;
@@ -640,6 +647,10 @@ void LsDraceStep()
 		R.number = number;
 		for (int i = 1; i <= MAX_CLIENTS; i++)
 		{
+			// (every spawn starts the crate uses over in Deathrace_Crates, a round's respawn of one still alive too: only
+			// a death and a new life did here, so runners that lived through rounds ran out of crates a few rounds in)
+			for (int k = 0; k < LSC_KINDS; k++)
+				s_lsLife[i].uses[k] = 0;
 			s_lsLife[i].picks = 0;
 			s_lsLife[i].stuckNoted = false;
 			s_lsLife[i].stillSince = now;

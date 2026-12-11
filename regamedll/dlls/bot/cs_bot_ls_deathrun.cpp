@@ -397,6 +397,13 @@ static bool GroundBelow(const Vector &from, float depth, float *z, Vector *norma
 	for (int tries = 0; tries < 4; tries++)
 	{
 		UTIL_TraceLine(start, to, ignore_monsters, dont_ignore_glass, ignore, &tr);
+		// (Death Race: a point inside a crate isn't over a hole - the trace starts in the crate; look past it to the floor.
+		// simple's runners stood 10 s and more before a freeze crate, holding for "a hole ahead")
+		if (tr.fStartSolid && tr.pHit && tr.pHit != ignore && !FNullEnt(tr.pHit) && LsDraceOn() && LsDraceCrateOf(tr.pHit) >= 0)
+		{
+			ignore = tr.pHit;
+			continue;
+		}
 		if (tr.fStartSolid || tr.flFraction >= 1.0f)
 			return false;
 		if (tr.pHit && IsEntityWalkable(VARS(tr.pHit), WALK_THRU_DOORS | WALK_THRU_BREAKABLES) && !LsFloorTop(tr))
@@ -2967,6 +2974,31 @@ static int DraceCell(const std::vector<int> &field, float x, float y, float floo
 	return (ia >= 0 && !s_deadly[ia]) ? ia : -1;
 }
 
+// A spot of the grid, moved inside its cell when the middle is too near a death crate: a gap a hull just fits (calle's
+// bars stand 42 from the wall - a 5 unit window for a hull's middle) falls between the 8 unit grid's middles; the
+// spot keeps where in its cell it found the room (*px, *py)
+static int DraceCellNudged(const std::vector<int> &field, float x, float y, float floorZ, float *gz, float *px, float *py)
+{
+	*px = x;
+	*py = y;
+	int v = DraceCell(field, x, y, floorZ, gz);
+	if (v != -3)
+		return v;
+	static const float off[][2] = { { 2, 0 }, { -2, 0 }, { 0, 2 }, { 0, -2 }, { 2, 2 }, { -2, 2 }, { 2, -2 }, { -2, -2 },
+		{ 4, 0 }, { -4, 0 }, { 0, 4 }, { 0, -4 }, { 4, 2 }, { -4, 2 }, { 4, -2 }, { -4, -2 }, { 2, 4 }, { -2, 4 }, { 2, -4 }, { -2, -4 } };
+	for (const auto &o : off)
+	{
+		v = DraceCell(field, x + o[0], y + o[1], floorZ, gz);
+		if (v >= -1)
+		{
+			*px = x + o[0];
+			*py = y + o[1];
+			return v;
+		}
+	}
+	return -3;
+}
+
 static int DraceSqueezes()
 {
 	ResetBots();	// (the runners' lane indices are into the old list)
@@ -3030,12 +3062,13 @@ static int DraceSqueezes()
 			continue;
 		float floorZ = lo.z;
 		// the spots: free (the floor there, standing room, clear of the field's death crates), and whose area
-		std::vector<float> gz(nx * ny, 0.0f);
+		std::vector<float> gz(nx * ny, 0.0f), gx(nx * ny, 0.0f), gy(nx * ny, 0.0f);
 		std::vector<int> area(nx * ny, -2);	// -2 not free, -1 free and no area, else the area's index
 		for (int y = 0; y < ny; y++)
 			for (int x = 0; x < nx; x++)
 			{
-				area[y * nx + x] = DraceCell(field, lo.x + x * DRACE_CELL, lo.y + y * DRACE_CELL, floorZ, &gz[y * nx + x]);
+				int k = y * nx + x;
+				area[k] = DraceCellNudged(field, lo.x + x * DRACE_CELL, lo.y + y * DRACE_CELL, floorZ, &gz[k], &gx[k], &gy[k]);
 			}
 		// each area's flood over the free spots to the other areas it reaches
 		std::vector<int> areas;
@@ -3079,7 +3112,7 @@ static int DraceSqueezes()
 							// (the way back to ia's spots, then straightened)
 							std::vector<Vector> way;
 							for (int c = k2; c >= 0; c = from[c])
-								way.push_back(Vector(lo.x + (c % nx) * DRACE_CELL, lo.y + (c / nx) * DRACE_CELL, gz[c]));
+								way.push_back(Vector(gx[c], gy[c], gz[c]));
 							std::reverse(way.begin(), way.end());
 							Squeeze sq;
 							sq.from = ia;
@@ -3097,7 +3130,20 @@ static int DraceSqueezes()
 										Vector p = way[at] + (way[t] - way[at]) * f;
 										ok = DraceClear2D(field, p);
 										int cx = int((p.x - lo.x) / DRACE_CELL + 0.5f), cy = int((p.y - lo.y) / DRACE_CELL + 0.5f);
-										ok = ok && cx >= 0 && cy >= 0 && cx < nx && cy < ny && area[cy * nx + cx] >= -1;
+										// (its cell, or one next to it when the spots were moved inside their cells: the
+										// clearance itself is DraceClear2D's)
+										bool cell = false;
+										for (int ey = -1; ey <= 1 && ok && !cell; ey++)
+											for (int ex = -1; ex <= 1 && !cell; ex++)
+											{
+												int qx = cx + ex, qy = cy + ey;
+												if ((ex || ey) && gx.size() && qx >= 0 && qy >= 0 && qx < nx && qy < ny && area[qy * nx + qx] >= -1
+													&& (gx[qy * nx + qx] != lo.x + qx * DRACE_CELL || gy[qy * nx + qx] != lo.y + qy * DRACE_CELL))
+													cell = true;	// (a moved spot next to it)
+												else if (!ex && !ey && qx >= 0 && qy >= 0 && qx < nx && qy < ny && area[qy * nx + qx] >= -1)
+													cell = true;
+											}
+										ok = ok && cell;
 									}
 									if (ok)
 									{
@@ -5136,7 +5182,9 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader)
 {
 	int idx = entindex();
 	float greed = 0.3f + 0.7f * LsTrait(0x4d04);
-	float reach = (170.0f + 330.0f * greed) * (leader ? 0.55f : 1.0f);
+	// (none yet this round: it looks further, the leader too, and a little back - every runner gets one on the way)
+	bool none = LsDracePicks(idx) == 0;
+	float reach = (170.0f + 330.0f * greed) * (none ? 1.7f : (leader ? 0.55f : 1.0f));
 	// (a wall of death crates ahead that only a gun or an HE opens, and neither in hand: an uzi or an HE is worth a
 	// long way, even back a little)
 	bool needGun = !LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && DraceWallAhead(myToEnd);
@@ -5182,7 +5230,7 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader)
 		// (on the way: not behind it on the course)
 		Vector floor(mid.x, mid.y, lo.z + 2.0f);
 		int ai = Index(AreaAt(floor + Vector(0, 0, 20.0f), 120.0f));
-		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + (opener ? 700.0f : 60.0f)))
+		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + (opener ? 700.0f : (none ? 220.0f : 60.0f))))
 			continue;
 		if (opener)
 			want *= 0.25f;
