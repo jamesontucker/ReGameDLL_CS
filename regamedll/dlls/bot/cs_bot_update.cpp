@@ -105,8 +105,10 @@ void CCSBot::Upkeep()
 				// low for a newer player; the chest behind the cover is no target)
 				else if (LsFight() && IsEnemyPartVisible(HEAD) && !IsEnemyPartVisible(CHEST) && !IsEnemyPartVisible(LEFT_SIDE) && !IsEnemyPartVisible(RIGHT_SIDE))
 					m_aimSpot.z = m_enemy->pev->origin.z + m_enemy->pev->view_ofs.z - 2.0f - 6.0f * (1.0f - LsSkill());
+				// (bot_ls_human 128, the very top: the crosshair a little higher - the 2008 pros' kills were 42% headshots,
+				// the top bots' 32-35%, and a tap to the head is the quick kill)
 				else if (LsFight() && IsEnemyPartVisible(HEAD))
-					m_aimSpot.z += -4.0f + 7.0f * LsSkill();
+					m_aimSpot.z += -4.0f + 7.0f * LsSkill() + (LsHuman(LSH_AIM) ? 5.0f * LsHumanTop() : 0.0f);
 
 				else if (!IsEnemyPartVisible(HEAD))
 				{
