@@ -1267,6 +1267,7 @@ public:
 	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
 	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality
 	bool LsHumanUnnoticed(CBasePlayer *threat);	// bot_ls_human 512: this new enemy not noticed yet (caught off guard by the peek)
+	void LsHumanBlindHit(CBasePlayer *pShooter);	//   hit or shot at from out of view: the clock to find them starts
 	bool LsHumanNoiseThere(CBasePlayer *threat) const;	//   the last noise came from where they are
 	float LsHumanNoticeDelay(CBasePlayer *threat);	//   how long it takes to notice them, from the situation
 	bool LsHumanCrouchHolder();					// bot_ls_human 4: one of the bots that hold an angle crouched
@@ -1819,6 +1820,8 @@ private:
 	float m_lsNoticeUntil = 0.0f;					//   noticed at
 	float m_lsNoticeSeen = -10.0f;					//   last in view at
 	float m_lsNoticeFrom = 0.0f;					//   first in view at
+	int m_lsBlindBy = 0;							//   shot at / hit from out of view by (entity index)
+	float m_lsBlindAt = -10.0f;						//   first bullet at
 	float m_lsNoticeOff = 0.0f;					//   how far off the crosshair they were (0-1)
 	float m_lsNoticeAlert = 0.5f;					//   its alertness then
 	int m_lsBurstLeft = 0;							// bot_ls_human 1: shots left in this burst

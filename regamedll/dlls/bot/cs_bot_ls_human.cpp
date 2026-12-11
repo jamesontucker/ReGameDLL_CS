@@ -390,10 +390,40 @@ bool CCSBot::LsHumanNoiseThere(CBasePlayer *threat) const
 	return DotProduct(a, b) > 0.7071f;
 }
 
+// Hit, or bullets close by, from someone out of its view: a person flinches, turns, and has to find where it came from
+// before shooting back - the clock starts at the first bullet, not once it has turned (the turn put the shooter on its
+// crosshair, and the roll then saw nothing to be caught by)
+void CCSBot::LsHumanBlindHit(CBasePlayer *pShooter)
+{
+	if (!pShooter || !LsHuman(LSH_PEEK))
+		return;
+	float now = gpGlobals->time;
+	int who = pShooter->entindex();
+	if (who != m_lsBlindBy || now - m_lsBlindAt > 1.5f)
+	{
+		m_lsBlindBy = who;
+		m_lsBlindAt = now;
+	}
+}
+
 float CCSBot::LsHumanNoticeDelay(CBasePlayer *threat)
 {
 	float now = gpGlobals->time;
 	float sk = Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.3f) / 0.65f));	// 0 at 30, 1 at 95
+	float alertBase = LsTrait(820);
+
+	// shot at from out of view just now: finding them takes 0.45-0.8 s from the first bullet at the top, 0.65-1.15 s
+	// for a pub player, a little longer for the less alert
+	if (threat->entindex() == m_lsBlindBy && now - m_lsBlindAt < 1.5f)
+	{
+		float find = RANDOM_FLOAT(0.5f, 0.9f) * (1.4f - 0.5f * sk) * (1.15f - 0.3f * alertBase);
+		float d = Q_max(0.0f, m_lsBlindAt + find - now);
+		m_lsNoticeOff = 1.0f;
+		m_lsNoticeAlert = alertBase;
+		if (cv_bot_ls_human_log.value > 0.0f)
+			ALERT(at_logged, "LSN blind \"%s\" sk %.2f find %.2f d %.2f\n", STRING(pev->netname), LsSkill(), find, d);
+		return d;
+	}
 
 	// where it's looking, against where they are
 	Vector2D to = (threat->pev->origin - pev->origin).Make2D();

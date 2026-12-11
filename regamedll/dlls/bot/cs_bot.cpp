@@ -136,6 +136,8 @@ BOOL CCSBot::TakeDamage(entvars_t *pevInflictor, entvars_t *pevAttacker, float f
 				// being hurt by an enemy we can't see causes panic
 				if (!IsVisible(pPlayer, CHECK_FOV))
 				{
+					// (Loner-Strike, bot_ls_human 512: the clock to find them starts now)
+					LsHumanBlindHit(pPlayer);
 					bool bPanic = false;
 
 					// if not attacking anything, look around to try to find attacker

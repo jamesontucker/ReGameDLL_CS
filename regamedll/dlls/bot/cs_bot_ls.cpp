@@ -3247,6 +3247,8 @@ void CCSBot::LsShotAt(CBasePlayer *pShooter, const Vector &impact)
 		Attack(pShooter);
 		return;
 	}
+	// (bot_ls_human 512: shot at from out of its view - the clock to find the shooter starts now)
+	LsHumanBlindHit(pShooter);
 	SetLookAt("Loner-Strike: shot at", &from, PRIORITY_HIGH, RANDOM_FLOAT(1.0f, 2.0f));
 	// shot at from somewhere it can't see (an AWP down a lane most of all): the better ones get
 	// out of that line first, and come back by another way (the spot it was in is avoided a
