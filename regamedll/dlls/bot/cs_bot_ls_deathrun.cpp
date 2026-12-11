@@ -5424,7 +5424,7 @@ void CCSBot::LsDrPathTick()
 		// stood at its lip till the stock bot's stuck jump dropped it in; drtest3 1 off)
 		// (likewise one the stretch wait reads as floor that's there - its look lands a step inside the next area, past the hole: from
 		// temple's second block, the third hole's next point is 60 on, area 489's floor "there", and runners ran off into the hole)
-		if (len > 8.0f && (pointFloor || (!Dr3Off(1) && (len > 120.0f || (nx.area && LsDrFloorThere(nx.area, np))))) && walk)
+		if (len > 8.0f && (pointFloor || (LsDrOn() && !Dr3Off(1) && (len > 120.0f || (nx.area && LsDrFloorThere(nx.area, np))))) && walk)
 		{
 			d = d / len;
 			for (float a = 16.0f; a <= Q_min(96.0f, len); a += 8.0f)
@@ -5461,7 +5461,7 @@ void CCSBot::LsDrPathTick()
 				if (r.floorWaitSince <= 0.0f)
 					r.floorWaitSince = now;
 				// (the best jump there is, tried after a long wait: kept armed while it runs up and goes - an arm not renewed is let go)
-				if (!Dr3Off(32) && now < r.holeTryUntil)
+				if (!Dr3Off(32) && LsDrOn() && now < r.holeTryUntil)
 				{
 					s_jumpRelaxed = true;
 					bool jumped = LsDrJumpGap(m_pathIndex - 1);
@@ -5485,7 +5485,7 @@ void CCSBot::LsDrPathTick()
 					// (a jump at it first, the best there is - landing at the far side's near edge, as a person would try - not a run off
 					// the lip with no jump at all: temple's strip block, runners went for its second hole at 160 and ran straight in;
 					// drtest3 32 off)
-					if (!Dr3Off(32))
+					if (!Dr3Off(32) && LsDrOn())
 					{
 						s_jumpRelaxed = true;
 						bool jumped = LsDrJumpGap(m_pathIndex - 1);
@@ -5595,10 +5595,11 @@ bool CCSBot::LsDrJumpGap(int i)
 		// between its second and third holes takes 151-175 from where runners stand on the first, between the 150 and the 180;
 		// drtest3 16 off)
 		static const float finer[] = { 0.0f, 150.0f, 130.0f, 110.0f, 180.0f, 210.0f, 160.0f, 170.0f, 140.0f, 190.0f, 120.0f, 200.0f, 220.0f };
-		int paces = Dr3Off(16) ? int(sizeof(s_jumpPaces) / sizeof(s_jumpPaces[0])) : int(sizeof(finer) / sizeof(finer[0]));
+		bool usual = Dr3Off(16) || !LsDrOn();	// (Zombie Escape keeps the usual six)
+		int paces = usual ? int(sizeof(s_jumpPaces) / sizeof(s_jumpPaces[0])) : int(sizeof(finer) / sizeof(finer[0]));
 		for (int pi = 0; pi < paces; pi++)
 		{
-			float sp = Dr3Off(16) ? s_jumpPaces[pi] : finer[pi];
+			float sp = usual ? s_jumpPaces[pi] : finer[pi];
 			s_jumpSpeed = sp;
 			bool ok = GapJumpVec(take, d, true, &land, &n, false);
 			s_jumpSpeed = 0.0f;
@@ -5608,7 +5609,7 @@ bool CCSBot::LsDrJumpGap(int i)
 			int li = Index(TheNavAreaGrid.GetNavArea(&at));
 			// (or further along the area it's on, well ahead toward the path's next point: temple's strip is one area with three holes, and
 			// the block between the second and third is in it - no jump from the first block was ever "nearer the end"; drtest3 2 off)
-			bool alongHere = !Dr3Off(2) && li == here && DotProduct((land - pev->origin).Make2D(), d) > 48.0f;
+			bool alongHere = LsDrOn() && !Dr3Off(2) && li == here && DotProduct((land - pev->origin).Make2D(), d) > 48.0f;
 			if (li < 0 || size_t(li) >= s_deadly.size() || size_t(li) >= s_toEnd.size() || s_deadly[li] || (hereToEnd >= 0.0f && s_toEnd[li] >= 0.0f && s_toEnd[li] >= hereToEnd && !alongHere))
 				continue;
 			hop = sp;
