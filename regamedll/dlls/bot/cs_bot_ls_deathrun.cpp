@@ -53,7 +53,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // squared only to 16 like the rest, 32 no brake while told to wait on a floor that ends ahead, 64 a full jump's pace not
 // from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined,
 // 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly,
-// 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp)
+// 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
+// 2048 a slow runner may walk off a floor into a deadly drop)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3048,6 +3049,7 @@ struct Runner
 	float startAt = 0.0f;			// leaves then
 	bool done = false;				// got to the end: the plain brain from here
 	bool endHold = false;			// ...or, where the end doesn't join the terrorist's side, waits there
+	float edgeNoteAt = -9.0f;		// (trace: held back at an edge)
 	int waypoint = -1;				// the area it's walking to now (a stretch of the course at a time)
 	float moveState = -1.0f;		// the MoveTo it sent (its state time)
 	float airAt = -9.0f;			// a strafe jump ahead (cs_bot_ls_airmove.cpp)
@@ -5497,7 +5499,91 @@ void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Ve
 
 // Each command: the jump across a gap, timed at the edge (a think is too coarse for that), with a
 // run-up if it got there slowly, steered at the landing, tucked for one that's higher up
+// A runner going slowly on the ground - not a jump's run-up - doesn't walk off a floor into a deadly drop: the keys that would
+// take it over are held back (and a slide toward it braked). deathrun_temple: runners stood at the first gap's edge with its
+// jump armed but past the nav area's edge (the floor goes on 35 units more), backing up and coming on in turn while the spawn
+// conveyor crept them north, then stepped off at 100 with no jump - 27 of 32 deaths in a run there; drtest2 2048 off
+static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	using namespace LsDr;
+	if (Dr2Off(2048) || !LsDrOn() || !s_ready || s_navLoads != g_lsNavLoads || !bot->IsBot() || !bot->IsAlive() || bot->m_iTeam != CT)
+		return;
+	if (!(bot->pev->flags & FL_ONGROUND) || (*buttons & IN_JUMP) || bot->pev->movetype == MOVETYPE_FLY || bot->pev->waterlevel >= 2)
+		return;
+	edict_t *gEnt = bot->pev->groundentity;
+	if (gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f))
+		return;	// (a moving floor: the ride's own rules)
+	Vector2D v = bot->pev->velocity.Make2D();
+	float sp = v.Length();
+	if (sp > 130.0f)
+		return;	// (at a run: a jump's run-up, the gap code's to time)
+	// (a gap jump armed and the runner short of its takeoff edge, or a paced hop: the gap code times that edge itself)
+	{
+		const Runner &r = s_run[bot->entindex()];
+		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f))
+			return;
+	}
+	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+	float c = cosf(yaw), sn = sinf(yaw);
+	// (the way the keys push, in the world)
+	Vector2D want(*forward * c + *strafe * sn, *forward * sn - *strafe * c);
+	float wl = want.Length();
+	Vector2D dirs[2];
+	int nd = 0;
+	if (wl > 1.0f)
+		dirs[nd++] = want / wl;
+	if (sp > 20.0f)
+		dirs[nd++] = v / sp;
+	for (int k = 0; k < nd; k++)
+	{
+		Vector2D d = dirs[k];
+		float ahead = 16.0f + 8.0f + sp * sp / 1600.0f;
+		Vector q(bot->pev->origin.x + d.x * ahead, bot->pev->origin.y + d.y * ahead, bot->pev->origin.z);
+		float z;
+		Vector n;
+		if (GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
+			continue;
+		float z2;
+		bool below = GroundBelow(q, 800.0f, &z2, &n);
+		if (below && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
+			continue;	// (a drop onto floor that holds: as before)
+		// (held: no push that way, and a slide that way stopped)
+		float along = want.x * d.x + want.y * d.y;
+		if (along > 0.0f)
+		{
+			want = want - d * along;
+		}
+		float va = DotProduct(v, d);
+		if (va > 10.0f)
+			want = want - d * 250.0f;
+		*forward = want.x * c + want.y * sn;
+		*strafe = want.x * sn - want.y * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		if (cv_bot_ls_trace.value > 0.0f)
+		{
+			Runner &r = s_run[bot->entindex()];
+			if (gpGlobals->time - r.edgeNoteAt > 1.0f)
+			{
+				r.edgeNoteAt = gpGlobals->time;
+				char note[128];
+				Q_snprintf(note, sizeof(note), "deathrun: held at an edge, %.0f %.0f at %.0f", bot->pev->origin.x, bot->pev->origin.y, sp);
+				static_cast<CCSBot *>(bot)->LsTraceNote(note);
+			}
+		}
+		return;
+	}
+}
+
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	LsDrDriveKeys(bot, forward, strafe, buttons);
+	LsDrEdgeGuard(bot, forward, strafe, buttons);
+}
+
+static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	if (!bot->IsBot() || !bot->IsAlive())
 		return;
