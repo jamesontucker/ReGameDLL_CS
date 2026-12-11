@@ -54,7 +54,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined,
 // 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly,
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
-// 2048 a slow runner may walk off a floor into a deadly drop, 4096 past a gap area's edge the area's edge is still the takeoff)
+// 2048 a slow runner may walk off a floor into a deadly drop, 4096 past a gap area's edge the area's edge is still the takeoff,
+// 8192 runners crowd a gap's edge, no waiting for the one in front)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5218,6 +5219,37 @@ void CCSBot::LsDrPathTick()
 				}
 				else
 					LsSteer(takeoff - Vector(d.x * 40.0f, d.y * 40.0f, 0.0f));	// (lines up first)
+				return;
+			}
+		}
+		// (one at a time at a gap's edge: another runner on the takeoff's ground ahead of it, nearer the edge - it waits a body's
+		// length or two back till that one's gone. A crowd at the edge leaves the one in front no room to back up for its run,
+		// solid runners behind it: temple's first gap, on a floor pushing toward the pit, squeezed its front runners over the
+		// lip a dozen times a run; drtest2 8192 off)
+		if (!climb && !Dr2Off(8192) && (pev->flags & FL_ONGROUND))
+		{
+			float mineAlong = edgeAlong - DotProduct(pev->origin.Make2D(), d);
+			bool ahead = false;
+			if (mineAlong > 24.0f && mineAlong < 220.0f)
+				for (int c = 1; c <= gpGlobals->maxClients && !ahead; c++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(c);
+					if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT || !(p->pev->flags & FL_ONGROUND))
+						continue;
+					float theirs = edgeAlong - DotProduct(p->pev->origin.Make2D(), d);
+					Vector2D rel = (p->pev->origin - pev->origin).Make2D();
+					float side = Q_fabs(rel.x * d.y - rel.y * d.x);
+					if (theirs > -40.0f && theirs < mineAlong - 8.0f && side < 72.0f && Q_fabs(p->pev->origin.z - pev->origin.z) < 40.0f)
+						ahead = true;
+				}
+			if (ahead && mineAlong < 96.0f)
+			{
+				r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
+				r.holdLook = land;
+				LsWhy("deathrun: lets one take the gap");
+				// (a step back if it's come too close: room for the one ahead to back up and for its own run after)
+				if (mineAlong < 72.0f)
+					LsSteer(pev->origin - Vector(d.x * 48.0f, d.y * 48.0f, 0.0f));
 				return;
 			}
 		}
