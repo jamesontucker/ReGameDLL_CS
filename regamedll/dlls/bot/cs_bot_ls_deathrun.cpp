@@ -5411,6 +5411,26 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// (nowhere near a death crate)
 		if (!god && LsDraceNearDeath(floor, 0.5f * Q_max(hi.x - lo.x, hi.y - lo.y) + 12.0f))
 			continue;
+		// (not over slime or lava on the way: abo's runners went for an uzi past its pool, jumped early and burned)
+		{
+			bool burns = false;
+			Vector f0(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f);
+			Vector2D dl = (floor - f0).Make2D();
+			float dlen = dl.Length();
+			for (float t = 32.0f; t < dlen && !burns; t += 32.0f)
+			{
+				Vector at(f0.x + dl.x * t / dlen, f0.y + dl.y * t / dlen, f0.z);
+				float gz;
+				Vector gn;
+				if (GroundBelow(at + Vector(0, 0, 30.0f), 200.0f, &gz, &gn))
+				{
+					int w = LsDraceWater(Vector(at.x, at.y, gz + 2.0f));
+					burns = w == CONTENTS_SLIME || w == CONTENTS_LAVA;
+				}
+			}
+			if (burns)
+				continue;
+		}
 		// (seen: nothing but crates between - but an uzi or an HE for a wall ahead it knows is there, as a player knows
 		// the map: simple's runners stood out rounds at its wall with one a corner away)
 		TraceResult tr;
@@ -5442,13 +5462,25 @@ int CCSBot::LsDraceRunTick()
 		int wet = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
 		if ((wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength)
 		{
+			// (to the nearest bit of the first dry floor on the way - not that floor's portal point, which on abo's pool
+			// is along the far edge, a long wade sideways)
 			Vector to = m_path[m_pathIndex].pos;
 			for (int k = m_pathIndex; k < m_pathLength && k <= m_pathIndex + 4; k++)
 			{
 				to = m_path[k].pos;
-				int w = LsDraceWater(to + Vector(0, 0, 2.0f));
+				CNavArea *K = m_path[k].area;
+				int w = K ? LsDraceWater(*K->GetCenter() + Vector(0, 0, 4.0f)) : LsDraceWater(to + Vector(0, 0, 2.0f));
 				if (w != CONTENTS_SLIME && w != CONTENTS_LAVA)
+				{
+					if (K)
+					{
+						K->GetClosestPointOnArea(&pev->origin, &to);
+						Vector2D in = (*K->GetCenter() - to).Make2D();
+						if (in.IsLengthGreaterThan(1.0f))
+							to = to + Vector(in.x, in.y, 0.0f).Normalize() * 24.0f;	// (onto it, past its lip)
+					}
 					break;
+				}
 			}
 			r.holdUntil = 0.0f;
 			r.crateGoal = -1;
