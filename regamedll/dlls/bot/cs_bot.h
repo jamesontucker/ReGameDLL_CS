@@ -2335,6 +2335,7 @@ bool LsIoOn();
 bool LsIoLearn();
 bool LsIoCosts();
 float LsIoCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist);
+bool LsIoHurtNear(const Vector &pos, float gap, Vector *away);	// the way out from an always-on deadly hurt a body is about to touch
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea);
 void LsIoNavChanged();	// links added to the nav after it was read: teleports worked out again
 bool LsIoNadeArena();

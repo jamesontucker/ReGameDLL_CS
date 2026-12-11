@@ -194,6 +194,7 @@ static std::vector<std::vector<int>> s_tOut;	// teleport links from each area
 static std::vector<std::vector<std::pair<int, int>>> s_gateAt;	// gates that can shut each area (gate, its cand slot)
 static std::vector<int> s_region;				// walking region (gates open, no teleports)
 static std::vector<char> s_deadly, s_stripArea;
+static std::vector<Box> s_onHurts;			// (the deadly hurts that are always on, for the drive to keep clear of)
 static bool s_anyDeadly = false;
 static std::vector<TLink> s_links;
 static std::vector<TLink> s_trapLinks;			// teleport links into a trap (not in the nav)
@@ -771,6 +772,7 @@ static void Build()
 	s_gateAt.clear();
 	s_region.clear();
 	s_deadly.clear();
+	s_onHurts.clear();
 	s_stripArea.clear();
 	s_links.clear();
 	s_trapLinks.clear();
@@ -847,6 +849,7 @@ static void Build()
 			if (c->x >= b.lo.x && c->x <= b.hi.x && c->y >= b.lo.y && c->y <= b.hi.y && c->z <= b.hi.z + 2.0f && c->z + HumanHeight >= b.lo.z - 2.0f)
 				s_deadly[i] = 1;
 	}
+	s_onHurts = hurts;
 	s_anyDeadly = std::count(s_deadly.begin(), s_deadly.end(), 1) > 0;
 
 	// gates: a door only something else opens (it has a name, or opens on use only), or a wall that
@@ -1778,6 +1781,29 @@ void LsIoMapStart()
 bool LsIoTeleport(const CNavArea *area, const CNavArea *fromArea)
 {
 	return LsIoLinkOf(area, fromArea) >= 0;
+}
+
+// The nearest deadly hurt that's always on within reach of a body at pos (its hull's edge less than `gap` off the box,
+// side to side, the heights overlapping): the way out from it, flat. Not from inside one - no telling which way out
+bool LsIoHurtNear(const Vector &pos, float gap, Vector *away)
+{
+	float best = HalfHumanWidth + gap;
+	bool found = false;
+	for (const Box &b : s_onHurts)
+	{
+		if (pos.z + HalfHumanHeight < b.lo.z || pos.z - HalfHumanHeight > b.hi.z)
+			continue;
+		float cx = Q_max(b.lo.x, Q_min(pos.x, b.hi.x)), cy = Q_max(b.lo.y, Q_min(pos.y, b.hi.y));
+		float dx = pos.x - cx, dy = pos.y - cy;
+		float d = Q_max(Q_fabs(dx), Q_fabs(dy));
+		if (d <= 0.0f || d >= best)
+			continue;
+		best = d;
+		Vector a(dx, dy, 0.0f);
+		*away = a.Normalize();
+		found = true;
+	}
+	return found;
 }
 
 // -1 no way (a shut gate, a deadly floor, a teleport that doesn't send you there now); a teleport
