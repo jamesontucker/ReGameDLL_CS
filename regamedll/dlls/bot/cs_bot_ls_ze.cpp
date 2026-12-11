@@ -5402,6 +5402,14 @@ void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	if (!bot || !bot->IsBot() || !bot->IsAlive() || bot->pev->waterlevel < 2 || cv_bot_ls_swim.value <= 0.0f)
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
+	// (out of air - under, with less than 6 of its 12 s left: up, whatever the path says. A human in ze_jurassicpark4's
+	// lake by the heli pad with its path's next point on the bottom, or no path, sank and drowned there - three in one
+	// round at z -1100)
+	if (bot->pev->waterlevel >= 3 && bot->pev->air_finished - gpGlobals->time < 6.0f)
+	{
+		*buttons |= IN_JUMP;
+		return;
+	}
 	Vector want;
 	bool have = false;
 	CBasePlayer *pFoe = me->GetEnemy();
