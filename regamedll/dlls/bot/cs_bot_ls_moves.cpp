@@ -1336,7 +1336,7 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 	{
 		// when to move: a big change at once; a small one only past the dead zone, after a rest
 		float lsTopAim = (fight && LsHuman(LSH_AIM)) ? LsHumanTop() : 0.0f;
-		float deadZone = fight ? Q_max(IsUsingScope() ? 0.1f : 0.2f, (IsUsingScope() ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) * (1.0f - 0.25f * lsTopAim) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
+		float deadZone = fight ? Q_max(IsUsingScope() ? 0.1f : 0.2f, (IsUsingScope() ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) * (1.0f - 0.4f * lsTopAim) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
 		// (walking a beam: the smallest drift is put right at once - a few degrees off would walk
 		// it off the side; UpdateLookAngles)
 		bool rested = now >= h.restUntil;

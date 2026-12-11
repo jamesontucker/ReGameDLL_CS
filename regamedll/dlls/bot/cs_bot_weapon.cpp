@@ -117,7 +117,11 @@ void CCSBot::FireWeaponAtEnemy()
 
 			// aim more precisely with a sniper rifle
 			// because rifles' bullets spray, dont have to be very precise
-			const real_t halfSize = (IsUsingSniperRifle()) ? HalfHumanWidth : 2.0f * HalfHumanWidth;
+			// (Loner-Strike bot_ls_human 128, the very top: a pro pulls the trigger with the crosshair on the body, not on
+			// the way there - the top bots fired 9-15 rifle shots a kill, the first hit coming 0.4-1 s after the first shot)
+			real_t halfSize = (IsUsingSniperRifle()) ? HalfHumanWidth : 2.0f * HalfHumanWidth;
+			if (LsFight() && !IsUsingSniperRifle() && !IsUsingKnife() && LsHuman(LSH_AIM))
+				halfSize *= 1.0f - 0.55f * LsHumanTop();
 
 			// aiming tolerance depends on how close the target is - closer targets subtend larger angles
 			real_t aimTolerance = Q_cos(Q_atan(halfSize / rangeToEnemy));
