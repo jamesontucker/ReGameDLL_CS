@@ -142,7 +142,7 @@ float LsNavDropSearch()
 }
 	// bot/cs_bot_ls_ride.cpp
 extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
-extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team;	// bot/cs_bot_ls_melee.cpp
+extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team, cv_bot_ls_hns_ledge;	// bot/cs_bot_ls_melee.cpp
 extern cvar_t cv_bot_ls_trade;	// bot/cs_bot_ls_team.cpp
 extern cvar_t cv_bot_ls_pairs;	// bot/cs_bot_ls_team.cpp
 
@@ -155,6 +155,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_trade);
 	CVAR_REGISTER(&cv_bot_ls_pairs);
 	CVAR_REGISTER(&cv_bot_ls_melee_team);
+	CVAR_REGISTER(&cv_bot_ls_hns_ledge);
 	CVAR_REGISTER(&cv_bot_ls_surf);
 	CVAR_REGISTER(&cv_bot_ls_surf_land);
 	CVAR_REGISTER(&cv_bot_ls_own_memory);

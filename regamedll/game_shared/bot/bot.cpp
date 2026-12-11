@@ -269,6 +269,7 @@ bool LsSurfDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 bool LsHackDrive(CBasePlayer *bot, Vector *angles, float *forward, float *strafe, unsigned short *buttons);
 void LsNoSidestep(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsIoNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+void LsHnsNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
@@ -294,6 +295,8 @@ void CBot::ExecuteCommand()
 	LsNoSidestep(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: on a fun map, no stepping off a platform mid-fight (bot/cs_bot_ls_mapio.cpp)
 	LsIoNoFall(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: Hide and Seek, no walking off a roof in a chase (bot/cs_bot_ls_melee.cpp)
+	LsHnsNoFall(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 	// Loner-Strike: a deathrun runner's jump across a gap, timed at the edge (bot/cs_bot_ls_deathrun.cpp)
 	LsDrDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);

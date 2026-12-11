@@ -237,3 +237,102 @@ bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 	}
 	return true;
 }
+
+// ---- Hide and Seek: no walking off a roof ---------------------------------------------------------------------
+// A seeker's chase is the brain's (LsKnifeChase): straight at a hider across a roof, the path's corner cut at its
+// edge, a jump-knife or a strafe - and off the edge it went. On hns_floppytown, once seekers got up on the roofs,
+// falls to death in a chase came to more than one a round. A person running someone down on a roof keeps to it:
+// the move that way stops at an edge with a drop that would hurt badly (or one the brain's path doesn't mean to
+// take), as LsIoNoFall does on fun maps. Water below is fine. bot_ls_hns_ledge 0 turns it off (tests)
+cvar_t cv_bot_ls_hns_ledge = { "bot_ls_hns_ledge", "1", FCVAR_SERVER, 1.0f, nullptr };
+
+// What's below a step that way: the drop to the floor there (9999: none within 1000), 0 for a wall
+static float LsHnsDropAhead(CCSBot *me, const Vector2D &dir)
+{
+	float feet = me->pev->origin.z - ((me->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+	const float steps[] = { 28.0f, 52.0f };
+	float worst = 0.0f;
+	for (float d : steps)
+	{
+		Vector low(me->pev->origin.x, me->pev->origin.y, feet + 20.0f);
+		Vector out = low + Vector(dir.x, dir.y, 0.0f) * d;
+		TraceResult tr;
+		UTIL_TraceLine(low, out, ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction < 1.0f || tr.fStartSolid)
+			return worst;	// (a wall: no further)
+		// (the hull's edge, not its middle: 16 out from where the middle would stand)
+		Vector edge = out + Vector(dir.x, dir.y, 0.0f) * 16.0f;
+		UTIL_TraceLine(edge, edge - Vector(0, 0, 1000.0f), ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction >= 1.0f)
+			return 9999.0f;
+		if (POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 8.0f)) == CONTENTS_WATER)
+			continue;	// (into water: no harm)
+		worst = Q_max(worst, feet - tr.vecEndPos.z);
+	}
+	return worst;
+}
+
+// A drop it won't step off: one that kills it or near enough, one that hurts badly in a fight or chase, or
+// any that hurts when its path doesn't mean to go down there
+static bool LsHnsBadDrop(CCSBot *me, float drop, bool meant)
+{
+	if (drop >= 9999.0f)
+		return true;
+	float dmg = me->GetApproximateFallDamage(drop);
+	if (dmg <= 0.0f)
+		return false;
+	if (dmg + 15.0f >= me->pev->health)
+		return true;
+	if (!meant)
+		return dmg >= 10.0f;
+	return dmg >= 40.0f;
+}
+
+void LsHnsNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
+{
+	if (cv_bot_ls_hns_ledge.value <= 0.0f || !LsHnsOn() || !bot->IsBot() || !bot->IsAlive() || (*forward == 0.0f && *strafe == 0.0f))
+		return;
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	if (!(me->pev->flags & FL_ONGROUND) || me->IsOnLadder())
+		return;
+	// (down a drop its path means - and not mid-chase: there the edge is the hider's, not the path's)
+	bool meant = !(me->IsAttacking() || me->IsEnemyVisible()) && me->LsIoDropMeant();
+	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
+	float c = cosf(yaw), s = sinf(yaw);
+	Vector2D fw(c, s), rt(s, -c);
+	float f = *forward, r = *strafe;
+	if (f != 0.0f && LsHnsBadDrop(me, LsHnsDropAhead(me, fw * (f > 0.0f ? 1.0f : -1.0f)), meant))
+		f = 0.0f;
+	if (r != 0.0f && LsHnsBadDrop(me, LsHnsDropAhead(me, rt * (r > 0.0f ? 1.0f : -1.0f)), meant))
+		r = 0.0f;
+	// (and the two together: a diagonal off a corner)
+	if (f != 0.0f && r != 0.0f)
+	{
+		Vector2D both = fw * f + rt * r;
+		both.NormalizeInPlace();
+		if (LsHnsBadDrop(me, LsHnsDropAhead(me, both), meant))
+			r = 0.0f;
+	}
+	if (f == *forward && r == *strafe)
+		return;
+	if (cv_bot_ls_trace.value > 0.0f)
+		me->LsTraceNote(UTIL_VarArgs("hns ledge: held back at %.0f %.0f %.0f (forward %.0f strafe %.0f)", me->pev->origin.x, me->pev->origin.y, me->pev->origin.z, *forward, *strafe));
+	// (still running at the edge: the other key, as a person stops - letting go alone slid a bot at a run the
+	// last few units over it)
+	Vector2D vel(me->pev->velocity.x, me->pev->velocity.y);
+	if (f == 0.0f && *forward != 0.0f && DotProduct(vel, fw * (*forward > 0.0f ? 1.0f : -1.0f)) > 80.0f)
+		f = (*forward > 0.0f ? -1.0f : 1.0f) * Q_fabs(*forward) * 0.5f;
+	if (r == 0.0f && *strafe != 0.0f && DotProduct(vel, rt * (*strafe > 0.0f ? 1.0f : -1.0f)) > 80.0f)
+		r = (*strafe > 0.0f ? -1.0f : 1.0f) * Q_fabs(*strafe) * 0.5f;
+	*forward = f;
+	*strafe = r;
+	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
+	if (f > 1.0f)
+		*buttons |= IN_FORWARD;
+	else if (f < -1.0f)
+		*buttons |= IN_BACK;
+	if (r > 1.0f)
+		*buttons |= IN_MOVERIGHT;
+	else if (r < -1.0f)
+		*buttons |= IN_MOVELEFT;
+}
