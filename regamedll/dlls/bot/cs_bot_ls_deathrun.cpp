@@ -52,7 +52,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block, 16 an edge jump's line
 // squared only to 16 like the rest, 32 no brake while told to wait on a floor that ends ahead, 64 a full jump's pace not
 // from the far floor's lip, 128 the old course end: 250 units round its middle, the plain brain from there however it's joined,
-// 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly)
+// 256 runners go into a teleport while someone's still on the spot it puts them, 512 shallow static slime counted deadly,
+// 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)

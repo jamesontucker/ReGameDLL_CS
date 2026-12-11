@@ -56,6 +56,8 @@ struct Claim
 	int peek = 0;					// after a shot: 1 out of sight, 2 back for another look, -1 stays put
 	float peekAt = -999.0f;			// ...last thought about then
 	float peekFrom = 0.0f;			// ...back from then
+	Vector pinAt;					// (unstack: where it was a moment ago, and since when it hasn't left there)
+	float pinSince = -1.0f;
 	Vector hide, home;
 	bool hideDuck = false;
 	float clockAt = 0.0f;
@@ -717,6 +719,20 @@ void CCSBot::LsUnstackTick()
 	extern cvar_t cv_bot_ls_drtest;
 	if (int(cv_bot_ls_drtest.value) & 4)
 		still = !pev->velocity.IsLengthGreaterThan(40.0f);
+	// (or not getting anywhere for a second, whatever its velocity says: two wedged in each other on a floor that pushes keep the
+	// push's speed and go nowhere - deathrun_temple's spawn conveyor held two runners in one spot at its wall for 250 s, read
+	// at 50 units a second; drtest2 1024 off)
+	{
+		extern cvar_t cv_bot_ls_drtest2;
+		float t = gpGlobals->time;
+		if (c.pinSince < 0.0f || c.pinSince > t || (pev->origin - c.pinAt).IsLengthGreaterThan(6.0f))
+		{
+			c.pinAt = pev->origin;
+			c.pinSince = t;
+		}
+		else if (t - c.pinSince > 1.0f && !(int(cv_bot_ls_drtest2.value) & 1024))
+			still = true;
+	}
 	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && still && !(IsAttacking() && IsEnemyVisible()))
 	{
 		for (int i = 1; i <= gpGlobals->maxClients && !in; i++)
