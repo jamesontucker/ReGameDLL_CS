@@ -5421,7 +5421,9 @@ void CCSBot::LsDrPathTick()
 		// (or one too far off for the stretch wait below to look at - temple's strip is one area, its next point 200 on in the third
 		// hole: a runner down on the block between the first two holes had nothing armed for the second and ran off into it, or
 		// stood at its lip till the stock bot's stuck jump dropped it in; drtest3 1 off)
-		if (len > 8.0f && (pointFloor || (!Dr3Off(1) && len > 120.0f)) && walk)
+		// (likewise one the stretch wait reads as floor that's there - its look lands a step inside the next area, past the hole: from
+		// temple's second block, the third hole's next point is 60 on, area 489's floor "there", and runners ran off into the hole)
+		if (len > 8.0f && (pointFloor || (!Dr3Off(1) && (len > 120.0f || (nx.area && LsDrFloorThere(nx.area, np))))) && walk)
 		{
 			d = d / len;
 			for (float a = 16.0f; a <= Q_min(96.0f, len); a += 8.0f)
