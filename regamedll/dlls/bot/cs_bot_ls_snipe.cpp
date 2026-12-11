@@ -706,6 +706,7 @@ void CCSBot::LsArrivalPostUpdate()
 // Teleported onto the spot someone else was just put down on (fun_allinone's sniper towers: everyone lands on
 // the one spot): stuck inside each other, neither able to move - whole rounds stood there in a stack. After a
 // moment the bot's put beside them, on the same floor, with nothing between
+extern cvar_t cv_bot_ls_drtest2;	// (cs_bot_ls_deathrun.cpp)
 void CCSBot::LsUnstackTick()
 {
 	Claim &c = s_claim[entindex()];
@@ -744,6 +745,14 @@ void CCSBot::LsUnstackTick()
 				&& pev->absmin.y + 4.0f < p->pev->absmax.y - 4.0f && pev->absmax.y - 4.0f > p->pev->absmin.y + 4.0f
 				&& pev->absmin.z + 4.0f < p->pev->absmax.z - 4.0f && pev->absmax.z - 4.0f > p->pev->absmin.z + 4.0f;
 		}
+	}
+	// (deathrun: stood on another runner's head and getting nowhere - a pile-up at a gap's edge, three runners high at temple's
+	// first gap for the rest of the round - counts as a stack too; not in other modes: Zombie Escape's boosts stand on heads)
+	if (!in && IsAlive() && still && LsDrOn() && !(int(cv_bot_ls_drtest2.value) & 1048576))
+	{
+		edict_t *g = pev->groundentity;
+		if (g && !FNullEnt(g) && g != INDEXENT(0) && (VARS(g)->flags & FL_CLIENT))
+			in = true;
 	}
 	if (!in)
 	{

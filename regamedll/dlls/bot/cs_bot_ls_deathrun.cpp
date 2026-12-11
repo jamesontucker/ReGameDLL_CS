@@ -59,7 +59,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
 // 32768 a hop down on a small block always brakes, no hopping on over the next hole, 65536 long waits stand still (no milling
 // about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip, 524288 the edge guard
-// holds a runner whose hop was armed within the last second)
+// holds a runner whose hop was armed within the last second, 1048576 a runner stood on another's head isn't unstacked -
+// cs_bot_ls_snipe.cpp)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
