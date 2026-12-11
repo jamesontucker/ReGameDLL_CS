@@ -62,7 +62,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // holds a runner whose hop was armed within the last second, 1048576 a runner stood on another's head isn't unstacked -
 // cs_bot_ls_snipe.cpp, 2097152 a hole ahead only looked for inside the area it's on, never in a broken trap floor next,
 // 4194304 a hole ahead always waits its look-it-over pause, even on the move, 8388608 a full jump off a small block wants
-// a full run's pace)
+// a full run's pace, 16777216 no watchdog over a runner with no headway for 12 s)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -3116,6 +3116,9 @@ struct Runner
 	float guardSince = -1.0f, guardSeenAt = -9.0f, guardOffUntil = 0.0f;	// (held at an edge: since when, and let go after too long)
 	Vector2D guardAt;
 	int guardRepaths = 0;
+	float wdSince = -1.0f;			// (watchdog: since when no headway on the course, where, and how many new ways tried)
+	Vector wdAt;
+	int wdTries = 0;
 	float goForItUntil = 0.0f;		// stood at a gap with no headway too long: goes for it from the real lip, run-up or not
 	float stallSince = -1.0f, stallPatience = 0.0f;	// (since when no headway at this gap, and how long this runner stands that)
 	Vector2D stallAt;
@@ -3719,6 +3722,40 @@ bool CCSBot::LsDrTick()
 	}
 	if (now < r.startAt)
 		return true;
+
+	// (a watchdog over every reason at once: no headway on the course for 12 s - not waiting at the end, for a trap or a door
+	// on purpose - and it takes another way; after two, it lets go of every hold and guard for a few seconds and tries the
+	// way it's on. temple and crash_egypt each had a runner "on the course" in one spot for four minutes; drtest2 16777216 off)
+	if (!Dr2Off(16777216))
+	{
+		bool waitingOnPurpose = now < r.holdUntil && (r.waitTrap >= 0 || r.openDoor >= 0);
+		bool moved = r.wdSince < 0.0f || (pev->origin - r.wdAt).IsLengthGreaterThan(48.0f);
+		if (moved || waitingOnPurpose)
+		{
+			r.wdSince = now;
+			r.wdAt = pev->origin;
+			if (moved)
+				r.wdTries = 0;
+		}
+		else if (now - r.wdSince > 12.0f)
+		{
+			r.wdSince = now;
+			if (r.wdTries < 2)
+			{
+				r.wdTries++;
+				LsDrAvoidAhead();
+				LsWhy("deathrun: no headway, another way");
+			}
+			else
+			{
+				r.wdTries = 0;
+				r.goForItUntil = r.holeGoUntil = now + 3.0f;
+				r.holdUntil = 0.0f;
+				r.guardOffUntil = now + 3.0f;
+				LsWhy("deathrun: no headway, goes for it");
+			}
+		}
+	}
 
 	// at the end: the plain brain hunts the terrorist from here. The end's own area, or a short walk from it - not 250 units
 	// short across a gap: deathrun_death's end is a pillar (upholo1) 150 over a pit from the one before, and runners counted
