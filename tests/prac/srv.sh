@@ -41,6 +41,9 @@ echo "$EX" | tr ";" "\n" | grep . >> $C/prac.cfg
 mkdir -p $F/old; [ -n "$(ls $C/logs)" ] && mv $C/logs/* $F/old/ 2>/dev/null
 cd $D; export LD_LIBRARY_PATH=.
 RP=pr$RANDOM$RANDOM; echo $RP > $F/rp; chmod 600 $F/rp
-${PRE:+env LD_PRELOAD=$PRE} setsid nohup nice -n 5 ./hlds_linux -game cstrike -console -insecure +ip 127.0.0.1 -port $PORT +sv_lan 1 +maxplayers ${MP:-16} +rcon_password $RP +exec prac.cfg +map $MAP > $F/srv.log 2>&1 < /dev/null &
+${PRE:+env LD_PRELOAD=$PRE} setsid nohup nice -n 5 ./hlds_linux -game cstrike -console -insecure -nomaster +ip 127.0.0.1 -port $PORT +sv_lan 1 +maxplayers ${MP:-16} +rcon_password $RP +exec prac.cfg +map $MAP > $F/srv.log 2>&1 < /dev/null &
 echo $! > $F/pid
+# (ready when the map's up and it answers: at most 60 s)
+for i in $(seq 1 60); do grep -q "Started map" $F/srv.log 2>/dev/null && break; sleep 1; done
+sleep 2
 echo started $(cat $F/pid)

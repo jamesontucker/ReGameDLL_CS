@@ -16,10 +16,10 @@
 *           preview <pl> <0|1> | trail <pl> <secs> | clear [pl]
 *           place <bot> x y z yaw pitch <stand|duck> <hold|strafe|rush|peek> <fight 0|1> [react_ms] [width]
 *                 [speed=] [pattern=0-5] [jump=0|1] [crouch=0|1] [look=static|player|away]
-*           free <bot|all> | plant x y z | break <*N|targetname> | show <bot> <id>
+*           free <bot|all> | plant x y z | break <*N|targetname> | open <*N|targetname> [t|ct] | show <bot> <id>
 *           simland <kind> x y z vx vy vz [1.6|1.7] | simland <id>
 *           tap|nospread|pen|hits <pl> <0|1> | ev | lineups
-*           test god|randspot|throw|bots|sites|tp|where|open|showst|fight|stats ... (bench tests only)
+*           test god|randspot|throw|bots|sites|tp|where|open|showst|fight|brk|door|stats ... (bench tests only)
 *   Answers and events: docs in ~/loner-strike-bench/practice-plan/BUILD-SPEC.md section 1.
 *
 *   The flight (preview, simland) is GoldSrc's SV_Physics_Bounce step for step (ReHLDS sv_phys.cpp): the
@@ -150,7 +150,8 @@ struct Show
 	bool letGo = false;
 	float fuse = 1.45f;			// (the fuse that pops it on the same think as the saved one)
 	Vector takeoff, dir;		// (a jump throw: where the jump starts, and the run-up's way)
-	bool runup = false, jumped = false;
+	bool runup = false, jumped = false, jumpSent = false;
+	float jumpAt = 0.0f;
 };
 
 Player s_pl[MAX_CLIENTS + 1];
@@ -165,6 +166,10 @@ bool s_anyPlaced = false, s_anyShow = false;
 double s_frameAt[128] = {};
 int s_frames = 0;
 struct Rethrow { int pl, uid, kind, hist; unsigned short ev; Vector src, vel; float fuse; };
+// doors held open (ls_prac open) till the round ends: the door, the side it opens away from, its crush damage
+struct HeldDoor { EntityHandle<CBaseEntity> door; EntityHandle<CBaseEntity> from; float dmg; };
+std::vector<HeldDoor> s_doors;
+int s_doorSerial = -1;
 std::vector<Rethrow> s_queue;
 
 int Uid(CBasePlayer *p)
@@ -934,6 +939,8 @@ void LsPracMapStart()
 		f = Flight();
 	s_ev.clear();
 	s_queue.clear();
+	s_doors.clear();
+	s_doorSerial = -1;
 	s_anyPlaced = s_anyShow = false;
 	s_frames = 0;
 	Q_strlcpy(s_map, gpGlobals->mapname ? STRING(gpGlobals->mapname) : "");
@@ -1169,13 +1176,21 @@ void CCSBot::LsPracDriveMe(float *forward, float *strafe, unsigned short *button
 		if (s->l.how == HOW_JUMP && s->state == SH_GO)
 		{
 			bool ground = (pev->flags & FL_ONGROUND) != 0;
-			if (!ground && now - s->phaseAt > 0.05f)
+			// (in the air after its jump - not off a bump on the run-up)
+			if (s->jumpSent && !ground)
 				s->jumped = true;
 			// (off the ground at the jump's start: at once standing, at the take-off spot after a run-up)
 			bool go = !s->runup ? now - s->phaseAt < 0.3f
 				: s->natural ? now - s->phaseAt > 0.45f
 				: DotProduct(pev->origin - s->takeoff, s->dir) > -8.0f || now - s->phaseAt > 1.2f;
-			if (ground && !s->jumped && go)
+			// (held a tenth of a second - a bot's frame can pass without a move - and pressed again if
+			// it's still on the ground a moment later)
+			if (ground && !s->jumped && go && (!s->jumpSent || now - s->jumpAt > 0.35f))
+			{
+				s->jumpSent = true;
+				s->jumpAt = now;
+			}
+			if (s->jumpSent && !s->jumped && now - s->jumpAt < 0.1f)
 				*buttons |= IN_JUMP;
 		}
 		return;
@@ -1473,7 +1488,7 @@ void CCSBot::LsPracPostUpdate()
 			}
 			else if (l.how == HOW_JUMP)
 			{
-				if ((!(pev->flags & FL_ONGROUND) && pev->velocity.z <= (s->natural ? RANDOM_FLOAT(-150.0f, 200.0f) : l.pv.z + 60.0f))
+				if ((s->jumped && !(pev->flags & FL_ONGROUND) && pev->velocity.z <= (s->natural ? RANDOM_FLOAT(-150.0f, 200.0f) : l.pv.z + 60.0f))
 					|| now - s->phaseAt > (s->runup ? 2.0f : 0.8f))
 					s->letGo = true;
 			}
@@ -1722,6 +1737,37 @@ void LsPracStep()
 			}
 		}
 	}
+	// doors held open: let go at a new round (the game closes them, Restart), else kept open - its
+	// close cancelled at the top, opened again the same way if anything shut it
+	if (!s_doors.empty())
+	{
+		if (LsRoundSerial() != s_doorSerial)
+		{
+			for (HeldDoor &h : s_doors)
+				if (CBaseEntity *d = h.door)
+					d->pev->dmg = h.dmg;
+			s_doors.clear();
+		}
+		for (HeldDoor &h : s_doors)
+		{
+			CBaseDoor *d = static_cast<CBaseDoor *>((CBaseEntity *)h.door);
+			if (!d)
+				continue;
+			if (d->m_toggle_state == TS_AT_TOP && d->pev->nextthink > 0.0f)
+			{
+				d->SetThink(nullptr);
+				d->pev->nextthink = -1;
+			}
+			// (shut: open again once it's all the way shut - turned back mid-swing the game reverses a
+			// rotating door's way, and it would open the other way)
+			else if (d->m_toggle_state == TS_AT_BOTTOM)
+			{
+				d->m_hActivator = (CBaseEntity *)h.from;
+				d->DoorGoUp();
+			}
+		}
+	}
+
 	if (s_anyShow)
 	{
 		bool any = false;
@@ -1945,6 +1991,83 @@ void CmdShow(bool natural)
 
 // ls_prac break <*N|targetname>: that func_breakable broken now, as a shot breaks it - the gibs, the
 // sound, its targets fired - with no explosion damage to anyone. Already broken ones count as broken.
+// the func_door / func_door_rotating a word names: its brush model (*N) or its targetname
+std::vector<CBaseEntity *> DoorsNamed(const char *w)
+{
+	std::vector<CBaseEntity *> out;
+	for (const char *cls : { "func_door", "func_door_rotating" })
+	{
+		CBaseEntity *e = nullptr;
+		while (*w && (e = UTIL_FindEntityByClassname(e, cls)))
+			if (w[0] == '*' ? (!FStringNull(e->pev->model) && FStrEq(STRING(e->pev->model), w))
+				: (!FStringNull(e->pev->targetname) && FStrEq(STRING(e->pev->targetname), w)))
+				out.push_back(e);
+	}
+	return out;
+}
+
+// ls_prac open <*N|targetname> [t|ct]: that func_door / func_door_rotating open now and kept open till
+// the round ends (the game closes it at the next round's start). A rotating door that can swing either
+// way swings away from the side named - T (default) or CT: as if someone came through from their spawn.
+// Nobody is hurt by it while it's held (its crush damage off). Answers "open ok <n>" (matched) / "open none".
+void CmdOpen()
+{
+	const char *w = CMD_ARGV(2);
+	bool ct = FStrEq(CMD_ARGV(3), "ct");
+	int found = 0;
+	if (LsRoundSerial() != s_doorSerial)
+	{
+		for (HeldDoor &h : s_doors)
+			if (CBaseEntity *d = h.door)
+				d->pev->dmg = h.dmg;
+		s_doors.clear();
+		s_doorSerial = LsRoundSerial();
+	}
+	for (CBaseEntity *e : DoorsNamed(w))
+	{
+		found++;
+		CBaseDoor *d = static_cast<CBaseDoor *>(e);
+		// (the side it opens away from: that team's spawn point nearest the door)
+		Vector mid = (d->pev->absmin + d->pev->absmax) * 0.5f;
+		CBaseEntity *from = nullptr, *sp = nullptr;
+		float best = 1e18f;
+		while ((sp = UTIL_FindEntityByClassname(sp, ct ? "info_player_start" : "info_player_deathmatch")))
+		{
+			float dd = (sp->pev->origin - mid).LengthSquared();
+			if (dd < best)
+			{
+				best = dd;
+				from = sp;
+			}
+		}
+		bool held = false;
+		for (HeldDoor &h : s_doors)
+			if ((CBaseEntity *)h.door == e)
+			{
+				held = true;
+				h.from = from;
+			}
+		if (!held)
+		{
+			HeldDoor h;
+			h.door = e;
+			h.from = from;
+			h.dmg = d->pev->dmg;
+			s_doors.push_back(h);
+		}
+		d->pev->dmg = 0.0f;
+		if (d->m_toggle_state == TS_AT_BOTTOM)	// (one closing: opened by the hold when it's shut)
+		{
+			d->m_hActivator = from;
+			d->DoorGoUp();
+		}
+	}
+	if (found)
+		Answer("open ok %d", found);
+	else
+		Answer("open none");
+}
+
 void CmdBreak()
 {
 	const char *w = CMD_ARGV(2);
@@ -2142,6 +2265,29 @@ void CmdTest()
 				p->IsAlive() ? 1 : 0, (p->pev->flags & FL_DUCKING) ? 1 : 0, (p->pev->flags & FL_ONGROUND) ? 1 : 0, p->pev->button);
 		else
 			Answer("where none");
+	}
+	else if (FStrEq(what, "door"))
+	{
+		// test door <*N|targetname>: state (0 top/open, 1 bottom/shut, 2 opening, 3 closing) and angles
+		std::string out;
+		for (CBaseEntity *e : DoorsNamed(CMD_ARGV(3)))
+			out += UTIL_VarArgs("%sstate=%d yaw=%.1f", out.empty() ? "" : " ", int(static_cast<CBaseDoor *>(e)->m_toggle_state), float(e->pev->angles.y));
+		Answer("door %s", out.empty() ? "none" : out.c_str());
+	}
+	else if (FStrEq(what, "doorclose"))
+	{
+		// test doorclose <*N|targetname>: shut it as a person using it would (the hold should open it again)
+		int n = 0;
+		for (CBaseEntity *e : DoorsNamed(CMD_ARGV(3)))
+		{
+			CBaseDoor *d = static_cast<CBaseDoor *>(e);
+			if (d->m_toggle_state == TS_AT_TOP || d->m_toggle_state == TS_GOING_UP)
+			{
+				d->DoorGoDown();
+				n++;
+			}
+		}
+		Answer("doorclose %d", n);
 	}
 	else if (FStrEq(what, "brk"))
 	{
@@ -2429,6 +2575,11 @@ void LsPracCommand()
 		CmdBreak();
 		return;
 	}
+	if (FStrEq(what, "open"))
+	{
+		CmdOpen();
+		return;
+	}
 	if (FStrEq(what, "show"))
 	{
 		CmdShow(false);
@@ -2492,5 +2643,5 @@ void LsPracCommand()
 		CmdTest();
 		return;
 	}
-	Answer("usage rethrow|rethrowid|back|goto|mark|preview|trail|clear|place|free|plant|break|show|simland|tap|nospread|pen|hits|ev|lineups");
+	Answer("usage rethrow|rethrowid|back|goto|mark|preview|trail|clear|place|free|plant|break|open|show|simland|tap|nospread|pen|hits|ev|lineups");
 }

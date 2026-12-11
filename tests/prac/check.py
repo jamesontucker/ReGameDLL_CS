@@ -566,6 +566,9 @@ def nuke():
     check("nuke: bots up", c and t)
     if not c:
         return
+    for i in (c, t):	# (held where they spawned: a bot walking through the lobby would open the door itself)
+        w = a("test where %d" % i).split()
+        a("place %d %s %s %s 0 0 stand hold 0" % (i, w[1], w[2], w[3]))
     # (along the lower vent, through grate *52: whole it stops at the grate, broken it carries on)
     with open(os.path.join(CSTRIKE, "maps", "de_nuke.lineups.lsp"), "w") as fh:
         fh.write("lsp 1\nthrow id=5201 kind=he at=464.0,-1204.0,-568.0 view=0.00,-90.00 vel=0.00,-500.00,80.00 pv=0.0,0.0,0.0 "
@@ -600,8 +603,42 @@ def nuke():
     R.set("sv_restartround", 1)
     time.sleep(3)
     check("nuke: whole again next round", all(a("test brk " + g) == "brk solid=1 dead=0" for g in GRATES))
+    # ls_prac open: the lobby's rotating door *60 opened and held open the round out
+    R.set("sv_restartround", 1)
+    time.sleep(3)
+    check("nuke: door *60 shut at the round start", a("test door *60").startswith("door state=1"), a("test door *60"))
+    check("nuke: open *60 answers ok 1", a("open *60") == "open ok 1")
+    time.sleep(3)
+    d0 = a("test door *60")
+    check("nuke: *60 is open", d0.startswith("door state=0") and "yaw=0.0" not in d0, d0)
+    check("nuke: shut by hand (a person using it) ...", a("test doorclose *60") == "doorclose 1")
+    time.sleep(3)
+    check("nuke: ...and it's open again, the same way", a("test door *60") == d0, a("test door *60"))
+    held = []
+    for k in range(6):
+        time.sleep(10)
+        held.append(a("test door *60"))
+    check("nuke: still open after 60 s", all(x == d0 for x in held), " / ".join(held[-2:]))
+    # an era lineup through the door (lobby smoke to garage): with the door held open it lands on it
+    with open(os.path.join(CSTRIKE, "maps", "de_nuke.lineups.lsp"), "w") as fh:
+        fh.write("lsp 1\nthrow id=5001 kind=smoke at=-207.10,-1028.00,-380.00 view=-5.06,-25.08 vel=768.30,-380.10,158.00 "
+                 "pv=214.60,-121.00,0.00 land=706.00,-1568.50,-415.90 how=run src=-193.10,-1035.00,-358.90 name=Lobby smoke to garage\n")
+    ans, p = land_after("rethrowid %d 5001" % c, c, 25)
+    check("nuke: lobby smoke to garage through the open door lands on it (%s)" % (p,), p and dist(p, (706.0, -1568.5, -415.9)) < 64.0, ans)
+    check("nuke: open a model that's no door: none", a("open *52") == "open none")
+    check("nuke: open a name nothing has: none", a("open nosuchdoor") == "open none")
+    check("nuke: open by targetname (GlassDoor1: 4 pieces)", a("open GlassDoor1") == "open ok 4")
+    R.set("sv_restartround", 1)
+    time.sleep(4)
+    check("nuke: shut again next round", a("test door *60").startswith("door state=1"), a("test door *60"))
+    ans, p = land_after("rethrowid %d 5001" % c, c, 25)
+    check("nuke: ...the same smoke with the door shut doesn't get there (%s)" % (p,), p and dist(p, (706.0, -1568.5, -415.9)) > 200.0, ans)
+    time.sleep(6)
+    check("nuke: and stays shut (no hold left over)", a("test door *60").startswith("door state=1"), a("test door *60"))
+
     R.set("bot_ls_practice", 0)
     check("nuke: off by default: break answers off", a("break *52") == "off")
+    check("nuke: off by default: open answers off", a("open *60") == "off")
     R.set("bot_ls_practice", 1)
 
 
