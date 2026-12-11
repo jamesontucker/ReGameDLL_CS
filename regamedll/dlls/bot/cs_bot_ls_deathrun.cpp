@@ -60,7 +60,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 32768 a hop down on a small block always brakes, no hopping on over the next hole, 65536 long waits stand still (no milling
 // about), 131072 the edge guard holds for ever, 262144 a hop come at too fast isn't taken at the lip, 524288 the edge guard
 // holds a runner whose hop was armed within the last second, 1048576 a runner stood on another's head isn't unstacked -
-// cs_bot_ls_snipe.cpp)
+// cs_bot_ls_snipe.cpp, 2097152 a hole ahead only looked for inside the area it's on, never in a broken trap floor next)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -5376,8 +5376,23 @@ void CCSBot::LsDrPathTick()
 					break;	// (a wall or a corner on the line: no hole this way - the spawn room's corner read as one)
 				// (and only a hole inside the floor it's on - temple's strip is one area with holes in it; past its edge, into
 				// the next, is the path's own business, and looking there cost deathrun_death its finishes)
+				// (but into a next area whose floor is a trap's breakable, or broken away at its middle: temple's strip - runners on the
+				// block between its two holes walked into the second, unseen, the block being an area of its own; drtest2 2097152 off)
 				if (here && (q.x < here->lo.x || q.x > here->hi.x || q.y < here->lo.y || q.y > here->hi.y))
-					break;
+				{
+					bool nextTrapFloor = false;
+					if (!Dr2Off(2097152) && nx.area && nx.area != m_lastKnownArea)
+					{
+						const Vector *nc = nx.area->GetCenter();
+						float nz;
+						Vector nn;
+						nextTrapFloor = LsDrFloorBreakable(nx.area) || !GroundBelow(Vector(nc->x, nc->y, nc->z + 40.0f), 100.0f, &nz, &nn)
+							|| DeadlyAt(s_hurts, Vector(nc->x, nc->y, nz));
+					}
+					const Extent *ne = nextTrapFloor ? nx.area->GetExtent() : nullptr;
+					if (!ne || q.x < ne->lo.x - 4.0f || q.x > ne->hi.x + 4.0f || q.y < ne->lo.y - 4.0f || q.y > ne->hi.y + 4.0f)
+						break;
+				}
 				if (GroundBelow(q, 150.0f, &z, &n) && !DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 					continue;
 				// (a hole: deadly at its bottom, or no bottom - a drop to a floor below is a way down, not a hole)
