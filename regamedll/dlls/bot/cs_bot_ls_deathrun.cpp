@@ -3092,6 +3092,9 @@ struct Runner
 	bool duckJump = false;
 	bool tightLine = false;			// (an edge jump: squared onto its line to a few units, not 16)
 	float backUntil = 0.0f;			// backing up for a run-up
+	Vector2D backFrom;				// ...from where, when
+	float backSetAt = -9.0f;
+	float lipRunUntil = 0.0f;		// backing up got nowhere: on to the floor's real lip for the run instead
 	bool tele = false;				// walking into a teleport rather than jumping
 	float hopSpeed = 0.0f;			// a hop at this pace (small blocks), 0: a full running jump
 	bool climb = false;				// a jump up onto a ledge: from right at its foot
@@ -5809,7 +5812,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// first gap: its area ends 35 short of the real lip; runners who came onto it slowly stood past that edge wanting a full
 		// run, never in the takeoff window - the spawn conveyor crept them over, or the edge guard held them for the round; drtest2 4096 off)
 		bool pastArea = false;
-		if (toEdge < -2.0f && !r.climb && r.hopSpeed <= 0.0f && !Dr2Off(4096))
+		if ((toEdge < -2.0f || now < r.lipRunUntil) && !r.climb && r.hopSpeed <= 0.0f && !Dr2Off(4096))
 		{
 			float feetZ = bot->pev->origin.z - HalfHumanHeight;
 			for (float a = 0.0f; a <= 64.0f; a += 4.0f)
@@ -6003,7 +6006,34 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					}
 				}
 				else if (toEdge < 6.0f)
-					r.backUntil = now + 0.45f;
+				{
+					// (backing up for a run got nowhere - a crowd of runners behind, solid to each other: temple's first gap had a dozen
+					// at its edge backing into each other for whole rounds - or a mate right behind: on to the floor's real lip, which
+					// has run-up room before it, and judged from there; drtest2 4096 off)
+					bool blocked = false;
+					if (!Dr2Off(4096) && r.hopSpeed <= 0.0f && !r.climb)
+					{
+						if (now - r.backSetAt < 2.0f && DotProduct(r.backFrom - o, r.gapDir) < 12.0f)
+							blocked = true;
+						for (int c = 1; c <= gpGlobals->maxClients && !blocked; c++)
+						{
+							CBasePlayer *p = UTIL_PlayerByIndex(c);
+							if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
+								continue;
+							Vector2D rel = p->pev->origin.Make2D() - o;
+							if (DotProduct(rel, r.gapDir) < 0.0f && rel.IsLengthLessThan(48.0f))
+								blocked = true;
+						}
+					}
+					if (blocked)
+						r.lipRunUntil = now + 1.5f;
+					else
+					{
+						r.backUntil = now + 0.45f;
+						r.backFrom = o;
+						r.backSetAt = now;
+					}
+				}
 			}
 			// (short of the pace and still coming on fast toward the edge: stopped in time - the keys against the slide from as
 			// far out as it takes to stop - not run on off the floor, nor sent off it on the path's own jump on a slant:
@@ -6012,7 +6042,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			{
 				float sp2 = bot->pev->velocity.Make2D().Length();
 				float stopIn = 8.0f + sp2 * sp2 / 1600.0f;
-				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > 190.0f;
+				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > (pastArea ? 110.0f : 190.0f);	// (from the real lip: a short run's pace)
 				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 			}
