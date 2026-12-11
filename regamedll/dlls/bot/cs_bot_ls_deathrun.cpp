@@ -5208,19 +5208,28 @@ bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
 }
 
 // Death Race: a wall of death crates further along the course that only a gun or an HE opens, still standing
-static bool DraceWallAhead(float myToEnd)
+// (*near: the course left at the near side of the nearest such wall)
+static bool DraceWallAhead(float myToEnd, float *near = nullptr)
 {
 	if (myToEnd < 0.0f)
 		return false;
+	bool any = false;
+	float best = -1.0f;
 	for (const CrateLink &l : s_crateLinks)
 	{
 		if (l.hurdle || s_toEnd[l.from] < 0.0f || s_toEnd[l.from] > myToEnd || s_toEnd[l.to] > s_toEnd[l.from])
 			continue;
 		for (int c : l.crates)
 			if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
-				return true;
+			{
+				any = true;
+				best = Q_max(best, s_toEnd[l.from]);
+				break;
+			}
 	}
-	return false;
+	if (near)
+		*near = best;
+	return any;
 }
 
 // A good crate near the line worth the step: by personality (the greedy take more, from further), less for the
@@ -5236,7 +5245,9 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 	float reach = (170.0f + 330.0f * greed) * (none ? 1.7f : (leader ? 0.55f : 1.0f));
 	// (a wall of death crates ahead that only a gun or an HE opens, and neither in hand: an uzi or an HE is worth a
 	// long way, even back a little)
-	bool needGun = stalled > 0.0f || (!LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && DraceWallAhead(myToEnd));
+	float wallNear = -1.0f;
+	bool wallAhead = DraceWallAhead(myToEnd, &wallNear);
+	bool needGun = stalled > 0.0f || (!LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && wallAhead);
 	float openerReach = 900.0f + 200.0f * stalled, openerBack = 700.0f + 200.0f * stalled;
 	bool god = LsDraceGodLeft(this) > 2.0f;
 	Vector eyes = pev->origin + pev->view_ofs;
@@ -5285,7 +5296,13 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + (opener ? openerBack : (none ? 220.0f : 60.0f))))
 			continue;
 		if (opener)
+		{
+			// (one on this side of the wall: past it, it's no use for it - and the way to it is through the wall;
+			// simple's stalled runners went for the uzi beyond theirs and turned back at once, over and over)
+			if (wallNear >= 0.0f && s_toEnd[ai] < wallNear - 50.0f)
+				continue;
 			want *= 0.25f;
+		}
 		// (nowhere near a death crate)
 		if (!god && LsDraceNearDeath(floor, 0.5f * Q_max(hi.x - lo.x, hi.y - lo.y) + 12.0f))
 			continue;
