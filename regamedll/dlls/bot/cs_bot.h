@@ -2052,7 +2052,7 @@ private:
 	bool LsDrActivatorTick();
 	int LsDraceRunTick();							// Death Race: gates, the finish button, crates (cs_bot_ls_deathrun.cpp)
 	bool LsDracePress(CBaseEntity *pBtn, const Vector &spot);
-	int LsDraceCratePick(float myToEnd, bool leader);
+	int LsDraceCratePick(float myToEnd, bool leader, float stalled = 0.0f);
 	bool LsDrJumpGap(int i);						// the floor ahead is gone: jump to the next one, if it's in reach
 	bool LsDrFloorGone(int i, const CNavArea *B);	// waited long enough for it: another way, or (none) a jump / keep waiting
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)

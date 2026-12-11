@@ -232,6 +232,10 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 			if (dt.flFraction < 1.0f && dt.pHit && !FNullEnt(dt.pHit) && (FClassnameIs(VARS(dt.pHit), "func_door") || FClassnameIs(VARS(dt.pHit), "func_door_rotating")))
 				doorAhead = jumped = true;	// (as if jumped: the looks below are skipped)
 		}
+		// (Death Race: no look-ahead jump beside a death crate - a crate's top read as a ledge to jump to, and a jump in a
+		// lane drifts; simple's runners died at its 64-unit gap so. Hurdles are the deathrun gap code's)
+		if (!jumped && m_iTeam == CT && LsDraceOn() && LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, GetFeetZ()), 48.0f))
+			doorAhead = jumped = true;
 
 		if (IsRunning() && !drRunner && !doorAhead)
 		{

@@ -606,7 +606,10 @@ static void LsDraceSum(const char *why)
 	if (R.summed || R.start < 0.0f)
 		return;
 	R.summed = true;
+	if (!R.runners)
+		return;	// (nobody ran: a restart's moment between rounds, not a round)
 	int alive = 0, bots = 0, minPicks = 999, sumPicks = 0;
+	char none[160] = "";
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
@@ -619,12 +622,14 @@ static void LsDraceSum(const char *why)
 			bots++;
 			minPicks = Q_min(minPicks, s_lsLife[i].picks);
 			sumPicks += s_lsLife[i].picks;
+			if (!s_lsLife[i].picks)
+				Q_snprintf(none + Q_strlen(none), sizeof(none) - Q_strlen(none), "%s%d", none[0] ? " " : "", i);
 		}
 	}
 	const char *end = R.finisher[0] ? "winbut" : (alive == 1 ? "survivor" : (alive == 0 ? "all-dead" : "time"));
-	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d (%s)\n",
+	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d (%s); no crate: %s\n",
 		R.number, STRING(gpGlobals->mapname), end, R.finisher, R.finisherBot ? 1 : 0, R.finishAt, R.runners, alive, R.picks, bots ? minPicks : 0,
-		bots ? float(sumPicks) / float(bots) : 0.0f, R.passes, R.crateDeaths, R.otherDeaths, R.playerDeaths, R.stuck, R.shotCrates, why);
+		bots ? float(sumPicks) / float(bots) : 0.0f, R.passes, R.crateDeaths, R.otherDeaths, R.playerDeaths, R.stuck, R.shotCrates, why, none[0] ? none : "-");
 }
 
 void LsDraceStep()
@@ -641,7 +646,7 @@ void LsDraceStep()
 	if (rs != R.start && !CSGameRules()->IsFreezePeriod())
 	{
 		LsDraceSum("new round");
-		int number = R.number + 1;
+		int number = R.number + (R.start >= 0.0f && !R.runners ? 0 : 1);
 		R = LsDraceRound();
 		R.start = rs;
 		R.number = number;

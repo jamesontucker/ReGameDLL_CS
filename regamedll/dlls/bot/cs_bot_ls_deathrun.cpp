@@ -5178,7 +5178,9 @@ static bool DraceWallAhead(float myToEnd)
 
 // A good crate near the line worth the step: by personality (the greedy take more, from further), less for the
 // leader; one it can still use this round, not one by a death crate
-int CCSBot::LsDraceCratePick(float myToEnd, bool leader)
+// (stalled: seconds it's stood at a wall of death crates with nothing to open it - then only an uzi or an HE, and from
+// further the longer it's stood)
+int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 {
 	int idx = entindex();
 	float greed = 0.3f + 0.7f * LsTrait(0x4d04);
@@ -5187,7 +5189,8 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader)
 	float reach = (170.0f + 330.0f * greed) * (none ? 1.7f : (leader ? 0.55f : 1.0f));
 	// (a wall of death crates ahead that only a gun or an HE opens, and neither in hand: an uzi or an HE is worth a
 	// long way, even back a little)
-	bool needGun = !LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && DraceWallAhead(myToEnd);
+	bool needGun = stalled > 0.0f || (!LsDraceGunReady(this) && !HasNamedPlayerItem("weapon_hegrenade") && DraceWallAhead(myToEnd));
+	float openerReach = 900.0f + 200.0f * stalled, openerBack = 700.0f + 200.0f * stalled;
 	bool god = LsDraceGodLeft(this) > 2.0f;
 	Vector eyes = pev->origin + pev->view_ofs;
 	float feet = pev->origin.z - HalfHumanHeight;
@@ -5211,7 +5214,9 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader)
 		Vector mid = (lo + hi) * 0.5f;
 		float d = (Vector(Q_max(lo.x, Q_min(pev->origin.x, hi.x)), Q_max(lo.y, Q_min(pev->origin.y, hi.y)), 0.0f) - Vector(pev->origin.x, pev->origin.y, 0.0f)).Length();
 		bool opener = needGun && (kind == LSC_UZI || kind == LSC_HE);
-		if (d > (opener ? Q_max(reach, 900.0f) : reach))
+		if (stalled > 0.0f && !opener)
+			continue;
+		if (d > (opener ? Q_max(reach, openerReach) : reach))
 			continue;
 		// (worth it: health and armor only short of 100; a smoke or a shield only to the greedy)
 		float want = 1.0f;
@@ -5230,7 +5235,7 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader)
 		// (on the way: not behind it on the course)
 		Vector floor(mid.x, mid.y, lo.z + 2.0f);
 		int ai = Index(AreaAt(floor + Vector(0, 0, 20.0f), 120.0f));
-		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + (opener ? 700.0f : (none ? 220.0f : 60.0f))))
+		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + (opener ? openerBack : (none ? 220.0f : 60.0f))))
 			continue;
 		if (opener)
 			want *= 0.25f;
@@ -5432,7 +5437,33 @@ int CCSBot::LsDraceRunTick()
 				LsWhy("drace: an HE at the death crates in the way");
 			}
 			else
+			{
+				// (nothing to open it, and nobody opening it: back for an uzi or an HE, from further the longer the wait -
+				// simple's runners stood five minutes at its wall once the guns there were spent)
+				float stalled = now - r.clearSince;
+				if (stalled > 4.0f && now >= r.crateNextAt)
+				{
+					r.crateNextAt = now + 1.0f;
+					int c = LsDraceCratePick(myToEnd, leader, stalled - 4.0f);
+					if (c >= 0)
+					{
+						Vector clo, chi;
+						LsDraceCrateBox(c, &clo, &chi);
+						Vector to((clo.x + chi.x) * 0.5f, (clo.y + chi.y) * 0.5f, clo.z + 2.0f);
+						MoveTo(&to, FASTEST_ROUTE);
+						r.moveState = m_stateTimestamp;
+						r.waypoint = -1;
+						Run();
+						r.crateGoal = c;
+						r.crateUntil = now + (to - pev->origin).Length() / 200.0f + 3.0f;
+						r.clearSince = 0.0f;
+						LsTraceNote(UTIL_VarArgs("drace: back for a %s to open the wall", LsDraceKindName(LsDraceCrateKind(c))));
+						LsWhy("drace: a crate");
+						return 0;
+					}
+				}
 				LsWhy("drace: waits for the death crates in the way to go");
+			}
 			r.holdUntil = now + 0.25f;
 			r.holdLook = mid;
 			// (too close to shoot it safely, or to wait: back off a little)
