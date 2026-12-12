@@ -4411,7 +4411,8 @@ struct Runner
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
-	bool sacrificeIn = false;		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
+	bool sacrificeIn = false;
+	float runUpUntil = 0.0f, runUpBackUntil = 0.0f;	// (Death Race) backing off from slime's lip for a speed crate's full run		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -6030,13 +6031,31 @@ int CCSBot::LsDraceRunTick()
 						LsWhy("drace: waits its turn at the slime");
 						return 1;
 					}
+					// (the pace this one takes - a speed crate's run for abo's pit: jumped at 250 off the crate's spot by the
+					// lip, the runner came down in the slime - and the run-up for it: back off first when it stands close)
+					float paceNeed = across > 0.0f ? (across - 16.0f) / 0.66f + 8.0f : 0.0f;
+					float along = DotProduct(pev->velocity.Make2D(), d);
+					if (paceNeed > 252.0f && toEdge < 150.0f && along < 120.0f && now >= r.runUpUntil)
+					{
+						r.runUpUntil = now + 2.0f;
+						r.runUpBackUntil = now + 0.9f;
+					}
+					if (now < r.runUpBackUntil && toEdge < 230.0f)
+					{
+						r.holdUntil = Q_max(r.holdUntil, now + 0.15f);
+						r.holdLook = far;
+						r.stepTo = takeoff - Vector(d.x, d.y, 0.0f) * 240.0f;
+						r.stepUntil = now + 0.15f;
+						LsWhy("drace: backs off for a run at the slime");
+						return 1;
+					}
 					if (toEdge < 260.0f)
 					{
 						r.gapArmed = true;
 						r.tele = false;
 						// (flat out: the full run, knife out - abo's pit is 192 lip to lip, and a 250 run from the very lip
 						// just makes the far edge; a speed crate's pace clears it easily)
-						r.hopSpeed = 249.0f;
+						r.hopSpeed = Q_max(249.0f, Q_min(paceNeed, 318.0f));
 						if (toEdge < 400.0f)
 							EquipKnife();
 						r.climb = false;
@@ -8683,7 +8702,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
 				bool flatOut = r.hopSpeed >= 245.0f && !DrOff(4096);
 				if (flatOut)
-					paced = speed > (r.hopSpeed >= 249.0f ? 244.0f : 232.0f);	// (249: Death Race's slime jump - every unit of pace counts)
+					paced = speed > (r.hopSpeed > 249.5f ? r.hopSpeed - 4.0f : r.hopSpeed >= 249.0f ? 244.0f : 232.0f);	// (249: Death Race's slime jump - every unit of pace counts; above it, the pace its width takes)
 				if (!paced && !flatOut && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
 					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
