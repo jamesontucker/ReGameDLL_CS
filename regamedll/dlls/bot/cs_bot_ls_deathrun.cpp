@@ -3686,8 +3686,12 @@ static bool GateShut(const Gate &g)
 	UTIL_TraceHull(g.a, g.b, ignore_monsters, human_hull, nullptr, &tr);
 	if (!tr.fStartSolid && tr.flFraction >= 1.0f)
 		return false;
-	// (something else first - the world, a crate, a twin gate: that one's own test says)
-	return tr.pHit == p->edict();
+	// (something else first - the world, a crate: that one's own test says; a twin of it - the other half of the same
+	// door, as underground's start floor - is it too)
+	if (tr.pHit == p->edict())
+		return true;
+	return tr.pHit && !FNullEnt(tr.pHit) && !FStringNull(VARS(tr.pHit)->targetname) && !FStringNull(p->pev->targetname)
+		&& FStrEq(STRING(VARS(tr.pHit)->targetname), STRING(p->pev->targetname));
 }
 
 // Death Race: what's shut across the course when the map starts - the start's door or wall, a door later on - and
@@ -5766,6 +5770,11 @@ int CCSBot::LsDraceRunTick()
 		// slime or lava next on the way, from dry floor: a running jump over it from its edge, as far as it carries - the
 		// rest waded out of at a run (above). abo's first pool is 224 across, 48 down: walked into, nobody lived
 		bool crateRun = r.crateGoal >= 0 && r.crateGoal < LsDraceCrateCount() && LsDraceCrateLive(r.crateGoal) && now < r.crateUntil;
+		// (a gate still shut near: the gate's own wait and its button first - underground's start floor is a door over
+		// the drop, and the slime under the landing read as the next step held them on it)
+		for (size_t g = 0; g < s_gates.size() && !crateRun; g++)
+			if (GateShut(s_gates[g]) && (pev->origin - s_gates[g].mid).IsLengthLessThan(900.0f))
+				crateRun = true;
 		if (!crateRun && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
 			&& (pev->flags & FL_ONGROUND))
 		{
