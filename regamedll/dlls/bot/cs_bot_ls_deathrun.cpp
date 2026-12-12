@@ -3749,11 +3749,23 @@ static void DraceGates()
 			// floor opens under the runners when its button is pressed)
 			if (hi.z - lo.z < 40.0f && !FClassnameIs(pEnt->pev, "func_door"))
 				continue;
-			for (size_t k = 0; k + 1 < chain.size(); k++)
+			// (the step of the course that goes through it, not one that only passes its corner: badday's start door got
+			// the course's first step past its end - 894 along, its line clear of the door, "open" - when the runners meet it
+			// 3000 along; a step crossing its own box first, then within a hull of it)
+			int crossK = -1;
+			for (int pass = 0; pass < 2 && crossK < 0; pass++)
+			{
+				Vector pad = pass == 0 ? Vector(0, 0, HalfHumanHeight) : Vector(16, 16, HalfHumanHeight);
+				for (size_t k = 0; k + 1 < chain.size() && crossK < 0; k++)
+				{
+					Vector a = *s_areas[chain[k]]->GetCenter() + Vector(0, 0, HalfHumanHeight), b = *s_areas[chain[k + 1]]->GetCenter() + Vector(0, 0, HalfHumanHeight);
+					if (IsIntersectingBox(a, b, lo - pad, hi + pad))
+						crossK = int(k);
+				}
+			}
+			for (size_t k = (crossK >= 0 ? size_t(crossK) : chain.size()); k + 1 < chain.size(); k++)
 			{
 				Vector a = *s_areas[chain[k]]->GetCenter() + Vector(0, 0, HalfHumanHeight), b = *s_areas[chain[k + 1]]->GetCenter() + Vector(0, 0, HalfHumanHeight);
-				if (!IsIntersectingBox(a, b, lo - Vector(16, 16, HalfHumanHeight), hi + Vector(16, 16, HalfHumanHeight)))
-					continue;
 				Gate g;
 				g.ent = pEnt;
 				g.a = a;
