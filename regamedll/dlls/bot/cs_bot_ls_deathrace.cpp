@@ -536,6 +536,27 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		Vector2D away;
 		float now = LsBoxDist2D(o, k.lo, k.hi, &away) - 16.0f;
 		float soon = LsBoxDist2D(ahead, k.lo, k.hi) - 16.0f;
+		// (now and then one misjudged - a weak runner's, a reckless one's, almost never a top player's: no berth from it,
+		// a drift its way, and it may be the one that kills him. The user's call, 2026-12-12: some break a death crate)
+		{
+			int ci = int(&k - &s_lsCrates[0]);
+			int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+			unsigned int h = unsigned(bot->entindex() * 2654435761u) ^ unsigned(ci * 40503u) ^ unsigned(seed * 9973u);
+			h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+			float roll = float(h % 100000u) / 100000.0f;
+			float sk = me->LsSkill(), ag = me->LsAggro();
+			float p = 0.004f * (1.0f - sk) * (1.0f - sk) + 0.0015f * ag * (1.0f - sk) + 0.0002f;
+			if (roll < p)
+			{
+				if (now < 40.0f)
+				{
+					wx -= 60.0f * away.x;
+					wy -= 60.0f * away.y;
+					changed = true;
+				}
+				continue;
+			}
+		}
 		if (Q_min(now, soon) >= margin)
 			continue;
 		// (the part of the move toward it goes; right at it, a step away as well)
@@ -588,6 +609,7 @@ struct LsDraceLife
 	float heldAt = -99.0f;
 	int uses[LSC_KINDS] = {};		// crates of each kind it got this life
 	int picks = 0;					// good crates this round
+	int crateDeaths = 0;			// death crate deaths this round (not sacrifices)
 	Vector last;
 	Vector stillFrom;				// where it was when it last moved off
 	float stillSince = 0.0f;
@@ -604,6 +626,7 @@ struct LsDraceRound
 	bool summed = false;
 	char finisher[32] = "";
 	bool finisherBot = false;
+	int finisherIdx = -1;
 	float finishAt = 0.0f;
 	int runners = 0;
 	int passes = 0, crateDeaths = 0, otherDeaths = 0, playerDeaths = 0, stuck = 0, picks = 0, sacrifices = 0;
@@ -698,6 +721,33 @@ static void LsDraceSum(const char *why)
 				Q_snprintf(none + Q_strlen(none), sizeof(none) - Q_strlen(none), "%s%d", none[0] ? " " : "", i);
 		}
 	}
+	// (by skill band - top 0.75 up, mid, low under 0.4 - and front half against back half by the way left: crates each, and
+	// the death crate deaths; the user's bar: leaders and the skilled take more, the weak break a death crate now and then)
+	{
+		float LsDraceToEndOf(CBasePlayer *p);
+		int bn[3] = { 0, 0, 0 }, bp[3] = { 0, 0, 0 }, bd[3] = { 0, 0, 0 };
+		std::vector<std::pair<float, int>> order;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p->m_iTeam != CT || !p->IsBot())
+				continue;
+			float sk = static_cast<CCSBot *>(p)->LsSkill();
+			int b = sk >= 0.75f ? 0 : (sk >= 0.4f ? 1 : 2);
+			bn[b]++;
+			bp[b] += s_lsLife[i].picks;
+			bd[b] += s_lsLife[i].crateDeaths;
+			float t = R.finisherIdx == i ? -1.0f : LsDraceToEndOf(p);
+			order.push_back(std::make_pair(t < 0.0f && R.finisherIdx != i ? 1e9f : t, s_lsLife[i].picks));
+		}
+		std::sort(order.begin(), order.end());
+		int half = int(order.size()) / 2, fp = 0, tp = 0;
+		for (size_t k = 0; k < order.size(); k++)
+			(int(k) < half ? fp : tp) += order[k].second;
+		CONSOLE_ECHO("ls_drace round %d crates by skill: top %d bots avg %.2f deaths %d, mid %d avg %.2f deaths %d, low %d avg %.2f deaths %d; front half avg %.2f, back half avg %.2f\n",
+			R.number, bn[0], bn[0] ? float(bp[0]) / bn[0] : 0.0f, bd[0], bn[1], bn[1] ? float(bp[1]) / bn[1] : 0.0f, bd[1], bn[2], bn[2] ? float(bp[2]) / bn[2] : 0.0f, bd[2],
+			half ? float(fp) / half : 0.0f, int(order.size()) - half ? float(tp) / (int(order.size()) - half) : 0.0f);
+	}
 	const char *end = R.finisher[0] ? "winbut" : (alive == 1 ? "survivor" : (alive == 0 ? "all-dead" : "time"));
 	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d; sacrifices %d (%s); no crate: %s\n",
 		R.number, STRING(gpGlobals->mapname), end, R.finisher, R.finisherBot ? 1 : 0, R.finishAt, R.runners, alive, R.picks, bots ? minPicks : 0,
@@ -729,6 +779,7 @@ void LsDraceStep()
 			for (int k = 0; k < LSC_KINDS; k++)
 				s_lsLife[i].uses[k] = 0;
 			s_lsLife[i].picks = 0;
+			s_lsLife[i].crateDeaths = 0;
 			s_lsLife[i].stuckNoted = false;
 			s_lsLife[i].stillSince = now;
 			s_lsLife[i].close.clear();
@@ -752,6 +803,7 @@ void LsDraceStep()
 			{
 				Q_strlcpy(R.finisher, STRING(pWho->pev->netname));
 				R.finisherBot = static_cast<CBasePlayer *>(pWho)->IsBot();
+				R.finisherIdx = pWho->entindex();
 			}
 			else
 				Q_strlcpy(R.finisher, "?");
@@ -802,6 +854,7 @@ void LsDraceStep()
 			else if (crate >= 0)
 			{
 				R.crateDeaths++;
+				s_lsLife[i].crateDeaths++;
 				CONSOLE_ECHO("ls_drace: death crate death \"%s\" at %.0f %.0f %.0f (crate #%d at %.0f %.0f %.0f) %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z,
 					crate, s_lsCrates[crate].mid.x, s_lsCrates[crate].mid.y, s_lsCrates[crate].mid.z, now - R.start);
 				if (p->IsBot())

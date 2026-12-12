@@ -5556,6 +5556,9 @@ static float DraceToEnd(CBasePlayer *p)
 	return i >= 0 ? s_toEnd[i] : -1.0f;
 }
 
+// (the round summary's leaders and trailers)
+float LsDraceToEndOf(CBasePlayer *p) { return DraceToEnd(p); }
+
 // A button pressed as a player does it: walked up to (its face), looked at, use. False while it's still on its
 // way (a path to spot), true while it's at it (LsDrPostUpdate steps, looks and uses)
 bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
@@ -5641,9 +5644,12 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 {
 	int idx = entindex();
 	float greed = 0.3f + 0.7f * LsTrait(0x4d04);
-	// (none yet this round: it looks further, the leader too, and a little back - every runner gets one on the way)
-	bool none = LsDracePicks(idx) == 0;
-	float reach = (170.0f + 330.0f * greed) * (none ? 1.7f : (leader ? 0.55f : 1.0f));
+	// (natural, no crate for every runner: the better ones read the crates and reach for more of them, and the ones out
+	// front meet them first - a runner falling behind may end the round with none. The user's call, 2026-12-12)
+	float skill = GetProfile() ? GetProfile()->GetSkill() : 0.5f;
+	bool none = false;
+	(void)leader;
+	float reach = (120.0f + 300.0f * greed) * (0.6f + 0.7f * skill);
 	// (a wall of death crates ahead that only a gun or an HE opens, and neither in hand: an uzi or an HE is worth a
 	// long way, even back a little)
 	float wallNear = -1.0f;
