@@ -2016,13 +2016,12 @@ static float WallBase(const CrateLink &l)
 	}
 	return base < 1e8f ? base : l.floorZ;
 }
+// (every live death crate of it blocks: ducking under one left standing over a hole - simple's four-high wall with
+// its bottom row shot - had the runners stuck at the hole, 30 a round; it's shot or broken whole)
 static bool WallBlocks(const CrateLink &l, int c)
 {
-	if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
-		return false;
-	Vector lo, hi;
-	LsDraceCrateBox(c, &lo, &hi);
-	return lo.z < WallBase(l) + 40.0f;
+	(void)l;
+	return LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c);
 }
 // (and one low enough to have to duck under)
 static bool WallLow(const CrateLink &l)
