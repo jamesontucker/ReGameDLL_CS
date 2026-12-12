@@ -509,7 +509,12 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		margin = Q_min(margin, Q_max(0.5f, room - 0.5f));
 	Vector o = bot->pev->origin;
 	Vector2D v = bot->pev->velocity.Make2D();
-	Vector ahead = o + Vector(v.x, v.y, 0.0f) * 0.18f;
+	// (swimming: it drifts and turns late - toronto's pool has death crates under its water, and runners swimming its
+	// gaps brushed them: a wider berth and a longer look ahead in water)
+	bool swim = bot->pev->waterlevel >= 2;
+	if (swim && room < 0.0f)
+		margin = Q_max(margin, 22.0f);
+	Vector ahead = o + Vector(v.x, v.y, 0.0f) * (swim ? 0.4f : 0.18f);
 	float zlo = o.z - HalfHumanHeight - 8.0f, zhi = o.z + HalfHumanHeight + 8.0f;
 	if (bot->pev->velocity.z < -50.0f)
 		zlo -= 24.0f;	// (falling: what's below too)
