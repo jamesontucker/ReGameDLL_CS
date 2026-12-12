@@ -6026,6 +6026,10 @@ int CCSBot::LsDraceRunTick()
 						else if (theirEdge >= -4.0f && theirEdge < toEdge - 8.0f && lat < 96.0f && p->pev->velocity.Make2D().IsLengthGreaterThan(60.0f))
 							busy = true;	// (on its run-up, ahead)
 					}
+					// (a speed crate's pace on: it lasts a few seconds - go now; abo's runner backed off, waited its turn, and its
+					// speed was gone before the jump)
+					if (busy && pev->maxspeed > 300.0f)
+						busy = false;
 					if (busy)
 					{
 						r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
@@ -6043,16 +6047,17 @@ int CCSBot::LsDraceRunTick()
 					// lip, the runner came down in the slime - and the run-up for it: back off first when it stands close)
 					float paceNeed = across > 0.0f ? (across - 16.0f) / 0.66f + 8.0f : 0.0f;
 					float along = DotProduct(pev->velocity.Make2D(), d);
-					if (paceNeed > 252.0f && toEdge < 150.0f && along < 120.0f && now >= r.runUpUntil)
+					if (paceNeed > 252.0f && toEdge < 70.0f && along < 120.0f && now >= r.runUpUntil)
 					{
-						r.runUpUntil = now + 2.0f;
-						r.runUpBackUntil = now + 0.9f;
+						r.runUpUntil = now + 1.5f;
+						r.runUpBackUntil = now + 0.6f;
 					}
-					if (now < r.runUpBackUntil && toEdge < 230.0f)
+					// (a short run-up: from a standstill a runner is at full pace in a fifth of a second, 40 units)
+					if (now < r.runUpBackUntil && toEdge < 110.0f)
 					{
 						r.holdUntil = Q_max(r.holdUntil, now + 0.15f);
 						r.holdLook = far;
-						r.stepTo = takeoff - Vector(d.x, d.y, 0.0f) * 240.0f;
+						r.stepTo = takeoff - Vector(d.x, d.y, 0.0f) * 120.0f;
 						r.stepUntil = now + 0.15f;
 						LsWhy("drace: backs off for a run at the slime");
 						return 1;
