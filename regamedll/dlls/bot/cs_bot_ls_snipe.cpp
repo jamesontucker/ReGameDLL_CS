@@ -708,6 +708,8 @@ void CCSBot::LsArrivalPostUpdate()
 // moment the bot's put beside them, on the same floor, with nothing between
 extern cvar_t cv_bot_ls_drtest2, cv_bot_ls_drtest3;	// (cs_bot_ls_deathrun.cpp)
 bool LsDrDeadlySpot(const Vector &floor);
+bool LsZePass(edict_t *pA, edict_t *pB);	// (cs_bot_ls_ze.cpp)
+
 void CCSBot::LsUnstackTick()
 {
 	Claim &c = s_claim[entindex()];
@@ -744,6 +746,11 @@ void CCSBot::LsUnstackTick()
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
 			if (!p || p == this || !p->IsAlive() || p->pev->solid != SOLID_SLIDEBOX)
+				continue;
+			// (two Zombie Escape players who pass through each other aren't stuck: humans walk through each other there, and
+			// one was set down 36-108 units aside whenever it met another: "out of a stack" in 5-11% of the humans' traced thinks on
+			// ze_armyescape_b10_v2, ze_moon_palace_b3 and ze_jurassicpark4)
+			if (LsZePass(edict(), p->edict()))
 				continue;
 			in = pev->absmin.x + 4.0f < p->pev->absmax.x - 4.0f && pev->absmax.x - 4.0f > p->pev->absmin.x + 4.0f
 				&& pev->absmin.y + 4.0f < p->pev->absmax.y - 4.0f && pev->absmax.y - 4.0f > p->pev->absmin.y + 4.0f

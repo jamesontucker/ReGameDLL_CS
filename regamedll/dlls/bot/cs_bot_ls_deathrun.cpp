@@ -5026,6 +5026,12 @@ static bool LsDrFloorThere(const CNavArea *area, const Vector &nearPos, float st
 			{
 				TraceResult tr;
 				float az = area->GetZ(&spots[k]);
+				// (or water under where the floor was: dropped into and swum - ze_armyescape_b10_v2's hatch over the pump room
+				// (*26, shot out) has only the pool 92 under it, and the humans stood at its edge waiting for the floor, 5% of
+				// their traced time)
+				UTIL_TraceLine(Vector(spots[k].x, spots[k].y, az + 8.0f), Vector(spots[k].x, spots[k].y, az - 400.0f), ignore_monsters, nullptr, &tr);
+				if (!tr.fStartSolid && tr.flFraction < 1.0f && POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 4.0f)) == CONTENTS_WATER)
+					return true;
 				UTIL_TraceHull(Vector(spots[k].x, spots[k].y, az + 18.0f + 30.0f), Vector(spots[k].x, spots[k].y, az + 18.0f - 30.0f), ignore_monsters, head_hull, nullptr, &tr);
 				if (!tr.fStartSolid && tr.flFraction < 1.0f && (FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0)))
 					return true;
