@@ -118,6 +118,7 @@ extern cvar_t cv_bot_ls_tele_dropin;
 extern cvar_t cv_bot_ls_ze_fragile_cost;
 extern cvar_t cv_bot_ls_ze_ladder_queue;
 extern cvar_t cv_bot_ls_ze_beam;
+extern cvar_t cv_bot_ls_ze_fence;
 extern cvar_t cv_bot_ls_nav_boost;
 extern cvar_t cv_bot_ls_learn_dbg;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive, cv_bot_ls_vcombat;
@@ -220,6 +221,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_fragile_cost);
 	CVAR_REGISTER(&cv_bot_ls_ze_ladder_queue);
 	CVAR_REGISTER(&cv_bot_ls_ze_beam);
+	CVAR_REGISTER(&cv_bot_ls_ze_fence);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)

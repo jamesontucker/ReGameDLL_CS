@@ -71,6 +71,8 @@ cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "20000", FCVAR_SE
 // (humans queue at a ladder someone's on, guns back the way they came; 0 off)
 // (along the middle of a beam the nav marks precise; 0 off)
 cvar_t cv_bot_ls_ze_beam = { "bot_ls_ze_beam", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (keeps a body off a deadly hurt that's always on - an electric fence - by its move, not only its path; 0 off)
+cvar_t cv_bot_ls_ze_fence = { "bot_ls_ze_fence", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_ze_ladder_queue = { "bot_ls_ze_ladder_queue", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
@@ -5407,6 +5409,14 @@ void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	if (!bot || !bot->IsBot() || !bot->IsAlive() || bot->pev->waterlevel < 2 || cv_bot_ls_swim.value <= 0.0f)
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
+	// (out of air - under, with less than 6 of its 12 s left: up, whatever the path says. A human in ze_jurassicpark4's
+	// lake by the heli pad with its path's next point on the bottom, or no path, sank and drowned there - three in one
+	// round at z -1100)
+	if (bot->pev->waterlevel >= 3 && bot->pev->air_finished - gpGlobals->time < 6.0f)
+	{
+		*buttons |= IN_JUMP;
+		return;
+	}
 	Vector want;
 	bool have = false;
 	CBasePlayer *pFoe = me->GetEnemy();
@@ -5455,6 +5465,22 @@ void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sho
 	}
 	if (me->IsOnLadder() || me->IsUsingLadder())
 		return;
+	// (a deadly hurt that's always on, a body's edge within 8 of it: nothing of the move goes toward it, and a step away -
+	// ze_jurassicpark4's electric fence: humans rounding its end cut the corner into the wire, stood there stuck and
+	// died, three or four a run, whatever the path's cost beside it)
+	Vector away;
+	if (cv_bot_ls_ze_fence.value > 0.0f && LsIoHurtNear(me->pev->origin, 8.0f, &away))
+	{
+		float fy = me->pev->v_angle.y * float(M_PI / 180.0);
+		Vector f2(cosf(fy), sinf(fy), 0.0f), r2(sinf(fy), -cosf(fy), 0.0f);
+		Vector m = f2 * *forward + r2 * *strafe;
+		float in = -DotProduct(m, away);
+		if (in > 0.0f)
+			m = m + away * in;
+		m = m + away * 120.0f;
+		*forward = DotProduct(m, f2);
+		*strafe = DotProduct(m, r2);
+	}
 	if (ZeStepDrive(me, forward, strafe, buttons))
 		return;
 	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
