@@ -6031,7 +6031,12 @@ int CCSBot::LsDraceRunTick()
 				// (no gun, no HE anywhere it can get, and nobody opening it a long while: one of those waiting walks into it -
 				// a death crate breaks at the touch that kills, and the rest go through, as a pub's runners settle it.
 				// One a round, the same one for all of them to agree on)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f)
+				// (one at a time, the whole race: then the wall's chance to open before another - simple's runners at its
+				// wide wall picked one each per crate they faced, two or three a round)
+				static float s_lastSacrifice = -99.0f;
+				if (s_lastSacrifice > now + 1.0f)
+					s_lastSacrifice = -99.0f;	// (a new map: the clock went back)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f)
 				{
 					int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
 					int pick = -1, pickKey = 1 << 30;
@@ -6052,6 +6057,7 @@ int CCSBot::LsDraceRunTick()
 					}
 					if (pick == idx)
 					{
+						s_lastSacrifice = now;
 						r.sacrificeUntil = now + 8.0f;
 						LsTraceNote("drace: walks into the wall to open it");
 					}
