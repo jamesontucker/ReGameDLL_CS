@@ -5974,6 +5974,48 @@ int CCSBot::LsDraceRunTick()
 							}
 						}
 					}
+					// (straight across from where it stands, when the lip runs on beside the takeoff: abo's pit is 500 long, and
+					// runners off the speed crate at its end ran slant to the one takeoff by the path, slow along the jump, and
+					// came down in the slime. Its own line, if dry floor is at its lip and across at the same width)
+					{
+						Vector2D side(-d.y, d.x);
+						float lat = DotProduct(pev->origin.Make2D() - takeoff.Make2D(), side);
+						if (Q_fabs(lat) > 16.0f && Q_fabs(lat) < 400.0f)
+						{
+							Vector t2(takeoff.x + side.x * lat, takeoff.y + side.y * lat, takeoff.z);
+							float gz2;
+							Vector gn2;
+							bool ok = GroundBelow(t2 + Vector(0, 0, 24.0f), 24.0f + StepHeight, &gz2, &gn2) && Q_fabs(gz2 - takeoff.z) < StepHeight
+								&& LsDraceWater(Vector(t2.x, t2.y, gz2 + 2.0f)) != CONTENTS_SLIME && LsDraceWater(Vector(t2.x, t2.y, gz2 + 2.0f)) != CONTENTS_LAVA;
+							// (wet just past its lip, and dry floor across within what the path's own takeoff has)
+							Vector q1(t2.x + d.x * 24.0f, t2.y + d.y * 24.0f, t2.z);
+							int w1 = 0;
+							if (ok && GroundBelow(q1 + Vector(0, 0, 24.0f), 120.0f, &gz2, &gn2))
+								w1 = LsDraceWater(Vector(q1.x, q1.y, gz2 + 2.0f));
+							ok = ok && (w1 == CONTENTS_SLIME || w1 == CONTENTS_LAVA);
+							float across2 = -1.0f;
+							for (float a = 24.0f; ok && a <= 420.0f; a += 8.0f)
+							{
+								Vector q(t2.x + d.x * a, t2.y + d.y * a, t2.z);
+								if (GroundBelow(q + Vector(0, 0, 40.0f), 40.0f + StepHeight, &gz2, &gn2) && gz2 > t2.z - StepHeight)
+								{
+									int w = LsDraceWater(Vector(q.x, q.y, gz2 + 2.0f));
+									if (w != CONTENTS_SLIME && w != CONTENTS_LAVA)
+									{
+										across2 = a;
+										break;
+									}
+								}
+							}
+							if (ok && across2 > 0.0f && (across < 0.0f || across2 <= across + 16.0f))
+							{
+								takeoff = t2;
+								far = Vector(far.x + side.x * lat, far.y + side.y * lat, far.z);
+								across = across2;
+							}
+						}
+					}
+					toEdge = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), d);
 					float paceCan = Q_min(pev->maxspeed, 320.0f);
 					if (across > 0.0f && across - 16.0f > 0.66f * paceCan)
 					{
