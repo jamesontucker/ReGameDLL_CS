@@ -1,6 +1,7 @@
 /*
 *
 *   Loner-Strike: Tactics (maps/<map>.lsp) - plans people make for a map, that the bots carry out
+*   (with none: maps/<map>.<bot_ls_plans_fallback>.lsp when that's set - the app's era playbooks for the top bot styles)
 *   (bot_ls_plans_file <name>: maps/<map>.<name>.lsp instead, read only - Career's per-night file)
 *   (the app's Tactics page; docs/notes/Tactics.md). No file, or bot_ls_plans 0: the bots play as
 *   they always did.
@@ -10,11 +11,11 @@
 *   lsp 1
 *   throw id=1 kind=smoke at=x,y,z view=pitch,yaw vel=x,y,z pv=x,y,z land=x,y,z how=stand|duck|jump|run name=...
 *   plan t|ct [when=any|pistol|broke] [often=never|rarely|normal|often] [modes=a,b] [size=] [min=]
-*        [extras=big|even|free|1-4] [buy=save|force] [deadline=secs] [limit=times a half] [hit=x,y,z hits=2] name=Long split
+*        [extras=big|even|free|1-5] [buy=save|force] [deadline=secs] [limit=times a half] [hit=x,y,z hits=2] name=Long split
 *   group 3 [for=awp|entry|support|lurk|bomb|caller|anchor|rotator] [pri=1-9] [need=1] [gun=awp|rifle|smg|cheap|save]
 *        [move=walk] [knife=1] [job=entry|trade|flank|bait|alive] [rotate=never] name=Long
 *   who name=...                        (the group before it: a bot by name, if it's there)
-*   stop x y z [do=go|wait|hold] [for=secs] [until=secs into the round] [group=1-4] [or=contact,kill,smoke]
+*   stop x y z [do=go|wait|hold] [for=secs] [until=secs into the round] [group=1-5] [or=contact,kill,smoke]
 *        [throw=flash,smoke,he,#1] [on=contact] [yaw=]       (a group's first: where it sets off from)
 *   post x y z [yaw=]                   (the group's spots once the bomb's down: Ts hold them, CTs meet there first)
 *   finish name=...                     (the plan's an early part: the caller picks one of these after it)
@@ -40,10 +41,13 @@
 #include <algorithm>
 
 cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };
+// a map with no maps/<map>.lsp of its own plays maps/<map>.<this>.lsp when it's set and there (the app's era
+// playbooks for the top bot styles: "era"; the person's own Tactics always win)
+cvar_t cv_bot_ls_plans_fallback = { "bot_ls_plans_fallback", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
 // (another plan file for this map: maps/<map>.<this>.lsp instead of maps/<map>.lsp, letters, digits and
 // underscores only; empty: the map's own. Career writes a night's two clans' plans there, one file a half)
-cvar_t cv_bot_ls_plans_file = { "bot_ls_plans_file", "", FCVAR_SERVER, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
+cvar_t cv_bot_ls_plans_file = { "bot_ls_plans_file", "", FCVAR_SERVER, 0.0f, nullptr };
 // bot friends (gm_tactics): "<odds> <id> <id> ...": the listed bots go along with a person's call at these odds
 // instead of the team's (still never a guarantee; "" for no friends)
 cvar_t cv_bot_ls_plan_friends = { "bot_ls_plan_friends", "", 0, 0.0f, nullptr };
@@ -147,7 +151,7 @@ enum { X_AUTO, X_BIG, X_EVEN, X_FREE, X_GROUP };			// (X_GROUP + a group)
 static const char *const s_howName[] = { "stand", "duck", "jump", "run" };
 static const char *const s_slotName[PB_SLOTS] = { "pistol", "won", "lost", "gun", "slump", "last" };
 
-static const int MAX_PLANS = 64, MAX_GROUPS = 4, MAX_STOPS = 12, MAX_THROWS = 64, MAX_FINISH = 6, MAX_BOOK = 32;
+static const int MAX_PLANS = 128, MAX_GROUPS = 5, MAX_STOPS = 12, MAX_THROWS = 64, MAX_FINISH = 6, MAX_BOOK = 64;	// (a group a player; the era books hold 64+ plans)
 static const int MAX_FILE = 256 * 1024;
 static const int NAME_LEN = 40;
 
@@ -852,6 +856,12 @@ bool P::ReadFile(std::string *out)
 		Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
 	int len = 0;
 	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	const char *fb = cv_bot_ls_plans_fallback.string;
+	if (!data && fb && fb[0] && Q_strlen(fb) < 32 && !Q_strchr(fb, '/') && !Q_strchr(fb, '\\') && !Q_strchr(fb, '.'))
+	{
+		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), fb);
+		data = LOAD_FILE_FOR_ME(rel, &len);
+	}
 	if (!data)
 		return false;
 	out->assign((const char *)data, (size_t)Q_max(0, Q_min(len, MAX_FILE)));
@@ -1017,7 +1027,7 @@ void P::Parse(const std::string &text)
 				p.least = clamp(Q_atoi(key("min")), 0, 32);
 				v = key("extras");
 				p.extras = !Q_stricmp(v, "big") ? X_BIG : !Q_stricmp(v, "even") ? X_EVEN : !Q_stricmp(v, "free") ? X_FREE
-					: (v[0] >= '1' && v[0] <= '4' && !v[1]) ? X_GROUP + v[0] - '1' : X_AUTO;
+					: (v[0] >= '1' && v[0] < '1' + MAX_GROUPS && !v[1]) ? X_GROUP + v[0] - '1' : X_AUTO;
 				v = key("buy");
 				p.buy = !Q_stricmp(v, "save") ? G_SAVE : !Q_stricmp(v, "force") ? G_CHEAP : G_ANY;
 				p.hasHit = ReadVec(key("hit"), &p.hit);
@@ -1080,7 +1090,7 @@ void P::Parse(const std::string &text)
 				if (!ReadFloats(key("until"), &s.until, 1) || s.until < 0.0f || s.until > 600.0f)
 					s.until = 0.0f;
 				v = key("group");
-				s.group = (v[0] >= '1' && v[0] <= '4' && !v[1]) ? v[0] - '1' : -1;
+				s.group = (v[0] >= '1' && v[0] < '1' + MAX_GROUPS && !v[1]) ? v[0] - '1' : -1;
 				std::string ors = key("or");
 				s.orBits = (InList(ors, "contact") ? OR_CONTACT : 0) | (InList(ors, "kill") ? OR_KILL : 0) | (InList(ors, "smoke") ? OR_SMOKE : 0);
 				v = key("yaw");
@@ -1371,6 +1381,12 @@ P::Plan *P::PickWeighted(int team, int kind)
 // the half's or the match's last round, or either side one win from it
 bool P::LastRound()
 {
+	// (a match run by gm_scrim keeps mp_maxrounds at 0 and says so itself: its half's last round or a match point)
+	static cvar_t *scrimLast = nullptr;
+	if (!scrimLast)
+		scrimLast = CVAR_GET_POINTER("gm_scrim_last");
+	if (scrimLast && scrimLast->value > 0.0f)
+		return true;
 	CHalfLifeMultiplay *g = CSGameRules();
 	if (g->m_iMaxRounds > 0 && g->m_iMaxRounds - g->m_iTotalRoundsPlayed == 1)
 		return true;
@@ -1382,9 +1398,19 @@ bool P::PickBook(int team, int kind, Plan **out, std::string *why)
 {
 	Memory &m = s_mem[Slot(team)];
 	const Book &b = s_book[Slot(team)];
+	// (a line fits when its plan is allowed and made for this kind of round: an eco plan isn't a full buy's, a gun plan
+	// isn't a broke round's; on a broke round the slot's broke plans come first)
+	auto fits = [&](const BookLine &l, bool brokeOnly) {
+		if (l.name.empty())
+			return !brokeOnly;
+		Plan *p = Find(team, l.name);
+		if (!p || !Allowed(*p) || !(p->when == PW_ANY || p->when == kind))
+			return false;
+		return !brokeOnly || p->when == PW_BROKE;
+	};
 	auto has = [&](int slot) {
 		for (const BookLine &l : b.lines)
-			if (l.slot == slot && (l.name.empty() || (Find(team, l.name) && Allowed(*Find(team, l.name)))))
+			if (l.slot == slot && fits(l, false))
 				return true;
 		return false;
 	};
@@ -1399,9 +1425,20 @@ bool P::PickBook(int team, int kind, Plan **out, std::string *why)
 		slot = PB_SLUMP;
 	if (!has(slot))
 		return false;
+	// (a broke round takes only the slot's broke plans when one of them is a normal or often one; broke plans the
+	// book only has at "rarely" - a CT save, say - go into the draw with the rest at their weight instead)
+	bool brokeOnly = false;
+	if (kind == PW_BROKE)
+		for (const BookLine &l : b.lines)
+			if (l.slot == slot && fits(l, true))
+			{
+				Plan *p = Find(team, l.name);
+				if (p && p->often >= 2)
+					brokeOnly = true;
+			}
 	std::vector<const BookLine *> lines;
 	for (const BookLine &l : b.lines)
-		if (l.slot == slot && (l.name.empty() || (Find(team, l.name) && Allowed(*Find(team, l.name)))))
+		if (l.slot == slot && fits(l, brokeOnly))
 			lines.push_back(&l);
 	const BookLine *pick = nullptr;
 	if (slot == PB_GUN && b.order)
@@ -1508,6 +1545,7 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	if (!keepRecord)
 		s.first = p.name;
 	s.plan = p;
+	s.plan.deadline = LsDoctrineDeadline(team, p.when != PW_ANY || p.buy != 0, p.deadline);	// (era timing: cs_bot_ls_doctrine.cpp)
 	s.on = true;
 	s.assigned = false;
 	// (a stop the nav has no way to from the side's spawn - a post inside a shut cell block, a typo: noted once,
@@ -4652,6 +4690,7 @@ bool CCSBot::LsPlanHoldYaw(float *yaw) const
 void LsPlansRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_plans);
+	CVAR_REGISTER(&cv_bot_ls_plans_fallback);
 	CVAR_REGISTER(&cv_bot_ls_throw_fix);
 	CVAR_REGISTER(&cv_bot_ls_plans_file);
 	CVAR_REGISTER(&cv_bot_ls_plan_friends);

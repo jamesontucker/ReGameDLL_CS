@@ -105,7 +105,7 @@ float CCSBot::LsNadeUse()
 // Where a grenade thrown with the view at (pitch, yaw) goes off: its arc and bounces, roughly
 // as the engine moves it (half gravity, walls take most of the push out of it, a roll along
 // the floor). Flash and HE go off after 1.5 s; a smoke once it's down after that
-static Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
+Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
 {
 	// (as the grenade code turns the view into a throw: aimed up a little, faster aimed higher)
 	float tp = (pitch < 0.0f) ? -10.0f + pitch * (80.0f / 90.0f) : -10.0f + pitch * (100.0f / 90.0f);
@@ -671,6 +671,10 @@ void CCSBot::LsNadeUpdate()
 	float use = LsNadeUse();
 	int team = LsTeamSlot(m_iTeam);
 
+	// (era doctrine's throws: info HEs, HE stacks, retake nades - cs_bot_ls_doctrine.cpp)
+	if (LsDoctrineNades())
+		return;
+
 	// a T smoke on the way CTs come into the site it's heading for
 	int site = LsNadeSite();
 	if (site >= 0 && !m_lsNadeSmokeRolled && now >= m_lsNadeRetryAt && LsHasNade(WEAPON_SMOKEGRENADE) && elapsed > 5.0f && !LsWithin(s_lsTeamNadeAt[team][LS_SMOKE], 12.0f))
@@ -731,21 +735,34 @@ void CCSBot::LsNadeUpdate()
 		bool newCorner = !m_lsNadeCornerRolled || (corner - m_lsNadeCornerAt).IsLengthGreaterThan(200.0f);
 		if (newCorner && dist > 150.0f && dist < 900.0f && LsNadeHot(beyond) && !LsWithin(s_lsTeamNadeAt[team][LS_FLASH], 2.5f))
 		{
-			m_lsNadeCornerRolled = true;
-			m_lsNadeCornerAt = corner;
-
-			// more often with teammates to go in with (it's for them too); a match always
-			// flashes in with the team
-			float chance = use * (GetNearbyFriendCount() > 0 ? 0.8f : 0.45f);
-			Vector aim, burst;
-			bool seen = true;
-			if (RANDOM_FLOAT(0.0f, 1.0f) < chance && LsPlanFlash(corner, beyond, &aim, &burst, &seen)
-				&& LsFlashSafe(burst, false))
+			// (era doctrine: a pop flash at the corner, thrown right before going round it - cs_bot_ls_doctrine.cpp)
+			int pop = LsDoctrinePopFlash(corner, beyond, dist);
+			if (pop == 1)
 			{
+				m_lsNadeCornerRolled = true;
+				m_lsNadeCornerAt = corner;
 				s_lsTeamNadeAt[team][LS_FLASH] = now;
-				m_lsNadeBurst = burst;
-				LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(5.0f, 10.0f));
 				return;
+			}
+			// (2: not yet - it waits till it's at the corner)
+			if (pop == 0)
+			{
+				m_lsNadeCornerRolled = true;
+				m_lsNadeCornerAt = corner;
+
+				// more often with teammates to go in with (it's for them too); a match always
+				// flashes in with the team
+				float chance = use * (GetNearbyFriendCount() > 0 ? 0.8f : 0.45f);
+				Vector aim, burst;
+				bool seen = true;
+				if (RANDOM_FLOAT(0.0f, 1.0f) < chance && LsPlanFlash(corner, beyond, &aim, &burst, &seen)
+					&& LsFlashSafe(burst, false))
+				{
+					s_lsTeamNadeAt[team][LS_FLASH] = now;
+					m_lsNadeBurst = burst;
+					LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(5.0f, 10.0f));
+					return;
+				}
 			}
 		}
 	}
@@ -1138,6 +1155,8 @@ void CCSBot::LsBuyForce()
 // Grenades and the defuse kit, instead of the stock random picks
 void CCSBot::LsBuyExtras()
 {
+	if (m_lsBuyPlan == LS_SAVE && !LsWeaponMode())
+		LsDoctrineEcoNade();
 	if (m_lsBuyPlan == LS_SAVE || LsWeaponMode())
 		return;
 
@@ -1244,7 +1263,8 @@ void CCSBot::LsSaveCheck()
 	if (m_lsSaving)
 	{
 		// the odds evened up: back to playing
-		if (GetFriendsRemaining() > 0 || GetEnemiesRemaining() < 2)
+		bool teamSave = m_iTeam == CT && planted && LsDoctrineCtSave();
+		if ((GetFriendsRemaining() > 0 && !teamSave) || GetEnemiesRemaining() < (teamSave ? 1 : 2) || LsDoctrineNoSave(this))
 		{
 			m_lsSaving = false;
 			SetDisposition(ENGAGE_AND_INVESTIGATE);
@@ -1287,6 +1307,12 @@ void CCSBot::LsSaveCheck()
 			return;
 		}
 
+		// (era doctrine: a CT saving waits on the Ts' way out of the site, for a straggler - cs_bot_ls_doctrine.cpp)
+		if (m_iTeam == CT && planted && LsDoctrineExitKill())
+		{
+			SetDisposition(SELF_DEFENSE);
+			return;
+		}
 		// away from the bomb, or somewhere out of the way, only shooting if it must
 		const Vector *bomb = planted ? GetGameState()->GetBombPosition() : nullptr;
 		if (bomb && m_iTeam == CT && (*bomb - pev->origin).IsLengthLessThan(1500.0f))
@@ -1300,15 +1326,19 @@ void CCSBot::LsSaveCheck()
 		return;
 	}
 
-	if (m_lsSaveDecided || GetFriendsRemaining() > 0 || GetEnemiesRemaining() < 3 || IsDefusingBomb() || GetHostageEscortCount() > 0)
+	// (era doctrine: with the bomb down and the retake not on, the CTs save together - whatever they hold, nobody
+	// walks in alone while the others save)
+	bool teamSave = m_iTeam == CT && bombMap && planted && LsDoctrineCtSave();
+	if (m_lsSaveDecided || (GetFriendsRemaining() > 0 && !teamSave) || (GetEnemiesRemaining() < 3 && !teamSave) || IsDefusingBomb() || GetHostageEscortCount() > 0
+		|| LsDoctrineNoSave(this))
 		return;
 
 	// a gun worth keeping
 	CBasePlayerItem *pPrimary = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
-	if (!pPrimary)
+	if (!pPrimary && !teamSave)
 		return;
-	WeaponClassType kind = WeaponIDToWeaponClass(pPrimary->m_iId);
-	if (kind != WEAPONCLASS_RIFLE && kind != WEAPONCLASS_SNIPERRIFLE)
+	WeaponClassType kind = pPrimary ? WeaponIDToWeaponClass(pPrimary->m_iId) : WEAPONCLASS_PISTOL;
+	if (kind != WEAPONCLASS_RIFLE && kind != WEAPONCLASS_SNIPERRIFLE && !teamSave)
 		return;
 
 	// its side losing
@@ -1332,7 +1362,9 @@ void CCSBot::LsSaveCheck()
 	// a CT with the bomb down: a good player saves when the retake isn't on (no time to get there
 	// and defuse, four or more Ts, or three without a kit and little time to spare), and goes for
 	// it when it is; the newer ones decide more by feel either way
-	if (planted && m_iTeam == CT)
+	if (teamSave)
+		chance = LsMatch() ? 0.97f : Q_max(chance, 0.45f + 0.5f * skill);
+	else if (planted && m_iTeam == CT)
 	{
 		const Vector *bomb = GetGameState()->GetBombPosition();
 		float dist = bomb ? float((*bomb - pev->origin).Length2D()) : 1500.0f;

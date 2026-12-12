@@ -1277,6 +1277,20 @@ public:
 	void LsSaveCheck();								// alone against many late in a lost round: hide, keep the gun
 	void LsPostPlantAware();						// a CT hiding with the bomb down and time to retake: goes
 	bool LsSavingGun() const { return m_lsSaving; }
+	void LsDoctrineTick();							// era doctrine: Ts with the round won keep their guns (cs_bot_ls_doctrine.cpp)
+	void LsDoctrineEcoNade();						// era doctrine: a flash on an eco
+	int LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float dist);
+	bool LsDoctrineNades();
+	bool LsDoctrineExitKill();						// era doctrine: a saving CT on the Ts' way out of the site (true: it sees to the save)							// era doctrine's own throws (LsNadeUpdate): true when one is on its way
+	bool LsDocInfoHe();
+	bool LsDocRetakeNades();
+	void LsDocTPost();
+	void LsDocWallbang();
+	void LsDocSpawnCall();
+	void LsDocCollapse();
+	void LsDocFakeDefuse();
+	void LsDocRetakeSplit();
+	void LsDocRetakeGroup();	// era doctrine: a pop flash at the corner (1 thrown, 2 not yet: closer first, 0 the usual)
 	void LsCallBuy(int plan);						// a person's "eco" / "force" / "full buy": this buy, or the next
 	void LsAskThrow(const char *item, const Vector &at, bool urgent = false);	// a person's "flash for me", "smoke mid": that grenade, there (urgent: even mid-fight)
 	bool LsThrowUrgent() const { return gpGlobals->time < m_lsThrowUrgentUntil; }
@@ -1831,6 +1845,7 @@ private:
 	Vector m_lsThrowAt;								//   where
 	float m_lsThrowUrgentUntil = 0.0f;				//   ...asked for mid-fight (a frost into a breach): a fight doesn't call it off
 	int m_lsBuyPlan = 0;							// this round: 0 the usual buy, 1 save, 2 force
+	float m_lsDoctrineAt = 0.0f;					// next doctrine look
 	bool m_lsSaving = false;						// alone against many late on: keeping its gun
 	bool m_lsSaveDecided = false;					// decided about that this round
 	float m_lsPlantHideSince = 0.0f;				// hiding with the bomb down since (LsPostPlantAware)
@@ -2271,6 +2286,13 @@ void LsHintsStep();
 bool LsHintsCosts();
 // Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
 void LsPlansRegister();
+void LsDoctrineRegister();
+// bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
+enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256, LSD_EXITKILL = 512, LSD_FAKEDEFUSE = 1024, LSD_RETAKEECO = 2048, LSD_RETAKESPLIT = 4096, LSD_RETAKEGROUP = 8192 };
+bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
+bool LsDoctrineCtSave();						// bomb down, retake not on: the CTs save together
+bool LsDoctrineNoSave(CCSBot *me);				// bomb down on an eco round's Ts, the retake on for it: no save
+float LsDoctrineDeadline(int team, bool pistolOrBroke, float deadline);	// a T plan's default deadline (era timing)
 bool LsTradeSwingSpot(CCSBot *me, const Vector &foe, const Vector &mate, float most, Vector *out);	// a spot a short run off that sees him, not along his shot (cs_bot_ls_plans.cpp)
 bool LsPlanTrading(CCSBot *me);				// a plan's trade has it already
 void LsLightCommand();
@@ -2448,6 +2470,7 @@ bool LsSolo();
 bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): its defenders' extras
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
+Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw);	// where a grenade thrown with that view goes off (cs_bot_ls_nades.cpp)
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
 float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)

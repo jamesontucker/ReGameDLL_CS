@@ -539,7 +539,7 @@ bool LsDirectKeyValue(KeyValueData *pkvd)
 		return Refuse(pkvd, "empty command");
 
 	const char *name = s_tokens[0];
-	static const char *const BOT_CMDS[] = { "ls_bot", "ls_plan", "ls_mode", "ls_weapon", "ls_dr", "ls_air", "ls_ride", "ls_io", "ls_sj", "ls_mark" };
+	static const char *const BOT_CMDS[] = { "ls_bot", "ls_plan", "ls_mode", "ls_weapon", "ls_dr", "ls_air", "ls_ride", "ls_io", "ls_sj", "ls_mark", "ls_light" };
 	void (*run)() = nullptr;
 	bool botCmd = false;
 	for (const char *b : BOT_CMDS)

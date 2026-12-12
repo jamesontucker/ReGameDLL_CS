@@ -738,6 +738,7 @@ void CCSBot::Update()
 	{
 		LsNadeUpdate();
 		LsSaveCheck();
+		LsDoctrineTick();
 	}
 	// (Last Stand: HE grenades into the packs, whatever the bots' style)
 	else if (LsLastStand())
