@@ -2959,11 +2959,13 @@ static CNavArea *DraceAreaOut(Vector p, int axis, float sgn, Vector *at)
 static void DraceCrateLinks(size_t n)
 {
 	int crates = LsDraceCrateCount();
+	// (walls of death crates first - shot or sacrificed open; then walls of the other crates - toronto's maze of freeze
+	// crates stands between its course and its finish - which break at the touch and are walked through, a freeze and
+	// all, only where no death crate wall joins the two floors already)
+	for (int pass = 0; pass < 2; pass++)
 	for (int c = 0; c < crates && s_crateLinks.size() < 800; c++)
 	{
-		// (a wall of any crates: death crates are shot or sacrificed open; the others - toronto's maze of freeze crates
-		// stands between its course and its finish - break at the touch and are walked through, a freeze and all)
-		if (!LsDraceCrateLive(c))
+		if (!LsDraceCrateLive(c) || (LsDraceCrateKind(c) == LSC_DEATH) != (pass == 0))
 			continue;
 		Vector lo, hi;
 		LsDraceCrateBox(c, &lo, &hi);
@@ -3033,7 +3035,7 @@ static void DraceCrateLinks(size_t n)
 			bool clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
 			if (dbg)
 				CONSOLE_ECHO("ls_drace wall: crate %d: trace %s %.2f, %d crates through, death %d\n", c, tr.fStartSolid ? "start solid" : "frac", tr.flFraction, int(through.size()), death ? 1 : 0);
-			if (!clear || through.empty())
+			if (!clear || through.empty() || (pass == 0 && !death) || (pass == 1 && death))
 				continue;
 			NavDirType ab = axis == 0 ? EAST : SOUTH, ba = axis == 0 ? WEST : NORTH;
 			A->ConnectTo(B, ab);
@@ -6150,8 +6152,8 @@ int CCSBot::LsDraceRunTick()
 					s_sacrificeRound = seed;
 					s_sacrifices = 0;
 				}
-				// (two a round at most: a wall two rows deep can take a second - simple's took four some rounds)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 2)
+				// (four a round at most: simple's wide four-high wall can take that many; capped at two, it timed out rounds)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 4)
 				{
 					int pick = -1, pickKey = 1 << 30;
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
