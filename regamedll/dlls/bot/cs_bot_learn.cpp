@@ -32,6 +32,42 @@
 // failed (a map whose nav stops short: what stopped it)
 extern cvar_t cv_bot_ls_nav_drop;
 cvar_t cv_bot_ls_learn_dbg = { "bot_ls_learn_dbg", "", FCVAR_SERVER, 0.0f, nullptr };
+// Loner-Strike: stairs steeper than the learner's straight look takes - badday's finish stairs rise 16 a tread 8 deep, two up
+// for one along, within a step each: the line between two samples 25 apart meets the treads' noses and the slope check reads
+// the risers, so no nav went up them though anyone walks them. Walked here as a player would, a few units at a time, a step
+// up or down at most each time, room overhead all the way
+static bool LsStairWalk(const Vector &from, const Vector &to)
+{
+	Vector cur = from;
+	Vector2D d = (to - from).Make2D();
+	float len = d.Length();
+	if (len < 1.0f || Q_fabs(to.z - from.z) > 4.0f * StepHeight)
+		return false;
+	d = d / len;
+	for (float a = 4.0f; ; a += 4.0f)
+	{
+		bool last = a >= len;
+		Vector2D xy = last ? to.Make2D() : from.Make2D() + d * a;
+		TraceResult tr;
+		Vector top(xy.x, xy.y, cur.z + StepHeight + 1.0f);
+		UTIL_TraceLine(top, Vector(xy.x, xy.y, cur.z - StepHeight - 1.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			return false;
+		float gz = tr.vecEndPos.z;
+		// (room for a body over the new footing, and nothing between the two at the waist)
+		UTIL_TraceLine(Vector(xy.x, xy.y, gz + 1.0f), Vector(xy.x, xy.y, gz + HumanHeight - 1.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction < 1.0f)
+			return false;
+		float waist = Q_max(cur.z, gz) + HalfHumanHeight;
+		UTIL_TraceLine(Vector(cur.x, cur.y, waist), Vector(xy.x, xy.y, waist), ignore_monsters, dont_ignore_glass, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction < 1.0f)
+			return false;
+		cur = Vector(xy.x, xy.y, gz);
+		if (last)
+			return Q_fabs(cur.z - to.z) <= 2.0f;
+	}
+}
+
 static bool LsLearnDbg(const Vector &at)
 {
 	const char *b = cv_bot_ls_learn_dbg.string;
@@ -619,6 +655,14 @@ bool CCSBot::LearnStep()
 						walkable = false;
 						lsWhy = result.fStartSolid ? "trace started solid" : result.pHit ? STRING(VARS(result.pHit)->classname) : "trace hit";
 					}
+				}
+				// (Loner-Strike: refused as steep or blocked, and within a few steps' height - walked a tread at a time)
+				if (!walkable && Q_fabs(to.z - from.z) > 4.0f && Q_fabs(to.z - from.z) <= 4.0f * StepHeight && LsStairWalk(from, to))
+				{
+					walkable = true;
+					if (lsDbg)
+						CONSOLE_ECHO("learn dbg:   %s - but walked as stairs\n", lsWhy);
+					lsWhy = "stairs";
 				}
 #ifdef REGAMEDLL_FIXES
 				// if we're incrementally generating, don't overlap existing nav areas
