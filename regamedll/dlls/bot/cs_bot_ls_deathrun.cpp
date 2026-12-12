@@ -6129,11 +6129,18 @@ int CCSBot::LsDraceRunTick()
 				// (one at a time, the whole race: then the wall's chance to open before another - simple's runners at its
 				// wide wall picked one each per crate they faced, two or three a round)
 				static float s_lastSacrifice = -99.0f;
+				static int s_sacrificeRound = -1, s_sacrifices = 0;
 				if (s_lastSacrifice > now + 1.0f)
 					s_lastSacrifice = -99.0f;	// (a new map: the clock went back)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f)
+				int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+				if (seed != s_sacrificeRound)
 				{
-					int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+					s_sacrificeRound = seed;
+					s_sacrifices = 0;
+				}
+				// (two a round at most: a wall two rows deep can take a second - simple's took four some rounds)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 2)
+				{
 					int pick = -1, pickKey = 1 << 30;
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
 					{
@@ -6156,6 +6163,7 @@ int CCSBot::LsDraceRunTick()
 					if (pick == idx)
 					{
 						s_lastSacrifice = now;
+						s_sacrifices++;
 						r.sacrificeUntil = now + 8.0f;
 						LsTraceNote("drace: walks into the wall to open it");
 					}
