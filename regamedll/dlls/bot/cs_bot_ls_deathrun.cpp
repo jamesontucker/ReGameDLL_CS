@@ -4789,6 +4789,61 @@ bool LsDrTeleport(const CNavArea *area, const CNavArea *fromArea)
 }
 
 // A jump across a gap costs a little more than the walk: people take the floor when there is one
+// (Death Race) a gap link past a running jump's reach (with the drop's extra hang time) that has no floor or a hurting one
+// anywhere under its line - one jump can't make it; cached per link for the nav
+static bool DraceGapTooFar(const CNavArea *fromArea, const CNavArea *area)
+{
+	using namespace LsDr;
+	static std::map<std::pair<const CNavArea *, const CNavArea *>, bool> s_cache;
+	static int s_cacheFor = -1;
+	static std::vector<Box> s_allHurts;
+	if (s_cacheFor != g_lsNavLoads)
+	{
+		s_cacheFor = g_lsNavLoads;
+		s_cache.clear();
+		s_allHurts.clear();
+		// (every always-on hurt, the weak ones too: toronto's acid has no dmg set and still killed)
+		for (CBaseEntity *pH = nullptr; (pH = UTIL_FindEntityByClassname(pH, "trigger_hurt")) != nullptr;)
+			if (FStringNull(pH->pev->targetname) && !(pH->pev->spawnflags & 2))
+			{
+				Box hb;
+				hb.lo = pH->pev->origin + pH->pev->mins;
+				hb.hi = pH->pev->origin + pH->pev->maxs;
+				s_allHurts.push_back(hb);
+			}
+	}
+	auto key = std::make_pair(fromArea, area);
+	auto it = s_cache.find(key);
+	if (it != s_cache.end())
+		return it->second;
+	bool tooFar = false;
+	Vector bc = *area->GetCenter(), pa, pb;
+	fromArea->GetClosestPointOnArea(&bc, &pa);
+	area->GetClosestPointOnArea(&pa, &pb);
+	float drop = Q_max(0.0f, pa.z - pb.z), vz = 268.0f;
+	float reach = 250.0f * (vz + Q_sqrt(vz * vz + 1600.0f * drop)) / 800.0f + 32.0f;
+	float len = (pb - pa).Make2D().Length();
+	if (len > reach && pb.z < pa.z + 40.0f)
+	{
+		float top = Q_max(pa.z, pb.z), low = Q_min(pa.z, pb.z);
+		for (float t = 16.0f; t < len - 8.0f && !tooFar; t += 16.0f)
+		{
+			float f = t / len;
+			Vector m(pa.x + (pb.x - pa.x) * f, pa.y + (pb.y - pa.y) * f, top + 8.0f);
+			float gz;
+			Vector gn;
+			bool floor = GroundBelow(m, 8.0f + 24.0f + (top - low), &gz, &gn);
+			int w = floor ? LsDraceWater(Vector(m.x, m.y, gz + 4.0f)) : 0;
+			bool hurt = false;
+			for (const Box &hb : s_allHurts)
+				hurt = hurt || (m.x >= hb.lo.x && m.x <= hb.hi.x && m.y >= hb.lo.y && m.y <= hb.hi.y && hb.hi.z > (floor ? gz : m.z - 400.0f) && hb.lo.z < m.z);
+			tooFar = !floor || hurt || w == CONTENTS_SLIME || w == CONTENTS_LAVA;
+		}
+	}
+	s_cache[key] = tooFar;
+	return tooFar;
+}
+
 float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 {
 	using namespace LsDr;
@@ -4863,46 +4918,12 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 			return s_crateLinks[k].hurdle ? 300.0f + 2.0f * sep : 2500.0f + 2.0f * sep;
 		return 250.0f + 2.0f * sep;
 	}
-	// (Death Race: a gap past a running jump's reach, over nothing or a hurting pool - toronto's pads across its acid: the nav
-	// joined pads 225 apart, runners held at the edge and then "went for it" into the acid, four of nine deaths there. No way;
-	// the pads a jump apart are. Deathrun's own gaps as they were)
-	if (LsDraceOn())
-	{
-		Vector bc = *area->GetCenter(), pa, pb;
-		fromArea->GetClosestPointOnArea(&bc, &pa);
-		area->GetClosestPointOnArea(&pa, &pb);
-		float drop = Q_max(0.0f, pa.z - pb.z), vz = 268.0f;
-		float reach = 250.0f * (vz + Q_sqrt(vz * vz + 1600.0f * drop)) / 800.0f + 32.0f;
-		if ((pb - pa).Make2D().Length() > reach && pb.z < pa.z + 40.0f)
-		{
-			Vector m((pa.x + pb.x) * 0.5f, (pa.y + pb.y) * 0.5f, Q_max(pa.z, pb.z) + 8.0f);
-			float gz;
-			Vector gn;
-			bool floor = GroundBelow(m, 8.0f + 24.0f + (Q_max(pa.z, pb.z) - Q_min(pa.z, pb.z)), &gz, &gn);
-			int w = floor ? LsDraceWater(Vector(m.x, m.y, gz + 4.0f)) : 0;
-			// (every always-on hurt, the weak ones too: toronto's acid has no dmg set and still killed)
-			static std::vector<Box> s_allHurts;
-			static int s_allHurtsMap = -1;
-			if (s_allHurtsMap != int(gpGlobals->mapname))
-			{
-				s_allHurtsMap = int(gpGlobals->mapname);
-				s_allHurts.clear();
-				for (CBaseEntity *pH = nullptr; (pH = UTIL_FindEntityByClassname(pH, "trigger_hurt")) != nullptr;)
-					if (FStringNull(pH->pev->targetname) && !(pH->pev->spawnflags & 2))
-					{
-						Box hb;
-						hb.lo = pH->pev->origin + pH->pev->mins;
-						hb.hi = pH->pev->origin + pH->pev->maxs;
-						s_allHurts.push_back(hb);
-					}
-			}
-			bool hurt = false;
-			for (const Box &b : s_allHurts)
-				hurt = hurt || (m.x >= b.lo.x && m.x <= b.hi.x && m.y >= b.lo.y && m.y <= b.hi.y && b.hi.z > (floor ? gz : m.z - 400.0f) && b.lo.z < m.z);
-			if (!floor || hurt || w == CONTENTS_SLIME || w == CONTENTS_LAVA)
-				return -1.0f;
-		}
-	}
+	// (Death Race: a gap past a running jump's reach with nothing or a hurting pool anywhere under its line - toronto's pads
+	// across its acid: the nav joined pads 225 apart, and pad 213 to 209 over pad 211 between them - runners jumped the whole
+	// way, came down on 211 and walked off it into the acid, held at an edge and then "went for it". No way: the pads a jump
+	// apart are. Worked out once a link a nav. Deathrun's own gaps as they were)
+	if (LsDraceOn() && DraceGapTooFar(fromArea, area))
+		return -1.0f;
 	return 250.0f + 2.0f * sep;
 }
 
