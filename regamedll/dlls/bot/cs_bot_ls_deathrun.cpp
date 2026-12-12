@@ -4420,6 +4420,7 @@ struct Runner
 	Vector stepTo;					// stepping there while it holds
 	float stepUntil = 0.0f;
 	float clearSince = 0.0f;		// waiting for death crates in the way to be cleared, since
+	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
@@ -6311,6 +6312,7 @@ int CCSBot::LsDraceRunTick()
 				break;
 			if (r.clearSince <= 0.0f)
 				r.clearSince = now;
+			r.clearLastAt = now;
 			Vector2D away = (pev->origin - mid).Make2D();
 			away = away.IsLengthGreaterThan(1.0f) ? away.Normalize() : Vector2D(1, 0);
 			int gun = LsDraceGunReady(this);
@@ -6449,7 +6451,10 @@ int CCSBot::LsDraceRunTick()
 			return 1;
 		}
 	}
-	r.clearSince = 0.0f;
+	// (a moment in a lane's queue or off a step isn't the wait over: dustrun's runners went between the two at its maze's
+	// mouth and never counted the 12 s a sacrifice waits for)
+	if (now - r.clearLastAt > 3.0f)
+		r.clearSince = 0.0f;
 
 	// a good crate near the line
 	if (r.crateGoal >= LsDraceCrateCount())
@@ -7287,6 +7292,11 @@ void CCSBot::LsDrPathTick()
 							Vector2D theirFwd = p->pev->velocity.Make2D();
 							bool facing = theirFwd.IsLengthGreaterThan(20.0f) && DotProduct(theirFwd.Normalize(), fwd) < -0.4f;
 							if (facing && c > idx)
+								continue;
+							// (one standing there, not on this lane - waiting at a wall past its end: no use yielding to it; dustrun's
+							// runners stepped up and back at its maze's mouth for a round, each yielding to a body that wasn't going)
+							const Runner &o2 = s_run[c];
+							if (o2.sqLink != sq && !theirFwd.IsLengthGreaterThan(30.0f))
 								continue;
 							queue = true;
 						}
