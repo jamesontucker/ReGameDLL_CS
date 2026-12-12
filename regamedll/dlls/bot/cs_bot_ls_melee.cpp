@@ -255,14 +255,18 @@ static float LsHnsDropAhead(CCSBot *me, const Vector2D &dir)
 	for (float d : steps)
 	{
 		Vector low(me->pev->origin.x, me->pev->origin.y, feet + 20.0f);
-		Vector out = low + Vector(dir.x, dir.y, 0.0f) * d;
+		// (out to the hull's edge, not its middle: 16 past where the middle would stand - and the wall check out that
+		// far too: checked only to the middle, the edge point sat inside a wall the bot walked toward at an angle, the
+		// trace down from inside it found no floor, and the wall read as a bottomless drop - seekers held 40-60 units off
+		// every wall and ladder, 3486 holds in one 240 s hns_floppytown run, at ladder feet and roof ladder tops)
+		Vector edge = low + Vector(dir.x, dir.y, 0.0f) * (d + 16.0f);
 		TraceResult tr;
-		UTIL_TraceLine(low, out, ignore_monsters, me->edict(), &tr);
-		if (tr.flFraction < 1.0f || tr.fStartSolid)
+		UTIL_TraceLine(low, edge, ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction < 1.0f || tr.fStartSolid || POINT_CONTENTS(edge) == CONTENTS_SOLID)
 			return worst;	// (a wall: no further)
-		// (the hull's edge, not its middle: 16 out from where the middle would stand)
-		Vector edge = out + Vector(dir.x, dir.y, 0.0f) * 16.0f;
 		UTIL_TraceLine(edge, edge - Vector(0, 0, 1000.0f), ignore_monsters, me->edict(), &tr);
+		if (tr.fStartSolid || tr.fAllSolid)
+			return worst;
 		if (tr.flFraction >= 1.0f)
 			return 9999.0f;
 		if (POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 8.0f)) == CONTENTS_WATER)
@@ -270,6 +274,43 @@ static float LsHnsDropAhead(CCSBot *me, const Vector2D &dir)
 		worst = Q_max(worst, feet - tr.vecEndPos.z);
 	}
 	return worst;
+}
+
+// Where a jump that way comes down, 96-160 out (a running jump's reach): 0 on floor no more than a step or two
+// under its feet (or short of a wall), else the worst drop there (9999: none within 1000). The step test's 28-52 is
+// no use for a jump: off a roof onto a narrow ledge below, the jump carried it past the ledge to the street
+static float LsHnsJumpDrop(CCSBot *me, const Vector2D &dir)
+{
+	float feet = me->pev->origin.z - ((me->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+	Vector high(me->pev->origin.x, me->pev->origin.y, feet + 44.0f);
+	const float reach[] = { 96.0f, 128.0f, 160.0f };
+	float worst = 0.0f;
+	for (float d : reach)
+	{
+		Vector at = high + Vector(dir.x, dir.y, 0.0f) * d;
+		TraceResult tr;
+		UTIL_TraceLine(high, at, ignore_monsters, me->edict(), &tr);
+		if (tr.flFraction < 1.0f || tr.fStartSolid)
+			return worst;	// (a wall in the way: it comes down short of it)
+		UTIL_TraceLine(at, at - Vector(0, 0, 1000.0f), ignore_monsters, me->edict(), &tr);
+		if (tr.fStartSolid || tr.fAllSolid)
+			return worst;
+		if (tr.flFraction >= 1.0f)
+			return 9999.0f;
+		float drop = feet - tr.vecEndPos.z;
+		if (drop < 40.0f)
+			return 0.0f;
+		if (POINT_CONTENTS(tr.vecEndPos + Vector(0, 0, 8.0f)) != CONTENTS_WATER)
+			worst = Q_max(worst, drop);
+	}
+	return worst;
+}
+
+// A path's drop the guard won't let it take when its path means it (LsHnsBadDrop's 40) - out of Hide and Seek's
+// paths, so the two agree
+bool LsHnsNoDrop(float fallDamage)
+{
+	return fallDamage >= 40.0f && cv_bot_ls_hns_ledge.value > 0.0f && LsHnsOn();
 }
 
 // A drop it won't step off: one that kills it or near enough, one that hurts badly in a fight or chase, or
@@ -288,18 +329,177 @@ static bool LsHnsBadDrop(CCSBot *me, float drop, bool meant)
 	return dmg >= 40.0f;
 }
 
+// Its path drops here on purpose: LsIoDropMeant's test, but a ladder's foot is no drop - a seeker on its way to a
+// roof's ladder read the next point (the ladder's foot, in the street) as a drop its path meant and walked off the
+// roof beside the ladder
+bool CCSBot::LsHnsDropMeant() const
+{
+	if (m_pathLength < 2 || m_pathIndex < 0 || m_pathIndex >= m_pathLength)
+		return false;
+	float feet = pev->origin.z - HalfHumanHeight;
+	for (int i = m_pathIndex; i < m_pathLength && i <= m_pathIndex + 1; i++)
+	{
+		if (m_path[i].ladder || m_path[i].how == GO_LADDER_UP || m_path[i].how == GO_LADDER_DOWN)
+			return false;
+		if (m_path[i].pos.z < feet - 60.0f && (m_path[i].pos - pev->origin).Make2D().IsLengthLessThan(200.0f))
+			return true;
+	}
+	return false;
+}
+
+// Down the ladder its path takes, off a roof: the guard's own walk onto it. hns_floppytown's roof ladders are flush
+// with the edge and a unit thick: the guard held every seeker its brain walked to a ladder top (the drop past it is
+// the whole height - it stood over the ladder's foot, Hunt, till the round ended), and let go, the stock mount ran
+// it over the edge past the ladder to its death. As gm_botnav's mount_down: lined up on the ladder's middle a little
+// back from the edge, then a walk straight out; off the edge and not yet on it, back against the wall - the ladder
+// catches it there. True: the move is set (on the ladder, the stock descent's); false: not at a ladder top
+bool CCSBot::LsHnsLadderDown(float *forward, float *strafe)
+{
+	if (!m_pathLadder || (m_pathLadderState != APPROACH_DESCENDING_LADDER && m_pathLadderState != FACE_DESCENDING_LADDER
+		&& m_pathLadderState != MOUNT_DESCENDING_LADDER && m_pathLadderState != DESCEND_LADDER))
+		return false;
+	const Vector &top = m_pathLadder->m_top;
+	// (a short one, a drop that doesn't hurt - hns_floppytown's high roof over its ladders at 800, their tops a unit
+	// under its floor: it steps off, as the stock descent and the guard have it)
+	if (!LsHnsBadDrop(this, top.z - m_pathLadder->m_bottom.z, true))
+		return false;
+	Vector2D out = m_pathLadder->m_dirVector;	// (the side it's climbed from: off the roof, over the edge)
+	Vector2D rel = (pev->origin - top).Make2D();
+	if (rel.IsLengthGreaterThan(120.0f) || pev->origin.z < m_pathLadder->m_bottom.z + 60.0f || pev->origin.z > top.z + 120.0f)
+		return false;
+	if (IsOnLadder())
+		return true;
+	float along = DotProduct(rel, out);
+	float side = rel.x * -out.y + rel.y * out.x;
+	Vector2D want;
+	float speed;
+	if (pev->flags & FL_ONGROUND)
+	{
+		// (only up at the top: on a floor partway down - off the ladder onto a lower roof - the stock descent's, and the
+		// guard's)
+		if (m_pathLadderState == DESCEND_LADDER || Q_fabs(pev->origin.z - HalfHumanHeight - top.z) > 48.0f)
+			return false;
+		// (off its line, or past the ladder and still on the roof: back to the line 24 behind it - walked on out past
+		// a ladder, seekers went off the roof's edge beside it)
+		if (Q_fabs(side) > 6.0f || along > 4.0f)
+		{
+			// (to the ladder's middle, 24 back from its top)
+			want = (Vector2D(top.x, top.y) - out * 24.0f) - Vector2D(pev->origin.x, pev->origin.y);
+			speed = want.IsLengthGreaterThan(30.0f) ? 200.0f : 110.0f;
+		}
+		else
+		{
+			want = out;
+			speed = 110.0f;
+		}
+	}
+	else
+	{
+		// (just off the edge, not on it yet: back toward the wall it's on)
+		if (along < -24.0f || pev->origin.z < top.z - 120.0f)
+			return false;
+		want = -out;
+		speed = 250.0f;
+	}
+	if (!want.IsLengthGreaterThan(0.5f))
+		return true;
+	want.NormalizeInPlace();
+	float yaw = pev->v_angle.y * float(M_PI / 180.0);
+	Vector2D fw(cosf(yaw), sinf(yaw)), rt(sinf(yaw), -cosf(yaw));
+	*forward = DotProduct(want, fw) * speed;
+	*strafe = DotProduct(want, rt) * speed;
+	return true;
+}
+
 void LsHnsNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	if (cv_bot_ls_hns_ledge.value <= 0.0f || !LsHnsOn() || !bot->IsBot() || !bot->IsAlive() || (*forward == 0.0f && *strafe == 0.0f))
 		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
-	if (!(me->pev->flags & FL_ONGROUND) || me->IsOnLadder())
-		return;
-	// (down a drop its path means - and not mid-chase: there the edge is the hider's, not the path's)
-	bool meant = !(me->IsAttacking() || me->IsEnemyVisible()) && me->LsIoDropMeant();
 	float yaw = me->pev->v_angle.y * float(M_PI / 180.0);
 	float c = cosf(yaw), s = sinf(yaw);
 	Vector2D fw(c, s), rt(s, -c);
+	// (down a drop its path means - and not mid-chase: there the edge is the hider's, not the path's)
+	bool meant = !(me->IsAttacking() || me->IsEnemyVisible()) && me->LsHnsDropMeant();
+	// (no jump out over one: a seeker running a hider down across hns_floppytown's roofs jumped off them by a ladder's
+	// top - standing on the roof in the ladder, the stock ladder code's "missed it" jump - and came down in the street;
+	// a jump that lands on floor is fine, and so is one that only hurts some: the stock ladder code's give-up jump off a
+	// ledge partway down is how a bot stuck there gets loose)
+	if ((*buttons & IN_JUMP) && (me->pev->flags & FL_ONGROUND))
+	{
+		Vector2D mv = fw * *forward + rt * *strafe;
+		mv.NormalizeInPlace();
+		if (LsHnsBadDrop(me, Q_max(LsHnsDropAhead(me, mv), LsHnsJumpDrop(me, mv)), true))
+		{
+			*buttons &= ~IN_JUMP;
+			if (cv_bot_ls_trace.value > 0.0f)
+				me->LsTraceNote(UTIL_VarArgs("hns ledge: no jump at %.0f %.0f %.0f", me->pev->origin.x, me->pev->origin.y, me->pev->origin.z));
+		}
+	}
+	// (partway up a ladder: no step sideways off it, nor a jump off it, over a drop that kills or hurts badly - a seeker
+	// in a knife fight on hns_floppytown's ladders strafed off them after a hider and fell the rest of the way; lower
+	// down, the stock ladder code's give-up - a jump and a wiggle - stays: held there, bots hung on the ladders for good)
+	if (me->IsOnLadder() && !(me->pev->flags & FL_ONGROUND))
+	{
+		float feet = me->pev->origin.z - ((me->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+		TraceResult tr;
+		UTIL_TraceLine(me->pev->origin, me->pev->origin - Vector(0, 0, 1000.0f), ignore_monsters, me->edict(), &tr);
+		float below = tr.flFraction >= 1.0f ? 9999.0f : feet - tr.vecEndPos.z;
+		bool high = LsHnsBadDrop(me, below, true);
+		// (a jump off a ladder throws it out from the ladder: at the top, standing on the roof's edge in it, out over
+		// the street - seekers jumped off hns_floppytown's roof ladders there and fell. Off it only where every way
+		// it could go comes down on floor)
+		bool badJump = false;
+		if (*buttons & IN_JUMP)
+		{
+			Vector2D mv = fw * *forward + rt * *strafe;
+			const Vector2D ways[] = { mv, fw, -fw };
+			for (int k = 0; k < 3 && !badJump; k++)
+			{
+				Vector2D w = ways[k];
+				if (!w.IsLengthGreaterThan(0.5f))
+					continue;
+				w.NormalizeInPlace();
+				badJump = high || LsHnsBadDrop(me, Q_max(LsHnsDropAhead(me, w), LsHnsJumpDrop(me, w)), true);
+			}
+		}
+		if ((high && *strafe != 0.0f) || badJump)
+		{
+			if (high)
+			{
+				*strafe = 0.0f;
+				*buttons &= ~(IN_MOVELEFT | IN_MOVERIGHT);
+			}
+			*buttons &= ~IN_JUMP;
+			if (cv_bot_ls_trace.value > 0.0f)
+				me->LsTraceNote(UTIL_VarArgs("hns ledge: kept on the ladder at %.0f %.0f %.0f", me->pev->origin.x, me->pev->origin.y, me->pev->origin.z));
+		}
+		return;
+	}
+	// (a roof's ladder its path goes down: the guard walks it on - every step there is one it means)
+	float lf = *forward, lr = *strafe;
+	if (me->LsHnsLadderDown(&lf, &lr))
+	{
+		if (lf != *forward || lr != *strafe)
+		{
+			*forward = lf;
+			*strafe = lr;
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
+			if (lf > 1.0f)
+				*buttons |= IN_FORWARD;
+			else if (lf < -1.0f)
+				*buttons |= IN_BACK;
+			if (lr > 1.0f)
+				*buttons |= IN_MOVERIGHT;
+			else if (lr < -1.0f)
+				*buttons |= IN_MOVELEFT;
+		}
+		return;
+	}
+	// (on its feet, in a ladder's reach or not: standing on a roof by a ladder's top is on the ladder too, and every
+	// way off that roof but the ladder's was unguarded)
+	if (!(me->pev->flags & FL_ONGROUND))
+		return;
 	float f = *forward, r = *strafe;
 	if (f != 0.0f && LsHnsBadDrop(me, LsHnsDropAhead(me, fw * (f > 0.0f ? 1.0f : -1.0f)), meant))
 		f = 0.0f;
