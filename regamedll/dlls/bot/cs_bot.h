@@ -2117,6 +2117,8 @@ public:
 	void LsIoTick();								// each think (cs_bot_update.cpp): a gun, an arena, a button to press
 	void LsIoPostUpdate();							// after the state machine: pressing a button
 	bool LsIoDropMeant() const;					// its path goes down here on purpose (a drop the nav means), not off an edge by mistake
+	bool LsHnsDropMeant() const;					// Hide and Seek's ledge guard: its path drops here - not down a ladder (cs_bot_ls_melee.cpp)
+	bool LsHnsLadderDown(float *forward, float *strafe);	// Hide and Seek: down the ladder its path takes off a roof, the ledge guard's way (cs_bot_ls_melee.cpp)
 	void LsIoPathTick();							// in path movement: walking into a teleport, a gate shut since
 	bool LsHurtZoneTick();							// each think: out of a trigger_hurt that's on or that the map's timers bring on soon (true: getting out - cs_bot_ls_mapio.cpp)
 	float m_lsHzAt = 0.0f, m_lsHzUntil = 0.0f, m_lsHzNoteAt = -100.0f, m_lsHzWayNoteAt = -100.0f;
@@ -2300,6 +2302,7 @@ extern const char LS_STEP_OUT[];				// the look-at of a stepping-out check
 extern const char LS_PEEK[];					// the look-at of a corner peek
 bool LsFight();
 bool LsHnsOn();							// Hide and Seek is the mode (ls_plan_mode, gm_tactics)
+bool LsHnsNoDrop(float fallDamage);		// Hide and Seek: a drop the ledge guard won't let a bot take on its path (cs_bot_ls_melee.cpp)
 bool LsHumanMode();						// bot_ls_human applies: classic competitive play only (cs_bot_ls_human.cpp)
 bool LsSpotCrowded(CBaseEntity *me, const Vector *pos);	// a teammate at or heading to somewhere right by it
 bool LsBulletGetsThrough(CBasePlayer *shooter, int weaponId, const Vector &from, const Vector &to, TraceResult *first);	// by the game's penetration rule
@@ -3411,6 +3414,12 @@ public:
 
 				if (fallDamage > 0.0f)
 				{
+					// (Loner-Strike, Hide and Seek: nor one the ledge guard holds it back from - the path and the guard
+					// agreeing, a seeker on hns_floppytown's low roofs went the long way, down the ladder, instead of
+					// standing over a 50-damage drop its path took till the round ended)
+					if (LsHnsNoDrop(fallDamage))
+						return -1.0f;
+
 					// if the fall would kill us, don't use it
 					const float deathFallMargin = m_bot->LsFallMargin();
 					if (fallDamage + deathFallMargin >= m_bot->pev->health)
