@@ -324,6 +324,7 @@ set(GAMEDLL_SRCS
 	"dlls/bot/cs_bot_ls_hints.cpp"
 	"dlls/bot/cs_bot_ls_plans.cpp"
 	"dlls/bot/cs_bot_ls_doctrine.cpp"
+	"dlls/bot/cs_bot_ls_human.cpp"
 	"dlls/bot/cs_bot_ls_nadewar.cpp"
 	"dlls/bot/cs_bot_ls_snipe.cpp"
 	"dlls/bot/cs_bot_ls_tactics.cpp"

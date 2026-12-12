@@ -213,7 +213,9 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 					bool lsQuietKill = pKillGun && (pKillGun->m_iId == WEAPON_KNIFE
 						|| (pKillGun->m_iId == WEAPON_M4A1 && (pKillGun->m_iWeaponState & WPNSTATE_M4A1_SILENCED))
 						|| (pKillGun->m_iId == WEAPON_USP && (pKillGun->m_iWeaponState & WPNSTATE_USP_SILENCED)));
-					if (LsFight() && !IsSniper() && !lsQuietKill && !IsVisible(&pVictim->pev->origin) && (pVictim->pev->origin - pev->origin).IsLengthLessThan(900.0f)
+					// (bot_ls_human 16, the very top: a pro hears the fight from further and goes for the trade)
+					float lsHearTrade = 900.0f + (LsHuman(LSH_TRADE) ? 400.0f * LsHumanTop() : 0.0f);
+					if (LsFight() && !IsSniper() && !lsQuietKill && !IsVisible(&pVictim->pev->origin) && (pVictim->pev->origin - pev->origin).IsLengthLessThan(lsHearTrade)
 						&& Q_abs(pVictim->pev->origin.z - pev->origin.z) < 140.0f && !IsVisible(pKiller, true))
 					{
 						// (no return: the kill feed, the death noted near it and the rest below still

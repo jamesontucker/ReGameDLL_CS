@@ -117,7 +117,11 @@ void CCSBot::FireWeaponAtEnemy()
 
 			// aim more precisely with a sniper rifle
 			// because rifles' bullets spray, dont have to be very precise
-			const real_t halfSize = (IsUsingSniperRifle()) ? HalfHumanWidth : 2.0f * HalfHumanWidth;
+			// (Loner-Strike bot_ls_human 128, the very top: a pro pulls the trigger with the crosshair on the body, not on
+			// the way there - the top bots fired 9-15 rifle shots a kill, the first hit coming 0.4-1 s after the first shot)
+			real_t halfSize = (IsUsingSniperRifle()) ? HalfHumanWidth : 2.0f * HalfHumanWidth;
+			if (LsFight() && !IsUsingSniperRifle() && !IsUsingKnife() && LsHuman(LSH_AIM))
+				halfSize *= 1.0f - 0.55f * LsHumanTop();
 
 			// aiming tolerance depends on how close the target is - closer targets subtend larger angles
 			real_t aimTolerance = Q_cos(Q_atan(halfSize / rangeToEnemy));
@@ -205,6 +209,9 @@ void CCSBot::FireWeaponAtEnemy()
 					else
 					{
 						PrimaryAttack();
+						// (Loner-Strike bot_ls_human 32: the quick-switch after an AWP shot - LsHumanQuirks)
+						if (IsUsingAWP() && LsHuman(LSH_QUIRKS))
+							m_lsqAwpAt = gpGlobals->time;
 						// (Loner-Strike: ten shots and nothing hit: rattled a moment)
 						if (LsFight() && ++m_lsShotsNoHit >= 10)
 						{
@@ -249,7 +256,10 @@ void CCSBot::FireWeaponAtEnemy()
 					else
 					{
 						const float distantTargetRange = 800.0f;
-						if (!IsUsingSniperRifle() && rangeToEnemy > distantTargetRange)
+						// (Loner-Strike bot_ls_human 1: short bursts with a stop between, as people shoot, not one tap and a wait)
+						if (LsHuman(LSH_BURST) && !IsUsingSniperRifle() && !IsUsingShotgun())
+							m_fireWeaponTimestamp = LsHumanBurstDelay(rangeToEnemy);
+						else if (!IsUsingSniperRifle() && rangeToEnemy > distantTargetRange)
 						{
 							// if very far away, fire slowly for better accuracy
 							m_fireWeaponTimestamp = RANDOM_FLOAT(0.3f, 0.7f);
@@ -328,6 +338,11 @@ void CCSBot::SetAimOffset(float accuracy)
 
 	// (Loner-Strike: from a moving vehicle, or at someone in one - bot_ls_vcombat)
 	error *= LsVehAimMul(this);
+
+	// (Loner-Strike bot_ls_human 128: a steadier hand on the target - real kills took 0.6 s and 5 shots from the first,
+	// these bots' 1.5-2 s and 7-10; the error box two thirds the size)
+	if (LsHuman(LSH_AIM))
+		error *= 1.0f - 0.35f * LsHumanPro();
 
 	m_aimOffsetGoal[0] = RANDOM_FLOAT(-error, error);
 	m_aimOffsetGoal[1] = RANDOM_FLOAT(-error, error);
@@ -592,6 +607,10 @@ void CCSBot::EquipBestWeapon(bool mustEquip)
 		EquipKnife();
 		return;
 	}
+	// (Loner-Strike bot_ls_human 32: the knife out on the run on purpose - a routine equip leaves it, LsHumanQuirks puts
+	// the gun back)
+	if (!mustEquip && m_lsqKnife && IsUsingKnife() && LsHuman(LSH_QUIRKS))
+		return;
 
 	// throttle how often equipping is allowed
 	// (Loner-Strike: caught with a knife or grenade out near an enemy, the gun comes out fast)

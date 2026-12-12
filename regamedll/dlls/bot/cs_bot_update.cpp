@@ -119,8 +119,10 @@ void CCSBot::Upkeep()
 				// low for a newer player; the chest behind the cover is no target)
 				else if (LsFight() && IsEnemyPartVisible(HEAD) && !IsEnemyPartVisible(CHEST) && !IsEnemyPartVisible(LEFT_SIDE) && !IsEnemyPartVisible(RIGHT_SIDE))
 					m_aimSpot.z = m_enemy->pev->origin.z + m_enemy->pev->view_ofs.z - 2.0f - 6.0f * (1.0f - LsSkill());
+				// (bot_ls_human 128, the very top: the crosshair a little higher - the 2008 pros' kills were 42% headshots,
+				// the top bots' 32-35%, and a tap to the head is the quick kill)
 				else if (LsFight() && IsEnemyPartVisible(HEAD))
-					m_aimSpot.z += -4.0f + 7.0f * LsSkill();
+					m_aimSpot.z += -4.0f + 7.0f * LsSkill() + (LsHuman(LSH_AIM) ? 5.0f * LsHumanTop() : 0.0f);
 
 				else if (!IsEnemyPartVisible(HEAD))
 				{
@@ -183,7 +185,7 @@ void CCSBot::Upkeep()
 
 			// Loner-Strike: pulling down against the recoil, as well as its skill allows
 			if (LsFight())
-				idealAngle.x -= (0.2f + 0.6f * GetProfile()->GetSkill()) * pev->punchangle.x;
+				idealAngle.x -= (0.2f + 0.6f * GetProfile()->GetSkill() + (LsHuman(LSH_AIM) ? 0.1f * LsHumanTop() : 0.0f)) * pev->punchangle.x;
 
 			// Loner-Strike: a hand's tremor on the aim, never quite still (smooth, drifting back
 			// to centre; the steadier the better the player)
@@ -502,6 +504,10 @@ void CCSBot::Update()
 
 	// "threat" may be the same as our current enemy
 	CBasePlayer* threat = GetRecognizedEnemy();
+	// (Loner-Strike, bot_ls_human 512: a new enemy out of the quiet may not be noticed yet - caught off guard by the
+	// peek; it carries on as it was for that moment, LsHumanUnnoticed)
+	if (threat && LsHumanUnnoticed(threat))
+		threat = nullptr;
 	if (threat)
 	{
 		// adjust our personal "safe" time
@@ -1114,6 +1120,7 @@ void CCSBot::Update()
 
 	// Loner-Strike: a prefire, looking back while falling back
 	LsMovesUpdate();
+	LsHumanQuirks();	// Loner-Strike: bot_ls_human 32 - the knife out on the run, the Q flick, the AWP quick-switch
 
 	if (m_isWaitingToTossGrenade)
 	{

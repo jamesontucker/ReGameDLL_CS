@@ -1173,7 +1173,8 @@ Vector CCSBot::LsLaggedEnemyPos()
 		m_lsTrackN++;
 	}
 	// what its eyes report: the position a moment ago
-	float lag = 0.06f + 0.14f * (1.0f - skill) + 0.03f * LsTrait(94);
+	// (bot_ls_human 128, the very top: a pro's eyes keep up a little better)
+	float lag = 0.06f + 0.14f * (1.0f - skill) + 0.03f * LsTrait(94) - (LsHuman(LSH_AIM) ? 0.02f * LsHumanTop() : 0.0f);
 	float want = now - lag;
 	Vector seen = m_lsTrackPos[(m_lsTrackN + 7) % 8];
 	float seenAt = -1.0f, oldest = 1e9f;
@@ -1221,6 +1222,9 @@ void CCSBot::LsTremorTick()
 	// (shakier under stress: hurt, hit just now, or a spray that hit nothing)
 	float stress = (LsHealth() < 40.0f ? 0.6f : 0.0f) + (GetTimeSinceAttacked() < 1.5f ? 0.5f : 0.0f) + (gpGlobals->time < m_lsWhiffUntil ? 0.6f : 0.0f);
 	float sigma = (0.25f + 0.9f * (1.0f - LsSkill())) * (1.0f + stress);
+	// (bot_ls_human 128, the very top: a steadier hand in a fight)
+	if (IsAttacking() && LsHuman(LSH_AIM))
+		sigma *= 1.0f - 0.3f * LsHumanTop();
 	// (a far target: people steady the hand for it, the better ones much more; a head across
 	// a long room is smaller than a shaky hand's wander)
 	if (IsAttacking() && m_enemy.IsValid())
@@ -1337,7 +1341,8 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 	if (!h.moving)
 	{
 		// when to move: a big change at once; a small one only past the dead zone, after a rest
-		float deadZone = fight ? Q_max(lsScoped ? 0.1f : 0.2f, (lsScoped ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
+		float lsTopAim = (fight && LsHuman(LSH_AIM)) ? LsHumanTop() : 0.0f;
+		float deadZone = fight ? Q_max(lsScoped ? 0.1f : 0.2f, (lsScoped ? 0.3f : 0.5f) * width) * (1.6f - 0.8f * skill) * (1.0f - 0.4f * lsTopAim) : standing ? 6.0f + 5.0f * LsTrait(91) : calm ? 4.0f + 4.0f * LsTrait(91) : 3.5f + 2.0f * LsTrait(91);
 		// (walking a beam: the smallest drift is put right at once - a few degrees off would walk
 		// it off the side; UpdateLookAngles)
 		bool rested = now >= h.restUntil;
@@ -1384,17 +1389,32 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 			// its own hand - the bold a touch quicker than the careful)
 			float lsPace = 0.9f + 0.2f * LsAggro();
 			float vmax = ((fight || backAhead) ? 560.0f + 620.0f * skill : 440.0f + 360.0f * skill) * lsPace;
+			// (bot_ls_human 8: at ease a person turns slowly - real rounds: calm turn rate p90 55-85 deg/s at 10 Hz,
+			// these strokes ~180 - a slower top speed and a longer stroke while calm)
+			// ("at ease" wider than calm: no fight, nobody seen or shooting at it for 3 s, no pre-aim at a sound just now -
+			// noises far off kept the brain's calm off most of the time, and the strokes fast)
+			bool lsSlow = !fight && !backAhead && LsHuman(LSH_CALMVIEW) && GetTimeSinceLastSawEnemy() > 3.0f && GetTimeSinceAttacked() > 3.0f
+				&& now - m_lsShotAtAt > 3.0f && now - m_lsPreAimAt > 1.5f && !IsUsingLadder();
+			if (lsSlow)
+			{
+				// (a top speed of 80-140 deg/s - a person's unhurried wrist - whatever its skill; 130-230 still left the
+				// calm p90 at ~166 deg/s against people's 55-85)
+				vmax = Q_min(vmax, 80.0f + 60.0f * LsTrait(703));
+				dur *= 2.2f;
+			}
 			dur = Q_max(dur, 1.875f * off / vmax);
 			if (m_lsPuppet.fast && now < m_lsPuppet.lookUntil)
 				dur *= 0.6f;
 			if (h.corrections > 0)
 				dur = Q_max(0.05f, dur * 0.8f);
-			h.dur = Q_max(0.06f, Q_min(0.65f, dur));
+			h.dur = Q_max(0.06f, Q_min(lsSlow ? 2.0f : 0.65f, dur));
 
 			// where it lands: off by a share of the distance (more for a big, quick flick and a
 			// less skilled or rattled hand), usually a touch past
 			float stress = (LsHealth() < 40.0f ? 0.5f : 0.0f) + (GetTimeSinceAttacked() < 1.5f ? 0.4f : 0.0f) + (now < m_lsWhiffUntil ? 0.5f : 0.0f);
 			float spread = (h.corrections > 0 ? 0.04f : 0.08f) * (1.35f - skill) * (1.0f + stress);
+			// (bot_ls_human 128, the very top: a fight flick lands closer - the top bots hit ~20% of their rifle shots)
+			spread *= 1.0f - 0.45f * lsTopAim;
 			auto gauss = []() { return (RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f) + RANDOM_FLOAT(-1.0f, 1.0f)) * 0.577f; };
 			float along = 1.0f + (h.corrections > 0 ? 0.0f : 0.04f * (1.2f - skill)) + spread * gauss();
 			float across = 0.5f * spread * gauss();

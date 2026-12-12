@@ -1277,6 +1277,19 @@ public:
 	void LsSaveCheck();								// alone against many late in a lost round: hide, keep the gun
 	void LsPostPlantAware();						// a CT hiding with the bomb down and time to retake: goes
 	bool LsSavingGun() const { return m_lsSaving; }
+	float LsHumanBurstDelay(float range);			// bot_ls_human 1: the wait after this shot (0 = the burst goes on)
+	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
+	float LsHumanPro() const;						// bot_ls_human: how far toward the pro end (0 up to skill 70, 1 at 95+)
+	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
+	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality
+	bool LsHumanUnnoticed(CBasePlayer *threat);	// bot_ls_human 512: this new enemy not noticed yet (caught off guard by the peek)
+	void LsHumanBlindHit(CBasePlayer *pShooter);	//   hit or shot at from out of view: the clock to find them starts
+	bool LsHumanNoiseThere(CBasePlayer *threat) const;	//   the last noise came from where they are
+	float LsHumanNoticeDelay(CBasePlayer *threat);	//   how long it takes to notice them, from the situation
+	bool LsHumanCrouchHolder();					// bot_ls_human 4: one of the bots that hold an angle crouched
+	bool LsHumanCtSmoke(int team);
+	void LsHumanQuirks();							// bot_ls_human 32: each think
+	bool LsHumanKnifeHeld() const { return m_lsqKnife; }					// bot_ls_human 2: a CT smoke onto a rush heard coming (true: on its way)
 	void LsDoctrineTick();							// era doctrine: Ts with the round won keep their guns (cs_bot_ls_doctrine.cpp)
 	void LsDoctrineEcoNade();						// era doctrine: a flash on an eco
 	int LsDoctrinePopFlash(const Vector &corner, const Vector &beyond, float dist);
@@ -1846,6 +1859,26 @@ private:
 	float m_lsThrowUrgentUntil = 0.0f;				//   ...asked for mid-fight (a frost into a breach): a fight doesn't call it off
 	int m_lsBuyPlan = 0;							// this round: 0 the usual buy, 1 save, 2 force
 	float m_lsDoctrineAt = 0.0f;					// next doctrine look
+	int m_lsNoticeWho = 0;							// bot_ls_human 512: the new enemy being noticed (entity index; 0 none)
+	float m_lsNoticeUntil = 0.0f;					//   noticed at
+	float m_lsNoticeSeen = -10.0f;					//   last in view at
+	float m_lsNoticeFrom = 0.0f;					//   first in view at
+	int m_lsBlindBy = 0;							//   shot at / hit from out of view by (entity index)
+	float m_lsBlindAt = -10.0f;						//   first bullet at
+	float m_lsNoticeOff = 0.0f;					//   how far off the crosshair they were (0-1)
+	float m_lsNoticeAlert = 0.5f;					//   its alertness then
+	int m_lsBurstLeft = 0;							// bot_ls_human 1: shots left in this burst
+	float m_lsBurstShotAt = -10.0f;					//   the last one's time
+	float m_lsBurstPause = 0.25f;					//   the stop after it
+	bool m_lsqKnife = false;						// bot_ls_human 32: the knife out on the run (ours: the gun back when it ends)
+	float m_lsqBackAt = 0.0f;						//   a flick away: back at
+	int m_lsqBackTo = 0;							//   to this slot (1 primary, 2 pistol, 3 knife)
+	float m_lsqNextQ = 0.0f;						//   the next idle flick
+	float m_lsqAwpAt = 0.0f;						//   an AWP shot: the quick-switch after it
+	float m_lsqSlowSince = 0.0f;					//   slowed down with the knife out since
+	float m_lsqNadeAt = 0.0f;
+	float m_lsqQuietSince = 0.0f;					// bot_ls_human 32: quiet since (0 not quiet)
+	float m_lsqKnifeNext = 0.0f;					//   no knife run again before						// bot_ls_human 2: the next contact-grenade look
 	bool m_lsSaving = false;						// alone against many late on: keeping its gun
 	bool m_lsSaveDecided = false;					// decided about that this round
 	float m_lsPlantHideSince = 0.0f;				// hiding with the bomb down since (LsPostPlantAware)
@@ -2245,6 +2278,7 @@ extern const char LS_STEP_OUT[];				// the look-at of a stepping-out check
 extern const char LS_PEEK[];					// the look-at of a corner peek
 bool LsFight();
 bool LsHnsOn();							// Hide and Seek is the mode (ls_plan_mode, gm_tactics)
+bool LsHumanMode();						// bot_ls_human applies: classic competitive play only (cs_bot_ls_human.cpp)
 bool LsSpotCrowded(CBaseEntity *me, const Vector *pos);	// a teammate at or heading to somewhere right by it
 bool LsBulletGetsThrough(CBasePlayer *shooter, int weaponId, const Vector &from, const Vector &to, TraceResult *first);	// by the game's penetration rule
 // Loner-Strike: what's known about each map (cs_bot_ls.cpp, "map knowledge"), worked out a
@@ -2287,6 +2321,10 @@ bool LsHintsCosts();
 // Loner-Strike tactics (bot/cs_bot_ls_plans.cpp): maps/<map>.lsp, plans people make; none: nothing changes
 void LsPlansRegister();
 void LsDoctrineRegister();
+void LsHumanRegister();
+// bot_ls_human switches (cs_bot_ls_human.cpp): small polish from real 1.6 demos, each its own bit, default 0
+enum { LSH_BURST = 1, LSH_NADES = 2, LSH_POSTURE = 4, LSH_CALMVIEW = 8, LSH_TRADE = 16, LSH_QUIRKS = 32, LSH_STOP = 64, LSH_AIM = 128, LSH_ECON = 256,
+	LSH_PEEK = 512 };
 // bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
 enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256, LSD_EXITKILL = 512, LSD_FAKEDEFUSE = 1024, LSD_RETAKEECO = 2048, LSD_RETAKESPLIT = 4096, LSD_RETAKEGROUP = 8192 };
 bool LsDoctrineOn(int bit);						// that switch on, in a bomb game

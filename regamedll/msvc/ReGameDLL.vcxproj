@@ -130,6 +130,7 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_hints.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_plans.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_doctrine.cpp" />
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_human.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_nadewar.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_snipe.cpp" />
     <ClCompile Include="..\dlls\bot\cs_bot_ls_tactics.cpp" />

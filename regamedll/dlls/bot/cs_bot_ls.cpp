@@ -213,6 +213,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
 	LsDoctrineRegister();	// (cs_bot_ls_doctrine.cpp: bot_ls_doctrine)
+	LsHumanRegister();	// (cs_bot_ls_human.cpp: bot_ls_human)
 	LsPlansRegister();	// (cs_bot_ls_plans.cpp: bot_ls_plans)
 	LsLightRegister();	// (cs_bot_ls_light.cpp: ls_light)
 	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
@@ -2292,18 +2293,22 @@ float CCSBot::LsDodgeChance()
 }
 
 // How long it keeps one strafe or stop: some tap, some hold a direction
+// (bot_ls_human 64, the very top: a pro's duel is short taps off the angle and long stops to shoot - every strafe
+// is time it can't shoot straight; the top bots spent half a fight sliding and killed 1.5 s from the first shot)
 float CCSBot::LsDodgeDuration(bool steady)
 {
 	float lo = 0.15f + 0.35f * LsTrait(11);
 	float hi = lo + 0.25f + 0.75f * LsTrait(12);
 	float d = RANDOM_FLOAT(lo, hi);
-	return steady ? d * 0.6f : d;
+	float top = LsHuman(LSH_STOP) ? LsHumanTop() : 0.0f;
+	return steady ? d * 0.6f * (1.0f + 1.5f * top) : d * (1.0f - 0.4f * top);
 }
 
-// A stop between strafes: more for the ones who stop to shoot
+// A stop between strafes: more for the ones who stop to shoot (and the very top, bot_ls_human 64)
 bool CCSBot::LsPickSteady()
 {
-	return RANDOM_FLOAT(0.0f, 1.0f) < 0.2f + 0.4f * LsTrait(13);
+	float top = LsHuman(LSH_STOP) ? LsHumanTop() : 0.0f;
+	return RANDOM_FLOAT(0.0f, 1.0f) < 0.2f + 0.4f * LsTrait(13) + 0.4f * top;
 }
 
 // Some bots back off when an enemy gets close; only with room behind (not into a wall or
@@ -2479,7 +2484,9 @@ bool CCSBot::LsHoldFireToStop(float range)
 	// (by its habit: the counter-strafers and crouch-stoppers hold the shot to stop; the walkers
 	// slow down instead (shift), the run-and-gunners just shoot. Up close everyone just shoots)
 	int stop = LsStopStyle();
-	if (stop == 0 || stop == 2 || range < (stop == 3 ? 500.0f : 350.0f) || !LsStopGun())
+	// (bot_ls_human 64: from 250 units at the pro end; the very top stops for the shot nearly whatever the range)
+	float from = (LsHuman(LSH_STOP) && LsHumanPro() > 0.5f) ? 250.0f - 170.0f * LsHumanTop() : stop == 3 ? 500.0f : 350.0f;
+	if (stop == 0 || stop == 2 || range < from || !LsStopGun())
 		return false;
 	// moving fast enough to spoil the shot (half its top speed: follows a mode's speeds)
 	return pev->velocity.Length2D() > 0.5f * pev->maxspeed;
@@ -2507,7 +2514,12 @@ int CCSBot::LsStopStyle()
 {
 	float skill = LsSkill();
 	float counter = Q_max(0.0f, Q_min(0.9f, 1.3f * skill - 0.3f));
-	float walk = 0.3f * (1.0f - counter);
+	// (bot_ls_human 64: people stopped for the shot far more - 71-76% of rifle shots fired standing still, 15-18%
+	// on the walk; these bots 53-58% and 34-36%: more stop dead, fewer walk and shoot)
+	// (scaled: the pro end stops crisply, a pub player only a bit more than before)
+	float lsStop = LsHuman(LSH_STOP) ? 0.3f + 0.7f * LsHumanPro() : 0.0f;
+	counter = Q_min(0.95f, counter + 0.25f * lsStop);
+	float walk = (0.3f - 0.2f * lsStop) * (1.0f - counter);
 	float crouch = (0.15f + 0.25f * (1.0f - skill)) * (1.0f - counter);
 	float run = Q_max(0.0f, 1.0f - counter - walk - crouch);
 	int style = LsStyle();
@@ -3260,11 +3272,17 @@ void CCSBot::LsShotAt(CBasePlayer *pShooter, const Vector &impact)
 	// running for cover or saving its gun: it notices (looks), but keeps going; and it only
 	// takes the fight to a shooter in front of it (not with eyes in the back of its head)
 	bool keepsGoing = GetDisposition() == IGNORE_ENEMIES || m_lsSaving || IsUsingLadder();
+	// (bot_ls_human 512: one it hadn't noticed yet - caught off guard: the flinch first, then it finds them; the noticing
+	// gate in the update hands them up once it has, LsHumanUnnoticed)
+	if (!keepsGoing && IsVisible(pShooter, true) && LsHumanUnnoticed(pShooter))
+		return;
 	if (!keepsGoing && IsVisible(pShooter, true))
 	{
 		Attack(pShooter);
 		return;
 	}
+	// (bot_ls_human 512: shot at from out of its view - the clock to find the shooter starts now)
+	LsHumanBlindHit(pShooter);
 	SetLookAt("Loner-Strike: shot at", &from, PRIORITY_HIGH, RANDOM_FLOAT(1.0f, 2.0f));
 	// shot at from somewhere it can't see (an AWP down a lane most of all): the better ones get
 	// out of that line first, and come back by another way (the spot it was in is avoided a
@@ -5536,7 +5554,9 @@ void CCSBot::LsCrouchWalk()
 		}
 	};
 	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || LsOpeningOn() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
-		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE))
+		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE)
+		// (bot_ls_human 4: half the bots have the habit - crouch toggles with nobody near: people 2-5 a minute, bots 6-11)
+		|| (LsHuman(LSH_POSTURE) && LsTrait(711) >= 0.5f))
 	{
 		stop();
 		return;
