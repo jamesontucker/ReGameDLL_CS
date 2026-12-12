@@ -423,6 +423,16 @@ static float LsOverlap1(float alo, float ahi, float blo, float bhi)
 
 // A walk through this area: the edge of a death crate dear (the share of it a player touching distance
 // from one), a bad crate's a little; with godmode left, nothing
+// Slime (1) or lava (2) on an area's floor, else 0
+int LsDraceAreaWet(const CNavArea *area)
+{
+	if (!LsDraceOn() || !area)
+		return 0;
+	LsDraceIndexAreas();
+	unsigned int id = area->GetID();
+	return id < s_lsAreaHurtWet.size() ? s_lsAreaHurtWet[id] : 0;
+}
+
 float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
 {
 	if (!LsDraceOn())
@@ -434,7 +444,7 @@ float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
 	if (bot && LsDraceGodLeft(bot) > 3.0f)
 		return 1.0f;
 	// (slime and lava hurt the longer you're in them: round them when there's a way)
-	float cost = 1.0f + (s_lsAreaHurtWet[id] == 1 ? 2.0f : (s_lsAreaHurtWet[id] == 2 ? 6.0f : 0.0f));
+	float cost = 1.0f + (s_lsAreaHurtWet[id] == 1 ? 20.0f : (s_lsAreaHurtWet[id] == 2 ? 40.0f : 0.0f));	// (only with no other way)
 	if (s_lsAreaCrates[id].empty())
 		return cost;
 	const Extent *e = area->GetExtent();
