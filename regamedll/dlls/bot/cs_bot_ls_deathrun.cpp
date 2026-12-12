@@ -2050,12 +2050,11 @@ static int CrateLinkOf(int i, int j)
 
 // (over low death crates: a jump, a little dearer than the floor; through a wall of them still standing: only with no
 // other way; through one shot open: a doorway)
-int LsDraceAreaWet(const CNavArea *area);
 static float CrateLinkExtra(int i, int j)
 {
 	// (Death Race: into slime or lava only with no other way - underground's course ran from its start floor down
 	// into the slime pool under the landing, not onto the landing; abo's pool has no other way and stays the course)
-	if (j >= 0 && size_t(j) < s_areas.size() && LsDraceAreaWet(s_areas[j]) && !(i >= 0 && size_t(i) < s_areas.size() && LsDraceAreaWet(s_areas[i])))
+	if (j >= 0 && size_t(j) < s_areas.size() && ::LsDraceAreaWet(s_areas[j]) && !(i >= 0 && size_t(i) < s_areas.size() && ::LsDraceAreaWet(s_areas[i])))
 		return 3000.0f;
 	int k = CrateLinkOf(i, j);
 	if (k < 0)
