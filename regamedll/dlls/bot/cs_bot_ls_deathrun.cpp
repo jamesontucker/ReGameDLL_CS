@@ -3525,6 +3525,14 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 				B->GetClosestPointOnArea(&pa, &pb);
 				float drop = pa.z - pb.z;
 				bool wetLanding = LsDraceWater(pb + Vector(0, 0, 4.0f)) == CONTENTS_WATER;
+				// (water at the landing's real floor, however shallow: no fall damage landing in it)
+				if (!wetLanding)
+				{
+					float gz;
+					Vector gn;
+					if (GroundBelow(pb + Vector(0, 0, 24.0f), 24.0f + 40.0f, &gz, &gn))
+						wetLanding = LsDraceWater(Vector(pb.x, pb.y, gz + 2.0f)) == CONTENTS_WATER;
+				}
 				// (or water on the way down that breaks the fall - abo's ramp ends over a pool that hangs over the floor below)
 				for (float z = pa.z - 40.0f; !wetLanding && z > pb.z + 40.0f; z -= 16.0f)
 				{
@@ -3576,17 +3584,23 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 			B->GetClosestPointOnArea(&pa, &pb);
 			float rise = pb.z - pa.z;
 			bool bWater = LsDraceWater(pb + Vector(0, 0, 4.0f)) == CONTENTS_WATER;
+			// (water at the landing's real floor, however shallow: a landing in water takes no fall damage at all - calle's
+			// plank steps off 224 into an 8-deep channel, its area's slope standing above the water's top)
+			bool shallowWet = false;
+			{
+				float gz;
+				Vector gn;
+				if (GroundBelow(pb + Vector(0, 0, 24.0f), 24.0f + 40.0f, &gz, &gn))
+					shallowWet = LsDraceWater(Vector(pb.x, pb.y, gz + 2.0f)) == CONTENTS_WATER;
+			}
 			int kind = 0;	// 1 out of water, 2 a ledge, 3 a drop
 			if (inWater && !bWater && rise >= 20.0f && pb.z <= top + 40.0f)
 				kind = 1;
 			else if (!inWater && rise > 20.0f && rise <= 56.0f)
 				kind = 2;
-			else if (rise < -20.0f && (bWater ? true : rise >= -180.0f))
+			else if (rise < -20.0f && ((bWater || shallowWet) ? rise >= -800.0f : rise >= -180.0f))
 				kind = 3;
 			if (!kind)
-				continue;
-			// (into water: deep enough to land in)
-			if (kind == 3 && bWater && rise < -180.0f && !LsDraceWater(pb + Vector(0, 0, 40.0f)))
 				continue;
 			Vector d = (pb - pa).Make2D().IsLengthLessThan(1.0f) ? (cb - ca) : (pb - pa);
 			d.z = 0.0f;
@@ -3597,9 +3611,14 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 				// (off the edge level, then down)
 				Vector from(pa.x, pa.y, pa.z + HalfHumanHeight + 2.0f), over(pb.x + d.x * 18.0f, pb.y + d.y * 18.0f, pa.z + HalfHumanHeight + 2.0f);
 				UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
+				if (cv_bot_ls_trace.value >= 2.0f && rise < -100.0f)
+					CONSOLE_ECHO("ls_drace step-off: %d -> %d, %.0f down%s, out trace %s %.2f\n", A->GetID(), B->GetID(), -rise, shallowWet || bWater ? " into water" : "",
+						tr.fStartSolid ? "start solid" : "frac", tr.flFraction);
 				if (tr.fStartSolid || tr.flFraction < 1.0f)
 					continue;
 				UTIL_TraceHull(over, Vector(over.x, over.y, pb.z + HalfHumanHeight + 2.0f), ignore_monsters, human_hull, nullptr, &tr);
+				if (cv_bot_ls_trace.value >= 2.0f && rise < -100.0f)
+					CONSOLE_ECHO("ls_drace step-off: %d -> %d, down trace %s %.2f\n", A->GetID(), B->GetID(), tr.fStartSolid ? "start solid" : "frac", tr.flFraction);
 				if (tr.fStartSolid || tr.flFraction < 1.0f || DeadlyAt(s_hurts, Vector(over.x, over.y, pb.z)))
 					continue;
 			}
