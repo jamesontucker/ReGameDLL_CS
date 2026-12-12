@@ -7095,6 +7095,23 @@ void CCSBot::LsDrPathTick()
 				bool live = false;
 				for (int c : L.crates)
 					live = live || (L.hurdle ? (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c)) : WallBlocks(L, c));
+				// (open, and the hole further along the wall than it stands - the wall's one link is at one column of it:
+				// along to the hole's mouth first; simple's runners spread along its wide wall pressed into it where they
+				// stood, "stuck" by the 10, while the hole stood open 300 off)
+				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f)
+					&& Q_fabs(pev->origin.z - HalfHumanHeight - L.a.z) < 60.0f)
+				{
+					r.landing = L.a;
+					r.gapArmed = true;
+					r.tele = true;
+					r.hopSpeed = 0.0f;
+					r.climb = false;
+					r.armedAt = now;
+					r.jumpedAt = -9.0f;
+					LsSteer(L.a);
+					LsWhy("drace: along the wall to the hole");
+					return;
+				}
 				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthLessThan(200.0f))
 				{
 					// (a hole under crates still standing: crouched through it)
