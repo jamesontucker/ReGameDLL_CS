@@ -2002,6 +2002,30 @@ static std::vector<Gate> s_gates;
 static std::vector<CrateLink> s_crateLinks;
 static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
 
+// (a death crate of a wall still standing that blocks the way even crouched - one from 40 over the floor up is ducked
+// under: a sacrifice at simple's four-high wall breaks the bottom row and the hole under the next is crouched through)
+static bool WallBlocks(const CrateLink &l, int c)
+{
+	if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+		return false;
+	Vector lo, hi;
+	LsDraceCrateBox(c, &lo, &hi);
+	return lo.z < l.floorZ + 40.0f;
+}
+// (and one low enough to have to duck under)
+static bool WallLow(const CrateLink &l)
+{
+	for (int c : l.crates)
+		if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+		{
+			Vector lo, hi;
+			LsDraceCrateBox(c, &lo, &hi);
+			if (lo.z < l.floorZ + HumanHeight + 4.0f)
+				return true;
+		}
+	return false;
+}
+
 static int CrateLinkOf(int i, int j)
 {
 	if (i < 0 || size_t(i) >= s_crateLinkOut.size())
@@ -2023,7 +2047,7 @@ static float CrateLinkExtra(int i, int j)
 	if (l.hurdle)
 		return 300.0f;
 	for (int c : l.crates)
-		if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+		if (WallBlocks(l, c))
 			return 2500.0f;
 	return 0.0f;
 }
@@ -2039,7 +2063,7 @@ static int DraceOpenWalls()
 			continue;
 		bool live = false;
 		for (int c : l.crates)
-			live = live || (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c));
+			live = live || WallBlocks(l, c);
 		open += live ? 0 : 1;
 	}
 	return open;
@@ -4314,6 +4338,8 @@ struct Runner
 	Vector stepTo;					// stepping there while it holds
 	float stepUntil = 0.0f;
 	float clearSince = 0.0f;		// waiting for death crates in the way to be cleared, since
+	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
+	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -4779,7 +4805,7 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 	{
 		bool live = false;
 		for (int c : s_crateLinks[k].crates)
-			live = live || (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c));
+			live = live || (s_crateLinks[k].hurdle ? (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c)) : WallBlocks(s_crateLinks[k], c));
 		if (live)
 			return s_crateLinks[k].hurdle ? 300.0f + 2.0f * sep : 2500.0f + 2.0f * sep;
 	}
@@ -5447,7 +5473,7 @@ static bool DraceWallAhead(float myToEnd, float *near = nullptr)
 		if (l.hurdle || s_toEnd[l.from] < 0.0f || s_toEnd[l.from] > myToEnd || s_toEnd[l.to] > s_toEnd[l.from])
 			continue;
 		for (int c : l.crates)
-			if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+			if (WallBlocks(l, c))
 			{
 				any = true;
 				best = Q_max(best, s_toEnd[l.from]);
@@ -5611,6 +5637,13 @@ int CCSBot::LsDraceRunTick()
 	float now = gpGlobals->time;
 	int here = Index(m_lastKnownArea ? m_lastKnownArea : AreaAt(pev->origin));
 	float myToEnd = here >= 0 ? s_toEnd[here] : -1.0f;
+
+	// (up again once through a low hole)
+	if (r.holeDuckUntil > 0.0f && now > r.holeDuckUntil)
+	{
+		r.holeDuckUntil = 0.0f;
+		StandUp();
+	}
 
 	// in slime or lava: out of it at a run, on along the course - no waiting, no crate, no fight. abo's toxic pools
 	// burn a hundred a second; runners that landed in one stood about in it and every one of them died
@@ -5901,7 +5934,7 @@ int CCSBot::LsDraceRunTick()
 				continue;
 			int live = -1;
 			for (int c : s_crateLinks[link].crates)
-				if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+				if (WallBlocks(s_crateLinks[link], c))
 				{
 					live = c;
 					break;
@@ -5982,6 +6015,42 @@ int CCSBot::LsDraceRunTick()
 						LsWhy("drace: a crate");
 						return 0;
 					}
+				}
+				// (no gun, no HE anywhere it can get, and nobody opening it a long while: one of those waiting walks into it -
+				// a death crate breaks at the touch that kills, and the rest go through, as a pub's runners settle it.
+				// One a round, the same one for all of them to agree on)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f)
+				{
+					int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+					int pick = -1, pickKey = 1 << 30;
+					for (int c = 1; c <= gpGlobals->maxClients; c++)
+					{
+						CBasePlayer *p = UTIL_PlayerByIndex(c);
+						if (!p || !p->IsAlive() || p->m_iTeam != CT || !p->IsBot() || (p->pev->origin - mid).Make2D().IsLengthGreaterThan(600.0f))
+							continue;
+						const Runner &o = s_run[c];
+						if (o.clearSince <= 0.0f || now - o.clearSince < 12.0f)
+							continue;
+						int key = (c * 131 + seed * 17) % 1009;
+						if (key < pickKey)
+						{
+							pickKey = key;
+							pick = c;
+						}
+					}
+					if (pick == idx)
+					{
+						r.sacrificeUntil = now + 8.0f;
+						LsTraceNote("drace: walks into the wall to open it");
+					}
+				}
+				if (now < r.sacrificeUntil)
+				{
+					r.holdUntil = 0.0f;
+					Run();
+					LsSteer(mid);
+					LsWhy("drace: walks into the death crate to open the wall");
+					return 1;
 				}
 				LsWhy("drace: waits for the death crates in the way to go");
 			}
@@ -6887,9 +6956,15 @@ void CCSBot::LsDrPathTick()
 				const CrateLink &L = s_crateLinks[k];
 				bool live = false;
 				for (int c : L.crates)
-					live = live || (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c));
+					live = live || (L.hurdle ? (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c)) : WallBlocks(L, c));
 				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthLessThan(200.0f))
 				{
+					// (a hole under crates still standing: crouched through it)
+					if (WallLow(L))
+					{
+						Crouch();
+						r.holeDuckUntil = now + 0.4f;
+					}
 					// (a wall opened: straight through the hole, its line)
 					Vector2D dir = (L.b - L.a).Make2D();
 					float len = dir.Length();
@@ -6930,6 +7005,31 @@ void CCSBot::LsDrPathTick()
 						r.tele = true;
 						r.hopSpeed = 170.0f;
 						r.climb = false;
+						// (the hole's floor a jump up - badday's row stood on a strip 48 over the floor: up onto it, a climb)
+						{
+							float base = 1e9f;
+							for (int c : L.crates)
+							{
+								Vector clo, chi;
+								LsDraceCrateBox(c, &clo, &chi);
+								base = Q_min(base, clo.z);
+							}
+							if (base < 1e8f && base > GetFeetZ() + StepHeight && base < GetFeetZ() + 60.0f && along < 0.0f)
+							{
+								r.tele = false;
+								r.climb = true;
+								r.duckJump = true;
+								r.hopSpeed = 0.0f;
+								r.takeoff = pev->origin;
+								r.gapDir = dir;
+								// (the edge: the crates' near face, along the way across)
+								float comp = L.axis == 0 ? dir.x : dir.y;
+								float face = comp > 0.0f ? L.lo : L.hi;
+								Vector2D onFace = L.a.Make2D();
+								(L.axis == 0 ? onFace.x : onFace.y) = face;
+								r.edge = DotProduct(onFace, dir);
+							}
+						}
 						r.armedAt = now;
 						r.jumpedAt = -9.0f;
 						LsSteer(r.landing);
@@ -8943,6 +9043,11 @@ bool LsDrHurdleOn(int idx)
 }
 
 // Death Race: on a way through death crates, the room it has from them (the steering margin keeps within it); -1 not on one
+bool LsDrSacrificing(int idx)
+{
+	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < s_run[idx].sacrificeUntil;
+}
+
 float LsDrSqueezeRoom(int idx)
 {
 	if (idx < 1 || idx > MAX_CLIENTS)

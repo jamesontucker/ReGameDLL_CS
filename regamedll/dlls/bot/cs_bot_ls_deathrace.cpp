@@ -458,6 +458,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	bool LsDrHurdleOn(int idx);
 	if (LsDrHurdleOn(bot->entindex()))
 		return;	// (a duck-jump over them: the jump's own line)
+	bool LsDrSacrificing(int idx);
+	if (LsDrSacrificing(bot->entindex()))
+		return;	// (walking into one on purpose, to open a wall nobody else can)
 	LsCratesRead();
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	float margin = LsDraceMargin(me);
