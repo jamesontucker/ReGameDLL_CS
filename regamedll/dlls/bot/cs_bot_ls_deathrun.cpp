@@ -6118,6 +6118,9 @@ int CCSBot::LsDraceRunTick()
 	for (size_t g = 0; g < s_gates.size(); g++)
 	{
 		const Gate &G = s_gates[g];
+		if (cv_bot_ls_trace.value >= 2.0f && (int(now * 2.0f) % 10) == 0 && (pev->origin - G.mid).Make2D().IsLengthLessThan(400.0f))
+			CONSOLE_ECHO("ls_drace gate %d: runner %d toEnd %.0f gate toEnd %.0f, %.0f off, shut %d, trap %d ready %d\n", int(g), idx, myToEnd, G.toEnd,
+				(pev->origin - G.mid).Make2D().Length(), GateShut(G) ? 1 : 0, G.trap, (G.trap >= 0 && size_t(G.trap) < s_traps.size() && ButtonReady(s_traps[G.trap])) ? 1 : 0);
 		if (myToEnd < 0.0f || G.toEnd < 0.0f || myToEnd < G.toEnd - 48.0f)
 			continue;	// (passed it)
 		float d = (pev->origin - G.mid).Make2D().Length();
