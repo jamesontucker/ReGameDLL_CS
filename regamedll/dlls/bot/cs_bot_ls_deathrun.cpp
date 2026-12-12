@@ -8723,6 +8723,39 @@ void LsDraceCommand()
 	}
 	// ls_drace field <x> <y> <z> [radius]: the lane grid round a spot (a row per 8 units, north up): '#' a death crate's
 	// margin, 'W' a wall or no standing room, ' ' no floor, '.' room off the nav, a letter the area (by id)
+	// ls_drace liquid <x> <y> <z> <dx> <dy> <len>: along a line every 8 units, the floor under it, and where any func_water's
+	// own brush is above that floor (its top and bottom, its kind) - the real burning volume, not the box round it
+	if (CMD_ARGC() >= 8 && FStrEq(CMD_ARGV(1), "liquid"))
+	{
+		Vector o(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)));
+		Vector2D d(Q_atof(CMD_ARGV(5)), Q_atof(CMD_ARGV(6)));
+		float len = Q_atof(CMD_ARGV(7));
+		d = d.IsLengthGreaterThan(0.01f) ? d.Normalize() : Vector2D(1, 0);
+		for (float a = 0.0f; a <= len; a += 8.0f)
+		{
+			Vector q(o.x + d.x * a, o.y + d.y * a, o.z);
+			float gz = -99999.0f;
+			Vector gn;
+			GroundBelow(q + Vector(0, 0, 64.0f), 400.0f, &gz, &gn);
+			char line[256];
+			int k = Q_snprintf(line, sizeof(line), "ls_drace liquid %.0f %.0f: floor %.0f", q.x, q.y, gz);
+			for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr;)
+			{
+				if (q.x < pW->pev->absmin.x || q.x > pW->pev->absmax.x || q.y < pW->pev->absmin.y || q.y > pW->pev->absmax.y)
+					continue;
+				TraceResult tr;
+				TRACE_MODEL(Vector(q.x, q.y, pW->pev->absmax.z + 8.0f), Vector(q.x, q.y, pW->pev->absmin.z - 8.0f), point_hull, pW->edict(), &tr);
+				int kind = LsDraceWater(Vector(q.x, q.y, (pW->pev->absmin.z + pW->pev->absmax.z) * 0.5f));
+				if (tr.flFraction < 1.0f)
+					k += Q_snprintf(line + k, sizeof(line) - k, "; water #%d (%s) top %.0f", pW->entindex(),
+						kind == CONTENTS_SLIME ? "slime" : kind == CONTENTS_LAVA ? "lava" : "water", tr.vecEndPos.z);
+				else
+					k += Q_snprintf(line + k, sizeof(line) - k, "; water #%d box only, no brush here", pW->entindex());
+			}
+			CONSOLE_ECHO("%s\n", line);
+		}
+		return;
+	}
 	if (CMD_ARGC() >= 5 && FStrEq(CMD_ARGV(1), "field"))
 	{
 		float cx = Q_atof(CMD_ARGV(2)), cy = Q_atof(CMD_ARGV(3)), cz = Q_atof(CMD_ARGV(4)), rad = CMD_ARGC() >= 6 ? Q_atof(CMD_ARGV(5)) : 160.0f;
