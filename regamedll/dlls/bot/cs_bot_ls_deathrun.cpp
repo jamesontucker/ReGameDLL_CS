@@ -2004,23 +2004,36 @@ static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
 
 // (a death crate of a wall still standing that blocks the way even crouched - one from 40 over the floor up is ducked
 // under: a sacrifice at simple's four-high wall breaks the bottom row and the hole under the next is crouched through)
+// (the wall's own floor: its lowest crate's base - a row standing on a strip has the strip as its floor)
+static float WallBase(const CrateLink &l)
+{
+	float base = 1e9f;
+	for (int c : l.crates)
+	{
+		Vector lo, hi;
+		LsDraceCrateBox(c, &lo, &hi);
+		base = Q_min(base, lo.z);
+	}
+	return base < 1e8f ? base : l.floorZ;
+}
 static bool WallBlocks(const CrateLink &l, int c)
 {
 	if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
 		return false;
 	Vector lo, hi;
 	LsDraceCrateBox(c, &lo, &hi);
-	return lo.z < l.floorZ + 40.0f;
+	return lo.z < WallBase(l) + 40.0f;
 }
 // (and one low enough to have to duck under)
 static bool WallLow(const CrateLink &l)
 {
+	float base = WallBase(l);
 	for (int c : l.crates)
 		if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
 		{
 			Vector lo, hi;
 			LsDraceCrateBox(c, &lo, &hi);
-			if (lo.z < l.floorZ + HumanHeight + 4.0f)
+			if (lo.z < base + HumanHeight + 4.0f)
 				return true;
 		}
 	return false;
