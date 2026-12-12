@@ -990,6 +990,10 @@ static bool LinkAccept(const LinkJob &j, const Vector &land)
 static void LinkJobFinish(LinkJob &j)
 {
 	j.stage = 2;
+	// (in the log too with the trace on: how long each link's search took and over how many frames)
+	if (cv_bot_ls_trace.value > 0.0f && !s_linkSay)
+		UTIL_LogPrintf("ls_dr link #%d -> #%d: %s, edge search %.0f ms over %d frames, %.1f s%s\n", j.lj.from, j.lj.to, j.lj.has ? "edge jump" : "none",
+			j.ms, j.frames, gpGlobals->time - j.startedAt, j.wanted ? ", a runner waited" : "");
 	if (cv_bot_ls_trace.value > 0.0f || cv_bot_ls_drwatch.string[0] || s_linkSay)
 		CONSOLE_ECHO("Loner-Strike: deathrun link #%d -> #%d: %s %.0f %.0f %.0f -> %.0f %.0f %.0f pace %.0f%s (edge search %.0f ms over %d frames, %.1f s)\n",
 			j.lj.from, j.lj.to, j.lj.has ? "edge jump" : "no edge jump either", j.lj.takeoff.x, j.lj.takeoff.y, j.lj.takeoff.z,
