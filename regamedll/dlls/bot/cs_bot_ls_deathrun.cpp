@@ -4412,7 +4412,7 @@ struct Runner
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
 	bool sacrificeIn = false;
-	float runUpUntil = 0.0f, runUpBackUntil = 0.0f;	// (Death Race) backing off from slime's lip for a speed crate's full run		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
+	float runUpUntil = 0.0f, runUpBackUntil = 0.0f, slimeArmedUntil = 0.0f;	// (Death Race) backing off from slime's lip for a speed crate's full run		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -5861,6 +5861,14 @@ int CCSBot::LsDraceRunTick()
 		for (size_t g = 0; g < s_gates.size() && !crateRun; g++)
 			if (GateShut(s_gates[g]) && (pev->origin - s_gates[g].mid).IsLengthLessThan(900.0f))
 				crateRun = true;
+		// (armed for the slime a moment ago: kept so till it jumps - a step down the ramp to abo's pit off the ground, the
+		// next area read, and the nav's own gap code took it over: a stock jump at the wrong pace into the slime)
+		if (now < r.slimeArmedUntil && r.gapArmed && !r.tele && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && now - r.jumpedAt > 0.5f)
+		{
+			LsSteer(r.landing);
+			LsWhy("drace: on for the slime jump");
+			return 1;
+		}
 		if (!crateRun && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
 			&& (pev->flags & FL_ONGROUND))
 		{
@@ -6056,6 +6064,7 @@ int CCSBot::LsDraceRunTick()
 						// (flat out: the full run, knife out - abo's pit is 192 lip to lip, and a 250 run from the very lip
 						// just makes the far edge; a speed crate's pace clears it easily)
 						r.hopSpeed = Q_max(249.0f, Q_min(paceNeed, 318.0f));
+						r.slimeArmedUntil = now + 0.6f;
 						if (toEdge < 400.0f)
 							EquipKnife();
 						r.climb = false;
