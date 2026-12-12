@@ -97,6 +97,7 @@ extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
+extern cvar_t cv_bot_ls_hurtzone, cv_bot_ls_hurtzone_rescue;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
 extern cvar_t cv_bot_ls_ze_safe;
 extern cvar_t cv_bot_ls_ze_cover;
@@ -186,6 +187,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_drframes);
 	CVAR_REGISTER(&cv_bot_ls_drtest3);
 	CVAR_REGISTER(&cv_bot_ls_mapio);	// (cs_bot_ls_mapio.cpp)
+	CVAR_REGISTER(&cv_bot_ls_hurtzone);	// (cs_bot_ls_mapio.cpp: hurt zones that come on)
+	CVAR_REGISTER(&cv_bot_ls_hurtzone_rescue);
 	CVAR_REGISTER(&cv_bot_ls_mapio_test);
 	CVAR_REGISTER(&cv_bot_ls_ride);	// (cs_bot_ls_ride.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ride_joy);
