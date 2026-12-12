@@ -678,16 +678,46 @@ static void LsCrashSignalsInstall()
 }
 #endif
 
+static volatile bool s_watchQuit = false;	// LsWatchdogStop ran: the game DLL is about to be unloaded
+
+#ifdef _WIN32
+static LPTOP_LEVEL_EXCEPTION_FILTER s_crashPrevFilter = nullptr;	// the filter before ours (LsWatchdogStop puts it back)
+static bool s_crashFilterSet = false;
+#endif
+
 // (each map: the engine and Steam's crash handler may have set their own filter since)
 void LsCrashQuietInstall()
 {
+	if (s_watchQuit)
+		return;
 #ifdef _WIN32
 	if (IS_DEDICATED_SERVER() && ls_crash_quiet.value > 0.0f)
-		SetUnhandledExceptionFilter(LsUnhandled);
+	{
+		LPTOP_LEVEL_EXCEPTION_FILTER prev = SetUnhandledExceptionFilter(LsUnhandled);
+		if (prev != LsUnhandled)
+			s_crashPrevFilter = prev;
+		s_crashFilterSet = true;
+	}
 #else
 	LsCrashSignalsInstall();
 #endif
 }
+
+// The crash reporter and the watchdog thread live in this DLL, and the engine unloads it when the
+// game quits (Host_Shutdown, after "Server module shutdown"): a vectored handler or a thread left
+// behind then runs code that is gone. Every later exception in the process (Steam's own, on the way
+// out) called the dead handler, which faulted, and so on until Steam's crash handler ended hl.exe
+// with 0xC0000409 - a crash on quit. So the thread holds a reference on the DLL (it can't be
+// unmapped under it) and lets go only as it ends (FreeLibraryAndExitThread), and LsWatchdogStop
+// (GameShutdown, before the unload) takes the handler and the filter back and ends the thread.
+#ifdef _WIN32
+static PVOID s_crashVeh = nullptr;
+static HANDLE s_watchStop = nullptr;		// set: the watchdog thread ends
+static HANDLE s_watchThread = nullptr;
+#else
+static pthread_t s_watchThread;
+static bool s_watchThreadUp = false;
+#endif
 
 // The second thread: once a second, did a frame come? (only reads; writes nothing the game uses)
 static void LsWatchdogLoop()
@@ -698,10 +728,13 @@ static void LsWatchdogLoop()
 	for (;;)
 	{
 #ifdef _WIN32
-		Sleep(1000);
+		if (WaitForSingleObject(s_watchStop, 1000) == WAIT_OBJECT_0)
+			return;
 #else
 		sleep(1);
 #endif
+		if (s_watchQuit)
+			return;
 		unsigned frames = s_watchFrames;
 		int limit = int(ls_watchdog.value);
 		if (frames != seen || !g_bServerActive || limit <= 0)
@@ -723,9 +756,11 @@ static void LsWatchdogLoop()
 }
 
 #ifdef _WIN32
-static DWORD WINAPI LsWatchdogThread(LPVOID)
+static DWORD WINAPI LsWatchdogThread(LPVOID self)
 {
 	LsWatchdogLoop();
+	// the last thing this thread does in this DLL: drop its reference and end, in one call
+	FreeLibraryAndExitThread((HMODULE)self, 0);
 	return 0;
 }
 #else
@@ -748,18 +783,70 @@ void LsWatchdogStart()
 	Q_snprintf(s_watchPath, sizeof(s_watchPath), "%s/ls_watchdog.log", dir);
 
 #ifdef _WIN32
-	AddVectoredExceptionHandler(1, LsCrashHandler);
-	HANDLE h = CreateThread(nullptr, 64 * 1024, LsWatchdogThread, nullptr, 0, nullptr);
-	if (h)
-		CloseHandle(h);
+	s_crashVeh = AddVectoredExceptionHandler(1, LsCrashHandler);
+	// the thread's own reference on this DLL: an unload while it runs leaves the code in place
+	HMODULE self = nullptr;
+	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCSTR)&LsWatchdogThread, &self))
+		return;	// no reference, no thread (the reporter still works; LsWatchdogStop removes it)
+	s_watchStop = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+	s_watchThread = s_watchStop ? CreateThread(nullptr, 64 * 1024, LsWatchdogThread, self, 0, nullptr) : nullptr;
+	if (!s_watchThread)
+		FreeLibrary(self);
 #else
-	pthread_t thread;
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setstacksize(&attr, 64 * 1024);
-	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-	pthread_create(&thread, &attr, LsWatchdogThread, nullptr);
+	s_watchThreadUp = pthread_create(&s_watchThread, &attr, LsWatchdogThread, nullptr) == 0;
 	pthread_attr_destroy(&attr);
+#endif
+}
+
+// GameShutdown: the engine unloads this DLL next. The crash reporter's handler (and the dedicated
+// server's filter, Linux's signal handlers) go back to what was there before, and the watchdog
+// thread ends, so nothing points into this DLL once it's gone.
+void LsWatchdogStop()
+{
+	if (s_watchQuit)
+		return;
+	s_watchQuit = true;
+#ifdef _WIN32
+	if (s_crashVeh)
+	{
+		RemoveVectoredExceptionHandler(s_crashVeh);
+		s_crashVeh = nullptr;
+	}
+	if (s_crashFilterSet)
+	{
+		// ours back to the one before; if someone set theirs over ours since, theirs stays
+		LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(s_crashPrevFilter);
+		if (cur != LsUnhandled)
+			SetUnhandledExceptionFilter(cur);
+		s_crashFilterSet = false;
+	}
+	if (s_watchThread)
+	{
+		SetEvent(s_watchStop);
+		// on a timeout the thread keeps its reference, so the DLL stays mapped under it: still safe
+		if (WaitForSingleObject(s_watchThread, 5000) == WAIT_OBJECT_0)
+		{
+			CloseHandle(s_watchStop);
+			s_watchStop = nullptr;
+		}
+		CloseHandle(s_watchThread);
+		s_watchThread = nullptr;
+	}
+#else
+	for (int sig = 1; sig < 32; sig++)
+	{
+		struct sigaction cur;
+		if (sigaction(sig, nullptr, &cur) == 0 && (cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == LsCrashSignal)
+			sigaction(sig, &s_crashOld[sig], nullptr);
+	}
+	if (s_watchThreadUp)
+	{
+		pthread_join(s_watchThread, nullptr);	// it wakes once a second and sees s_watchQuit
+		s_watchThreadUp = false;
+	}
 #endif
 }
 
