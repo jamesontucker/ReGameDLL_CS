@@ -92,7 +92,7 @@ const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
-extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course;	// bot/cs_bot_ls_deathrun.cpp
+extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course, cv_bot_ls_drtest, cv_bot_ls_drtest2, cv_bot_ls_drwatch, cv_bot_ls_drframes, cv_bot_ls_drtest3;	// bot/cs_bot_ls_deathrun.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
@@ -180,6 +180,11 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_snipe_open);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
+	CVAR_REGISTER(&cv_bot_ls_drtest);
+	CVAR_REGISTER(&cv_bot_ls_drtest2);
+	CVAR_REGISTER(&cv_bot_ls_drwatch);
+	CVAR_REGISTER(&cv_bot_ls_drframes);
+	CVAR_REGISTER(&cv_bot_ls_drtest3);
 	CVAR_REGISTER(&cv_bot_ls_mapio);	// (cs_bot_ls_mapio.cpp)
 	CVAR_REGISTER(&cv_bot_ls_mapio_test);
 	CVAR_REGISTER(&cv_bot_ls_ride);	// (cs_bot_ls_ride.cpp)
@@ -3136,6 +3141,18 @@ void CCSBot::LsTraceAttack()
 		return;
 	fprintf(f, "#attack,%.2f,%d,%d,%d,%.2f,%.0f\n", gpGlobals->time, entindex(), m_iTeam, pEnemy->entindex(),
 		gpGlobals->time - m_firstSawEnemyTimestamp, float((pEnemy->pev->origin - pev->origin).Length()));
+	fflush(f);
+}
+
+// A raw line in the trace (ls_dr's entity watch: "#ent" lines)
+void LsTraceLine(const char *line)
+{
+	if (cv_bot_ls_trace.value <= 0.0f)
+		return;
+	FILE *f = LsTraceFile();
+	if (!f)
+		return;
+	fprintf(f, "%s\n", line);
 	fflush(f);
 }
 

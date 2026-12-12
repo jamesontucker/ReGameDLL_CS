@@ -1059,6 +1059,9 @@ void CCSBot::Update()
 			// (Loner-Strike: only the side defending, once a round and briefly: the attackers
 			// sitting in their own spawn over and over is no human habit)
 			bool lsOk = !LsFight() || (!TheCSBots()->IsOnOffense(this) && m_lsMoraleHideRound != LsRoundSerial());
+			// (not on a deathrun course: hiding there walked runners off its pillars into the pit - the course is theirs)
+			if (LsDrOn())
+				lsOk = false;
 			if (lsOk && GetMorale() * -40.0 > RANDOM_FLOAT(0.0f, 100.0f))
 			{
 				if (TheCSBots()->IsOnOffense(this) || !TheCSBots()->IsDefenseRushing())

@@ -56,6 +56,8 @@ struct Claim
 	int peek = 0;					// after a shot: 1 out of sight, 2 back for another look, -1 stays put
 	float peekAt = -999.0f;			// ...last thought about then
 	float peekFrom = 0.0f;			// ...back from then
+	Vector pinAt;					// (unstack: where it was a moment ago, and since when it hasn't left there)
+	float pinSince = -1.0f;
 	Vector hide, home;
 	bool hideDuck = false;
 	float clockAt = 0.0f;
@@ -704,6 +706,8 @@ void CCSBot::LsArrivalPostUpdate()
 // Teleported onto the spot someone else was just put down on (fun_allinone's sniper towers: everyone lands on
 // the one spot): stuck inside each other, neither able to move - whole rounds stood there in a stack. After a
 // moment the bot's put beside them, on the same floor, with nothing between
+extern cvar_t cv_bot_ls_drtest2, cv_bot_ls_drtest3;	// (cs_bot_ls_deathrun.cpp)
+bool LsDrDeadlySpot(const Vector &floor);
 void CCSBot::LsUnstackTick()
 {
 	Claim &c = s_claim[entindex()];
@@ -711,7 +715,27 @@ void CCSBot::LsUnstackTick()
 	bool in = false;
 	// (not mid-fight with someone it sees: two Hide and Seek seekers on one hider share a spot, and one
 	// was put a step off him, out of reach)
-	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && !pev->velocity.IsLengthGreaterThan(40.0f) && !(IsAttacking() && IsEnemyVisible()))
+	// (still across the floor - the fall speed of one wedged on another's head never settles: deathrun_temple's runners
+	// piled into the spawn corner three deep, each "falling" at 280 units a second, for whole rounds)
+	bool still = !pev->velocity.IsLengthGreaterThan(40.0f) || ((pev->flags & FL_ONGROUND) && !pev->velocity.Make2D().IsLengthGreaterThan(40.0f));
+	extern cvar_t cv_bot_ls_drtest;
+	if (int(cv_bot_ls_drtest.value) & 4)
+		still = !pev->velocity.IsLengthGreaterThan(40.0f);
+	// (or not getting anywhere for a second, whatever its velocity says: two wedged in each other on a floor that pushes keep the
+	// push's speed and go nowhere - deathrun_temple's spawn conveyor held two runners in one spot at its wall for 250 s, read
+	// at 50 units a second; drtest2 1024 off)
+	{
+		extern cvar_t cv_bot_ls_drtest2;
+		float t = gpGlobals->time;
+		if (c.pinSince < 0.0f || c.pinSince > t || (pev->origin - c.pinAt).IsLengthGreaterThan(6.0f))
+		{
+			c.pinAt = pev->origin;
+			c.pinSince = t;
+		}
+		else if (t - c.pinSince > 1.0f && !(int(cv_bot_ls_drtest2.value) & 1024))
+			still = true;
+	}
+	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && still && !(IsAttacking() && IsEnemyVisible()))
 	{
 		for (int i = 1; i <= gpGlobals->maxClients && !in; i++)
 		{
@@ -722,6 +746,24 @@ void CCSBot::LsUnstackTick()
 				&& pev->absmin.y + 4.0f < p->pev->absmax.y - 4.0f && pev->absmax.y - 4.0f > p->pev->absmin.y + 4.0f
 				&& pev->absmin.z + 4.0f < p->pev->absmax.z - 4.0f && pev->absmax.z - 4.0f > p->pev->absmin.z + 4.0f;
 		}
+	}
+	// (deathrun: stood on another runner's head and getting nowhere - a pile-up at a gap's edge, three runners high at temple's
+	// first gap for the rest of the round - counts as a stack too; not in other modes: Zombie Escape's boosts stand on heads)
+	if (!in && IsAlive() && still && LsDrOn() && !(int(cv_bot_ls_drtest2.value) & 1048576))
+	{
+		edict_t *g = pev->groundentity;
+		if (g && !FNullEnt(g) && g != INDEXENT(0) && (VARS(g)->flags & FL_CLIENT))
+			in = true;
+	}
+	// (deathrun: getting nowhere inside a brush - a trap's turning door swept it off the course and shut on it: temple's rotate1 left
+	// runners inside it on the ledge west of the corridor for a minute and more, every key going nowhere; drtest3 64 off)
+	bool inBrush = false;
+	if (!in && IsAlive() && still && LsDrOn() && !(int(cv_bot_ls_drtest3.value) & 64))
+	{
+		TraceResult st;
+		UTIL_TraceHull(pev->origin, pev->origin, ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, edict(), &st);
+		if ((st.fStartSolid || st.fAllSolid) && c.pinSince >= 0.0f && now - c.pinSince > 1.0f)
+			in = inBrush = true;
 	}
 	if (!in)
 	{
@@ -741,14 +783,20 @@ void CCSBot::LsUnstackTick()
 		{
 			Vector to = pev->origin + Vector(BotCOS(turn + k * 45.0f), BotSIN(turn + k * 45.0f), 0.0f) * out;
 			TraceResult tr;
-			UTIL_TraceLine(pev->origin, to, ignore_monsters, edict(), &tr);
-			if (tr.flFraction < 1.0f)
-				continue;
+			// (out of a brush: the line from inside it says nothing - the spot itself, its floor, and not onto a deadly one)
+			if (!inBrush)
+			{
+				UTIL_TraceLine(pev->origin, to, ignore_monsters, edict(), &tr);
+				if (tr.flFraction < 1.0f)
+					continue;
+			}
 			UTIL_TraceHull(to, to, dont_ignore_monsters, hull, edict(), &tr);
 			if (tr.fStartSolid || tr.fAllSolid)
 				continue;
 			UTIL_TraceLine(to, to - Vector(0, 0, 160.0f), ignore_monsters, edict(), &tr);
 			if (tr.flFraction >= 1.0f)
+				continue;
+			if (inBrush && LsDrDeadlySpot(tr.vecEndPos))
 				continue;
 			UTIL_SetOrigin(pev, to);
 			ResetStuckMonitor();
