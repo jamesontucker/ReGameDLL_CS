@@ -1348,14 +1348,14 @@ CNavNode *LsCourseSeedSearch()
 				continue;
 			s_pushSeeded.push_back(idx);
 			Vector lo = pL->pev->absmin, hi = pL->pev->absmax, c = (lo + hi) * 0.5f;
-			bool thinX = hi.x - lo.x < hi.y - lo.y;
+			// (off its top every way - calle's ladder ends below the end of the plank, not in front of it)
 			for (float o = 16.0f; o <= 48.0f; o += 8.0f)
 			{
 				CNavNode *made = nullptr;
-				for (int sgn = -1; sgn <= 1 && !made; sgn += 2)
+				for (int way = 0; way < 4 && !made; way++)
 				{
 					Vector q = c;
-					(thinX ? q.x : q.y) += sgn * o;
+					(way < 2 ? q.x : q.y) += (way % 2 ? -1.0f : 1.0f) * (o + 0.5f * (way < 2 ? hi.x - lo.x : hi.y - lo.y));
 					q.z = hi.z + 40.0f;
 					float gz;
 					Vector n;
@@ -5665,7 +5665,7 @@ int CCSBot::LsDraceRunTick()
 						if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
 							break;
 						if (a >= 20.0f)
-							takeoff = Vector(q.x - d.x * 16.0f, q.y - d.y * 16.0f, gz);	// (the hull's half back from it)
+							takeoff = Vector(q.x + d.x * 8.0f, q.y + d.y * 8.0f, gz);	// (at the lip: a hull stands with half of it over the drop)
 					}
 					float toEdge = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), d);
 					// (one at a time: someone in the pool, or on the run-up nearer the edge - it waits back from the edge,
@@ -5706,9 +5706,11 @@ int CCSBot::LsDraceRunTick()
 					{
 						r.gapArmed = true;
 						r.tele = false;
-						// (flat out: the full run - with a speed crate's pace the jump clears it, without it lands short and
-						// wades the last of it)
-						r.hopSpeed = 248.0f;
+						// (flat out: the full run, knife out - abo's pit is 192 lip to lip, and a 250 run from the very lip
+						// just makes the far edge; a speed crate's pace clears it easily)
+						r.hopSpeed = 249.0f;
+						if (toEdge < 400.0f)
+							EquipKnife();
 						r.climb = false;
 						r.armedAt = now;
 						r.takeoff = takeoff;
@@ -8212,7 +8214,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
 				bool flatOut = r.hopSpeed >= 245.0f && !DrOff(4096);
 				if (flatOut)
-					paced = speed > 232.0f;
+					paced = speed > (r.hopSpeed >= 249.0f ? 244.0f : 232.0f);	// (249: Death Race's slime jump - every unit of pace counts)
 				if (!paced && !flatOut && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
 					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
