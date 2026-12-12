@@ -2961,7 +2961,9 @@ static void DraceCrateLinks(size_t n)
 	int crates = LsDraceCrateCount();
 	for (int c = 0; c < crates && s_crateLinks.size() < 800; c++)
 	{
-		if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+		// (a wall of any crates: death crates are shot or sacrificed open; the others - toronto's maze of freeze crates
+		// stands between its course and its finish - break at the touch and are walked through, a freeze and all)
+		if (!LsDraceCrateLive(c))
 			continue;
 		Vector lo, hi;
 		LsDraceCrateBox(c, &lo, &hi);
@@ -3031,7 +3033,7 @@ static void DraceCrateLinks(size_t n)
 			bool clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
 			if (dbg)
 				CONSOLE_ECHO("ls_drace wall: crate %d: trace %s %.2f, %d crates through, death %d\n", c, tr.fStartSolid ? "start solid" : "frac", tr.flFraction, int(through.size()), death ? 1 : 0);
-			if (!clear || !death)
+			if (!clear || through.empty())
 				continue;
 			NavDirType ab = axis == 0 ? EAST : SOUTH, ba = axis == 0 ? WEST : NORTH;
 			A->ConnectTo(B, ab);
