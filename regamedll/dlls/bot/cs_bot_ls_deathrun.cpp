@@ -6127,6 +6127,10 @@ int CCSBot::LsDraceRunTick()
 						// just makes the far edge; a speed crate's pace clears it easily)
 						r.hopSpeed = Q_max(249.0f, Q_min(paceNeed, 318.0f));
 						r.slimeArmedUntil = now + 0.6f;
+						// (no wait left over from before the crate: the slide brake short of a lip for a runner told to wait
+						// pushed abo's runners back off the lip at 320, the jump key cleared, again and again)
+						r.holdUntil = 0.0f;
+						r.brakeUntil = 0.0f;
 						if (cv_bot_ls_trace.value > 0.0f && now - r.slimeNoteAt > 0.5f)
 						{
 							r.slimeNoteAt = now;
