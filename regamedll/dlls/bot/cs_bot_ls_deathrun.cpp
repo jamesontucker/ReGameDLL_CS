@@ -4352,6 +4352,7 @@ struct Runner
 	float clearSince = 0.0f;		// waiting for death crates in the way to be cleared, since
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
+	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -5567,7 +5568,7 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 			continue;
 		Vector mid = (lo + hi) * 0.5f;
 		float d = (Vector(Q_max(lo.x, Q_min(pev->origin.x, hi.x)), Q_max(lo.y, Q_min(pev->origin.y, hi.y)), 0.0f) - Vector(pev->origin.x, pev->origin.y, 0.0f)).Length();
-		bool opener = needGun && (kind == LSC_UZI || kind == LSC_HE);
+		bool opener = (needGun && (kind == LSC_UZI || kind == LSC_HE)) || (kind == LSC_SPEED && gpGlobals->time < s_run[idx].needSpeedUntil);
 		if (stalled > 0.0f && !opener)
 			continue;
 		if (d > (opener ? Q_max(reach, openerReach) : reach))
@@ -5576,7 +5577,7 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		float want = 1.0f;
 		switch (kind)
 		{
-		case LSC_SPEED: want = 0.6f; break;
+		case LSC_SPEED: want = gpGlobals->time < s_run[idx].needSpeedUntil ? 0.05f : 0.6f; break;
 		case LSC_GOD: want = 0.6f; break;
 		case LSC_UZI: want = 1.0f - 0.3f * LsAggro(); break;
 		case LSC_HE: want = 0.9f; break;
@@ -5732,7 +5733,8 @@ int CCSBot::LsDraceRunTick()
 		}
 		// slime or lava next on the way, from dry floor: a running jump over it from its edge, as far as it carries - the
 		// rest waded out of at a run (above). abo's first pool is 224 across, 48 down: walked into, nobody lived
-		if (!(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
+		bool crateRun = r.crateGoal >= 0 && r.crateGoal < LsDraceCrateCount() && LsDraceCrateLive(r.crateGoal) && now < r.crateUntil;
+		if (!crateRun && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
 			&& (pev->flags & FL_ONGROUND))
 		{
 			CNavArea *N = m_path[m_pathIndex].area;
@@ -5770,6 +5772,68 @@ int CCSBot::LsDraceRunTick()
 							takeoff = Vector(q.x + d.x * 8.0f, q.y + d.y * 8.0f, gz);	// (at the lip: a hull stands with half of it over the drop)
 					}
 					float toEdge = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), d);
+					// (can it be cleared at this runner's pace? the dry floor's lip past it, at the takeoff's height: a level
+					// jump carries about two thirds of a second - abo's pit wants 290 or so; at 250 every jump fell short
+					// into the slime at its far wall. Without the pace - no speed crate - it waits back from the lip)
+					float across = -1.0f;
+					for (float a = 24.0f; a <= 420.0f; a += 8.0f)
+					{
+						Vector q(takeoff.x + d.x * a, takeoff.y + d.y * a, takeoff.z);
+						float gz;
+						Vector gn;
+						if (GroundBelow(q + Vector(0, 0, 40.0f), 40.0f + StepHeight, &gz, &gn) && gz > takeoff.z - StepHeight)
+						{
+							int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+							if (w != CONTENTS_SLIME && w != CONTENTS_LAVA)
+							{
+								across = a;
+								break;
+							}
+						}
+					}
+					float paceCan = Q_min(pev->maxspeed, 320.0f);
+					if (across > 0.0f && across - 16.0f > 0.66f * paceCan)
+					{
+						// (spread along the lip, back from it - not a crowd on the edge)
+						Vector2D side(-d.y, d.x);
+						float spread = float((idx * 37) % 7 - 3) * 40.0f;
+						Vector spot(takeoff.x - d.x * 200.0f + side.x * spread, takeoff.y - d.y * 200.0f + side.y * spread, takeoff.z);
+						float gz;
+						Vector gn;
+						if (!GroundBelow(spot + Vector(0, 0, 40.0f), 80.0f, &gz, &gn))
+							spot = Vector(takeoff.x - d.x * 200.0f, takeoff.y - d.y * 200.0f, takeoff.z);
+						r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
+						r.holdLook = far;
+						if ((pev->origin - spot).Make2D().IsLengthGreaterThan(24.0f))
+						{
+							r.stepTo = spot;
+							r.stepUntil = now + 0.3f;
+						}
+						// (and goes for a speed crate if there's one on this side)
+						r.needSpeedUntil = now + 1.0f;
+						if (now >= r.crateNextAt)
+						{
+							r.crateNextAt = now + 0.8f;
+							int c = LsDraceCratePick(myToEnd, false);
+							if (c >= 0 && LsDraceCrateKind(c) == LSC_SPEED)
+							{
+								Vector clo, chi;
+								LsDraceCrateBox(c, &clo, &chi);
+								Vector to((clo.x + chi.x) * 0.5f, (clo.y + chi.y) * 0.5f, clo.z + 2.0f);
+								MoveTo(&to, FASTEST_ROUTE);
+								r.moveState = m_stateTimestamp;
+								r.waypoint = -1;
+								Run();
+								r.crateGoal = c;
+								r.crateUntil = now + (to - pev->origin).Length() / 200.0f + 3.0f;
+								LsTraceNote("drace: back for a speed crate to jump the slime");
+								return 0;
+							}
+						}
+						LsDraceHeld(idx);
+						LsWhy("drace: waits at the slime - too far to jump without a speed crate");
+						return 1;
+					}
 					// (one at a time: someone in the pool, or on the run-up nearer the edge - it waits back from the edge,
 					// out of the run-up, for its own; abo's crowd at the lip jumped from a standstill and burned)
 					bool busy = false;
