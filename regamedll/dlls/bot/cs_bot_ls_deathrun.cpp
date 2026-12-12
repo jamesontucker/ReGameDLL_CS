@@ -4392,6 +4392,7 @@ struct Runner
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
+	bool sacrificeIn = false;		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -6185,7 +6186,12 @@ int CCSBot::LsDraceRunTick()
 				{
 					r.holdUntil = 0.0f;
 					Run();
-					LsSteer(mid);
+					// (into the very crates of this link: to its mouth first, then straight in along its line - a slant
+					// from where it stood met the next column's crate and the link's own stayed: four sacrifices, no hole)
+					const CrateLink &SL = s_crateLinks[link];
+					Vector mouth(SL.a.x, SL.a.y, pev->origin.z);
+					r.sacrificeIn = !((pev->origin - mouth).Make2D().IsLengthGreaterThan(20.0f) && (pev->origin - mid).Make2D().Length() > (SL.a - mid).Make2D().Length() - 8.0f);
+					LsSteer(r.sacrificeIn ? Vector(SL.b.x, SL.b.y, pev->origin.z) : mouth);
 					LsWhy("drace: walks into the death crate to open the wall");
 					return 1;
 				}
@@ -9199,7 +9205,7 @@ bool LsDrHurdleOn(int idx)
 // Death Race: on a way through death crates, the room it has from them (the steering margin keeps within it); -1 not on one
 bool LsDrSacrificing(int idx)
 {
-	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < s_run[idx].sacrificeUntil;
+	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < s_run[idx].sacrificeUntil && s_run[idx].sacrificeIn;
 }
 
 float LsDrSqueezeRoom(int idx)
