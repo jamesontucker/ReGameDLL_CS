@@ -5652,6 +5652,13 @@ void CCSBot::LsDoorButton()
 	LS_PROF("LsDoorButton");
 	if (!LsFight() || !IsAlive() || IsAttacking() || IsUsingLadder() || LsPuppetActive() || LsZpHolds())
 		return;
+	// (Death Race: the runners' own gate code has the doors across the course - who presses, who waits. This one sent them
+	// for badday's start door button, gave up on it, and marked the floor through the door bad: they stood at the door all round)
+	if (m_iTeam == CT && LsDraceOn())
+	{
+		m_lsButton = nullptr;
+		return;
+	}
 	float now = gpGlobals->time;
 	auto giveUp = [&]() {
 		// (a door it couldn't open: round it for a minute)

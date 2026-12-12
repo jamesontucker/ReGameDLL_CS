@@ -7952,6 +7952,15 @@ void CCSBot::LsDrPathTick()
 				Vector q(pev->origin.x + d.x * a, pev->origin.y + d.y * a, pev->origin.z);
 				if (UTIL_PointContents(q) == CONTENTS_SOLID)
 					break;	// (a wall or a corner on the line: no hole this way - the spawn room's corner read as one)
+				// (nor inside a brush entity standing there - badday's shut start door across an area that runs on through it:
+				// the floor probe from inside the door found no floor, "a hole ahead", and the gate code never had its say)
+				if (LsDraceOn())
+				{
+					TraceResult tq;
+					UTIL_TraceLine(q, q - Vector(0, 0, 1.0f), ignore_monsters, nullptr, &tq);
+					if (tq.fStartSolid || tq.fAllSolid)
+						break;
+				}
 				// (and only a hole inside the floor it's on - temple's strip is one area with holes in it; past its edge, into
 				// the next, is the path's own business, and looking there cost deathrun_death its finishes)
 				if (here && (q.x < here->lo.x || q.x > here->hi.x || q.y < here->lo.y || q.y > here->hi.y))
