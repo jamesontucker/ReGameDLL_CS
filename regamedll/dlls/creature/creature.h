@@ -644,3 +644,4 @@ private:
 #define LS_PROF_CAT(a, b) LS_PROF_CAT2(a, b)
 #define LS_PROF(name) static int LS_PROF_CAT(s_lsProfSlot, __LINE__) = LsProfRegister(name); LsProfScope LS_PROF_CAT(lsProfScope, __LINE__)(LS_PROF_CAT(s_lsProfSlot, __LINE__))
 void LsWatchdogStart();						// GameDLLInit
+void LsWatchdogStop();						// GameShutdown, before the engine unloads the DLL

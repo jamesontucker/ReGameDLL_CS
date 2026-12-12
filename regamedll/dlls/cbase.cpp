@@ -1624,6 +1624,8 @@ void CBaseEntity::SUB_FadeOut()
 
 void OnGameShutdown()
 {
+	// Loner-Strike: the crash reporter and the watchdog thread let go of this DLL before it unloads
+	LsWatchdogStop();
 	FileSystem_Shutdown();
 }
 
