@@ -8646,6 +8646,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			float early = Q_min(14.0f + 0.06f * Q_max(0.0f, speed), Q_max(3.0f, 0.5f * slack));
 			if (r.climb)
 				early = 6.0f;	// (up onto a ledge: from its foot, or the jump meets the wall on the way up)
+			// (Death Race's slime jump at a speed crate's pace: a frame carries it 5-10 units - the window from 3 short to 20
+			// past went by between two frames and it ran off abo's lip into the slime, armed and unjumped)
+			if (r.hopSpeed > 249.5f)
+				early = Q_max(early, Q_max(0.0f, speed) * Q_max(0.01f, gpGlobals->frametime) * 1.5f + 2.0f);
 			// (not twice off one takeoff - but down from the last jump, the next goes as soon as it's due: jigsaw2's first pillar
 			// is 58 across, the runner lands on it at a run and is off its far side before 0.8 s from the last jump are up)
 			if (toEdge < early && toEdge > -20.0f && (now - r.jumpedAt > 0.8f || r.landedAt > r.jumpedAt))
@@ -8720,7 +8724,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
 				bool flatOut = r.hopSpeed >= 245.0f && !DrOff(4096);
 				if (flatOut)
-					paced = speed > (r.hopSpeed > 249.5f ? r.hopSpeed - 4.0f : r.hopSpeed >= 249.0f ? 244.0f : 232.0f);	// (249: Death Race's slime jump - every unit of pace counts; above it, the pace its width takes)
+					paced = speed > (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : r.hopSpeed >= 249.0f ? 244.0f : 232.0f);	// (249: Death Race's slime jump - every unit of pace counts; above it, the pace its width takes)
 				if (!paced && !flatOut && r.hopSpeed > 0.0f && speed > 0.45f * r.hopSpeed && speed < top * r.hopSpeed && toEdge < 6.0f)
 				{
 					Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
