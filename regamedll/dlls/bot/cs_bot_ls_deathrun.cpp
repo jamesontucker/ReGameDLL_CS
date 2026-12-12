@@ -3719,8 +3719,10 @@ static void DraceGates()
 				lo = lo + shift;
 				hi = hi + shift;
 			}
-			if (hi.z - lo.z < 40.0f)
-				continue;	// (a floor, a step)
+			// (a floor, a step - but a door that's a floor the course drops through is a gate too: underground's start
+			// floor opens under the runners when its button is pressed)
+			if (hi.z - lo.z < 40.0f && !FClassnameIs(pEnt->pev, "func_door"))
+				continue;
 			for (size_t k = 0; k + 1 < chain.size(); k++)
 			{
 				Vector a = *s_areas[chain[k]]->GetCenter() + Vector(0, 0, HalfHumanHeight), b = *s_areas[chain[k + 1]]->GetCenter() + Vector(0, 0, HalfHumanHeight);
