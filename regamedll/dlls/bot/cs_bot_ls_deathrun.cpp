@@ -6191,6 +6191,10 @@ int CCSBot::LsDraceRunTick()
 					const CrateLink &SL = s_crateLinks[link];
 					Vector mouth(SL.a.x, SL.a.y, pev->origin.z);
 					r.sacrificeIn = !((pev->origin - mouth).Make2D().IsLengthGreaterThan(20.0f) && (pev->origin - mid).Make2D().Length() > (SL.a - mid).Make2D().Length() - 8.0f);
+					// (the walk to the mouth from up to 600 off took all eight seconds once: the eight count from the mouth,
+					// twenty at most in all)
+					if (!r.sacrificeIn && r.sacrificeUntil - now < 6.0f && now - s_lastSacrifice < 14.0f)
+						r.sacrificeUntil = now + 6.0f;
 					LsSteer(r.sacrificeIn ? Vector(SL.b.x, SL.b.y, pev->origin.z) : mouth);
 					LsWhy("drace: walks into the death crate to open the wall");
 					return 1;
