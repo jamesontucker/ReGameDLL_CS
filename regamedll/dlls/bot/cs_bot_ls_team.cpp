@@ -371,6 +371,37 @@ static float LsEmptyDare(const CCSBot *me)
 	return base * (1.2f - me->LsSkill());
 }
 
+// Team play is bomb and hostage rounds' (the pairs: an entry and his crossfire, held by the way in; the hostage holds and
+// rushes): classic maps only, as the human polish (LsHumanMode) and the doctrine scope theirs. Zombie Escape's humans held
+// "pair: crossfire by the entry" in ze_moon_palace_b3's spawn hall with the zombies coming (411 traced rows in two rounds),
+// and its rounds read as hostage rounds ("hostages-late" hurried them; the maps themselves have no hostages); Zombie Plague
+// and the fun modes no better
+static bool LsTeamPlayMode()
+{
+	static float s_at = -1.0f;
+	static bool s_on = false;
+	if (gpGlobals->time == s_at)
+		return s_on;
+	s_at = gpGlobals->time;
+	s_on = false;
+	if (!TheCSBots())
+		return false;
+	int scen = TheCSBots()->GetScenario();
+	if (scen != CCSBotManager::SCENARIO_DEFUSE_BOMB && scen != CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
+		return false;
+	int kind = LsModeKind();
+	if (kind != LSK_CLASSIC_STOCK && kind != LSK_CLASSIC_CUSTOM)
+		return false;
+	if (LsModeActs() || LsHnsOn() || LsRaceOn() || LsRideOn() || LsSjOn() || LsDrOn() || LsZpOn() || LsZeOn()
+		|| (CSGameRules() && CSGameRules()->IsFreeForAll()))
+		return false;
+	if (CVAR_GET_FLOAT("bot_deathmatch") > 0.0f || CVAR_GET_FLOAT("gm_weapons") > 0.0f || CVAR_GET_FLOAT("gm_nobomb") > 0.0f
+		|| CVAR_GET_FLOAT("bot_ls_surf") > 0.0f || CVAR_GET_FLOAT("bot_ls_deathrun") > 0.0f)
+		return false;
+	s_on = true;
+	return true;
+}
+
 void CCSBot::LsTeamTick()
 {
 	LS_PROF("LsTeamTick");
@@ -733,7 +764,8 @@ void CCSBot::LsTeamTick()
 
 	// hostage maps: a T that has reached its spot near the hostages holds it a while, rather
 	// than circling them; a CT with the clock running out and no hostages yet hurries for them
-	if (TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_RESCUE_HOSTAGES && !CSGameRules()->IsFreezePeriod() && !IsAttacking() && !LsOrderActive())
+	// (hostage play: classic maps only - Zombie Escape's rounds read as hostage rounds, and its humans hurried for a rescue)
+	if (TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_RESCUE_HOSTAGES && LsTeamPlayMode() && !CSGameRules()->IsFreezePeriod() && !IsAttacking() && !LsOrderActive())
 	{
 		if (m_iTeam == TERRORIST && IsHunting() && m_lsHostHoldAt <= now && GetLastKnownArea() && LsFree())
 		{
@@ -2101,9 +2133,10 @@ static bool LsPairCrossSpot(CCSBot *me, CBasePlayer *pLead, Vector *out, Vector 
 	return true;
 }
 
+
 void CCSBot::LsPairTick()
 {
-	if (cv_bot_ls_pairs.value <= 0.0f || LsSolo() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver() || (m_iTeam != TERRORIST && m_iTeam != CT))
+	if (cv_bot_ls_pairs.value <= 0.0f || !LsTeamPlayMode() || LsSolo() || CSGameRules()->IsFreezePeriod() || TheCSBots()->IsRoundOver() || (m_iTeam != TERRORIST && m_iTeam != CT))
 		return;
 	int round = LsRoundSerial();
 	float now = gpGlobals->time;
