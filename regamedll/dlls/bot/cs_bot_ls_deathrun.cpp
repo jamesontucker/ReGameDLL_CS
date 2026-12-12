@@ -8163,6 +8163,10 @@ bool CCSBot::LsDrJumpGap(int i)
 		// a full running jump, or else a hop at walking pace: small blocks with gaps between them (temple's
 		// strip) are hopped one at a time - a full run carries past them into the next hole
 		float hop = -1.0f;
+		// (Death Race: of the paces that land on, the one landing nearest the middle of where it lands - toronto's pads are
+		// 25-50 across over its acid: the first pace that made one came down on its far edge and walked off it)
+		float bestOff = 1e9f;
+		Vector bestLand = land;
 		for (float sp : s_jumpPaces)
 		{
 			s_jumpSpeed = sp;
@@ -8171,12 +8175,38 @@ bool CCSBot::LsDrJumpGap(int i)
 			if (!ok)
 				continue;
 			Vector at = land + Vector(0, 0, 8.0f);
-			int li = Index(TheNavAreaGrid.GetNavArea(&at));
+			CNavArea *LA = TheNavAreaGrid.GetNavArea(&at);
+			int li = Index(LA);
 			if (li < 0 || size_t(li) >= s_deadly.size() || size_t(li) >= s_toEnd.size() || s_deadly[li] || (hereToEnd >= 0.0f && s_toEnd[li] >= 0.0f && s_toEnd[li] >= hereToEnd))
 				continue;
-			hop = sp;
-			break;
+			if (!LsDraceOn())
+			{
+				hop = sp;
+				break;
+			}
+			// (the floor's own middle along the jump: how far the landing is from it, and how much room past it)
+			float off = 0.0f;
+			for (float a = 8.0f; a <= 96.0f; a += 8.0f)
+			{
+				float gz;
+				Vector gn;
+				Vector q(land.x + d.x * a, land.y + d.y * a, land.z + 24.0f);
+				if (!GroundBelow(q, 48.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+				{
+					off = Q_max(0.0f, 40.0f - a) * 2.0f;	// (under 40 of floor past the landing: near its far edge)
+					break;
+				}
+			}
+			off += Q_fabs(sp - 180.0f) * 0.01f;
+			if (off < bestOff)
+			{
+				bestOff = off;
+				hop = sp;
+				bestLand = land;
+			}
 		}
+		if (LsDraceOn() && hop > 0.0f)
+			land = bestLand;
 		if (hop < 0.0f)
 			continue;
 		r.hopSpeed = hop;
@@ -8502,6 +8532,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				if (!GroundBelow(q, 80.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				{
 					r.brakeUntil = now + 0.4f;
+					// (Death Race: and a moment's settle on it before the next hop - toronto's pads)
+					if (LsDraceOn())
+						r.holdUntil = Q_max(r.holdUntil, now + 0.35f);
 					break;
 				}
 			}

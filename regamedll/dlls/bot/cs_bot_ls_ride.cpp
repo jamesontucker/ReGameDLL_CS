@@ -821,7 +821,7 @@ static void Build()
 	s_movers.clear();
 	s_moversGen++;
 	ReadSwitches();
-	const char *classes[] = { "func_train", "func_tracktrain", "func_plat", "func_platrot", "func_vehicle" };
+	const char *classes[] = { "func_train", "func_tracktrain", "func_plat", "func_platrot", "func_vehicle", "func_door" };
 	for (const char *cls : classes)
 	{
 		edict_t *pEdict = nullptr;
@@ -831,6 +831,27 @@ static void Build()
 			if (!pEnt || pEnt->pev->solid != SOLID_BSP)
 				continue;
 			Vector size = pEnt->pev->maxs - pEnt->pev->mins;
+			// (a func_door that's a lift: a thin floor a button sends up or down - jailbreak_b2's elevator is two of them,
+			// elev1 and elev11, sent 424 down by a multi_manager. Not a door: flat, wide, named, moving mostly up or down; one
+			// lift per place, the twin skipped)
+			if (FStrEq(cls, "func_door"))
+			{
+				CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+				Vector move = pT->m_vecPosition2 - pT->m_vecPosition1;
+				if (FStringNull(pEnt->pev->targetname) || size.z > 24.0f || size.x < 64.0f || size.y < 64.0f
+					|| Q_fabs(move.z) < 64.0f || move.Make2D().Length() > Q_fabs(move.z) * 0.25f)
+					continue;
+				bool twin = false;
+				Vector c = (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f;
+				for (const Mover &o : s_movers)
+				{
+					CBaseEntity *oe = o.ent;
+					if (o.kind == K_PLAT && oe && ((oe->pev->absmin + oe->pev->absmax) * 0.5f - c).Make2D().IsLengthLessThan(32.0f))
+						twin = true;
+				}
+				if (twin)
+					continue;
+			}
 			// (a floor to stand on: not a thin pole or a wall - a vehicle is driven, a motorbike's narrow)
 			bool veh = FStrEq(cls, "func_vehicle");
 			if (size.x < (veh ? 16.0f : 40.0f) || size.y < (veh ? 16.0f : 40.0f))
@@ -854,6 +875,16 @@ static void Build()
 			}
 			else if (FStrEq(cls, "func_vehicle"))
 				m.kind = K_VEHICLE;
+			else if (FStrEq(cls, "func_door"))
+			{
+				// (its two places, as a plat's: m_vecPosition1/2 are the toggle's own)
+				CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+				m.kind = K_PLAT;
+				m.speed = Q_max(50.0f, pEnt->pev->speed);
+				AddStop(m, pT->m_vecPosition1, true, false);
+				AddStop(m, pT->m_vecPosition2, true, false);
+				m.loop = true;
+			}
 			else
 			{
 				m.kind = K_PLAT;
