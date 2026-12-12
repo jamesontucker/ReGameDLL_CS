@@ -735,6 +735,9 @@ void CCSBot::LsUnstackTick()
 		else if (t - c.pinSince > 1.0f && !(int(cv_bot_ls_drtest2.value) & 1024))
 			still = true;
 	}
+	// (Zombie Escape: as cut9 had it - still by velocity alone, no pinned-for-a-second rule)
+	if (LsZeOn())
+		still = !pev->velocity.IsLengthGreaterThan(40.0f);
 	if (IsAlive() && pev->solid == SOLID_SLIDEBOX && still && !(IsAttacking() && IsEnemyVisible()))
 	{
 		for (int i = 1; i <= gpGlobals->maxClients && !in; i++)

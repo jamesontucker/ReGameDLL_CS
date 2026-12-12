@@ -76,7 +76,7 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // small block finds it small only with no floor 44 behind (not 64), 16 a jump at a gap ahead is judged at the usual six paces only,
 // 32 waited at a hole too long, it goes on with no jump of its own rather than the best one there is, 64 a runner inside a brush
 // (a trap's door shut on it) isn't put beside it - cs_bot_ls_snipe.cpp, 128 a runner stranded off the nav with no headway for 12 s
-// doesn't type kill)
+// doesn't type kill, 256 Zombie Escape runs deathrun's gap code, not cut9's own (cs_bot_ls_deathrun_ze9.inl))
 cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -206,6 +206,18 @@ bool LsDrOn()
 {
 	return cv_bot_ls_deathrun.value > 0.0f && LsDrMapName() && !TheNavAreaList.empty();
 }
+
+// (Zombie Escape on cut9's own gap code, cs_bot_ls_deathrun_ze9.inl: deathrun's grew past it and held Zombie Escape's humans at gaps
+// while the zombies came - Jurassic 0 of 30 rounds with 3+ humans out against cut9's 45%; drtest3 256: on deathrun's code instead)
+static bool LsZe9Mode()
+{
+	return LsZeOn() && !LsDrOn() && !(int(cv_bot_ls_drtest3.value) & 256);
+}
+static void Z9LsZeNavRepair();
+static void Z9LsDrMapStart();
+static void Z9LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+static bool Z9LsDrDeadlySpot(const Vector &floor);
+static void Z9LsDrHurtsRead();
 
 // ---- nav learning for obstacle courses --------------------------------------------------------
 
@@ -3635,11 +3647,17 @@ void LsDrMapStart()
 	// the bots hold are checked against the list's size)
 	s_traps.clear();
 	s_doorLinks.clear();
+	Z9LsDrMapStart();	// (Zombie Escape's own tables too)
 }
 
 void LsZeNavRepair()
 {
 	s_zeIndexed = false;
+	if (LsZe9Mode())
+	{
+		Z9LsZeNavRepair();
+		return;
+	}
 	using namespace LsDr;
 	if (LsDrOn())
 		return;
@@ -4013,6 +4031,8 @@ using namespace LsDr;
 // path-following's early gap jumps stand back for it
 bool CCSBot::LsDrJumpArmed() const
 {
+	if (LsZe9Mode())
+		return LsZe9JumpArmed();
 	int idx = const_cast<CCSBot *>(this)->entindex();
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return false;
@@ -5192,6 +5212,11 @@ static void LsDrNoArm(CCSBot *bot, Runner &r, const char *why, const CNavArea *A
 
 void CCSBot::LsDrPathTick()
 {
+	if (LsZe9Mode())
+	{
+		LsZe9PathTick();
+		return;
+	}
 	int idx = entindex();
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
@@ -6086,6 +6111,8 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 // For the strafe jumps (cs_bot_ls_airmove.cpp): a deadly spot; a runner told to wait
 bool LsDrDeadlySpot(const Vector &floor)
 {
+	if (LsZe9Mode())
+		return Z9LsDrDeadlySpot(floor);
 	return DeadlyAt(s_hurts, floor);
 }
 
@@ -6101,6 +6128,11 @@ bool LsDrShortcut(const CNavArea *from, const CNavArea *to)
 // (a map with no course of its own: its deadly triggers read for the strafe jumps)
 void LsDrHurtsRead()
 {
+	if (LsZe9Mode())
+	{
+		Z9LsDrHurtsRead();
+		return;
+	}
 	DeadlyHurts(s_hurts);
 }
 
@@ -6279,6 +6311,11 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
+	if (LsZe9Mode())
+	{
+		Z9LsDrDrive(bot, forward, strafe, buttons);
+		return;
+	}
 	LsDrDriveKeys(bot, forward, strafe, buttons);
 	LsDrEdgeGuard(bot, forward, strafe, buttons);
 	int idx = bot->entindex();
@@ -7355,3 +7392,5 @@ void CCSBot::LsDrDumpPath()
 		CONSOLE_ECHO("   %s%d: #%d how %d pos %.0f %.0f %.0f%s\n", k == m_pathIndex ? ">" : " ", k, m_path[k].area ? m_path[k].area->GetID() : -1, int(m_path[k].how),
 			m_path[k].pos.x, m_path[k].pos.y, m_path[k].pos.z, m_path[k].ladder ? " ladder" : "");
 }
+
+#include "cs_bot_ls_deathrun_ze9.inl"
