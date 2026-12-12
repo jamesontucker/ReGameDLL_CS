@@ -335,6 +335,9 @@ int LsDraceWater(const Vector &p)
 			kinds[b.contents == CONTENTS_LAVA ? 2 : b.contents == CONTENTS_SLIME ? 1 : 0]++;
 		if (!s_lsWater.empty())
 			CONSOLE_ECHO("Loner-Strike Death Race: func_water - %d water, %d slime, %d lava\n", kinds[0], kinds[1], kinds[2]);
+		for (const LsWaterBox &b : s_lsWater)
+			CONSOLE_ECHO("  func_water %.0f %.0f %.0f .. %.0f %.0f %.0f: %s\n", b.lo.x, b.lo.y, b.lo.z, b.hi.x, b.hi.y, b.hi.z,
+				b.contents == CONTENTS_LAVA ? "lava" : b.contents == CONTENTS_SLIME ? "slime" : "water");
 	}
 	for (const LsWaterBox &b : s_lsWater)
 		if (p.x > b.lo.x && p.x < b.hi.x && p.y > b.lo.y && p.y < b.hi.y && p.z > b.lo.z && p.z < b.hi.z)
