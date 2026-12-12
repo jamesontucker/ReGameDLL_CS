@@ -5932,7 +5932,9 @@ int CCSBot::LsDraceRunTick()
 							if (!GroundBelow(q, 160.0f, &gz0, &gn0))
 								continue;
 							int w = LsDraceWater(Vector(q.x, q.y, gz0 + 2.0f));
-							if (w != CONTENTS_SLIME && w != CONTENTS_LAVA)
+							// (dry and a floor to run on: abo's ramp into its pit is too steep to stand on - a runner leaves
+							// the ground at its top, before a takeoff down on the ramp came round, and fell in unjumped)
+							if (w != CONTENTS_SLIME && w != CONTENTS_LAVA && gn0.z >= 0.7f)
 							{
 								if (a > 0.0f)
 									takeoff = Vector(q.x, q.y, gz0);
