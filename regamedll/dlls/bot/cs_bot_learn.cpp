@@ -38,6 +38,8 @@ cvar_t cv_bot_ls_learn_dbg = { "bot_ls_learn_dbg", "", FCVAR_SERVER, 0.0f, nullp
 // up or down at most each time, room overhead all the way
 static bool LsStairWalk(const Vector &from, const Vector &to)
 {
+	// (with the player's own hull: a ramp too steep to stand on can carry steps of player clip that a point trace never
+	// sees - badday's finish ramps read 63 degrees to a line, and players walk up them)
 	Vector cur = from;
 	Vector2D d = (to - from).Make2D();
 	float len = d.Length();
@@ -49,22 +51,17 @@ static bool LsStairWalk(const Vector &from, const Vector &to)
 		bool last = a >= len;
 		Vector2D xy = last ? to.Make2D() : from.Make2D() + d * a;
 		TraceResult tr;
-		Vector top(xy.x, xy.y, cur.z + StepHeight + 1.0f);
-		UTIL_TraceLine(top, Vector(xy.x, xy.y, cur.z - StepHeight - 1.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
+		// (along at a step's height over where it stands, then down onto the footing)
+		float up = cur.z + StepHeight + 1.0f + HalfHumanHeight;
+		UTIL_TraceHull(Vector(cur.x, cur.y, up), Vector(xy.x, xy.y, up), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction < 1.0f)
+			return false;
+		UTIL_TraceHull(Vector(xy.x, xy.y, up), Vector(xy.x, xy.y, cur.z - StepHeight - 1.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
 		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
 			return false;
-		float gz = tr.vecEndPos.z;
-		// (room for a body over the new footing, and nothing between the two at the waist)
-		UTIL_TraceLine(Vector(xy.x, xy.y, gz + 1.0f), Vector(xy.x, xy.y, gz + HumanHeight - 1.0f), ignore_monsters, dont_ignore_glass, nullptr, &tr);
-		if (tr.fStartSolid || tr.flFraction < 1.0f)
-			return false;
-		float waist = Q_max(cur.z, gz) + HalfHumanHeight;
-		UTIL_TraceLine(Vector(cur.x, cur.y, waist), Vector(xy.x, xy.y, waist), ignore_monsters, dont_ignore_glass, nullptr, &tr);
-		if (tr.fStartSolid || tr.flFraction < 1.0f)
-			return false;
-		cur = Vector(xy.x, xy.y, gz);
+		cur = Vector(xy.x, xy.y, tr.vecEndPos.z - HalfHumanHeight);
 		if (last)
-			return Q_fabs(cur.z - to.z) <= 2.0f;
+			return Q_fabs(cur.z - to.z) <= StepHeight;
 	}
 }
 
