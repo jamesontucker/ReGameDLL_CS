@@ -52,8 +52,9 @@
 *   512  noticing a peek: a new enemy out of the quiet may take a moment to be noticed (LsHumanUnnoticed) - more when
 *        looking elsewhere, on the move, mid-reload, far off or with nothing going on; less holding that angle, with
 *        info, or hit by them; the top tier about half as often as a pub player, and each bot its own alertness
-*        (people fired back in 67% of kills, the cup's 77%, these bots 85-90%; a kill took people 0.6 s from the
-*        first shot, the bots' mutual duels 1.5-2 s)
+*        (people fired back in 67% of kills, the cup's 77%, these bots 85-90%; with it 82-84%: the rest is the
+*        bots' long duels, not noticing). Hit or shot at from out of view: the clock to find the shooter starts at the
+*        first bullet (LsHumanBlindHit)
 *
 */
 
@@ -376,7 +377,10 @@ float CCSBot::LsHumanEcon()
 //   the player: skill (the top gets caught about half as often as a pub player, and for less long), and its own
 //         alertness (by name; the careful, the campers and the AWPers sharper, the aggressive less watchful on the
 //         move).
-// Tuned to the demos: the top tier (skill 95+) to two thirds fired back, lower ones less sharp (the cup: 0.77)
+// Measured (dust2, h21): new sightings caught 27% of the time at the top, 38% at pub level; victims killed without firing
+// 0.14 -> 0.18, fired back 0.86 -> 0.82 (pro), 0.90 -> 0.84 (pub). The rest of the gap to the demos' 0.67 is the long
+// duels: in half of bot kills the victim was already shooting before the killer's first shot (people: about a third),
+// because a bot duel takes 1.5-2.6 s - aim and duel length, not noticing (YARDSTICK.md, "Noticing a peek")
 // The last noise it heard came from where this enemy is (within 45 degrees of them, or 400 units): it was expecting
 // someone there. Gunfire elsewhere on the map isn't a reason to see this one sooner
 bool CCSBot::LsHumanNoiseThere(CBasePlayer *threat) const
