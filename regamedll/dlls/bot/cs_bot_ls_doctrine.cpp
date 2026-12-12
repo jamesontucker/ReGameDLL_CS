@@ -69,18 +69,61 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (default: every switch that passed its own A/B and the combined one - dust2, no plans, $800, 120 rounds an arm,
+// T win: combined 12221 68% vs 72% off; left out: 2 T post-plant (T -6), 64 early wallbang (CT -6), 4096 retake
+// split (CT -12))
+cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "12221", FCVAR_SERVER, 0.0f, nullptr };
 
 void LsDoctrineRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_doctrine);
 }
 
-// One switch of the doctrine (LSD_*) on, in a bomb game
+static float LsDoctrineCvar(const char *name)
+{
+	cvar_t *cv = CVAR_GET_POINTER(name);
+	return cv ? cv->value : 0.0f;
+}
+
+// The era doctrine is competitive play: classic rounds (Quick play's classic and match modes, Career) only - the same
+// test as yard-human's LsHumanMode (cs_bot_ls_human.cpp); keep the two alike. Off in every other mode the brain can
+// tell: ZE/ZP, deathrun, Hide and Seek, surf/kz (bot_ls_fight 0), race, rides, soccer, Fun, jail, deathmatch-type
+// modes (bot_deathmatch: CSDM, Gun Game, BR, ...), free-for-all, a scripted ls_mode (Studio modes, Base Builder, knife
+// arena), one-gun modes (gm_weapons) and paintball (gm_nobomb). Logged once a map when it changes (LS_DOCTRINE).
+static bool LsDoctrineMode()
+{
+	static float s_at = -1.0f;
+	static bool s_on = false;
+	static int s_logged = -1;
+	if (gpGlobals->time == s_at)
+		return s_on;
+	s_at = gpGlobals->time;
+	bool on = false;
+	if (LsFight() && TheCSBots() && CSGameRules())
+	{
+		int scen = TheCSBots()->GetScenario();
+		int kind = LsModeKind();
+		on = (scen == CCSBotManager::SCENARIO_DEFUSE_BOMB || scen == CCSBotManager::SCENARIO_RESCUE_HOSTAGES)
+			&& (kind == LSK_CLASSIC_STOCK || kind == LSK_CLASSIC_CUSTOM)
+			&& !(LsSolo() || LsModeActs() || LsHnsOn() || LsRaceOn() || LsRideOn() || LsSjOn() || LsDrOn() || LsZpOn() || LsZeOn()
+				|| CSGameRules()->IsFreeForAll())
+			&& !(LsDoctrineCvar("bot_deathmatch") > 0.0f || LsDoctrineCvar("gm_weapons") > 0.0f || LsDoctrineCvar("gm_nobomb") > 0.0f
+				|| LsDoctrineCvar("bot_ls_surf") > 0.0f || LsDoctrineCvar("bot_ls_deathrun") > 0.0f);
+	}
+	s_on = on;
+	if (int(on) != s_logged && cv_bot_ls_doctrine.value > 0.0f)
+	{
+		s_logged = int(on);
+		UTIL_LogPrintf("LS_DOCTRINE %s on %s (switches %d)\n", on ? "on" : "off", STRING(gpGlobals->mapname), int(cv_bot_ls_doctrine.value));
+	}
+	return on;
+}
+
+// One switch of the doctrine (LSD_*) on, in a bomb game in a classic mode
 bool LsDoctrineOn(int bit)
 {
 	return (int(cv_bot_ls_doctrine.value) & bit) && TheCSBots() && CSGameRules()
-		&& TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB;
+		&& TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB && LsDoctrineMode();
 }
 
 // ---- shared bits ---------------------------------------------------------------------------------------------
