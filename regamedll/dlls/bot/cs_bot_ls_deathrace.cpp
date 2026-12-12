@@ -382,10 +382,24 @@ static void LsDraceIndexAreas()
 		maxId = Q_max(maxId, area->GetID());
 	s_lsAreaCrates.assign(maxId + 1, std::vector<int>());
 	s_lsAreaHurtWet.assign(maxId + 1, 0);
+	// (and a trigger_hurt always on over a floor - toronto's acid pool, under "stepping stones" that are only
+	// func_illusionary: a few points a hit, not the deathrun's deadly kind, but it wore every runner down that waded it)
+	std::vector<std::pair<Vector, Vector>> hurts;
+	for (CBaseEntity *pH = nullptr; (pH = UTIL_FindEntityByClassname(pH, "trigger_hurt")) != nullptr;)
+		if (FStringNull(pH->pev->targetname) && pH->pev->solid != SOLID_NOT)
+			hurts.push_back(std::make_pair(pH->pev->absmin, pH->pev->absmax));
 	for (CNavArea *area : TheNavAreaList)
 	{
-		int w = LsDraceWater(*area->GetCenter() + Vector(0, 0, 4.0f));
-		s_lsAreaHurtWet[area->GetID()] = w == CONTENTS_SLIME ? 1 : (w == CONTENTS_LAVA ? 2 : 0);
+		Vector c = *area->GetCenter();
+		int w = LsDraceWater(c + Vector(0, 0, 4.0f));
+		int wet = w == CONTENTS_SLIME ? 1 : (w == CONTENTS_LAVA ? 2 : 0);
+		for (size_t h = 0; h < hurts.size() && !wet; h++)
+		{
+			const Vector &lo = hurts[h].first, &hi = hurts[h].second;
+			if (c.x > lo.x && c.x < hi.x && c.y > lo.y && c.y < hi.y && c.z + 2.0f < hi.z && c.z + HumanHeight > lo.z)
+				wet = 1;
+		}
+		s_lsAreaHurtWet[area->GetID()] = wet;
 	}
 	const float pad = 16.0f + 12.0f;
 	for (CNavArea *area : TheNavAreaList)
