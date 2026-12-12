@@ -2649,7 +2649,11 @@ void CCSBot::LsIoPathTick()
 		int k = LsIoLinkOf(B, A);
 		if (k >= 0)
 		{
-			LsSteer(s_links[k].at);
+			// (Zombie Escape: the goal set as cut9 did - LsSteer's let-go of a goal not steered again is deathrun's)
+			if (LsZeOn())
+				m_goalPosition = s_links[k].at;
+			else
+				LsSteer(s_links[k].at);
 			// (fallen into off a ledge: straight for it from anywhere on the ledge, off the edge and all)
 			bool drop = s_teles[s_links[k].tele].dropIn && m_lastKnownArea == A;
 			if (drop || (pev->origin - s_links[k].at).Make2D().IsLengthLessThan(150.0f))

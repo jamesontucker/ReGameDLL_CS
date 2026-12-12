@@ -133,7 +133,7 @@ bool CCSBot::DiscontinuityJump(float ground, bool onlyJumpDown, bool mustJump)
 	// (Loner-Strike: a deathrun gap jump armed is the gap code's to take - LsDrDrive lets go of this one on the ground, and
 	// having called it, the bot "was jumping" for a second and the gap code's own jump was refused: jigsaw2's runners came
 	// off the edge of the walkway before the first pillar without jumping, five in five)
-	if (m_iTeam == CT && LsDrJumpArmed() && (pev->flags & FL_ONGROUND))
+	if (m_iTeam == CT && LsDrOn() && LsDrJumpArmed() && (pev->flags & FL_ONGROUND))
 		return false;
 
 	real_t dz = ground - GetFeetZ();

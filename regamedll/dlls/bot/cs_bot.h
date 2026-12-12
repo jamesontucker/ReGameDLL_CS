@@ -2046,10 +2046,14 @@ public:
 	void LsDrAvoidAhead();							// held at an edge too long: the next area out of its paths a while, a new path
 	void LsDrPathTick();							// in path movement: a gap to jump, a teleport, a floor not there yet
 	void LsDrPathBrief(char *buf, int n) const;		// (bot_ls_drframes: where it is on its path, briefly)
+	void LsZe9PathTick();							// Zombie Escape: cut9's gap code (cs_bot_ls_deathrun_ze9.inl)
+	bool LsZe9JumpArmed() const;
 	bool LsDrJumpArmed() const;						// the deathrun brain has a gap jump armed (stock early jumps wait)
 	bool LsDrRunner() const;						// a runner (deathrun players pass through each other: no queueing)
 private:
 	bool LsDrActivatorTick();
+	bool LsZe9JumpGap(int i);						// (Zombie Escape: cut9's)
+	bool LsZe9FloorGone(int i, const CNavArea *B);
 	bool LsDrJumpGap(int i);						// the floor ahead is gone: jump to the next one, if it's in reach
 	bool LsDrFloorGone(int i, const CNavArea *B);	// waited long enough for it: another way, or (none) a jump / keep waiting
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)
