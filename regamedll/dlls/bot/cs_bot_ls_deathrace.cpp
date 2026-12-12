@@ -117,6 +117,17 @@ static void LsCratesRead()
 		s_lsCrates.push_back(c);
 	}
 	s_lsCrateWas.assign(s_lsCrates.size(), 1);
+	if (cv_bot_ls_trace.value >= 2.0f)
+	{
+		int all = 0, named = 0, dormant = 0;
+		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+		{
+			all++;
+			named += !FStringNull(pB->pev->targetname) ? 1 : 0;
+			dormant += (pB->pev->flags & FL_DORMANT) ? 1 : 0;
+		}
+		CONSOLE_ECHO("ls_drace crates: %d func_breakable (%d named, %d dormant), %d read as crates, map %s\n", all, named, dormant, int(s_lsCrates.size()), map);
+	}
 }
 
 static bool LsCrateAlive(const LsCrate &c)
