@@ -4424,7 +4424,7 @@ struct Runner
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
 	bool sacrificeIn = false;
-	float runUpUntil = 0.0f, runUpBackUntil = 0.0f, slimeArmedUntil = 0.0f;	// (Death Race) backing off from slime's lip for a speed crate's full run		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
+	float runUpUntil = 0.0f, runUpBackUntil = 0.0f, slimeArmedUntil = 0.0f, slimeNoteAt = -9.0f;	// (Death Race) backing off from slime's lip for a speed crate's full run		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -6082,6 +6082,14 @@ int CCSBot::LsDraceRunTick()
 						// just makes the far edge; a speed crate's pace clears it easily)
 						r.hopSpeed = Q_max(249.0f, Q_min(paceNeed, 318.0f));
 						r.slimeArmedUntil = now + 0.6f;
+						if (cv_bot_ls_trace.value > 0.0f && now - r.slimeNoteAt > 0.5f)
+						{
+							r.slimeNoteAt = now;
+							char note[128];
+							Q_snprintf(note, sizeof(note), "drace: slime jump armed, across %.0f pace %.0f, maxspeed %.0f, speed %.0f, %.0f to the lip", across, r.hopSpeed,
+								pev->maxspeed, pev->velocity.Make2D().Length(), toEdge);
+							LsTraceNote(note);
+						}
 						if (toEdge < 400.0f)
 							EquipKnife();
 						r.climb = false;
