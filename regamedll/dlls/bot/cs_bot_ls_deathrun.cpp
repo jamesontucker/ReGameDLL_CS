@@ -5844,12 +5844,30 @@ int CCSBot::LsDraceRunTick()
 		if (!crateRun && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
 			&& (pev->flags & FL_ONGROUND))
 		{
-			CNavArea *N = m_path[m_pathIndex].area;
-			int wN = N ? LsDraceWater(*N->GetCenter() + Vector(0, 0, 4.0f)) : 0;
-			if (N && N != m_lastKnownArea && (wN == CONTENTS_SLIME || wN == CONTENTS_LAVA))
+			// (the first wet area a few steps on, not only the next: abo's pit is reached down a ramp whose areas' middles
+			// are just above the slime's top - the next area never read wet, and runners walked down the ramp into it)
+			CNavArea *N = nullptr, *P = m_lastKnownArea;
+			int kN = -1;
+			for (int k = m_pathIndex; k < m_pathLength && k <= m_pathIndex + 3; k++)
+			{
+				CNavArea *A = m_path[k].area;
+				if (!A || A == m_lastKnownArea)
+					continue;
+				int wA = LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f));
+				if (wA == CONTENTS_SLIME || wA == CONTENTS_LAVA)
+				{
+					N = A;
+					kN = k;
+					break;
+				}
+				if ((*A->GetCenter() - pev->origin).Make2D().IsLengthGreaterThan(400.0f))
+					break;
+				P = A;
+			}
+			if (N && P)
 			{
 				Vector far = *N->GetCenter();
-				for (int k = m_pathIndex; k < m_pathLength && k <= m_pathIndex + 6; k++)
+				for (int k = kN; k < m_pathLength && k <= kN + 6; k++)
 				{
 					far = m_path[k].pos;
 					int w = LsDraceWater(far + Vector(0, 0, 2.0f));
@@ -5857,12 +5875,30 @@ int CCSBot::LsDraceRunTick()
 						break;
 				}
 				Vector takeoff;
-				m_lastKnownArea->GetClosestPointOnArea(N->GetCenter(), &takeoff);
+				P->GetClosestPointOnArea(N->GetCenter(), &takeoff);
 				Vector2D d = (far - takeoff).Make2D();
 				float len = d.Length();
 				if (len > 1.0f)
 				{
 					d = d / len;
+					// (a takeoff already in it - the ramp's foot under the slime: back up the ramp to its last dry floor)
+					{
+						float gz0;
+						Vector gn0;
+						for (float a = 0.0f; a <= 160.0f; a += 4.0f)
+						{
+							Vector q(takeoff.x - d.x * a, takeoff.y - d.y * a, takeoff.z + 64.0f);
+							if (!GroundBelow(q, 160.0f, &gz0, &gn0))
+								continue;
+							int w = LsDraceWater(Vector(q.x, q.y, gz0 + 2.0f));
+							if (w != CONTENTS_SLIME && w != CONTENTS_LAVA)
+							{
+								if (a > 0.0f)
+									takeoff = Vector(q.x, q.y, gz0);
+								break;
+							}
+						}
+					}
 					// (the real lip: the dry floor runs on past the area's edge - abo's pool's lip is 60 past it, and a jump
 					// from the area's edge came down in the slime short of the far side)
 					for (float a = 4.0f; a <= 160.0f; a += 4.0f)
