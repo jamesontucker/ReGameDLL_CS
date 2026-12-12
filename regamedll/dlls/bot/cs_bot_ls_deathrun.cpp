@@ -6143,15 +6143,35 @@ int CCSBot::LsDraceRunTick()
 	for (size_t g = 0; g < s_gates.size(); g++)
 	{
 		const Gate &G = s_gates[g];
+		bool pathShut = false;
 		if (cv_bot_ls_trace.value >= 2.0f && (int(now * 2.0f) % 10) == 0 && (pev->origin - G.mid).Make2D().IsLengthLessThan(400.0f))
 			CONSOLE_ECHO("ls_drace gate %d: runner %d toEnd %.0f gate toEnd %.0f, %.0f off, shut %d, trap %d ready %d\n", int(g), idx, myToEnd, G.toEnd,
 				(pev->origin - G.mid).Make2D().Length(), GateShut(G) ? 1 : 0, G.trap, (G.trap >= 0 && size_t(G.trap) < s_traps.size() && ButtonReady(s_traps[G.trap])) ? 1 : 0);
 		if (myToEnd < 0.0f || G.toEnd < 0.0f || myToEnd < G.toEnd - 48.0f)
-			continue;	// (passed it)
+		{
+			// (or its own path runs into it shut, a few steps on, whatever the course's count says - badday's start door
+			// stands in one big area the course reads as long past by the time the runners meet it)
+			bool onPath = false;
+			CBaseEntity *pG = G.ent;
+			if (pG && HasPath())
+				for (int k = Q_max(1, m_pathIndex); k < m_pathLength && k <= m_pathIndex + 5 && !onPath; k++)
+				{
+					Vector a = m_path[k - 1].pos + Vector(0, 0, HalfHumanHeight), b = m_path[k].pos + Vector(0, 0, HalfHumanHeight);
+					if (k == m_pathIndex)
+						a = pev->origin;
+					TraceResult tr;
+					UTIL_TraceHull(a, b, ignore_monsters, human_hull, edict(), &tr);
+					onPath = tr.flFraction < 1.0f && tr.pHit && (tr.pHit == pG->edict() || (!FStringNull(VARS(tr.pHit)->targetname) && !FStringNull(pG->pev->targetname)
+						&& FStrEq(STRING(VARS(tr.pHit)->targetname), STRING(pG->pev->targetname))));
+				}
+			if (!onPath)
+				continue;	// (passed it)
+			pathShut = true;
+		}
 		float d = (pev->origin - G.mid).Make2D().Length();
 		if (d > 900.0f || Q_fabs(pev->origin.z - G.mid.z) > 260.0f)
 			continue;
-		if (!GateShut(G))
+		if (!GateShut(G) && !pathShut)
 		{
 			if (r.gateWait == int(g))
 			{
