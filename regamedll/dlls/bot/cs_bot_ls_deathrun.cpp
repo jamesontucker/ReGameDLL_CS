@@ -3808,6 +3808,32 @@ static void Build()
 				}
 		if (cut)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d nav links through death crates cut\n", cut);
+		// (and a link the nav has up more than a duck-jump goes - out of water aside: bermuda's spawn floor was linked
+		// straight up 244 to the course above it, and the runners walked circles under it the round long. Ladders,
+		// pushes and teleports are their own links, made below)
+		int high = 0;
+		for (CNavArea *A : TheNavAreaList)
+		{
+			if (LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)))
+				continue;
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = A->GetAdjacentCount((NavDirType)dir) - 1; k >= 0; k--)
+				{
+					CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+					if (!B)
+						continue;
+					Vector cb = *B->GetCenter(), pa, pb;
+					A->GetClosestPointOnArea(&cb, &pa);
+					B->GetClosestPointOnArea(&pa, &pb);
+					if (pb.z - pa.z > 66.0f)
+					{
+						A->Disconnect(B);
+						high++;
+					}
+				}
+		}
+		if (high)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d nav links up more than a jump cut\n", high);
 	}
 
 	size_t n = IndexNav();
