@@ -69,7 +69,10 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (default: every switch that passed its own A/B and the combined one - dust2, no plans, $800, 120 rounds an arm,
+// T win: combined 12221 68% vs 72% off; left out: 2 T post-plant (T -6), 64 early wallbang (CT -6), 4096 retake
+// split (CT -12))
+cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "12221", FCVAR_SERVER, 0.0f, nullptr };
 
 void LsDoctrineRegister()
 {
