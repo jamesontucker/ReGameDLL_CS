@@ -560,7 +560,7 @@ struct LsDraceRound
 	bool finisherBot = false;
 	float finishAt = 0.0f;
 	int runners = 0;
-	int passes = 0, crateDeaths = 0, otherDeaths = 0, playerDeaths = 0, stuck = 0, picks = 0;
+	int passes = 0, crateDeaths = 0, otherDeaths = 0, playerDeaths = 0, stuck = 0, picks = 0, sacrifices = 0;
 	int shotCrates = 0;
 };
 
@@ -653,9 +653,9 @@ static void LsDraceSum(const char *why)
 		}
 	}
 	const char *end = R.finisher[0] ? "winbut" : (alive == 1 ? "survivor" : (alive == 0 ? "all-dead" : "time"));
-	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d (%s); no crate: %s\n",
+	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d; sacrifices %d (%s); no crate: %s\n",
 		R.number, STRING(gpGlobals->mapname), end, R.finisher, R.finisherBot ? 1 : 0, R.finishAt, R.runners, alive, R.picks, bots ? minPicks : 0,
-		bots ? float(sumPicks) / float(bots) : 0.0f, R.passes, R.crateDeaths, R.otherDeaths, R.playerDeaths, R.stuck, R.shotCrates, why, none[0] ? none : "-");
+		bots ? float(sumPicks) / float(bots) : 0.0f, R.passes, R.crateDeaths, R.otherDeaths, R.playerDeaths, R.stuck, R.shotCrates, R.sacrifices, why, none[0] ? none : "-");
 }
 
 void LsDraceStep()
@@ -746,7 +746,14 @@ void LsDraceStep()
 					&& L.last.z + HalfHumanHeight + 8.0f > c.lo.z && L.last.z - HalfHumanHeight - 8.0f < c.hi.z)
 					crate = int(k);
 			}
-			if (crate >= 0)
+			bool LsDrSacrificing(int idx);
+			if (crate >= 0 && LsDrSacrificing(i))
+			{
+				// (walked into it on purpose, to open a wall nobody could: not an accident)
+				R.sacrifices++;
+				CONSOLE_ECHO("ls_drace: sacrifice \"%s\" at %.0f %.0f %.0f (crate #%d) %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z, crate, now - R.start);
+			}
+			else if (crate >= 0)
 			{
 				R.crateDeaths++;
 				CONSOLE_ECHO("ls_drace: death crate death \"%s\" at %.0f %.0f %.0f (crate #%d at %.0f %.0f %.0f) %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z,

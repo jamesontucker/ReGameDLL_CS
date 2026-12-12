@@ -6048,7 +6048,10 @@ int CCSBot::LsDraceRunTick()
 						const Runner &o = s_run[c];
 						if (o.clearSince <= 0.0f || now - o.clearSince < 12.0f)
 							continue;
-						int key = (c * 131 + seed * 17) % 1009;
+						// (who goes: one out of the race anyway - furthest behind, then the fewest crates and least health -
+						// not the leader; the same answer for everyone waiting)
+						float behindBy = DraceToEnd(p);
+						int key = int(-Q_max(0.0f, behindBy) / 50.0f) * 100000 + LsDracePicks(c) * 10000 + int(p->pev->health) * 10 + (c * 131 + seed * 17) % 10;
 						if (key < pickKey)
 						{
 							pickKey = key;
