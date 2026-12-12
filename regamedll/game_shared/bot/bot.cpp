@@ -312,6 +312,9 @@ void CBot::ExecuteCommand()
 	LsAirDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: in deep water, swum up to what's above - a human at the surface, the way out (bot/cs_bot_ls_ze.cpp)
 	LsSwimDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: practice - a placed bot's spot, stance and strafes; a shown lineup's last steps (bot/cs_bot_ls_prac.cpp)
+	if (LS_PRAC)
+		LsPracDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present

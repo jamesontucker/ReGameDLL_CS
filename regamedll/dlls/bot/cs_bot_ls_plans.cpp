@@ -214,6 +214,15 @@ struct LsPlans
 		Vector at, vel, pv, land;	// where they stood, the grenade's speed, theirs, where it went off
 		float pitch = 0.0f, yaw = 0.0f;
 		std::string name;
+		// (newer keys, all optional: the grenade's real start point, a how-to, the "landed" radius, the era
+		// count, the callouts, the side and where it came from - era, book, mine or community)
+		bool hasSrc = false;
+		Vector src;
+		bool hasRel = false;		// (a jump throw: rel=, the thrower's origin when it left the hand, in the air)
+		Vector rel;
+		std::string tip, from, to, lib;
+		float r = 0.0f;
+		int n = 0, side = 0;
 	};
 	struct BookLine { int slot; std::string name; };
 	struct Book { bool order = false; std::vector<BookLine> lines; };
@@ -297,9 +306,9 @@ struct LsPlans
 	{
 		int uid = 0, kind = 0, how = 0;
 		float time = -100.0f;
-		Vector at, vel, pv, pos, want;
+		Vector at, vel, pv, pos, want, src;
 		float pitch = 0.0f, yaw = 0.0f;
-		bool flying = false, landed = false, planned = false;
+		bool flying = false, landed = false, planned = false, popped = false;
 		float landedAt = -100.0f;
 		int saved = 0;
 		float away = 0.0f, err = 0.0f;
@@ -320,6 +329,8 @@ struct LsPlans
 	static Plan *Find(int team, const std::string &name);
 	static Plan *Match(int team, const char *words);
 	static Throw *FindThrow(int id);
+	static bool ReadThrow(const std::vector<std::string> &w, const std::string &name, Throw *t);
+	static void LoadLib();
 
 	static const char *WhyNot(int team);
 	static bool Usable(int team);
@@ -383,6 +394,11 @@ typedef LsPlans P;
 
 static std::vector<P::Plan> s_plans;
 static std::vector<P::Throw> s_throws;
+// the map's lineup library (maps/<map>.lineups.lsp: the app's era and book lineups, ids from 5000, never written
+// here): plans and practice use its ids as they do the person's own saved throws, outside their cap
+static const int LIB_FIRST = 5000, MAX_LIB = 256;
+static std::vector<P::Throw> s_lib;
+static unsigned int s_libHash = 0;
 static P::Book s_book[2];
 static std::vector<P::Result> s_results;
 static P::Side s_side[2];
@@ -917,7 +933,56 @@ P::Throw *P::FindThrow(int id)
 	for (Throw &t : s_throws)
 		if (t.id == id)
 			return &t;
+	for (Throw &t : s_lib)
+		if (t.id == id)
+			return &t;
 	return nullptr;
+}
+
+static const char *KeyOf(const std::vector<std::string> &w, const char *k)
+{
+	size_t n = Q_strlen(k);
+	for (size_t j = 1; j < w.size(); j++)
+		if (w[j].size() > n && w[j].compare(0, n, k) == 0 && w[j][n] == '=')
+			return w[j].c_str() + n + 1;
+	return "";
+}
+
+// A throw line's words (name= already cut off): false when it isn't one that can be used
+bool P::ReadThrow(const std::vector<std::string> &w, const std::string &name, Throw *pt)
+{
+	Throw &t = *pt;
+	auto key = [&](const char *k) { return KeyOf(w, k); };
+	t.id = Q_atoi(key("id"));
+	t.kind = NadeId(key("kind"));
+	float view[2] = {};
+	const char *h = key("how");
+	for (int j = 0; j < 4; j++)
+		if (!Q_stricmp(h, s_howName[j]))
+			t.how = j;
+	bool ok = t.id > 0 && t.kind && !name.empty() && ReadVec(key("at"), &t.at)
+		&& ReadFloats(key("view"), view, 2) && ReadVec(key("vel"), &t.vel) && ReadVec(key("land"), &t.land)
+		&& Q_fabs(view[0]) <= 90.0f && Q_fabs(view[1]) <= 360.0f && t.vel.Length() < 2000.0f;
+	if (!ok)
+		return false;
+	if (!ReadVec(key("pv"), &t.pv) || t.pv.Length() > 1000.0f)
+		t.pv = Vector(0, 0, 0);
+	t.pitch = view[0];
+	t.yaw = view[1];
+	t.name = name;
+	// (src: within reach of where they stood - or, a jump throw, of where they were when it left the hand)
+	t.hasRel = ReadVec(key("rel"), &t.rel) && (t.rel - t.at).Length() < 600.0f;
+	t.hasSrc = ReadVec(key("src"), &t.src) && ((t.src - t.at).Length() < 120.0f || (t.hasRel && (t.src - t.rel).Length() < 48.0f));
+	t.tip = CleanName(key("tip"));
+	std::replace(t.tip.begin(), t.tip.end(), '_', ' ');
+	t.from = CleanName(key("from"));
+	t.to = CleanName(key("to"));
+	t.lib = CleanName(key("lib"));
+	float r = 0.0f;
+	t.r = ReadFloats(key("r"), &r, 1) && r > 0.0f && r < 1000.0f ? r : t.kind == WEAPON_SMOKEGRENADE ? 64.0f : t.kind == WEAPON_FLASHBANG ? 96.0f : 48.0f;
+	t.n = Q_max(0, Q_atoi(key("n")));
+	t.side = TeamWord(key("side"));
+	return true;
 }
 
 // The plan some words mean: its whole name, else all of its name's words said in order
@@ -1163,25 +1228,9 @@ void P::Parse(const std::string &text)
 		else if (what == "throw")
 		{
 			Throw t;
-			t.id = Q_atoi(key("id"));
-			t.kind = NadeId(key("kind"));
-			float view[2] = {};
-			const char *h = key("how");
-			for (int j = 0; j < 4; j++)
-				if (!Q_stricmp(h, s_howName[j]))
-					t.how = j;
-			ok = t.id > 0 && t.kind && !name.empty() && (int)s_throws.size() < MAX_THROWS && !FindThrow(t.id) && ReadVec(key("at"), &t.at)
-				&& ReadFloats(key("view"), view, 2) && ReadVec(key("vel"), &t.vel) && ReadVec(key("land"), &t.land)
-				&& Q_fabs(view[0]) <= 90.0f && Q_fabs(view[1]) <= 360.0f && t.vel.Length() < 2000.0f;
+			ok = ReadThrow(w, name, &t) && t.id < LIB_FIRST && (int)s_throws.size() < MAX_THROWS && !FindThrow(t.id);
 			if (ok)
-			{
-				if (!ReadVec(key("pv"), &t.pv) || t.pv.Length() > 1000.0f)
-					t.pv = Vector(0, 0, 0);
-				t.pitch = view[0];
-				t.yaw = view[1];
-				t.name = name;
 				s_throws.push_back(t);
-			}
 		}
 		// (anything else: a newer app's; left alone)
 		if (!ok)
@@ -1222,6 +1271,7 @@ void P::Parse(const std::string &text)
 // Read again at every round's start (the app may have saved); parsed only when it changed
 void P::Load()
 {
+	LoadLib();
 	std::string text;
 	bool there = ReadFile(&text);
 	unsigned int h = 2166136261u;
@@ -1242,6 +1292,82 @@ void P::Load()
 		s_book[0] = Book();
 		s_book[1] = Book();
 	}
+}
+
+// The lineup library, maps/<map>.lineups.lsp: throw lines only, ids from 5000, read when it changed
+void P::LoadLib()
+{
+	char rel[128];
+	Q_snprintf(rel, sizeof(rel), "maps/%s.lineups.lsp", STRING(gpGlobals->mapname));
+	int len = 0;
+	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	std::string text;
+	if (data)
+	{
+		text.assign((const char *)data, (size_t)Q_max(0, Q_min(len, MAX_FILE)));
+		FREE_FILE(data);
+		size_t nul = text.find('\0');
+		if (nul != std::string::npos)
+			text.resize(nul);
+	}
+	unsigned int h = 2166136261u;
+	for (size_t i = 0; i < text.size(); i++)
+		h = (h ^ (unsigned char)text[i]) * 16777619u;
+	if (!data)
+		h = 0;
+	if (h == s_libHash)
+		return;
+	s_libHash = h;
+	s_lib.clear();
+	int bad = 0, lineNo = 0;
+	bool head = false;
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+		pos = nl == std::string::npos ? text.size() : nl + 1;
+		lineNo++;
+		std::string name;
+		size_t at = line.find(" name=");
+		if (at != std::string::npos)
+		{
+			name = CleanName(line.c_str() + at + 6);
+			line.resize(at);
+		}
+		std::vector<std::string> w;
+		size_t i = 0;
+		while (i < line.size())
+		{
+			size_t st = line.find_first_not_of(" \t\r", i);
+			if (st == std::string::npos)
+				break;
+			size_t e = line.find_first_of(" \t\r", st);
+			w.push_back(line.substr(st, e == std::string::npos ? std::string::npos : e - st));
+			i = e == std::string::npos ? line.size() : e;
+		}
+		if (w.empty() || w[0].compare(0, 2, "//") == 0)
+			continue;
+		if (!head)
+		{
+			if (w[0] != "lsp")
+				break;
+			head = true;
+			continue;
+		}
+		if (w[0] != "throw")
+			continue;
+		Throw t;
+		bool ok = ReadThrow(w, name, &t) && t.id >= LIB_FIRST && (int)s_lib.size() < MAX_LIB;
+		for (const Throw &o : s_lib)
+			ok = ok && o.id != t.id;
+		if (ok)
+			s_lib.push_back(t);
+		else if (++bad <= 5)
+			CONSOLE_ECHO("Loner-Strike: maps/%s.lineups.lsp line %d isn't right; skipped.\n", s_map, lineNo);
+	}
+	if (data)
+		CONSOLE_ECHO("Loner-Strike: lineups for %s: %d%s.\n", s_map, (int)s_lib.size(), bad ? UTIL_VarArgs(", %d lines skipped", bad) : "");
 }
 
 // ---- the pick ------------------------------------------------------------------------------
@@ -3155,6 +3281,9 @@ void P::Flights()
 		CBaseEntity *e = t.ent;
 		// (the clock checks first: a throw from before a map change never has its handle followed)
 		bool gone = gpGlobals->time < t.time || gpGlobals->time - t.time > 12.0f || !e || (e->pev->effects & EF_NODRAW) || (e->pev->flags & FL_KILLME);
+		// (practice: the exact point it went off, from the grenade's own detonation)
+		if (t.popped)
+			gone = true;
 		if (!gone)
 		{
 			t.pos = e->pev->origin;
@@ -3197,6 +3326,8 @@ void P::NewMap()
 		s_flying = 0;
 		s_plans.clear();
 		s_throws.clear();
+		s_lib.clear();
+		s_libHash = 0;
 		s_results.clear();
 		for (int k = 0; k < 2; k++)
 		{
@@ -4846,6 +4977,7 @@ Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *s
 	th.yaw = NormalizeAngle(float(pPlayer->pev->v_angle.y + pPlayer->pev->punchangle.y));
 	th.how = !(pPlayer->pev->flags & FL_ONGROUND) ? HOW_JUMP : (pPlayer->pev->flags & FL_DUCKING) ? HOW_DUCK
 		: th.pv.Make2D().IsLengthGreaterThan(100.0f) ? HOW_RUN : HOW_STAND;
+	th.src = *src;
 	return out;
 }
 
@@ -4858,6 +4990,73 @@ void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade)
 	s_thrown[i].pos = pGrenade->pev->origin;
 	s_thrown[i].flying = true;
 	s_flying++;
+}
+
+// Practice (bot_ls_practice): a grenade went off - the exact point for /savethrow's land=
+void LsPlansPopped(CBaseEntity *pGrenade, const Vector &at)
+{
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		P::Thrown &t = s_thrown[i];
+		if (t.flying && !t.popped && (CBaseEntity *)t.ent == pGrenade)
+		{
+			t.pos = at;
+			t.popped = true;
+		}
+	}
+}
+
+static void ToLineup(const P::Throw &t, LsLineup *out)
+{
+	out->id = t.id;
+	out->kind = t.kind;
+	out->how = t.how;
+	out->at = t.at;
+	out->vel = t.vel;
+	out->pv = t.pv;
+	out->land = t.land;
+	out->src = t.src;
+	out->hasSrc = t.hasSrc;
+	out->rel = t.rel;
+	out->hasRel = t.hasRel;
+	out->pitch = t.pitch;
+	out->yaw = t.yaw;
+	out->r = t.r;
+	out->n = t.n;
+	out->side = t.side;
+	Q_strlcpy(out->name, t.name.c_str());
+	Q_strlcpy(out->tip, t.tip.c_str());
+}
+
+// A saved throw or library lineup by id (read again first if its file changed)
+bool LsPlansLineup(int id, LsLineup *out)
+{
+	if (!gpGlobals->mapname)
+		return false;
+	P::NewMap();
+	P::Load();
+	const P::Throw *t = P::FindThrow(id);
+	if (!t)
+		return false;
+	ToLineup(*t, out);
+	return true;
+}
+
+// The ids of all of them: the person's, then the library's
+int LsPlansLineupIds(int *ids, int most)
+{
+	if (!gpGlobals->mapname)
+		return 0;
+	P::NewMap();
+	P::Load();
+	int n = 0;
+	for (const P::Throw &t : s_throws)
+		if (n < most)
+			ids[n++] = t.id;
+	for (const P::Throw &t : s_lib)
+		if (n < most)
+			ids[n++] = t.id;
+	return n;
 }
 
 // ---- ls_plan -------------------------------------------------------------------------------
@@ -4940,10 +5139,15 @@ void P::CmdSave()
 			return;
 		}
 	}
-	char line[400];
-	Q_snprintf(line, sizeof(line), "throw id=%d kind=%s at=%.1f,%.1f,%.1f view=%.2f,%.2f vel=%.1f,%.1f,%.1f pv=%.1f,%.1f,%.1f land=%.0f,%.0f,%.0f how=%s name=%s\n",
+	// (src: where the grenade really left the hand, for an exact rethrow; the speed to the hundredth for the same)
+	char line[520];
+	// (a jump throw: at= is where the jump started - where to stand - and rel= where they were when it left the hand)
+	char rel[64] = "";
+	if (th->how == HOW_JUMP)
+		Q_snprintf(rel, sizeof(rel), " rel=%.2f,%.2f,%.2f", th->at.x, th->at.y, th->at.z);
+	Q_snprintf(line, sizeof(line), "throw id=%d kind=%s at=%.1f,%.1f,%.1f view=%.2f,%.2f vel=%.2f,%.2f,%.2f pv=%.1f,%.1f,%.1f land=%.0f,%.0f,%.0f how=%s src=%.2f,%.2f,%.2f%s name=%s\n",
 		id, NadeName(th->kind), at.x, at.y, at.z, th->pitch, th->yaw, th->vel.x, th->vel.y, th->vel.z, th->pv.x, th->pv.y, th->pv.z,
-		th->pos.x, th->pos.y, th->pos.z, s_howName[th->how], name.c_str());
+		th->pos.x, th->pos.y, th->pos.z, s_howName[th->how], th->src.x, th->src.y, th->src.z, rel, name.c_str());
 	if (!there)
 		text = "lsp 1\n// Loner-Strike tactics (the app's Tactics page; /savethrow in a game)\n";
 	if (!text.empty() && text[text.size() - 1] != '\n')

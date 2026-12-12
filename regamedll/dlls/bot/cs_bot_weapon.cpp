@@ -42,7 +42,9 @@ void CCSBot::FireWeaponAtEnemy()
 
 	// Loner-Strike: spawn-protected (can't be hurt yet): the patient, better players hold fire
 	// till it wears off; newer and trigger-happy ones shoot at the glow anyway
-	if (LsFight() && pEnemy->pev->takedamage == DAMAGE_NO && LsTrait(80) < 0.15f + 0.7f * LsSkill() - 0.3f * (LsAggro() - 0.5f))
+	// (but not a practice bot told to fight back: practice's god tool is the person's, not a spawn's glow)
+	if (LsFight() && pEnemy->pev->takedamage == DAMAGE_NO && LsTrait(80) < 0.15f + 0.7f * LsSkill() - 0.3f * (LsAggro() - 0.5f)
+		&& !(LS_PRAC && LsPracFightsBack(this)))
 	{
 		m_lsZpNoFire = 2;
 		StopRapidFire();

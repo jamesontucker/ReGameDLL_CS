@@ -558,6 +558,8 @@ void CGrenade::PreDetonate()
 
 void CGrenade::Detonate()
 {
+	if (LS_PRAC)
+		LsPracPop(this);	// Loner-Strike: practice (where it went off)
 	TraceResult tr;
 	Vector vecSpot; // trace starts here!
 
@@ -570,6 +572,8 @@ LINK_HOOK_CLASS_VOID_CUSTOM2_CHAIN2(CGrenade, ExplodeSmokeGrenade, SG_Detonate)
 
 void CGrenade::__API_HOOK(SG_Detonate)()
 {
+	if (LS_PRAC)
+		LsPracPop(this);	// Loner-Strike: practice (where it went off)
 	TraceResult tr;
 	Vector vecSpot;
 	edict_t *pentFind = nullptr;
@@ -636,6 +640,8 @@ void CGrenade::Detonate2()
 
 void CGrenade::Detonate3()
 {
+	if (LS_PRAC)
+		LsPracPop(this);	// Loner-Strike: practice (where it went off)
 	TraceResult tr;
 	Vector vecSpot;// trace starts here!
 

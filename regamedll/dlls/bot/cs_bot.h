@@ -1197,6 +1197,11 @@ public:
 	bool LsPlanIdle();								// nothing on: the plan's next step (true: on it)
 	void LsPlanPostUpdate();
 	bool LsPlanAimTick();
+	void LsPracPostUpdate();					// Loner-Strike practice: a placed bot, a shown lineup (cs_bot_ls_prac.cpp)
+	bool LsPracAimTick();
+	int LsPracToss() const;						// 1 let the grenade go, -1 keep it, 0 as usual
+	void LsPracDriveMe(float *forward, float *strafe, unsigned short *buttons);
+	void LsPracNadeClear() { m_lsNadePhase = 0; }
 	bool LsPlanOn() const;							// carrying one out
 	bool LsPlanMoving() const;						// and not (yet) holding a spot for it
 	bool LsPlanThrowing() const;					// its throw, right now
@@ -2355,6 +2360,41 @@ int LsPlanSite(int team);				// the bomb site it goes to (-1 none)
 void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther);
 Vector LsPlansThrow(CBasePlayer *pPlayer, int kind, const Vector &vel, Vector *src);	// a grenade leaving a hand: its speed
 void LsPlansThrown(CBasePlayer *pPlayer, CBaseEntity *pGrenade);
+// a saved throw or library lineup (maps/<map>.lsp, maps/<map>.lineups.lsp), for practice
+struct LsLineup
+{
+	int id = 0, kind = 0, how = 0, n = 0, side = 0;
+	Vector at, vel, pv, land, src, rel;	// (rel: a jump throw's origin when it left the hand)
+	bool hasSrc = false, hasRel = false;
+	float pitch = 0.0f, yaw = 0.0f, r = 0.0f;
+	char name[48] = "", tip[48] = "";
+};
+bool LsPlansLineup(int id, LsLineup *out);
+int LsPlansLineupIds(int *ids, int most);
+void LsPlansPopped(CBaseEntity *pGrenade, const Vector &at);
+// Loner-Strike practice (bot/cs_bot_ls_prac.cpp): ls_prac; bot_ls_practice 0 - every hook does nothing
+extern cvar_t cv_bot_ls_practice;
+#define LS_PRAC (cv_bot_ls_practice.value != 0.0f)	// (each hook's one test)
+void LsPracRegister();
+bool LsPracOn();
+void LsPracStep();							// each frame (the bot manager's StartFrame)
+void LsPracCommand();						// ls_prac
+void LsPracMapStart();
+void LsPracThrow(CBasePlayer *pPlayer, int kind, Vector *src, Vector *vel);	// before the grenade's made: a show's exact throw
+void LsPracThrown(CBasePlayer *pPlayer, int kind, const Vector &src, const Vector &vel, unsigned short usEvent, CBaseEntity *pGrenade);
+void LsPracPop(CBaseEntity *pGrenade);		// a flash, HE or smoke going off (before it moves)
+void LsPracBlind(CBasePlayer *pPlayer, entvars_t *pevAttacker, float fadeTime, float fadeHold, int alpha);
+float LsPracSpread(CBaseEntity *pShooter, float spread);	// nospread
+void LsPracPen(CBaseEntity *pShooter, char tex, int damage, int damageWas);	// a bullet through a surface
+void LsPracHit(CBasePlayer *pVictim, entvars_t *pevAttacker, int hitgroup, float damage);
+bool LsPracTapHeld(CBasePlayer *pPlayer);	// tap: the trigger's still down from the last shot
+void LsPracTapFired(CBasePlayer *pPlayer);
+void LsPracTapUp(CBasePlayer *pPlayer);
+int LsPracThreat(const CBasePlayer *me, const CBasePlayer *pPlayer);	// 1: a placed bot that doesn't fight leaves them alone
+float LsPracReaction(const CBasePlayer *me, float reaction);
+bool LsPracHolding(const CBasePlayer *me);		// a bot placed on a drill spot (no grenades of its own)
+bool LsPracFightsBack(const CBasePlayer *me);	// a placed bot with fight 1 (it shoots at someone in god mode too)
+void LsPracDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void Bot_LsPlanCommand();				// ls_plan
 int LsRoundMoney(int team);				// 0 a round anyone can buy, 1 a pistol round, 2 the team's broke
 void LsModeWake();						// the bots' mode goals are looked at from now on

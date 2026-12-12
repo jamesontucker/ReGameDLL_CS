@@ -495,6 +495,10 @@ bool CCSBot::LsNadeGunUp()
 void CCSBot::LsNadeUpdate()
 {
 	LS_PROF("LsNadeUpdate");
+	// (Loner-Strike: practice - a bot held on a drill spot throws nothing of its own; a show's throw is
+	// the practice code's)
+	if (LS_PRAC && LsPracHolding(this))
+		return;
 	float now = gpGlobals->time;
 	CBasePlayerWeapon *pWeapon = GetActiveWeapon();
 
@@ -588,8 +592,8 @@ void CCSBot::LsNadeUpdate()
 			m_lsNadePhase = 0;
 		return;
 	case LS_NADE_PLAN:
-		// (a plan's saved throw: cs_bot_ls_plans.cpp sees to it)
-		if (!LsPlanThrowing())
+		// (a plan's saved throw: cs_bot_ls_plans.cpp sees to it; a practice show's: cs_bot_ls_prac.cpp)
+		if (!LsPlanThrowing() && !(LS_PRAC && LsPracToss()))
 			m_lsNadePhase = 0;
 		return;
 	}

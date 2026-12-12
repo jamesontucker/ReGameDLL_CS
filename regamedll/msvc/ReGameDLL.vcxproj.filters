@@ -435,6 +435,9 @@
     <ClCompile Include="..\dlls\bot\cs_bot_ls_human.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>
+    <ClCompile Include="..\dlls\bot\cs_bot_ls_prac.cpp">
+      <Filter>dlls\bot</Filter>
+    </ClCompile>
     <ClCompile Include="..\dlls\bot\cs_bot_ls_snipe.cpp">
       <Filter>dlls\bot</Filter>
     </ClCompile>

@@ -1022,6 +1022,8 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
 	if (!(m_pPlayer->pev->button & IN_ATTACK))
 	{
 		m_flLastFireTime = 0;
+		if (LS_PRAC)
+			LsPracTapUp(m_pPlayer);	// Loner-Strike: practice (ls_prac tap: the trigger's up)
 	}
 
 	if (m_pPlayer->HasShield())
@@ -1070,7 +1072,9 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
 		SecondaryAttack();
 		m_pPlayer->pev->button &= ~IN_ATTACK2;
 	}
-	else if ((m_pPlayer->pev->button & IN_ATTACK) && CanAttack(m_flNextPrimaryAttack, UTIL_WeaponTimeBase(), UseDecrement()))
+	// (Loner-Strike: practice - ls_prac tap: one bullet a click, nothing more while it's held)
+	else if ((m_pPlayer->pev->button & IN_ATTACK) && CanAttack(m_flNextPrimaryAttack, UTIL_WeaponTimeBase(), UseDecrement())
+		&& !(LS_PRAC && LsPracTapHeld(m_pPlayer)))
 	{
 		if ((m_iClip == 0 && pszAmmo1()) || (iMaxClip() == WEAPON_NOCLIP && !m_pPlayer->m_rgAmmo[PrimaryAmmoIndex()]))
 		{
@@ -1096,6 +1100,8 @@ void EXT_FUNC CBasePlayerWeapon::__API_HOOK(ItemPostFrame)()
 			else
 			{
 				PrimaryAttack();
+				if (LS_PRAC)
+					LsPracTapFired(m_pPlayer);	// Loner-Strike: practice (ls_prac tap)
 			}
 		}
 	}

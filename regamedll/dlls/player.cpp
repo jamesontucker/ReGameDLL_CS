@@ -818,6 +818,8 @@ void EXT_FUNC CBasePlayer::__API_HOOK(TraceAttack)(entvars_t *pevAttacker, float
 		MESSAGE_END();
 	}
 
+	if (LS_PRAC)
+		LsPracHit(this, pevAttacker, ptr->iHitgroup, flDamage);	// Loner-Strike: practice (ls_prac hits)
 	AddMultiDamage(pevAttacker, this, flDamage, bitsDamageType);
 }
 
@@ -3540,6 +3542,8 @@ CGrenade *CBasePlayer::__API_HOOK(ThrowGrenade)(CBasePlayerWeapon *pWeapon, Vect
 	// (Loner-Strike: noted for /savethrow; a bot's saved throw: cs_bot_ls_plans.cpp)
 	Vector vecFrom = vecSrc;
 	Vector vecOut = LsPlansThrow(this, pWeapon->m_iId, vecThrow, &vecFrom);
+	if (LS_PRAC)
+		LsPracThrow(this, pWeapon->m_iId, &vecFrom, &vecOut);	// Loner-Strike: practice (a shown lineup's exact throw)
 	CGrenade *pGrenade = nullptr;
 	switch (pWeapon->m_iId)
 	{
@@ -3548,6 +3552,8 @@ CGrenade *CBasePlayer::__API_HOOK(ThrowGrenade)(CBasePlayerWeapon *pWeapon, Vect
 	case WEAPON_SMOKEGRENADE: pGrenade = CGrenade::ShootSmokeGrenade(pev, vecFrom, vecOut, time, usEvent); break;
 	}
 	LsPlansThrown(this, pGrenade);
+	if (LS_PRAC)
+		LsPracThrown(this, pWeapon->m_iId, vecFrom, vecOut, usEvent, pGrenade);	// Loner-Strike: practice (the throw history)
 
 	return pGrenade;
 }

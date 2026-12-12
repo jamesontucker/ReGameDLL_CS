@@ -223,6 +223,7 @@ void Bot_LsRegisterCVars()
 	LsDoctrineRegister();	// (cs_bot_ls_doctrine.cpp: bot_ls_doctrine)
 	LsHumanRegister();	// (cs_bot_ls_human.cpp: bot_ls_human)
 	LsPlansRegister();	// (cs_bot_ls_plans.cpp: bot_ls_plans)
+	LsPracRegister();	// (cs_bot_ls_prac.cpp: bot_ls_practice)
 	LsLightRegister();	// (cs_bot_ls_light.cpp: ls_light)
 	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
 }
