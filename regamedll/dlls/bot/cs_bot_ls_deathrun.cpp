@@ -1994,6 +1994,8 @@ struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; };	//
 static std::vector<Squeeze> s_squeezes;
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
+struct LadderLink { int from, to; Vector foot, top; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
+static std::vector<LadderLink> s_ladders;
 static std::vector<Finish> s_finish;
 static int s_finishPick = -1;
 static std::vector<Gate> s_gates;
@@ -3403,6 +3405,54 @@ static int DracePushLinks(size_t n)
 // node to the next meets the edge): out of a pool onto the edge beside it (swum up, a jump at the wall:
 // LsSwimDrive) when that's within a jump of the water's top; up a ledge a jump climbs (20-56 up); off an edge down
 // to a floor below (a drop that doesn't hurt much), or into water deep enough (any height). A hull gets each way.
+// Death Race: each func_ladder whose foot and top floors the nav doesn't join (its ladder never built: calle's ends
+// below the end of a plank the nav's walk never reached) - linked foot to top, climbed by LsDrPathTick
+static int DraceLadderLinks(size_t n)
+{
+	int made = 0;
+	for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr && s_ladders.size() < 64;)
+	{
+		Vector lo = pL->pev->absmin, hi = pL->pev->absmax, c = (lo + hi) * 0.5f;
+		int foot = -1, top = -1;
+		float footD = 1e9f, topD = 1e9f;
+		Vector footAt, topAt;
+		for (size_t i = 0; i < n; i++)
+		{
+			if (s_deadly[i])
+				continue;
+			const Extent *e = s_areas[i]->GetExtent();
+			Vector q(Q_max(e->lo.x, Q_min(c.x, e->hi.x)), Q_max(e->lo.y, Q_min(c.y, e->hi.y)), 0.0f);
+			q.z = s_areas[i]->GetZ(&q);
+			float d2 = Q_max(Q_max(lo.x - q.x, q.x - hi.x), Q_max(lo.y - q.y, q.y - hi.y));
+			if (d2 < 72.0f && Q_fabs(q.z - lo.z) < 40.0f && d2 < footD)
+			{
+				footD = d2;
+				foot = int(i);
+				footAt = q;
+			}
+			if (d2 < 72.0f && q.z > hi.z - 56.0f && q.z < hi.z + 40.0f && q.z > lo.z + 60.0f && d2 < topD)
+			{
+				topD = d2;
+				top = int(i);
+				topAt = q;
+			}
+		}
+		if (foot < 0 || top < 0 || foot == top || s_areas[foot]->IsConnected(s_areas[top], NUM_DIRECTIONS))
+			continue;
+		LadderLink ll;
+		ll.from = foot;
+		ll.to = top;
+		ll.foot = Vector(Q_max(lo.x, Q_min(footAt.x, hi.x)), Q_max(lo.y, Q_min(footAt.y, hi.y)), footAt.z);
+		Vector2D in = (*s_areas[top]->GetCenter() - topAt).Make2D();
+		ll.top = topAt + (in.IsLengthGreaterThan(1.0f) ? Vector(in.x, in.y, 0.0f).Normalize() * 24.0f : Vector(0, 0, 0));
+		s_areas[foot]->ConnectTo(s_areas[top], NORTH);
+		s_out[foot].push_back(top);
+		s_ladders.push_back(ll);
+		made++;
+	}
+	return made;
+}
+
 static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 {
 	*wet = *up = *down = 0;
@@ -3686,6 +3736,7 @@ static void Build()
 	s_crateLinkOut.clear();
 	s_squeezes.clear();
 	s_pushes.clear();
+	s_ladders.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
 	s_course = 0.0f;
 
@@ -3956,6 +4007,9 @@ static void Build()
 		if (squeezes)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d gaps between death crates linked through\n", squeezes);
 		DraceCrateLinks(n);
+		int laddered = DraceLadderLinks(n);
+		if (laddered)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d ladders linked foot to top (the nav had no ladder for them)\n", laddered);
 		int pushed = DracePushLinks(n);
 		if (pushed)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d push links (launch pads, pushes onto another floor)\n", pushed);
@@ -4671,6 +4725,9 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 			return 0.0f;
 	for (const PushLink &pl : s_pushes)
 		if (pl.from == ia && pl.to == ib)
+			return 0.0f;
+	for (const LadderLink &ll : s_ladders)
+		if (ll.from == ia && ll.to == ib)
 			return 0.0f;
 	// (a jump whose line goes through a hurt standing up off the floor - starwars' 100-damage laser across the channel: the nav's
 	// gap link #150 -> #125 jumps straight through it, and with the slime dip crossed 61 runners died on it; drtest 1073741824 off)
@@ -6974,6 +7031,37 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: out of a pool - swum up and climbed out, LsSwimDrive - not a jump from the bottom)
 		if (LsDraceOn() && LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)) && LsDraceWaterTop(*A->GetCenter() + Vector(0, 0, 4.0f)) > A->GetCenter()->z + 30.0f)
 			continue;
+		// (Death Race: a ladder link - walked into at its foot, then up it looking at its top)
+		{
+			int la = Index(A), lb = Index(B);
+			for (const LadderLink &ll : s_ladders)
+				if (ll.from == la && ll.to == lb)
+				{
+					if (pev->movetype == MOVETYPE_FLY)
+					{
+						r.gapArmed = false;
+						Vector top = ll.top;
+						LsSteer(top);
+						SetLookAt("Loner-Strike: up the ladder", &top, PRIORITY_HIGH, 0.3f);
+						LsWhy("drace: up the ladder");
+						return;
+					}
+					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f))
+					{
+						r.landing = ll.foot;
+						r.gapArmed = true;
+						r.tele = true;
+						r.hopSpeed = 0.0f;
+						r.climb = false;
+						r.armedAt = now;
+						r.jumpedAt = -9.0f;
+						LsSteer(ll.foot);
+						LsWhy("drace: to the ladder");
+						return;
+					}
+					break;
+				}
+		}
 		// (Death Race: a push link - walked into at its middle, straight; in the air on it, the push's own flight)
 		{
 			int pa = Index(A), pb = Index(B);
