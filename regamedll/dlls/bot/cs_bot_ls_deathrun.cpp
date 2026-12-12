@@ -1337,6 +1337,51 @@ CNavNode *LsCourseSeedSearch()
 		}
 	}
 
+	// (Death Race: the floor at the top of each ladder - calle's ladder climbs onto a plank the nav's walk never got onto,
+	// so the ladder had no top and the course stopped at its foot - once each)
+	if (LsDraceMap())
+	{
+		for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
+		{
+			int idx = 200000 + pL->entindex();
+			if (std::find(s_pushSeeded.begin(), s_pushSeeded.end(), idx) != s_pushSeeded.end())
+				continue;
+			s_pushSeeded.push_back(idx);
+			Vector lo = pL->pev->absmin, hi = pL->pev->absmax, c = (lo + hi) * 0.5f;
+			bool thinX = hi.x - lo.x < hi.y - lo.y;
+			for (float o = 16.0f; o <= 48.0f; o += 8.0f)
+			{
+				CNavNode *made = nullptr;
+				for (int sgn = -1; sgn <= 1 && !made; sgn += 2)
+				{
+					Vector q = c;
+					(thinX ? q.x : q.y) += sgn * o;
+					q.z = hi.z + 40.0f;
+					float gz;
+					Vector n;
+					if (!GroundBelow(q, 100.0f, &gz, &n) || n.z < 0.7f || gz < hi.z - 40.0f)
+						continue;
+					Vector pos(floorf(q.x / GenerationStepSize + 0.5f) * GenerationStepSize, floorf(q.y / GenerationStepSize + 0.5f) * GenerationStepSize, gz);
+					if (!GroundBelow(pos + Vector(0, 0, 30.0f), 60.0f, &gz, &n) || n.z < 0.7f)
+						pos = Vector(q.x, q.y, gz);
+					else
+						pos.z = gz;
+					TraceResult tr;
+					Vector body(pos.x, pos.y, pos.z + HalfHumanHeight + 2.0f);
+					UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
+					if (tr.fStartSolid || DeadlyAt(s_learnHurts, pos) || LsDraceNoNode(pos) || CNavNode::GetNode(&pos) || TheNavAreaGrid.GetNavArea(&pos, HumanHeight))
+						continue;
+					made = new CNavNode(&pos, &n, nullptr);
+				}
+				if (made)
+				{
+					s_teleSeeds++;
+					return made;
+				}
+			}
+		}
+	}
+
 	// (the map I/O on: every place a teleport can be rewired to send you, as well)
 	if (CNavNode *pIo = LsIoSeedSearch(s_ioSeeded))
 	{
