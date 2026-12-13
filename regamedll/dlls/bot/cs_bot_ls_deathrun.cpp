@@ -4241,6 +4241,13 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 							from.z = over.z = pa.z + HalfHumanHeight + 2.0f;
 							UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
 						}
+						// (or crouched, off the end of a low passage - dustrun's walkway is a tunnel a standing body doesn't fit: it ends 125
+						// short of and 206 over the water channel, and the course stopped there)
+						if (tr.fStartSolid || tr.flFraction < 1.0f)
+						{
+							from.z = over.z = pa.z + 18.0f + 2.0f;
+							UTIL_TraceHull(from, over, ignore_monsters, head_hull, nullptr, &tr);
+						}
 						if (!tr.fStartSolid && tr.flFraction >= 1.0f)
 						{
 							pb = pb2;
