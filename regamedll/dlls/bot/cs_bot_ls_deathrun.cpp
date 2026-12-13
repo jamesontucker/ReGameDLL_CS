@@ -2489,7 +2489,9 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 					a[ax] = mid[ax] + side * (half + 20.0f);
 					b[ax] = mid[ax] - side * (half + 20.0f);
 					a[wx] = b[wx] = w;
-					a.z = b.z = fz + (ducked ? 19.0f : 37.0f);
+					// (a step over the floor: a body steps over a sunk door's lip - jailbreak_b2's second touch door sinks 125 of its 128 and
+					// stands 3 proud of the floor open; traced at the floor it read shut for good, b95)
+					a.z = b.z = fz + (ducked ? 19.0f : 37.0f) + StepHeight;
 					TraceResult tr;
 					UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tr);
 					clear = !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f;
@@ -5304,7 +5306,10 @@ static int DraceBodyLinks(size_t n, int *lanes)
 			Vector la, lb;
 			float rm = 64.0f;
 			bool sep = false;
-			if (DraceBodyLink(A, B, &la, &lb, &rm, &sep, false) != 0)
+			// (or walked off the straight line, as a lane: jailbreak_b2's floor under its first flight - where runners who fall off it land -
+			// is joined to the way out only past the stair's foot; without it they ran circles there the round long)
+			int bv = DraceBodyLink(A, B, &la, &lb, &rm, &sep, false);
+			if (bv != 0 && !(bv == 1 && sep && s_squeezes.size() < 600))
 				continue;
 			// (and floor all the way across: not a gap the nav was right to leave)
 			Vector2D d = (pb - pa).Make2D();
@@ -5322,6 +5327,16 @@ static int DraceBodyLinks(size_t n, int *lanes)
 			NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
 			A->ConnectTo(B, dir);
 			s_out[i].push_back(int(j));
+			if (bv == 1)
+			{
+				Squeeze sq;
+				sq.from = int(i);
+				sq.to = int(j);
+				sq.pts.push_back(la);
+				sq.pts.push_back(lb);
+				sq.room = rm;
+				s_squeezes.push_back(sq);
+			}
 			added++;
 			if (cv_bot_ls_trace.value > 1.0f)
 				CONSOLE_ECHO("Loner-Strike Death Race: link #%d -> #%d added, a walk across %.0f\n", A->GetID(), B->GetID(), dl);
