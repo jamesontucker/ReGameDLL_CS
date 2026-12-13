@@ -4210,13 +4210,31 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 					TraceResult tr;
 					// (clear out from the edge at the jump's height, then down onto the landing)
 					// (at a jump's height, or, under a low ceiling, run off level)
-					Vector from(pa.x - d2.x * 4.0f, pa.y - d2.y * 4.0f, pa.z + HalfHumanHeight + 30.0f);
-					Vector over(pb.x + d2.x * 16.0f, pb.y + d2.y * 16.0f, pa.z + HalfHumanHeight + 30.0f);
-					UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
-					if (tr.fStartSolid || tr.flFraction < 1.0f)
+					// (and from along the edge, not only its corner nearest the landing: toronto's start walkway's area runs into the wall
+					// at its corner, the hull there started solid, and the walkway's end got no drop - the runners took a wall of death
+					// crates instead)
+					Vector from, over;
+					Vector2D perp(-d2.y, d2.x);
+					static const float shifts[] = { 0.0f, 16.0f, -16.0f, 32.0f, -32.0f, 48.0f, -48.0f, 64.0f, -64.0f };
+					for (float sh : shifts)
 					{
-						from.z = over.z = pa.z + HalfHumanHeight + 2.0f;
+						Vector pa2(Q_max(ea->lo.x, Q_min(pa.x + perp.x * sh, ea->hi.x)), Q_max(ea->lo.y, Q_min(pa.y + perp.y * sh, ea->hi.y)), pa.z);
+						Vector pb2(Q_max(eb->lo.x, Q_min(pb.x + perp.x * sh, eb->hi.x)), Q_max(eb->lo.y, Q_min(pb.y + perp.y * sh, eb->hi.y)), pb.z);
+						if (sh != 0.0f && (pa2 - pa).Make2D().Length() < Q_fabs(sh) * 0.5f)
+							continue;	// (off the end of the edge)
+						from = Vector(pa2.x - d2.x * 4.0f, pa2.y - d2.y * 4.0f, pa.z + HalfHumanHeight + 30.0f);
+						over = Vector(pb2.x + d2.x * 16.0f, pb2.y + d2.y * 16.0f, pa.z + HalfHumanHeight + 30.0f);
 						UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
+						if (tr.fStartSolid || tr.flFraction < 1.0f)
+						{
+							from.z = over.z = pa.z + HalfHumanHeight + 2.0f;
+							UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
+						}
+						if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+						{
+							pb = pb2;
+							break;
+						}
 					}
 					if (cv_bot_ls_trace.value >= 2.0f)
 						CONSOLE_ECHO("ls_drace drop: %d -> %d, %.0f out %.0f down, trace %s %.2f\n", A->GetID(), B->GetID(), gap, drop, tr.fStartSolid ? "start solid" : "frac", tr.flFraction);
