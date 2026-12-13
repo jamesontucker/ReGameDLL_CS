@@ -9192,6 +9192,9 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	float sp = v.Length();
 	// (at a run: a jump's run-up, the gap code's to time - but Death Race runs everything at a run: toronto's runners cut the
 	// corners of the walk round its big room's pit at full pace and fell 500 into it; at a run there too, unless a jump's armed)
+	// (lanes through death crates are floor by their making - guarded they stood stuck where one turns by a drop)
+	if (LsDraceOn() && s_run[bot->entindex()].gapArmed && s_run[bot->entindex()].sqLink >= 0)
+		return;
 	if (sp > 130.0f && !(LsDraceOn() && (!s_run[bot->entindex()].gapArmed || s_run[bot->entindex()].tele)))
 		return;
 	// (a gap jump armed and the runner short of its takeoff edge, or a paced hop: the gap code times that edge itself)
