@@ -98,6 +98,7 @@ extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations
 // has areas generated up the sides of rocks (their floors read as slopes into solid rock); the course and paths went through them and
 // runners pressed into the rock till the slime came up. Opt-in (drtest 256): with it starwars has no way west past the rock at all
 // (func_wall rock floor to above head height across the channel, x -112..-72) - the real way on there is unknown
+static bool AreaNoStand(const CNavArea *area);
 static bool AreaNoBody(const CNavArea *area)
 {
 	const Extent *e = area->GetExtent();
@@ -115,6 +116,30 @@ static bool AreaNoBody(const CNavArea *area)
 				if (!tr.fStartSolid && !tr.fAllSolid)
 					return false;
 				// (a door, train or anything that moves isn't the rock: room there some time)
+				if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall"))
+					return false;
+			}
+		}
+	return true;
+}
+
+// (Death Race) a nav area a standing body fits nowhere in - only ducked: the floor under jailbreak_b2's floating staircase, under
+// the cells' bunks. A way only for want of another: the course and the paths go round by standing room where there is some
+static bool AreaNoStand(const CNavArea *area)
+{
+	const Extent *e = area->GetExtent();
+	for (float x = e->lo.x + 1.0f; x <= e->hi.x - 1.0f + 0.01f; x += Q_max(1.0f, Q_min(8.0f, e->hi.x - e->lo.x - 2.0f)))
+		for (float y = e->lo.y + 1.0f; y <= e->hi.y - 1.0f + 0.01f; y += Q_max(1.0f, Q_min(8.0f, e->hi.y - e->lo.y - 2.0f)))
+		{
+			Vector p(x, y, 0.0f);
+			float z = area->GetZ(&p);
+			for (float up : { 36.5f, 40.0f, 44.0f })
+			{
+				TraceResult tr;
+				Vector at(p.x, p.y, z + up);
+				UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &tr);
+				if (!tr.fStartSolid && !tr.fAllSolid)
+					return false;
 				if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall"))
 					return false;
 			}
@@ -2012,6 +2037,7 @@ static std::vector<float> s_progT;			// ...from the T start
 static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
+static std::vector<char> s_duckOnly;		// (Death Race) index -> no standing room anywhere in it (AreaNoStand)
 // (lava or slime that rises on a timer - a named func_water door: the floors it can reach, and how deep it gets over each)
 struct Rising { EntityHandle<CBaseEntity> ent; Vector lo, hi; };
 static std::vector<Rising> s_floods;
@@ -2419,7 +2445,8 @@ static void Flood(int from, bool backwards, std::vector<float> &dist, std::vecto
 			if (s_deadly[j])
 				continue;
 			// (Death Race: through a wall of death crates only when there's no other way)
-			float nd = top.first + Dist(i, j) + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
+			int into = backwards ? i : j;
+			float nd = top.first + Dist(i, j) * (size_t(into) < s_duckOnly.size() && s_duckOnly[into] ? 4.0f : 1.0f) + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
 			if (dist[j] < 0.0f || nd < dist[j])
 			{
 				dist[j] = nd;
@@ -3504,8 +3531,19 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 	bool alongX = sx >= sy;	// (crossed along x: the way across is a range of y)
 	float lo = alongX ? Q_max(ea->lo.y, eb->lo.y) : Q_max(ea->lo.x, eb->lo.x);
 	float hi = alongX ? Q_min(ea->hi.y, eb->hi.y) : Q_min(ea->hi.x, eb->hi.x);
-	if (hi - lo < 1.0f)
-		return -1;	// (corner to corner: as it is)
+	// (corner to corner - areas only diagonal to each other: one try, from the corner of one to the corner of the other)
+	bool corner = hi - lo < 1.0f;
+	float cornerA = 0.0f, cornerB = 0.0f;
+	if (corner)
+	{
+		if (!LsDraceOn())
+			return -1;
+		float alo = alongX ? ea->lo.y : ea->lo.x, ahi = alongX ? ea->hi.y : ea->hi.x, blo = alongX ? eb->lo.y : eb->lo.x, bhi = alongX ? eb->hi.y : eb->hi.x;
+		float m = (Q_max(alo, blo) + Q_min(ahi, bhi)) * 0.5f;
+		cornerA = Q_max(alo + 1.0f, Q_min(m, ahi - 1.0f));
+		cornerB = Q_max(blo + 1.0f, Q_min(m, bhi - 1.0f));
+		lo = hi = m;
+	}
 	float sgn = alongX ? (eb->lo.x >= ea->hi.x - 0.5f ? 1.0f : -1.0f) : (eb->lo.y >= ea->hi.y - 0.5f ? 1.0f : -1.0f);
 	// (from a little inside one to a little inside the other, at the higher floor and a duck's height over it)
 	float wa = alongX ? ea->hi.x - ea->lo.x : ea->hi.y - ea->lo.y, wb = alongX ? eb->hi.x - eb->lo.x : eb->hi.y - eb->lo.y;
@@ -3516,7 +3554,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 	std::vector<float> lat;
 	lat.push_back(mid);
 	float step = hi - lo < 64.0f ? 4.0f : 8.0f;
-	for (float t = lo + 1.0f; t <= hi - 1.0f + 0.01f; t += step)
+	for (float t = lo + 1.0f; !corner && t <= hi - 1.0f + 0.01f; t += step)
 		if (Q_fabs(t - mid) > 1.0f)
 			lat.push_back(t);
 	bool any = false, level = false, climbing = false;
@@ -3524,8 +3562,8 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 	float bestRoom = -1e9f;
 	for (size_t li = 0; li < lat.size(); li++)
 	{
-		float t = lat[li];
-		Vector pa = alongX ? Vector(inA, t, 0.0f) : Vector(t, inA, 0.0f), pb = alongX ? Vector(inB, t, 0.0f) : Vector(t, inB, 0.0f);
+		float t = lat[li], tA = corner ? cornerA : t, tB = corner ? cornerB : t;
+		Vector pa = alongX ? Vector(inA, tA, 0.0f) : Vector(tA, inA, 0.0f), pb = alongX ? Vector(inB, tB, 0.0f) : Vector(tB, inB, 0.0f);
 		pa.z = A->GetZ(&pa);
 		pb.z = B->GetZ(&pb);
 		if (pa.z - pb.z > StepHeight)
@@ -3544,8 +3582,8 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 			climbing = true;
 			level = true;
 			float dz = pb.z - pa.z;
-			Vector ta = alongX ? Vector(edgeA - sgn * Q_min(16.0f, wa * 0.5f), t, pa.z) : Vector(t, edgeA - sgn * Q_min(16.0f, wa * 0.5f), pa.z);
-			Vector lb2 = alongX ? Vector(edgeB + sgn * Q_min(16.0f, wb * 0.5f), t, pb.z) : Vector(t, edgeB + sgn * Q_min(16.0f, wb * 0.5f), pb.z);
+			Vector ta = alongX ? Vector(edgeA - sgn * Q_min(16.0f, wa * 0.5f), tA, pa.z) : Vector(tA, edgeA - sgn * Q_min(16.0f, wa * 0.5f), pa.z);
+			Vector lb2 = alongX ? Vector(edgeB + sgn * Q_min(16.0f, wb * 0.5f), tB, pb.z) : Vector(tB, edgeB + sgn * Q_min(16.0f, wb * 0.5f), pb.z);
 			TraceResult up, across;
 			UTIL_TraceHull(Vector(ta.x, ta.y, pa.z + 21.0f), Vector(ta.x, ta.y, pb.z + 23.0f), ignore_monsters, head_hull, nullptr, &up);
 			if (up.fStartSolid || up.fAllSolid)
@@ -3581,7 +3619,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 			{
 				if (back > 0.0f && back >= wa - Q_min(24.0f, wa * 0.5f) - 1.0f)
 					break;
-				Vector st = alongX ? Vector(inA - sgn * back, t, top + up) : Vector(t, inA - sgn * back, top + up);
+				Vector st = alongX ? Vector(inA - sgn * back, tA, top + up) : Vector(tA, inA - sgn * back, top + up);
 				UTIL_TraceHull(st, Vector(pb.x, pb.y, top + up), ignore_monsters, head_hull, nullptr, &tr);
 				if (!tr.fStartSolid && !tr.fAllSolid)
 					break;
@@ -4480,6 +4518,19 @@ static void Build()
 	}
 	if (noBody)
 		CONSOLE_ECHO("Loner-Strike deathrun: %d areas no body fits in, kept off\n", noBody);
+	s_duckOnly.assign(n, 0);
+	if (LsDraceOn())
+	{
+		int duck = 0;
+		for (size_t i = 0; i < n; i++)
+			if (!s_deadly[i] && AreaNoStand(s_areas[i]))
+			{
+				s_duckOnly[i] = 1;
+				duck++;
+			}
+		if (duck)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d areas only a ducked body fits in, a way only for want of another\n", duck);
+	}
 
 	// (a rising lava/slime: starwars' start corridor fills with slime 11 s after the button - its dip first, the floors
 	// 48 up later; the dip is jumped, not walked down into, and nothing it covers is walked onto while it's up)
@@ -5438,6 +5489,8 @@ float LsDrAreaCost(const CNavArea *area)
 		return 1.0f;
 	if (s_deadly[i])
 		return -1.0f;
+	if (size_t(i) < s_duckOnly.size() && s_duckOnly[i])
+		return 4.0f;	// (Death Race: ducked under something - the long way round standing, where there is one)
 	// (a crusher at rest across it - deathrun_death's spinners sit on the west ledge till the terrorist sends them: the gap's landing
 	// inside one was waited on for whole rounds while the next area along the ledge was free; looked at once a second; drtest2 1 off)
 	if (!Dr2Off(1))
