@@ -3791,7 +3791,10 @@ static int DraceSwimLanes()
 		if (whi.z - wlo.z < 40.0f)
 			continue;
 		float surf = whi.z;
-		if (LsDraceWater(Vector((wlo.x + whi.x) * 0.5f, (wlo.y + whi.y) * 0.5f, surf - 4.0f)) != CONTENTS_WATER)
+		int wk = LsDraceWater(Vector((wlo.x + whi.x) * 0.5f, (wlo.y + whi.y) * 0.5f, surf - 4.0f));
+		if (cv_bot_ls_trace.value >= 2.0f)
+			CONSOLE_ECHO("ls_drace swim: func_water %.0f %.0f %.0f .. %.0f %.0f %.0f contents %d\n", wlo.x, wlo.y, wlo.z, whi.x, whi.y, whi.z, wk);
+		if (wk != CONTENTS_WATER)
 			continue;
 		// (the death crates a floating body meets: in the pool, their tops up near the surface)
 		std::vector<int> in;
@@ -3805,6 +3808,8 @@ static int DraceSwimLanes()
 				continue;
 			in.push_back(c);
 		}
+		if (cv_bot_ls_trace.value >= 2.0f)
+			CONSOLE_ECHO("ls_drace swim: %d death crates in it (of %d crates)\n", int(in.size()), crates);
 		if (in.empty())
 			continue;
 		const float cell = 8.0f, clear = 16.0f + 3.0f;
