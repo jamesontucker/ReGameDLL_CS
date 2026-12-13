@@ -9200,6 +9200,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		float z;
 		Vector n;
 		bool burns = false;
+		// (Death Race: a wall ahead is a wall, not a hole - the look started inside it and found no floor: toronto's runners
+		// were "held at an edge" against the ramp room's walls a hundred times a round)
+		if (LsDraceOn() && UTIL_PointContents(q) == CONTENTS_SOLID)
+			continue;
 		if (GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
 			continue;
 		float z2;
