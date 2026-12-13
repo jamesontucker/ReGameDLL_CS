@@ -7928,7 +7928,7 @@ void CCSBot::LsDrPathTick()
 						h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
 						float roll = float(h % 100000u) / 100000.0f;
 						float sk = LsSkill(), ag = LsAggro();
-						float p = (0.03f * (1.0f - sk) * (1.0f - sk) + 0.012f * ag * (1.0f - sk) + 0.0015f);
+						float p = 0.016f * (1.0f - sk) * (1.0f - sk) + 0.006f * ag * (1.0f - sk) + 0.0006f;	// (simple, 6 rounds of mid bots at twice this: 5 deaths - a few per 10 wanted)
 						r.sqMissAt = roll < p ? 0.25f + 0.5f * float((h >> 7) % 1000u) / 1000.0f : -1.0f;
 					}
 					float along = q.pts.size() > 1 ? float(r.sqAt) / float(q.pts.size() - 1) : 0.0f;
@@ -8111,7 +8111,7 @@ void CCSBot::LsDrPathTick()
 								h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
 								float roll = float(h % 100000u) / 100000.0f;
 								float sk = LsSkill(), ag = LsAggro();
-								float p = 0.03f * (1.0f - sk) * (1.0f - sk) + 0.012f * ag * (1.0f - sk) + 0.0015f;
+								float p = 0.016f * (1.0f - sk) * (1.0f - sk) + 0.006f * ag * (1.0f - sk) + 0.0006f;
 								r.sqMissAt = roll < p ? 1.0f : -1.0f;
 							}
 							if (r.sqMissAt > 0.0f && along > -48.0f && along < len + 8.0f)
