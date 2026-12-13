@@ -4123,7 +4123,12 @@ static int DraceLadderLinks(size_t n)
 				topAt = q;
 			}
 		}
-		if (foot < 0 || top < 0 || foot == top || s_areas[foot]->IsConnected(s_areas[top], NUM_DIRECTIONS))
+		if (foot < 0 || top < 0 || foot == top)
+			continue;
+		// (joined already by a nav link no one walks or jumps - calle's deck to the plank above it, 92 up: the runners stood at the
+		// deck's edge under the plank "going for" the jump the round long, the ladder beside them: the ladder's the way)
+		bool linked = s_areas[foot]->IsConnected(s_areas[top], NUM_DIRECTIONS);
+		if (linked && topAt.z - footAt.z <= JumpCrouchHeight)
 			continue;
 		LadderLink ll;
 		ll.from = foot;
@@ -4131,8 +4136,11 @@ static int DraceLadderLinks(size_t n)
 		ll.foot = Vector(Q_max(lo.x, Q_min(footAt.x, hi.x)), Q_max(lo.y, Q_min(footAt.y, hi.y)), footAt.z);
 		Vector2D in = (*s_areas[top]->GetCenter() - topAt).Make2D();
 		ll.top = topAt + (in.IsLengthGreaterThan(1.0f) ? Vector(in.x, in.y, 0.0f).Normalize() * 24.0f : Vector(0, 0, 0));
-		s_areas[foot]->ConnectTo(s_areas[top], NORTH);
-		s_out[foot].push_back(top);
+		if (!linked)
+		{
+			s_areas[foot]->ConnectTo(s_areas[top], NORTH);
+			s_out[foot].push_back(top);
+		}
 		s_ladders.push_back(ll);
 		made++;
 	}
