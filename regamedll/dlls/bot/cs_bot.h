@@ -2486,7 +2486,7 @@ bool LsZeBoostCosts();
 void LsZeBadLink(const CNavArea *from, const CNavArea *to);	// a climb nobody makes: out of the paths for two minutes
 bool LsZeBoosting(CBasePlayer *bot);
 // Loner-Strike: Zombie Escape's moves for every mode (bot/cs_bot_ls_stuck.cpp). Mode bits for the per-mode switches:
-enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128 };
+enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128, LSK_LST = 256 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
 extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend;
@@ -2641,7 +2641,7 @@ bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
 float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team);	// 1 plain, more inside an avoid or outside the zone, -1 never
 bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team);	// false: built walls shut the way from one area into the next
-bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team);	// true: the walk crosses a blocked door's box
+bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team, const Vector *botAt = nullptr);	// true: the walk crosses a blocked door's box
 void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos);	// a path point moved into the walls' gap
 
 // Loner-Strike plugin API (cs_bot_ls_api.cpp): a plugin's per-bot overrides
@@ -3327,7 +3327,7 @@ public:
 				if (!ladder && !LsModeLinkOpen(area, fromArea, m_lsModeTeam))
 					return -1.0f;
 				// (nor across a blocked door: a shut cell door between two areas)
-				if (!ladder && LsModeBlockCrossed(area, fromArea, m_lsModeInside, m_lsModeTeam))
+				if (!ladder && LsModeBlockCrossed(area, fromArea, m_lsModeInside, m_lsModeTeam, m_lsModeInside ? &m_bot->pev->origin : nullptr))
 					return -1.0f;
 				dist *= modeCost;
 			}

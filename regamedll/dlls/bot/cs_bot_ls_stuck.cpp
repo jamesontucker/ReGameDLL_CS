@@ -19,13 +19,16 @@
 #include <vector>
 
 // Mode bits: 1 Classic on a stock map, 2 Classic on any other de_/cs_/as_/es_ map, 4 Fun (map I/O on: fun_ maps), 8 Jailbreak
-// (jail_/jb_ maps), 16 Zombie Plague, 32 Deathrun, 64 Zombie Escape (its own switches), 128 anything else
+// (jail_/jb_ maps), 16 Zombie Plague, 32 Deathrun, 64 Zombie Escape (its own switches), 128 anything else, 256 Last Stand
 // Defaults by the A/B sims (round 47): stock Classic maps exactly as they were (no cut was ever called for there); stuck-link
 // cuts on custom Classic maps and Zombie Plague - not Fun (no win shown: once doors and jumpable walls were left alone
 // it hardly ever cut), not Jailbreak (prisoners at their shut cells are waiting, and cut
 // links had more of them leave the cells) nor Deathrun (its course code owns gaps, drops and waits); soft floors and the
-// breakable aim in every mode but stock Classic and the rest. 0 off everywhere
-cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "18", FCVAR_SERVER, 18.0f, nullptr };
+// breakable aim in every mode but stock Classic and the rest. 0 off everywhere.
+// Last Stand (256, its own bit since the ls_lab pass: it was "the rest", 128, where both skills are off) has the stuck-link
+// cuts and the ladder queue on: no conflict - its holds (defend / capture goals) count as waiting, its barricades are
+// brush entities a cut never goes across, and creatures aren't bots. Its stuck lines log there now (bot_ls_stuck_log)
+cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "274", FCVAR_SERVER, 274.0f, nullptr };
 cvar_t cv_bot_ls_soft_crouch = { "bot_ls_soft_crouch", "62", FCVAR_SERVER, 62.0f, nullptr };
 cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", FCVAR_SERVER, 62.0f, nullptr };
 cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
@@ -35,7 +38,7 @@ cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVE
 // Classic maps (bit 2) - de_rats4_final's ladders 19 crowdings in 10 min to 3, stuck time 501 s to 229, rounds and kills
 // holding; a link across a gap costs 250 + 4 x its width, unless it's a teleport or a ride - Zombie Escape's
 // bot_ls_ze_gap_cost: off everywhere, de_rats4_final's bots took long ways round (stuck 266 s to 657, kills 36 to 19))
-cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "2", FCVAR_SERVER, 2.0f, nullptr };
+cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "258", FCVAR_SERVER, 258.0f, nullptr };
 cvar_t cv_bot_ls_gap_cost = { "bot_ls_gap_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (flat nav ladders - no height from the nav's generation - get their func_ladder's height back, once a nav: Zombie
 // Escape's bot_ls_ze_ladder_mend, by mode; off by default)
@@ -94,6 +97,8 @@ int LsModeKind()
 	const char *map = STRING(gpGlobals->mapname);
 	if (LsZeOn())
 		s_kind = LSK_ZE;
+	else if (LsLastStand())
+		s_kind = LSK_LST;
 	else if (LsZpOn())
 		s_kind = LSK_ZP;
 	else if (LsDrOn())
@@ -467,7 +472,8 @@ bool CCSBot::LsStuckWaiting() const
 		|| now - m_lsStillOnPurposeAt < 1.5f || m_isWaitingForHostage || IsActiveWeaponReloading())
 		return true;
 	int g = LsModeGoalNow();
-	if (g == LS_GOAL_HOLD || g == LS_GOAL_DEFEND || g == LS_GOAL_MEETING || g == LS_GOAL_RIDE)
+	// (a capture station too: Last Stand's raised holds stand at their gaps on one)
+	if (g == LS_GOAL_HOLD || g == LS_GOAL_DEFEND || g == LS_GOAL_CAPTURE || g == LS_GOAL_MEETING || g == LS_GOAL_RIDE)
 		return true;
 	CCSBot *me = const_cast<CCSBot *>(this);
 	return LsRidePhase(me) != 0 || LsDriving(me);
