@@ -852,8 +852,8 @@ void LsDraceStep()
 					&& L.last.z + HalfHumanHeight + 8.0f > c.lo.z && L.last.z - HalfHumanHeight - 8.0f < c.hi.z)
 					crate = int(k);
 			}
-			bool LsDrSacrificing(int idx);
-			if (crate >= 0 && LsDrSacrificing(i))
+			bool LsDrSacrificeActive(int idx);
+			if (crate >= 0 && LsDrSacrificeActive(i))
 			{
 				// (walked into it on purpose, to open a wall nobody could: not an accident)
 				R.sacrifices++;

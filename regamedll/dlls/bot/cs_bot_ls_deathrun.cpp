@@ -11321,6 +11321,12 @@ bool LsDrHurdleOn(int idx)
 }
 
 // Death Race: on a way through death crates, the room it has from them (the steering margin keeps within it); -1 not on one
+// (Death Race: on its way to open a wall by walking into it, or walking in - for the round summary: a death then is a sacrifice)
+bool LsDrSacrificeActive(int idx)
+{
+	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < s_run[idx].sacrificeUntil;
+}
+
 bool LsDrSacrificing(int idx)
 {
 	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < s_run[idx].sacrificeUntil && s_run[idx].sacrificeIn;
