@@ -7860,6 +7860,11 @@ int CCSBot::LsDraceRunTick()
 							pick = c;
 						}
 					}
+					if (pick != idx && cv_bot_ls_trace.value > 0.0f && now - r.leapNoteAt > 5.0f)
+					{
+						r.leapNoteAt = now;
+						LsTraceNote(UTIL_VarArgs("drace: the wall's sacrifice would be #%d (stalled %.0f s, %d this round)", pick, stalled, s_sacrifices));
+					}
 					if (pick == idx)
 					{
 						s_lastSacrifice = now;
