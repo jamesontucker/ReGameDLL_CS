@@ -10123,7 +10123,26 @@ int CCSBot::LsDraceRunTick()
 						r.sacrificeUntil = now + 6.0f;
 					// (a long way off the mouth: there along the path - the course - not straight at it: toronto's pick 400 off its big room's
 					// wall steered straight for it across the pit's corner, was held at the edge and stood there till its time ran out)
-					if (!r.sacrificeIn && (pev->origin - mouth).Make2D().IsLengthGreaterThan(120.0f))
+					// (closer, but the straight line to the mouth not floor at its own height all the way - jailbreak_b2's pick on the flight
+					// under the first landing steered straight for the landing's mouth off the side of the stair, was held at the edge, then
+					// fell under the flight: the path's way to it too, the stair walked)
+					bool straight = true;
+					if (!r.sacrificeIn)
+					{
+						Vector2D dl = (mouth - pev->origin).Make2D();
+						float dlen = dl.Length(), feet = GetFeetZ();
+						if (Q_fabs(SL.a.z - feet) > StepHeight + 2.0f)
+							straight = false;
+						for (float t = 16.0f; t < dlen && straight; t += 16.0f)
+						{
+							Vector q(pev->origin.x + dl.x / dlen * t, pev->origin.y + dl.y / dlen * t, pev->origin.z);
+							float gz;
+							Vector gn;
+							if (!GroundBelow(q, HalfHumanHeight + StepHeight + 8.0f, &gz, &gn) || gz < feet - StepHeight - 4.0f || !HullFloorAt(q, feet, StepHeight + 8.0f))
+								straight = false;
+						}
+					}
+					if (!r.sacrificeIn && ((pev->origin - mouth).Make2D().IsLengthGreaterThan(120.0f) || (!straight && (pev->origin - mouth).Make2D().IsLengthGreaterThan(24.0f))))
 					{
 						// (a path to the mouth itself, not the course: simple's course goes on through the open hole in its wall, and a pick
 						// sent along it never came to the shut part's mouth - picked again and again, a 247 s round on b100)
