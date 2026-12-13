@@ -8423,6 +8423,10 @@ void CCSBot::LsDrPathTick()
 					const Runner &o = s_run[c];
 					if (o.sqLink != sq || now - o.armedAt > 0.4f || o.sqAt < 0 || o.sqAt >= int(q.pts.size()))
 						continue;
+					// (nor for one stood waiting at a wall of death crates past the lane: it isn't going - six of toronto's runners queued in
+					// its big room's one-body lane behind the one at its mouth, each letting the one ahead go first, the round out)
+					if (now - o.clearLastAt < 1.0f)
+						continue;
 					float theirLeft = left(p->pev->origin, o.sqAt);
 					if (theirLeft < mineLeft - 2.0f || (Q_fabs(theirLeft - mineLeft) <= 2.0f && c < idx))
 						queue = true;
@@ -8475,6 +8479,9 @@ void CCSBot::LsDrPathTick()
 				}
 				if (queue && q.room < 24.0f)
 				{
+					// (held in a lane on the way to a wall it was waiting at: still waiting for it - the sacrifice counts that wait)
+					if (now - r.clearLastAt < 3.0f)
+						r.clearLastAt = now;
 					r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
 					r.holdLook = q.pts.back();
 					r.armedAt = now;
