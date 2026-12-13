@@ -120,6 +120,29 @@ static bool AreaNoBody(const CNavArea *area)
 				if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall"))
 					return false;
 			}
+			// (Death Race: a block standing up to a duck-jump over the area's floor, with no room for a body under it, is a floor too -
+			// room for a ducked body on it is room in the area. calle's channel ends in blocks 28 and 56 over its floor under a low
+			// ceiling, one area laid flat across them: read as no room, it was kept off, and the course stopped short of the wall past it)
+			if (LsDraceOn())
+			{
+				TraceResult up;
+				UTIL_TraceLine(Vector(p.x, p.y, z + 1.0f), Vector(p.x, p.y, z + 31.0f), ignore_monsters, nullptr, &up);
+				float under = up.fStartSolid ? 0.0f : up.flFraction * 30.0f;
+				TraceResult dn;
+				UTIL_TraceLine(Vector(p.x, p.y, z + 31.0f), Vector(p.x, p.y, z + StepHeight), ignore_monsters, nullptr, &dn);
+				if (under < 30.0f && !dn.fStartSolid && dn.flFraction < 1.0f && dn.vecPlaneNormal.z > 0.7f)
+				{
+					float gz = dn.vecEndPos.z;
+					for (float up2 : { 18.5f, 22.0f })
+					{
+						TraceResult tr;
+						Vector at(p.x, p.y, gz + up2);
+						UTIL_TraceHull(at, at, ignore_monsters, head_hull, nullptr, &tr);
+						if (!tr.fStartSolid && !tr.fAllSolid)
+							return false;
+					}
+				}
+			}
 		}
 	return true;
 }
@@ -5809,9 +5832,10 @@ static int DraceGodLeaps(size_t n)
 				for (int k = 0; k < 12; k++)
 				{
 					TraceResult st;
-					Vector body(t.x, t.y, gz + HalfHumanHeight + 1.0f);
-					UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &st);
-					if (!st.fStartSolid && !st.fAllSolid)
+					// (a body set down there from a little over it, onto that floor - a zero-length check missed the plank's rail)
+					Vector body(t.x, t.y, gz + HalfHumanHeight + 19.0f);
+					UTIL_TraceHull(body, Vector(t.x, t.y, gz + HalfHumanHeight - 4.0f), ignore_monsters, human_hull, nullptr, &st);
+					if (!st.fStartSolid && !st.fAllSolid && st.flFraction < 1.0f && Q_fabs(st.vecEndPos.z - HalfHumanHeight - gz) < 3.0f)
 						break;
 					Vector2D in = (ctr - t).Make2D();
 					if (in.Length() < 4.0f)
@@ -8967,6 +8991,24 @@ int CCSBot::LsDraceRunTick()
 									return false;	// (down on a floor short of it)
 								if (hit >= 0 && LsDraceCrateKind(hit) == LSC_DEATH)
 									return false;
+								// (a wall or a curb: slid along, as the move does - calle's plank has a rail along its side, and a jump
+								// beside it slides along it till the feet are over it; read as a stop, no jump was ever good from the plank)
+								if (hit < 0 && Q_fabs(tr.vecPlaneNormal.z) < 0.7f && k < 63)
+								{
+									pos = tr.vecEndPos;
+									float into = DotProduct(vel, tr.vecPlaneNormal);
+									if (into < 0.0f)
+										vel = vel - tr.vecPlaneNormal * into;
+									if (vel.Make2D().IsLengthLessThan(30.0f))
+										return false;
+									continue;
+								}
+								if (air && tr.vecPlaneNormal.z < -0.7f && vel.z > 0.0f)
+								{
+									pos = tr.vecEndPos;
+									vel.z = 0.0f;	// (head on a ceiling)
+									continue;
+								}
 								if (!air)
 								{
 									pos = tr.vecEndPos;
