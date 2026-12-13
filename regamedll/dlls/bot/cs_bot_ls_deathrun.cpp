@@ -2120,6 +2120,7 @@ struct RideWall
 	float spotsAt = -99.0f;
 };
 static std::vector<RideWall> s_rideWalls;
+static std::vector<std::pair<Vector, Vector>> s_rideWalks;	// (Death Race) every ride link's walk on: where it's boarded to the mover's near side
 
 // (a death crate of a wall still standing that blocks the way even crouched - one from 40 over the floor up is ducked
 // under: a sacrifice at simple's four-high wall breaks the bottom row and the hole under the next is crouched through)
@@ -3641,6 +3642,7 @@ static bool RideWalkCrate(int w, int c)
 static int DraceRideWalls()
 {
 	s_rideWalls.clear();
+	s_rideWalks.clear();
 	std::vector<std::pair<CNavArea *, CNavArea *>> pairs;
 	std::vector<Vector> g;
 	int n = LsRideLinkGeom(&pairs, &g);
@@ -3656,6 +3658,10 @@ static int DraceRideWalls()
 		W.hi = g[k * 5 + 2];
 		W.delta = g[k * 5 + 4];
 		int ia = Index(W.from), ib = Index(W.to);
+		{
+			Vector t0(Q_max(W.lo.x + 20.0f, Q_min(W.board.x, W.hi.x - 20.0f)), Q_max(W.lo.y + 20.0f, Q_min(W.board.y, W.hi.y - 20.0f)), W.lo.z);
+			s_rideWalks.push_back(std::make_pair(W.board, t0));
+		}
 		if (ia < 0 || ib < 0 || CrateLinkOf(ia, ib) >= 0)
 			continue;
 		// what it sweeps: the mover's top, a body's height over it, along the ride
@@ -9519,6 +9525,22 @@ int CCSBot::LsDraceRunTick()
 	{
 		const Gate &G = s_gates[g];
 		bool pathShut = false;
+		// (a gate on a ride's walk on - a lift's doors: the ride code calls the ride and goes through them; pressed here, jailbreak_b2's
+		// lift went down empty every twenty seconds and its runners waited at the gate, not at the ride's wall)
+		{
+			bool byRide = false;
+			for (const auto &rw : s_rideWalks)
+			{
+				Vector2D ab = (rw.second - rw.first).Make2D();
+				float len = ab.Length();
+				Vector2D rel = G.mid.Make2D() - rw.first.Make2D();
+				float u = len > 1.0f ? Q_max(0.0f, Q_min(len, DotProduct(rel, ab / len))) : 0.0f;
+				Vector2D cp = rw.first.Make2D() + (len > 1.0f ? ab / len * u : Vector2D(0, 0));
+				byRide = byRide || ((G.mid.Make2D() - cp).IsLengthLessThan(96.0f) && Q_fabs(G.mid.z - rw.first.z) < 140.0f);
+			}
+			if (byRide)
+				continue;
+		}
 		if (cv_bot_ls_trace.value >= 2.0f && (int(now * 2.0f) % 10) == 0 && (pev->origin - G.mid).Make2D().IsLengthLessThan(400.0f))
 			CONSOLE_ECHO("ls_drace gate %d: runner %d toEnd %.0f gate toEnd %.0f, %.0f off, shut %d, trap %d ready %d\n", int(g), idx, myToEnd, G.toEnd,
 				(pev->origin - G.mid).Make2D().Length(), GateShut(G) ? 1 : 0, G.trap, (G.trap >= 0 && size_t(G.trap) < s_traps.size() && ButtonReady(s_traps[G.trap])) ? 1 : 0);
