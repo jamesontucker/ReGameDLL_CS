@@ -3784,6 +3784,11 @@ static int DraceSwimLanes()
 {
 	int made = 0;
 	int crates = LsDraceCrateCount();
+	// (the live death crates first: out of the way, "live" reads false)
+	std::vector<int> deaths;
+	for (int c = 0; c < crates; c++)
+		if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+			deaths.push_back(c);
 	LsDraceCratesSolid(false);
 	for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr && s_squeezes.size() < 640;)
 	{
@@ -3798,10 +3803,8 @@ static int DraceSwimLanes()
 			continue;
 		// (the death crates a floating body meets: in the pool, their tops up near the surface)
 		std::vector<int> in;
-		for (int c = 0; c < crates; c++)
+		for (int c : deaths)
 		{
-			if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
-				continue;
 			Vector lo, hi;
 			LsDraceCrateBox(c, &lo, &hi);
 			if (hi.x < wlo.x || lo.x > whi.x || hi.y < wlo.y || lo.y > whi.y || hi.z < surf - 90.0f || lo.z > surf + 8.0f)
