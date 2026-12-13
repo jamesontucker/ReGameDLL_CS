@@ -7857,7 +7857,10 @@ bool CCSBot::LsDrTick()
 			}
 			// (a door nothing names that isn't use-only opens at a touch: walked into - jailbreak_b2's two at the top of its tower.
 			// Waiting in front of it, nobody ever touched it)
-			if (LsDraceOn() && !presser && pDoor && !(pDoor->pev->spawnflags & SF_DOOR_USE_ONLY) && FStringNull(pDoor->pev->targetname) && DoorShut(s_doorLinks[r.openDoor]))
+			// (shut by its own state too: the hull trace between the link's areas can meet a wall before the door - jailbreak_b2's top
+			// touch door read never shut, b87)
+			if (LsDraceOn() && !presser && pDoor && !(pDoor->pev->spawnflags & SF_DOOR_USE_ONLY) && FStringNull(pDoor->pev->targetname)
+				&& (DoorShut(s_doorLinks[r.openDoor]) || static_cast<CBaseToggle *>(pDoor)->m_toggle_state == TS_AT_BOTTOM))
 			{
 				Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
 				Vector o = pev->origin;
@@ -13626,6 +13629,22 @@ void LsDrCommand()
 		return;
 	}
 	// ls_dr bodylink <from area> <to area>: Death Race's body check of that link, each try along it
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "doors"))
+	{
+		for (size_t k = 0; k < s_doorLinks.size(); k++)
+		{
+			const DoorLink &dl = s_doorLinks[k];
+			CBaseEntity *pDoor = dl.door;
+			Vector through;
+			bool duck = false;
+			bool gap = DoorGap(int(k), dl.at + Vector(0, 0, 40.0f), &through, &duck);
+			CONSOLE_ECHO("ls_dr door %d: '%s' %s at %.0f %.0f %.0f, areas #%u -> #%u, state %d, shut %d, gap %d%s, trap %d\n", int(k),
+				pDoor ? STRING(pDoor->pev->targetname) : "-", pDoor ? STRING(pDoor->pev->classname) : "-", dl.at.x, dl.at.y, dl.at.z,
+				dl.from >= 0 ? s_areas[dl.from]->GetID() : 0, dl.to >= 0 ? s_areas[dl.to]->GetID() : 0,
+				pDoor ? int(static_cast<CBaseToggle *>(pDoor)->m_toggle_state) : -1, int(DoorShut(dl)), int(gap), duck ? " ducked" : "", dl.trap);
+		}
+		return;
+	}
 	if (CMD_ARGC() >= 4 && FStrEq(CMD_ARGV(1), "bodylink"))
 	{
 		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(2))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3)));
