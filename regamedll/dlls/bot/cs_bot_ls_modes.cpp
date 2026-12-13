@@ -3819,7 +3819,7 @@ void Bot_LsModeCommand()
 			*z = LsModeZone();
 		return;
 	}
-	// block <ent> <until>: the door's bounds are a no-go zone till then (0: open again)
+	// block <ent> <until>: the door's bounds are a no-go zone till then (0: open again; -1: till told otherwise)
 	if (FStrEq(what, "block"))
 	{
 		// (the same for the brain's own modes: LsModeBlockEnt)
@@ -3830,7 +3830,10 @@ void Bot_LsModeCommand()
 		if (LsModeBadArgs())
 			return;
 		edict_t *pEdict = ent > 0 ? INDEXENT(ent) : nullptr;
-		if (secs <= 0.0f || !pEdict || pEdict->free)
+		// (-1 is gm_components' "shut, no end": a standing barricade, a locked door. It was read as "open again", so no
+		// barricade or locked door was ever out of the bots' paths - Last Stand's bots walked into standing barricades from
+		// outside and waited there. LsModeUntil makes a negative time no end)
+		if (secs == 0.0f || !pEdict || pEdict->free)
 		{
 			if (LsModeZone *z = LsModeFindTag(s_lsAvoid, tag, false))
 				*z = LsModeZone();
