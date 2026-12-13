@@ -9270,6 +9270,22 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 			return false;
 		}
 	}
+	// (nobody standing where it comes down: toronto's runners jumped onto the fourth pad while two others stood on it, met
+	// them and fell off its side)
+	{
+		Vector2D land = bot->pev->origin.Make2D() + v * tAir;
+		for (int c = 1; c <= gpGlobals->maxClients; c++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(c);
+			if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
+				continue;
+			if ((p->pev->origin.Make2D() - land).IsLengthLessThan(44.0f) && Q_fabs(p->pev->origin.z - (r.landing.z + HalfHumanHeight)) < 48.0f)
+			{
+				s_hopWhy = "someone on the landing";
+				return false;
+			}
+		}
+	}
 	s_hopWhy = "";
 	return true;
 }
