@@ -9196,7 +9196,7 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 				break;
 			}
 		}
-		if (farA > 0.0f && sp * tAir < farA + 6.0f)
+		if (farA > 0.0f && sp * tAir < farA - 10.0f)	// (the hull lands with half of itself over the far lip)
 		{
 			s_hopWhy = "short of the gap";
 			s_hopAt = Vector(o2.x + u.x * sp * tAir, o2.y + u.y * sp * tAir, r.landing.z);
@@ -9676,11 +9676,26 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		if (LsDraceOn() && r.hopSpeed > 0.0f && !r.slimeJump && now >= r.backUntil && now - r.backSetAt < 1.5f && toEdge < 70.0f && toEdge > -24.0f
 			&& DotProduct(bot->pev->velocity.Make2D(), r.gapDir) < -20.0f)
 		{
-			Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
+			Vector behind(bot->pev->origin.x - r.gapDir.x * 48.0f, bot->pev->origin.y - r.gapDir.y * 48.0f, bot->pev->origin.z);
 			TraceResult tb;
 			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
 			if (!tb.fStartSolid && tb.flFraction < 1.0f)
 				r.backUntil = now + 0.05f;
+		}
+		// (Death Race: backing up only while there's floor a stop's length behind - toronto's runners backed off a pad's back edge)
+		if (LsDraceOn() && now < r.backUntil && !r.slimeJump)
+		{
+			float bsp = Q_max(0.0f, -DotProduct(bot->pev->velocity.Make2D(), r.gapDir));
+			float need = 20.0f + bsp * bsp / 1600.0f;
+			Vector behind(bot->pev->origin.x - r.gapDir.x * need, bot->pev->origin.y - r.gapDir.y * need, bot->pev->origin.z);
+			TraceResult tb;
+			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
+			if (tb.fStartSolid || tb.flFraction >= 1.0f)
+			{
+				r.backUntil = 0.0f;
+				if (bsp > 25.0f)
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.2f);
+			}
 		}
 		if (now < r.backUntil)
 		{
