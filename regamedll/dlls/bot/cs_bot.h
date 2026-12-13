@@ -2344,7 +2344,7 @@ bool LsDrHurdleOn(int idx);
 void LsDraceCratesSolid(bool on);
 int LsDraceWater(const Vector &p);
 float LsDraceWaterTop(const Vector &p);
-float LsDraceAreaCost(CCSBot *bot, const CNavArea *area);
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea = nullptr);
 int LsDraceAreaWet(const CNavArea *area);
 float LsDraceGodLeft(CBasePlayer *p);
 void LsDraceStep();
@@ -3270,7 +3270,7 @@ public:
 				if (drCost < 0.0f)
 					return -1.0f;
 				// (Death Race: a death crate's edge dear, a bad crate a little)
-				drCost *= LsDraceAreaCost(m_bot, area);
+				drCost *= LsDraceAreaCost(m_bot, area, fromArea);
 				float drLink = LsDrLinkCost(area, fromArea);
 				if (drLink < 0.0f)
 					return -1.0f;	// (through a shut door)

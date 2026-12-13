@@ -1993,6 +1993,7 @@ struct CrateLink
 };
 struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
+static int s_sqGen = 0;	// (bumped each time the lanes are made again)
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
 struct LadderLink { int from, to; Vector foot, top; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
@@ -4191,6 +4192,7 @@ static void Build()
 	s_crateLinks.clear();
 	s_crateLinkOut.clear();
 	s_squeezes.clear();
+	s_sqGen++;
 	s_pushes.clear();
 	s_ladders.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
@@ -5172,7 +5174,25 @@ void LsDrStep()
 			// (killed by a player: a fight, nothing to learn about the course)
 			edict_t *infl = p->pev->dmg_inflictor;
 			bool byPlayer = infl && !FNullEnt(infl) && (infl->v.flags & FL_CLIENT) && infl != p->edict();
-			if (!byPlayer)
+			// (Death Race: nor a death crate's - walked into on purpose to open a wall, or brushed: the crates are their own
+			// cost, LsDraceAreaCost. Noted, toronto's sacrifices at its maze made the corridor beside it a "place people keep
+			// dying", and the runners went through the walls of death crates instead)
+			bool byCrate = false;
+			if (LsDraceOn())
+			{
+				byCrate = gpGlobals->time < r.sacrificeUntil;
+				for (int c = 0; c < LsDraceCrateCount() && !byCrate; c++)
+				{
+					if (LsDraceCrateKind(c) != LSC_DEATH)
+						continue;
+					Vector lo, hi;
+					LsDraceCrateBox(c, &lo, &hi);
+					const Vector &q = r.lastGround;
+					float dx = Q_max(0.0f, Q_max(lo.x - q.x, q.x - hi.x)), dy = Q_max(0.0f, Q_max(lo.y - q.y, q.y - hi.y));
+					byCrate = dx < 40.0f && dy < 40.0f && q.z + HalfHumanHeight + 8.0f > lo.z && q.z - HalfHumanHeight - 8.0f < hi.z;
+				}
+			}
+			if (!byPlayer && !byCrate)
 				NoteDeath(r.lastGround, gpGlobals->time - s_lastPressAt < 5.0f);
 			if (p->IsBot() && cv_bot_ls_trace.value > 0.0f)
 			{
@@ -10494,7 +10514,7 @@ void LsDrCommand()
 				if (!A || !B)
 					continue;
 				float dist = (*B->GetCenter() - *A->GetCenter()).Length();
-				float ac = LsDrAreaCost(B), dc = LsDraceAreaCost(b, B), lc = LsDrLinkCost(B, A);
+				float ac = LsDrAreaCost(B), dc = LsDraceAreaCost(b, B, A), lc = LsDrLinkCost(B, A);
 				int ia = Index(A), ib = Index(B), cl = CrateLinkOf(ia, ib), sq = -1;
 				for (size_t q = 0; q < s_squeezes.size() && sq < 0; q++)
 					if (s_squeezes[q].from == ia && s_squeezes[q].to == ib)
@@ -10769,6 +10789,29 @@ bool LsDrHurdleOn(int idx)
 bool LsDrSacrificing(int idx)
 {
 	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < s_run[idx].sacrificeUntil && s_run[idx].sacrificeIn;
+}
+
+// Death Race: a step from one area to the next along a lane (a squeeze, a beam, a dive): the lane was made clear of
+// the death crates by a margin, so the crates round the far area aren't its cost - LsDraceAreaCost (toronto's maze:
+// its freeze-crate lane priced at up to 30 times its length for the death crates either side, and the runners took
+// a wall of death crates instead)
+bool LsDrLaneLink(const CNavArea *from, const CNavArea *to)
+{
+	if (!from || !to || !LsDraceOn() || s_squeezes.empty())
+		return false;
+	static std::set<std::pair<int, int>> s_lanes;
+	static int s_lanesGen = -1;
+	static size_t s_lanesN = 0;
+	if (s_lanesGen != s_sqGen || s_lanesN != s_squeezes.size())
+	{
+		s_lanesGen = s_sqGen;
+		s_lanesN = s_squeezes.size();
+		s_lanes.clear();
+		for (const Squeeze &q : s_squeezes)
+			s_lanes.insert(std::make_pair(q.from, q.to));
+	}
+	int ia = Index(from), ib = Index(to);
+	return ia >= 0 && ib >= 0 && s_lanes.count(std::make_pair(ia, ib)) > 0;
 }
 
 float LsDrSqueezeRoom(int idx)

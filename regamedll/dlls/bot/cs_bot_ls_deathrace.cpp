@@ -447,7 +447,8 @@ int LsDraceAreaWet(const CNavArea *area)
 	return id < s_lsAreaHurtWet.size() ? s_lsAreaHurtWet[id] : 0;
 }
 
-float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
+bool LsDrLaneLink(const CNavArea *from, const CNavArea *to);	// (cs_bot_ls_deathrun.cpp)
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea)
 {
 	if (!LsDraceOn())
 		return 1.0f;
@@ -463,12 +464,14 @@ float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
 		return cost;
 	const Extent *e = area->GetExtent();
 	float sx = Q_max(1.0f, e->hi.x - e->lo.x), sy = Q_max(1.0f, e->hi.y - e->lo.y);
+	// (come to along a lane: it was made clear of the death crates - only the crates walked through count)
+	bool lane = fromArea && LsDrLaneLink(fromArea, area);
 	for (int i : s_lsAreaCrates[id])
 	{
 		if (i < 0 || size_t(i) >= s_lsCrates.size())
 			continue;
 		const LsCrate &c = s_lsCrates[i];
-		if (!LsCrateAlive(c))
+		if (!LsCrateAlive(c) || (lane && c.kind == LSC_DEATH))
 			continue;
 		float pad = c.kind == LSC_DEATH ? 16.0f + 12.0f : 16.0f;
 		float f = LsOverlap1(e->lo.x, e->hi.x, c.lo.x - pad, c.hi.x + pad) * LsOverlap1(e->lo.y, e->hi.y, c.lo.y - pad, c.hi.y + pad) / (sx * sy);
