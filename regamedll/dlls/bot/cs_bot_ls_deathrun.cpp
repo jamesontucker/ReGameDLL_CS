@@ -6953,7 +6953,8 @@ struct Runner
 	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
 	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
 	float heNoRoomAt = -99.0f;
-	float crateWayAt = -99.0f;		// (Death Race) a hop refused for a death crate on its way down, then: stopped short of that lip, no going for it		// (Death Race) an HE in hand at a wall, no floor behind to back off to its throw
+	float crateWayAt = -99.0f;
+	float ladderOffAt = -99.0f;		// (Death Race) last on a ladder		// (Death Race) a hop refused for a death crate on its way down, then: stopped short of that lip, no going for it		// (Death Race) an HE in hand at a wall, no floor behind to back off to its throw
 	int rideW = -1, rideSpot = -1;	// (Death Race) the ride's wall it was let onto, and which of its clear spots (RideWall)
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
 	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
@@ -8877,8 +8878,13 @@ int CCSBot::LsDraceRunTick()
 				else
 					return 1;
 			}
-			else if (!ground && !god && LsDraceCrateLive(G.crate) && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(120.0f) && feet > G.land.z + 40.0f)
+			else if (!ground && !god && LsDraceCrateLive(G.crate) && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(120.0f) && feet > G.land.z + 40.0f
+				&& pev->movetype != MOVETYPE_FLY && now - r.ladderOffAt > 1.0f
+				&& DotProduct(pev->velocity.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > 100.0f
+				&& DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > -16.0f)
 			{
+				// (only off the edge itself, going the crate's way - not hopping off the ladder's top 100 short of it: calle's runners came up
+				// its ladder, were read as leaping, came down on the plank and the leap was over, b105)
 				// (off the edge at a run, on the way to the crate: in the air for it)
 				leapKeys();
 				r.godLeap = gl;
@@ -13225,6 +13231,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	if (now < r.duckUntil && bot->m_iTeam == CT)
 		*buttons |= IN_DUCK;
+	if (bot->pev->movetype == MOVETYPE_FLY)
+		r.ladderOffAt = now;
 	// (Death Race: a godmode leap's run - the push the world's way, the eyes on the crate; its own jump and duck kept)
 	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && ground)
 	{
