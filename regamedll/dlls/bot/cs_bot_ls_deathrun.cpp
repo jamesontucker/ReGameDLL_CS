@@ -7005,6 +7005,8 @@ struct Runner
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
 	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
 	float godLeapAt = -9.0f;
+	int leapClaim = -1;				// (Death Race) the godmode leap this runner has the plank for (one at a time), since leapClaimAt
+	float leapClaimAt = -9.0f;
 	float clearSince = 0.0f;		// waiting for death crates in the way to be cleared, since
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
@@ -8879,6 +8881,55 @@ int CCSBot::LsDraceRunTick()
 		if (gl >= 0)
 		{
 			const GodLeap &G = s_godLeaps[gl];
+			// (one at a time: the godmode crate is one crate, and its edge a plank a body wide - calle's ten runners all went out on
+			// its plank, the first wanted to back off for a run with nine behind it, and nobody moved the round long, b106-b109. The one
+			// nearest the edge on its floor has it; the others wait off that floor till it's gone or given up)
+			if (r.godLeap < 0 && LsDraceCrateLive(G.crate))
+			{
+				bool onFloor = Q_fabs(GetFeetZ() - G.takeoff.z) < 40.0f && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(300.0f) && pev->movetype != MOVETYPE_FLY;
+				int holder = -1;
+				float myD = (G.takeoff - pev->origin).Make2D().Length();
+				for (int c = 1; c <= gpGlobals->maxClients; c++)
+				{
+					if (c == idx)
+						continue;
+					CBasePlayer *p = UTIL_PlayerByIndex(c);
+					if (!p || !p->IsAlive() || p->m_iTeam != CT)
+						continue;
+					const Runner &o = s_run[c];
+					if ((o.leapClaim == gl && now - o.leapClaimAt < 2.0f) || (o.godLeap == gl && now - o.godLeapAt < 3.0f))
+					{
+						// (a holder further from the edge than me on its floor, with me on it too, gives way: it may be stuck behind)
+						float od = (G.takeoff - p->pev->origin).Make2D().Length();
+						if (!(onFloor && myD + 40.0f < od))
+							holder = c;
+					}
+				}
+				if (holder < 0 && onFloor)
+				{
+					r.leapClaim = gl;
+					r.leapClaimAt = now;
+				}
+				else if (holder >= 0)
+				{
+					if (r.leapClaim == gl)
+						r.leapClaim = -1;
+					// (off its floor: wait where it is, out of the way; on it already: back off the way it came)
+					r.holdUntil = now + 0.3f;
+					r.holdLook = G.aim;
+					r.moveState = -1.0f;
+					if (onFloor)
+					{
+						Vector2D dir = (G.aim - G.takeoff).Make2D();
+						dir = dir.IsLengthGreaterThan(1.0f) ? dir.Normalize() : Vector2D(1, 0);
+						r.holdUntil = 0.0f;
+						LsSteer(Vector(pev->origin.x - dir.x * 60.0f, pev->origin.y - dir.y * 60.0f, pev->origin.z));
+					}
+					LsDraceHeld(idx);
+					LsWhy("drace: waits for the godmode crate's leap ahead");
+					return 1;
+				}
+			}
 			// (its own keys at the edge and in the air: no gap of the path's armed, no edge guard holding it back from the edge it runs
 			// off on purpose, no filter letting go of its jump over the crates - calle's leaps came down where they left from, b83)
 			auto leapKeys = [&]() {
@@ -9058,7 +9109,7 @@ int CCSBot::LsDraceRunTick()
 					}
 					else if (atEdge && !(going && r.leapWalkOk))
 					{
-						r.stepTo = Vector(G.takeoff.x - dir.x * 110.0f, G.takeoff.y - dir.y * 110.0f, pev->origin.z);
+						r.stepTo = Vector(G.takeoff.x - dir.x * 60.0f, G.takeoff.y - dir.y * 60.0f, pev->origin.z);	// (a run-up's room: 250 is reached in 30)
 						r.stepUntil = now + 0.7f;
 						LsSteer(r.stepTo);
 						if (cv_bot_ls_trace.value > 0.0f && now - r.leapNoteAt > 2.0f)
