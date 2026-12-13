@@ -9810,12 +9810,13 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				Vector2D d = dl / dll;
 				float feetZ = bot->pev->origin.z - HalfHumanHeight;
 				float a = 0.0f;
+				// (the lip a standing body has: floor under the hull, not under its middle - toronto's pads are round, a runner
+				// landed on one's back stands with its middle over the acid, and the point under it read "at the lip, too slow": it
+				// backed up for a run, had no floor behind, and stood there the round out, 7 of 10 runners)
 				for (; a <= 96.0f && a < dll; a += 4.0f)
 				{
-					float gz;
-					Vector gn;
 					Vector q(o.x + d.x * a, o.y + d.y * a, bot->pev->origin.z);
-					if (!GroundBelow(q, HalfHumanHeight + StepHeight, &gz, &gn) || gz < feetZ - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+					if (!HullFloorAt(q, feetZ, StepHeight + 2.0f))
 						break;
 				}
 				r.gapDir = d;
