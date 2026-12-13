@@ -8615,13 +8615,13 @@ int CCSBot::LsDraceRunTick()
 				LsSteer(G.aim);
 				return 1;
 			}
-			else if (ground && !god && LsDraceCrateLive(G.crate) && Q_fabs(feet - G.takeoff.z) < 24.0f)
+			else if (ground && !god && LsDraceCrateLive(G.crate) && Q_fabs(feet - G.takeoff.z) < 40.0f)
 			{
 				Vector2D toT = (G.takeoff - pev->origin).Make2D(), dir = (G.aim - G.takeoff).Make2D();
 				float dl = dir.Length();
 				dir = dl > 1.0f ? dir / dl : Vector2D(1, 0);
 				float tl = toT.Length();
-				if (tl < 160.0f)
+				if (tl < 260.0f)
 				{
 					leapKeys();
 					Run();
@@ -10590,6 +10590,20 @@ void CCSBot::LsDrPathTick()
 		}
 		if (onB)
 			continue;
+		// (Death Race: a godmode crate's leap - the leap code's (LsDraceRunTick), from its takeoff; never armed here as a plain gap: on b86
+		// calle's runners stood at the plank's end with a hop "not taken" toward the hatch, and walked off it short of the crate)
+		if (LsDraceOn())
+		{
+			int gl = GodLeapOf(Index(A), Index(B));
+			if (gl >= 0)
+			{
+				const GodLeap &G = s_godLeaps[gl];
+				r.gapArmed = false;
+				LsSteer(Vector(G.takeoff.x, G.takeoff.y, pev->origin.z));
+				LsWhy("drace: on to the godmode crate's leap");
+				return;
+			}
+		}
 		// (Death Race: a ladder link - walked into at its foot, then up it looking at its top. First: calle's plank is over its deck,
 		// the two areas touching, and the climb and gap code took the link for a ledge to jump)
 		{
