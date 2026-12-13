@@ -6492,6 +6492,13 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// (nowhere near a death crate)
 		if (!god && LsDraceNearDeath(floor, 0.5f * Q_max(hi.x - lo.x, hi.y - lo.y) + 12.0f))
 			continue;
+		// (standing on floor, not out over a pit: toronto's big room has a speed crate sticking out past its column's edge over the
+		// pit - picked, the runner went over the edge with it, three a run)
+		{
+			float cz;
+			if (!DraceFloorPast(Vector(mid.x, mid.y, lo.z - 1.0f), 48.0f, &cz) || DeadlyAt(s_hurts, Vector(mid.x, mid.y, cz)))
+				continue;
+		}
 		// (not over slime or lava on the way: abo's runners went for an uzi past its pool, jumped early and burned)
 		{
 			bool burns = false;
@@ -6536,6 +6543,7 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 // Death Race, each think: -1 on with the course as deathrun runs it; 0 or 1 what LsDrTick returns
 // (Death Race) a standing hull has floor at q (its middle, at about body height): within reach below, not hurting - a point's
 // floor runs 16 past where a body can stand at a lip, and runners steered along such lines stood half over toronto's pit
+static bool DraceFloorPast(const Vector &from, float depth, float *z);
 static bool HullFloorAt(const Vector &q, float feetZ, float below)
 {
 	TraceResult tr;
