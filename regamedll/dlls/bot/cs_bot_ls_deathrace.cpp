@@ -587,6 +587,36 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			changed = true;
 		}
 	}
+	// (fast - a speed crate's pace, a slope's - with a death crate close along the way it's going: eased off, as a person does
+	// running down among them; abo's runners came down its slope after the first pit at 250-330 and slid into its crates)
+	if ((bot->pev->flags & FL_ONGROUND) && !swim)
+	{
+		float sp = v.Length();
+		if (sp > 170.0f)
+		{
+			Vector far = o + Vector(v.x, v.y, 0.0f) * 0.45f;
+			for (const LsCrate &k : s_lsCrates)
+			{
+				if (k.kind != LSC_DEATH || k.lo.z > zhi || k.hi.z < zlo - 24.0f || !LsCrateAlive(k))
+					continue;
+				if (LsBoxDist2D(far, k.lo, k.hi) - 16.0f < margin + 10.0f)
+				{
+					// (keys against the run, down to a careful pace)
+					float ux = v.x / sp, uy = v.y / sp;
+					float along = wx * ux + wy * uy;
+					if (along > 0.0f)
+					{
+						wx -= along * ux;
+						wy -= along * uy;
+					}
+					wx -= 120.0f * ux;
+					wy -= 120.0f * uy;
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
 	if (!changed)
 		return;
 	float len = sqrtf(wx * wx + wy * wy);
