@@ -3245,6 +3245,10 @@ static void DraceCrateLinks(size_t n)
 			float top = -1e9f;
 			for (int k : through)
 			{
+				// (the death crates' own extent and height: the others in the row break at a touch - calle's row of gravity crates
+				// beside the death crates at its deck read as a wall 96 deep, no jump; over the death crates alone it's a hurdle)
+				if (death && LsDraceCrateKind(k) != LSC_DEATH)
+					continue;
 				Vector klo, khi;
 				LsDraceCrateBox(k, &klo, &khi);
 				l.lo = Q_min(l.lo, klo[axis]);
@@ -7842,6 +7846,13 @@ int CCSBot::LsDraceRunTick()
 						if (!p || !p->IsAlive() || p->m_iTeam != CT || !p->IsBot() || (p->pev->origin - mid).Make2D().IsLengthGreaterThan(600.0f))
 							continue;
 						const Runner &o = s_run[c];
+						// (one waiting at the wall's mouth, on its floor: from there the walk in reaches the crate)
+						{
+							const CrateLink &ML = s_crateLinks[link];
+							float pf = p->pev->origin.z - ((p->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+							if ((p->pev->origin - ML.a).Make2D().IsLengthGreaterThan(220.0f) || Q_fabs(pf - ML.a.z) > 40.0f)
+								continue;
+						}
 						// (not one that's had its go and lived - the crate shot first, or its walk in missed: picked again and again, it
 						// held every runner at jailbreak_b2's middle landing the round long, waiting on one that never went)
 						if (o.sacrificeUntil > 0.0f && now >= o.sacrificeUntil)
@@ -7895,6 +7906,14 @@ int CCSBot::LsDraceRunTick()
 					return 1;
 				}
 				LsWhy("drace: waits for the death crates in the way to go");
+				// (no gun: up to the wall's mouth to wait, on its floor - not wherever it first saw the crates: jailbreak_b2's runners
+				// waited on the flight below the landing, and the one picked to walk in from there never got to the crate)
+				const CrateLink &WL = s_crateLinks[link];
+				if (now >= r.sacrificeUntil && ((pev->origin - WL.a).Make2D().IsLengthGreaterThan(150.0f) || Q_fabs(GetFeetZ() - WL.a.z) > 30.0f))
+				{
+					r.holdUntil = 0.0f;
+					break;
+				}
 			}
 			r.holdUntil = now + 0.25f;
 			r.holdLook = mid;
