@@ -8408,6 +8408,52 @@ static void LsDrNoArm(CCSBot *bot, Runner &r, const char *why, const CNavArea *A
 	bot->LsTraceNote(note);
 }
 
+// (Death Race) Where a standing body holds, as the game holds it: the hull's box over floor anywhere under it (a crate isn't floor -
+// it breaks), with the floor within 8 of its middle so it isn't hung on the very edge; no slime, lava or hurt under its middle.
+// The point checks round-the-hole used saw toronto's big room corner as no way at all: its column and the floor west of it meet
+// only at a corner, and a body crosses there with its box over both - nine runners held at it a round, M6/M7
+static bool DraceStandOk(const Vector2D &q, float feetRef, float *gzOut)
+{
+	TraceResult tr;
+	Vector top(q.x, q.y, feetRef + HalfHumanHeight + StepHeight + 2.0f);
+	Vector low(q.x, q.y, feetRef + HalfHumanHeight - StepHeight - 6.0f);
+	edict_t *ign = nullptr;
+	for (int tries = 0; tries < 3; tries++)
+	{
+		UTIL_TraceHull(top, low, ignore_monsters, human_hull, ign, &tr);
+		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			return false;
+		int ck = (tr.pHit && !FNullEnt(tr.pHit)) ? LsDraceCrateOf(tr.pHit) : -1;
+		if (ck < 0)
+			break;
+		ign = tr.pHit;
+		top = tr.vecEndPos - Vector(0, 0, 1.0f);
+		if (tries == 2)
+			return false;
+	}
+	float gz = tr.vecEndPos.z - HalfHumanHeight;
+	static const float offs[9][2] = { { 0, 0 }, { 8, 0 }, { -8, 0 }, { 0, 8 }, { 0, -8 }, { 8, 8 }, { 8, -8 }, { -8, 8 }, { -8, -8 } };
+	bool near = false;
+	for (const auto &o : offs)
+	{
+		float pz;
+		Vector pn;
+		if (GroundBelow(Vector(q.x + o[0], q.y + o[1], gz + StepHeight), StepHeight + 6.0f, &pz, &pn) && pz > gz - 4.0f)
+		{
+			near = true;
+			break;
+		}
+	}
+	if (!near)
+		return false;
+	int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+	if (w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+		return false;
+	if (gzOut)
+		*gzOut = gz;
+	return true;
+}
+
 void CCSBot::LsDrPathTick()
 {
 	int idx = entindex();
@@ -8513,16 +8559,7 @@ void CCSBot::LsDrPathTick()
 		const CNavArea *B = m_path[m_pathIndex].area;
 		Vector P = m_path[m_pathIndex].pos;
 		auto floorOk = [&](const Vector2D &q, float zRef, float *gzOut) -> bool {
-			float gz;
-			Vector gn;
-			if (!GroundBelow(Vector(q.x, q.y, zRef + HalfHumanHeight), HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < zRef - StepHeight - 4.0f || gn.z < 0.7f)
-				return false;
-			int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
-			if (w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
-				return false;
-			if (gzOut)
-				*gzOut = gz;
-			return true;
+			return DraceStandOk(q, zRef, gzOut);
 		};
 		// (the hull's whole width: its middle and 14 each side, across the way)
 		auto lineOk = [&](const Vector &a, const Vector &b) -> bool {
@@ -8534,11 +8571,12 @@ void CCSBot::LsDrPathTick()
 			float feet = a.z - HalfHumanHeight, prevZ = feet;
 			// (the hull's sides from 16 out: where it stands is floor already - a runner by the floor's very edge read its own spot as no
 			// floor on the way, and round-the-hole picked the same spot 7 off it again and again: toronto's column, M6, a minute)
+			(void)sd;
 			for (float t = 8.0f; t <= len; t += 8.0f)
 			{
 				Vector2D q = a.Make2D() + u * t;
 				float gzq;
-				if (!floorOk(q, feet, &gzq) || (t >= 16.0f && (!floorOk(q + sd * 14.0f, feet, nullptr) || !floorOk(q - sd * 14.0f, feet, nullptr))))
+				if (!floorOk(q, prevZ, &gzq))
 					return false;
 				// (no climbing on the way: a rise of more than a step in 8 isn't walked - toronto's start ramp, its side 36 over the floor
 				// beside it, read as "floor on the way" to a spot up on it, and runners stood in its corner, M6)
@@ -8580,8 +8618,7 @@ void CCSBot::LsDrPathTick()
 				{
 					Vector2D q(x, y);
 					float gz;
-					if (!floorOk(q, feet, &gz) || !floorOk(q + Vector2D(14, 0), feet, nullptr) || !floorOk(q - Vector2D(14, 0), feet, nullptr)
-						|| !floorOk(q + Vector2D(0, 14), feet, nullptr) || !floorOk(q - Vector2D(0, 14), feet, nullptr))
+					if (!floorOk(q, feet, &gz))
 						continue;
 					float d = (q - P.Make2D()).Length();
 					if (d < best)
@@ -8606,10 +8643,10 @@ void CCSBot::LsDrPathTick()
 				// (a spot between: on floor, both legs floor, the shortest way round)
 				float bestLen = 1e9f;
 				Vector2D mid = (pev->origin.Make2D() + T.Make2D()) * 0.5f;
-				for (float rad = 24.0f; rad <= 200.0f; rad += 24.0f)
-					for (int k = 0; k < 16; k++)
+				for (float rad = 12.0f; rad <= 200.0f; rad += 12.0f)
+					for (int k = 0; k < 24; k++)
 					{
-						float a = float(k) * float(M_PI) / 8.0f;
+						float a = float(k) * float(M_PI) / 12.0f;
 						Vector2D q = mid + Vector2D(cosf(a), sinf(a)) * rad;
 						float gz;
 						if (!floorOk(q, feet, &gz))
@@ -10323,6 +10360,14 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		};
 		if (lane && holds(true))
 			continue;
+		// (Death Race, rounding a hole in the nav: the way it's steered was picked with the body's box on floor all along -
+		// held by the look at its middle, toronto's runners stood at its big room's corner for minutes, M7)
+		if (LsDraceOn() && !lane)
+		{
+			const Runner &rr = s_run[bot->entindex()];
+			if (rr.holeFound && gpGlobals->time - rr.holeAt < 0.5f && DraceStandOk(q.Make2D(), feetZ, nullptr))
+				continue;
+		}
 		if (!lane && LsDraceOn() && UTIL_PointContents(q) != CONTENTS_SOLID && holds(false))
 			continue;
 		// (Death Race: a wall ahead is a wall, not a hole - the look started inside it and found no floor: toronto's runners
