@@ -9815,8 +9815,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
 			return;
 		}
-		if ((r.slimeJump || (LsDraceOn() && r.hopSpeed > 0.0f && !r.tele)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
-			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : 0.55f * r.hopSpeed)
+		if ((r.slimeJump || (LsDraceOn() && !r.tele && !r.hurdle)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
+			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : r.hopSpeed > 0.0f ? 0.55f * r.hopSpeed : 140.0f)
 			&& now - r.jumpedAt > 0.8f
 			// (not while it's coming back in off a run-up: on toronto's small pads the run-up's end is short of the lip by less
 			// than it takes to get up to pace, and it backed off again, and again, the round out)
@@ -10067,7 +10067,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// (Death Race: a paced hop onto a small landing over a hole or a hurt, judged by where it comes down - from where it is,
 				// at the speed and the way it's going: the pace's leeway took toronto's runners short into the acid, and a slant off a
 				// pad's side)
-				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f) && !goForIt)
+				// (going for it too - in Death Race a blind go at a gap is a fall into its acid or pit: toronto's runners stalled at
+				// a jump across its big room's pit corner "went for it" at 50 and fell 500)
+				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f))
 				{
 					paced = DraceHopLands(bot, r);
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
