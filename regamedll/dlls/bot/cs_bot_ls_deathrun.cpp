@@ -5140,6 +5140,8 @@ struct Runner
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
+	Vector swimAim;					// (Death Race) swimming a lane: making for there, at hopSpeed (LsDrDriveKeys), set then
+	float swimAimAt = -9.0f;
 	Vector holeSteer;				// (Death Race) round a hole in the nav's floor to the next area: by there (cached)
 	float holeAt = -9.0f;			// ...worked out then
 	int holeFor = -1;				// ...for that path index's area
@@ -8810,6 +8812,11 @@ void CCSBot::LsDrPathTick()
 					Vector lk(aim.x, aim.y, pev->origin.z + pev->view_ofs.z);
 					SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
 				}
+				if (q.swim && pev->waterlevel >= 2)
+				{
+					r.swimAim = aim;
+					r.swimAimAt = now;
+				}
 				r.climb = false;
 				r.armedAt = now;
 				r.jumpedAt = -9.0f;
@@ -10150,6 +10157,7 @@ void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Ve
 // jump armed but past the nav area's edge (the floor goes on 35 units more), backing up and coming on in turn while the spawn
 // conveyor crept them north, then stepped off at 100 with no jump - 27 of 32 deaths in a run there; drtest2 2048 off
 static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+bool LsDrDiving(int idx);
 // (Death Race: the floor under a spot, looked past crates - they break at the touch and are no floor)
 static bool DraceFloorPast(const Vector &from, float depth, float *z, bool *death)
 {
@@ -10567,6 +10575,24 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	if (now < r.duckUntil && bot->m_iTeam == CT)
 		*buttons |= IN_DUCK;
+	// (Death Race: swimming a lane among death crates - the keys from the velocity it wants (toward its aim at the lane's pace) less the
+	// one it has, in the view's own frame: in water the forward key pushes the way the eyes point, and turning at a corner the eyes come
+	// round late - toronto's swimmer at its pool's turn sped from 31 to 123 on along the old way, 70 past the corner into a crate (M3).
+	// Strafing too, it brakes a drift to the side whichever way it faces)
+	if (LsDraceOn() && bot->m_iTeam == CT && bot->pev->waterlevel >= 2 && now - r.swimAimAt < 0.3f && r.tele && !LsDrDiving(idx))
+	{
+		Vector2D to = (r.swimAim - bot->pev->origin).Make2D();
+		float dist = to.Length();
+		float pace = Q_min(r.hopSpeed > 0.0f ? r.hopSpeed : 100.0f, dist * 3.0f + 20.0f);
+		Vector2D want = dist > 1.0f ? to / dist * pace : Vector2D(0, 0);
+		Vector2D err = want - bot->pev->velocity.Make2D();
+		float el = err.Length();
+		Vector2D wish = el > 1.0f ? err / el * Q_min(250.0f, el * 2.5f) : Vector2D(0, 0);
+		float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+		float c = cosf(yaw), sn = sinf(yaw);
+		*forward = wish.x * c + wish.y * sn;
+		*strafe = wish.x * sn - wish.y * c;
+	}
 	// (Death Race: a jump key from anything but this code's own jumps - the stock look-ahead, a stuck wiggle - let go of where the
 	// way it goes comes down on a hurting floor or into slime: toronto's runners on a pad's lip took it into the acid)
 	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f)
