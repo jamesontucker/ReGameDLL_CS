@@ -2081,6 +2081,7 @@ struct CrateLink
 	Vector a, b;				// its line, floor to floor (walked straight once the crates are gone)
 	int floorAll = -1;			// (Death Race) floor all along that line (-1 not looked yet): else it's a gap with crates on its far side
 	float top = 0.0f;			// (its crates' top)
+	bool wall = false;			// (Death Race) a thin wall duck-jumped over, no crates (DraceWallHurdles): always standing
 	bool crawl = false;			// (Death Race) under a low lintel: only a ducked body gets through once it's open
 	int ride = -1;				// (Death Race) a ride's wall (s_rideWalls): death crates on the walk onto a mover, or in the shaft it goes down
 };
@@ -3835,6 +3836,151 @@ static int DraceRideWalls()
 			s_crateLinks[W.link].crates.clear();
 	}
 	return int(s_rideWalls.size());
+}
+
+// Death Race: a thin wall between two areas the nav left apart, its top within a duck-jump of the near floor and room over it for a
+// ducked body, the far floor no higher: duck-jumped over, as a hurdle with no crates (CrateLink.wall). calle's channel ends at a wall
+// a few units thick, its top 52 over the plateau before it and 44 under the ceiling, the floor past it 28 under the plateau: a
+// standing body fits nowhere there, the learner never stepped across it, and the course stopped at it
+static int DraceWallHurdles(size_t n)
+{
+	int made = 0;
+	LsDraceCratesSolid(false);
+	for (size_t i = 0; i < n && s_crateLinks.size() < 800; i++)
+	{
+		if (s_deadly[i])
+			continue;
+		CNavArea *A = s_areas[i];
+		const Extent *ea = A->GetExtent();
+		for (size_t j = 0; j < n; j++)
+		{
+			if (j == i || s_deadly[j])
+				continue;
+			CNavArea *B = s_areas[j];
+			const Extent *eb = B->GetExtent();
+			float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+			float sep = Q_max(sx, sy);
+			if (sep < 2.0f || sep > 48.0f || Q_min(sx, sy) > -16.0f || A->IsConnected(B, NUM_DIRECTIONS) || CrateLinkOf(int(i), int(j)) >= 0)
+				continue;
+			int ax = sx > sy ? 0 : 1, lat = 1 - ax;
+			float sign = ax == 0 ? (eb->lo.x >= ea->hi.x - 0.5f ? 1.0f : -1.0f) : (eb->lo.y >= ea->hi.y - 0.5f ? 1.0f : -1.0f);
+			float edgeA = ax == 0 ? (sign > 0 ? ea->hi.x : ea->lo.x) : (sign > 0 ? ea->hi.y : ea->lo.y);
+			float edgeB = ax == 0 ? (sign > 0 ? eb->lo.x : eb->hi.x) : (sign > 0 ? eb->lo.y : eb->hi.y);
+			float lo = Q_max(ea->lo[lat], eb->lo[lat]) + 16.0f, hi = Q_min(ea->hi[lat], eb->hi[lat]) - 16.0f;
+			if (hi < lo)
+			{
+				float m = 0.5f * (lo + hi);
+				lo = hi = m;
+			}
+			float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f, bestTop = 0.0f, topSum = 0.0f;
+			float fzA = 0.0f, fzB = 0.0f;
+			bool in = false;
+			int inN = 0;
+			for (float t = lo; t <= hi + 4.1f; t += 4.0f)
+			{
+				bool ok = false;
+				float top = 0.0f;
+				if (t <= hi + 0.1f)
+				{
+					Vector pa, pb, mid;
+					pa[ax] = edgeA - sign * 4.0f; pa[lat] = t;
+					pb[ax] = edgeB + sign * 4.0f; pb[lat] = t;
+					pa.z = A->GetZ(&pa);
+					pb.z = B->GetZ(&pb);
+					float gz;
+					Vector gn;
+					if (GroundBelow(Vector(pa.x, pa.y, pa.z + 30.0f), 50.0f, &gz, &gn))
+						pa.z = gz;
+					if (GroundBelow(Vector(pb.x, pb.y, pb.z + 30.0f), 50.0f, &gz, &gn))
+						pb.z = gz;
+					mid = (pa + pb) * 0.5f;
+					// (blocked straight across, standing and ducked: not the plain walk's)
+					TraceResult tr;
+					UTIL_TraceHull(Vector(pa.x, pa.y, pa.z + 18.0f + 1.0f + StepHeight), Vector(pb.x, pb.y, pa.z + 18.0f + 1.0f + StepHeight), ignore_monsters, head_hull, nullptr, &tr);
+					bool blocked = tr.fStartSolid || tr.flFraction < 1.0f;
+					// (the wall's top: down from a ducked body's reach over the near floor)
+					TraceResult wt;
+					Vector wtop(mid.x, mid.y, pa.z + 56.0f + 1.0f);
+					UTIL_TraceLine(wtop, Vector(mid.x, mid.y, pa.z - 1.0f), ignore_monsters, nullptr, &wt);
+					if (blocked && !wt.fStartSolid && wt.flFraction < 1.0f && wt.vecPlaneNormal.z > 0.7f)
+					{
+						top = wt.vecEndPos.z;
+						if (top - pa.z > StepHeight + 2.0f && top - pa.z <= 56.0f && pb.z <= pa.z + 2.0f && pb.z < top - StepHeight && pa.z - pb.z <= 64.0f)	// (not over a railing down into a pit)
+						{
+							// (a ducked body over the top from the near side to the far, and room for it to come down past the wall)
+							Vector o1(pa.x, pa.y, top + 18.0f + 1.0f), o2(pb.x + (ax == 0 ? sign * 12.0f : 0.0f), pb.y + (ax == 1 ? sign * 12.0f : 0.0f), top + 18.0f + 1.0f);
+							UTIL_TraceHull(o1, o2, ignore_monsters, head_hull, nullptr, &tr);
+							ok = !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f;
+							if (ok)
+							{
+								UTIL_TraceHull(o2, Vector(o2.x, o2.y, pb.z + 18.0f + 1.0f), ignore_monsters, head_hull, nullptr, &tr);
+								ok = !tr.fStartSolid && tr.flFraction >= 1.0f && !DeadlyAt(s_hurts, pb);
+							}
+							if (ok)
+							{
+								fzA = pa.z;
+								fzB = pb.z;
+							}
+						}
+					}
+				}
+				if (ok && !in)
+				{
+					in = true;
+					runLo = t;
+					topSum = 0.0f;
+					inN = 0;
+				}
+				if (ok)
+				{
+					topSum += top;
+					inN++;
+				}
+				if (!ok && in)
+				{
+					in = false;
+					if (t - 4.0f - runLo > bestHi - bestLo)
+					{
+						bestLo = runLo;
+						bestHi = t - 4.0f;
+						bestTop = topSum / Q_max(1, inN);
+					}
+				}
+			}
+			if (bestHi < bestLo)
+				continue;
+			float tm = 0.5f * (bestLo + bestHi);
+			CrateLink l;
+			l.from = int(i);
+			l.to = int(j);
+			l.wall = true;
+			l.hurdle = true;
+			l.axis = ax;
+			l.lo = Q_min(edgeA, edgeB) + 1.0f;
+			l.hi = Q_max(edgeA, edgeB) - 1.0f;
+			l.latLo = bestLo - 16.0f;
+			l.latHi = bestHi + 16.0f;
+			l.floorZ = fzA;
+			l.top = bestTop;
+			l.floorAll = 1;
+			Vector a, b;
+			a[ax] = edgeA - sign * 4.0f; a[lat] = tm; a.z = fzA;
+			b[ax] = edgeB + sign * 4.0f; b[lat] = tm; b.z = fzB;
+			l.a = a;
+			l.b = b;
+			l.at = (a + b) * 0.5f;
+			NavDirType dir = ax == 0 ? (sign > 0 ? EAST : WEST) : (sign > 0 ? SOUTH : NORTH);
+			A->ConnectTo(B, dir);
+			s_out[i].push_back(int(j));
+			s_crateLinkOut[i].push_back(int(s_crateLinks.size()));
+			s_crateLinks.push_back(l);
+			made++;
+			if (cv_bot_ls_trace.value >= 2.0f)
+				CONSOLE_ECHO("ls_drace wall hurdle: #%d -> #%d, top %.0f over %.0f, down to %.0f, across %.0f..%.0f\n", A->GetID(), B->GetID(), bestTop, fzA, fzB, bestLo, bestHi);
+		}
+	}
+	LsDraceCratesSolid(true);
+	return made;
 }
 
 static int DraceSqueezes()
@@ -6314,6 +6460,9 @@ static void Build()
 		int bodyLanes = 0, bodyCut = DraceBodyLinks(n, &bodyLanes);
 		if (bodyCut || bodyLanes)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d nav links no body gets through cut, %d walked off their straight line\n", bodyCut, bodyLanes);
+		int wallHurdles = DraceWallHurdles(n);
+		if (wallHurdles)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d thin walls linked across with a duck-jump\n", wallHurdles);
 		int squeezes = DraceSqueezes();
 		if (squeezes)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d gaps between death crates linked through\n", squeezes);
@@ -11047,7 +11196,7 @@ void CCSBot::LsDrPathTick()
 			if (k >= 0)
 			{
 				const CrateLink &L = s_crateLinks[k];
-				bool live = false;
+				bool live = L.wall;	// (a thin wall: always there to duck-jump)
 				for (int c : L.crates)
 					live = live || (L.hurdle ? (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c)) : WallBlocks(L, c));
 				// (open, and the hole further along the wall than it stands - the wall's one link is at one column of it:
@@ -11281,6 +11430,12 @@ void CCSBot::LsDrPathTick()
 					Vector takeoff, land;
 					takeoff[ax] = front - sign * 58.0f;
 					land[ax] = back + sign * 44.0f;
+					// (a thin wall: from the near floor's lip, landing just past it - calle's plateau before its wall is 25 deep)
+					if (L.wall)
+					{
+						takeoff[ax] = front - sign * 6.0f;
+						land[ax] = back + sign * 24.0f;
+					}
 					takeoff[lat] = land[lat] = latAt;
 					takeoff.z = land.z = L.floorZ;
 					if ((pev->origin - takeoff).Make2D().IsLengthGreaterThan(320.0f))
