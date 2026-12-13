@@ -13992,6 +13992,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			{
 				float sp2 = bot->pev->velocity.Make2D().Length();
 				float stopIn = 8.0f + sp2 * sp2 / 1600.0f;
+				// (Death Race: a drop down among death crates - its landing within 64 of one: come at its lip at a pace it can stop from,
+				// not a full run - the landing check refuses some of them only 16 from the lip, and at 250 calle's skilled runners slid off
+				// the ledge over its crate field onto them, b104)
+				if (LsDraceOn() && !r.slimeJump && !r.climb && !r.hurdle && r.landing.z < bot->pev->origin.z - HalfHumanHeight - 40.0f
+					&& toEdge > 0.0f && toEdge < 140.0f && sp2 > 150.0f && LsDraceNearDeath(r.landing, 64.0f))
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.1f);
 				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > (pastArea ? 110.0f : 190.0f);	// (from the real lip: a short run's pace)
 				// (a slime jump wants its pace, not most of it: abo's runners came at the lip on a slant at 156 along it - "on pace" -
 				// ran off unjumped and burned; stopped short, they back off for another run)
