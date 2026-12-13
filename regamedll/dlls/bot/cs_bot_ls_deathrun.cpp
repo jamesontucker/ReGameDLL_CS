@@ -9738,8 +9738,14 @@ void CCSBot::LsDrPathTick()
 				bool ok = false;
 				// (only 64: nearer spots on toronto's acid pads were the next pad, and the floor-along check doesn't see the acid -
 				// runners aimed across it from the bank and jumped from the bank's lip, short, M14)
-				for (float back : { 64.0f })
+				// (on a small takeoff block itself, nearer too: 64 behind pad 213's takeoff is just off the pad, and the runner was armed
+				// from its far corner again, N4 - a 40 run makes a 180 hop)
+				static const float backsFar[] = { 64.0f }, backsSmall[] = { 64.0f, 48.0f, 40.0f, 32.0f };
+				const float *backs = onA ? backsSmall : backsFar;
+				int nBacks = onA ? 4 : 1;
+				for (int bi = 0; bi < nBacks; bi++)
 				{
+					float back = backs[bi];
 					sp = takeoff.Make2D() - d * back;
 					spot3 = Vector(sp.x, sp.y, pev->origin.z);
 					float gz;
@@ -10999,6 +11005,42 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	{
 		Vector2D to = (r.holeSteer - bot->pev->origin).Make2D();
 		float dist = to.Length();
+		// (head on with a mate rounding a hole the other way in a strip one body wide - toronto's pool bank, N5: the later one of the two
+		// gives way, its path made again after a moment, instead of both pushing for minutes)
+		if (dist > 2.0f)
+		{
+			Vector2D u = to / dist;
+			for (int c = 1; c <= gpGlobals->maxClients; c++)
+			{
+				CBasePlayer *o = UTIL_PlayerByIndex(c);
+				if (!o || o == bot || !o->IsAlive() || o->m_iTeam != CT || c < 1 || c > MAX_CLIENTS)
+					continue;
+				Vector2D rel = (o->pev->origin - bot->pev->origin).Make2D();
+				float dl = rel.Length();
+				if (dl > 44.0f || dl < 1.0f || DotProduct(rel / dl, u) < 0.7f || Q_fabs(o->pev->origin.z - bot->pev->origin.z) > 40.0f)
+					continue;
+				const Runner &ro = s_run[c];
+				bool oppose = ro.holeFound && now - ro.holeAt < 0.5f && DotProduct((ro.holeSteer - o->pev->origin).Make2D(), u) < 0.0f;
+				if (!oppose || bot->pev->velocity.Make2D().IsLengthGreaterThan(20.0f))
+					continue;
+				if (r.slowSince < 0.0f || now - r.slowSince > 30.0f)
+					r.slowSince = now;
+				if (now - r.slowSince > 1.5f && idx > c)
+				{
+					// (backs out the way it came for a moment, then goes on)
+					r.holeFound = false;
+					r.holeAt = -9.0f;
+					r.slowSince = -9.0f;
+					r.holdUntil = now + 1.2f;
+					r.holdLook = r.holeSteer;
+					r.stepTo = bot->pev->origin - Vector(u.x, u.y, 0.0f) * 64.0f;
+					r.stepUntil = now + 1.2f;
+					static_cast<CCSBot *>(bot)->LsTraceNote("drace: head on rounding a hole - backs out");
+					dist = 0.0f;
+				}
+				break;
+			}
+		}
 		if (dist > 2.0f)
 		{
 			// (a walk's pace by the hole, slower the last bit: it turns at the spot onto the next leg)
@@ -11255,44 +11297,56 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
 		}
 	}
-	// (Death Race: at a run along a drop's edge - no floor a body's width to one side, floor to the other - a little off it, as a person
-	// keeps off an edge at speed: toronto's path up its start ramp runs along the ramp's side over the pocket below, and runners turning
-	// onto it at 250 cut the corner and fell in, 1-3 a round stuck there, M15-N3. Not in a lane, a jump, round a hole: their own lines)
+	// (Death Race: along a drop's edge - no floor a body's width to one side, or a death crate down there, floor to the other - kept off it,
+	// as a person keeps off an edge: the guard looks along the way it moves, not to the side. Toronto's start ramp runs along its side over
+	// the pocket below, runners turning onto it at 250 cut the corner and fell in (1-3 a round, M15-N3); runners walking its start walkway's
+	// edge drifted off it sideways onto the death crates 64 below, held "at an edge" ahead of them (track B's X105, crates #36-44).
+	// Not in a lane, a jump, round a hole: their own lines)
 	if (LsDraceOn() && ground && bot->m_iTeam == CT && !r.gapArmed && r.sqLink < 0 && !(r.holeFound && now - r.holeAt < 0.5f) && now >= r.brakeUntil
-		&& bot->pev->waterlevel < 2 && now - r.jumpedAt > 0.5f)
+		&& bot->pev->waterlevel < 2 && now - r.jumpedAt > 0.5f && now >= r.sacrificeUntil)
 	{
 		Vector2D v = bot->pev->velocity.Make2D();
 		float sp = v.Length();
-		if (sp > 150.0f)
+		float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+		float c = cosf(yaw), sn = sinf(yaw);
+		float wx = *forward * c + *strafe * sn, wy = *forward * sn - *strafe * c;
+		Vector2D mv = sp > 20.0f ? v / sp : Vector2D(wx, wy);
+		if (sp > 20.0f && mv.IsLengthGreaterThan(0.5f))
 		{
-			Vector2D u = v / sp, side(-u.y, u.x);
-			Vector2D base = bot->pev->origin.Make2D() + u * (sp * 0.12f);
+			mv = mv.Normalize();
+			Vector2D side(-mv.y, mv.x);
+			Vector2D base = bot->pev->origin.Make2D() + mv * (sp * 0.12f);
+			float feetZ = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
 			auto dropAt = [&](const Vector2D &p) -> bool {
 				float z;
 				Vector n;
-				Vector q(p.x, p.y, bot->pev->origin.z);
+				Vector q(p.x, p.y, feetZ + HalfHumanHeight);
 				if (UTIL_PointContents(q) == CONTENTS_SOLID)
 					return false;	// (a wall, not a drop)
-				return !GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &z, &n);
+				// (water down there is no drop: a safe landing, and the swim lanes go in from the bank - nudged off toronto's pool bank, runners
+				// queued for its lanes went round and met head on along the bank's edge, N5)
+				for (float dz = 8.0f; dz <= 104.0f; dz += 24.0f)
+					if (UTIL_PointContents(Vector(p.x, p.y, feetZ - dz)) == CONTENTS_WATER)
+						return false;
+				// (no floor within a step and a bit under the feet: a drop - the pocket by the ramp, the crate tops 64 under the walkway)
+				return !GroundBelow(q, HalfHumanHeight + StepHeight + 4.0f, &z, &n);
 			};
-			bool dl = dropAt(base + side * 28.0f), dr = dropAt(base - side * 28.0f);
+			bool dl = dropAt(base + side * 26.0f), dr = dropAt(base - side * 26.0f);
 			if (dl != dr)
 			{
 				Vector2D push = dl ? -side : side;
-				if (!dropAt(base + push * 48.0f))
+				if (!dropAt(base + push * 44.0f))
 				{
-					float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
-					float c = cosf(yaw), sn = sinf(yaw);
-					float wx = *forward * c + *strafe * sn, wy = *forward * sn - *strafe * c;
-					// (the part of the keys toward the edge goes, and a nudge away)
+					// (the part of the keys toward the edge goes, and a nudge away - more at a run)
 					float toward = -(wx * push.x + wy * push.y);
 					if (toward > 0.0f)
 					{
 						wx += toward * push.x;
 						wy += toward * push.y;
 					}
-					wx += 110.0f * push.x;
-					wy += 110.0f * push.y;
+					float nudge = sp > 150.0f ? 110.0f : 60.0f;
+					wx += nudge * push.x;
+					wy += nudge * push.y;
 					float wl = sqrtf(wx * wx + wy * wy);
 					if (wl > 250.0f)
 					{
@@ -11643,6 +11697,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f))
 				{
 					paced = DraceHopLands(bot, r);
+					// (refused only for a mate on the landing or in the air before it, and too close at this pace to stop short of the lip: it
+					// goes - stopping isn't on offer, and a slide off the lip is the acid; toronto's runner refused at 163, 8 from pad 213's lip,
+					// slid in, N4)
+					if (!paced && (!Q_strcmp(s_hopWhy, "one in the air before it") || !Q_strcmp(s_hopWhy, "someone on the landing")) && speed > 0.75f * Q_max(100.0f, r.hopSpeed)
+						&& toEdge < 4.0f + speed * speed / 1600.0f)
+						paced = true;
 					landRefused = !paced;
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
 					{

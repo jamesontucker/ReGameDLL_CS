@@ -858,12 +858,17 @@ static void LsDraceSum(const char *why)
 			order.push_back(std::make_pair(t < 0.0f && R.finisherIdx != i ? 1e9f : t, s_lsLife[i].picks));
 		}
 		std::sort(order.begin(), order.end());
-		int half = int(order.size()) / 2, fp = 0, tp = 0;
+		int half = int(order.size()) / 2, fp = 0, tp = 0, f3 = 0, r3 = 0;
+		int n3 = Q_min(3, int(order.size()));
 		for (size_t k = 0; k < order.size(); k++)
+		{
 			(int(k) < half ? fp : tp) += order[k].second;
-		CONSOLE_ECHO("ls_drace round %d crates by skill: top %d bots avg %.2f deaths %d, mid %d avg %.2f deaths %d, low %d avg %.2f deaths %d; front half avg %.2f, back half avg %.2f\n",
+			(int(k) < n3 ? f3 : r3) += order[k].second;
+		}
+		CONSOLE_ECHO("ls_drace round %d crates by skill: top %d bots avg %.2f deaths %d, mid %d avg %.2f deaths %d, low %d avg %.2f deaths %d; front half avg %.2f, back half avg %.2f; first three avg %.2f, the rest avg %.2f\n",
 			R.number, bn[0], bn[0] ? float(bp[0]) / bn[0] : 0.0f, bd[0], bn[1], bn[1] ? float(bp[1]) / bn[1] : 0.0f, bd[1], bn[2], bn[2] ? float(bp[2]) / bn[2] : 0.0f, bd[2],
-			half ? float(fp) / half : 0.0f, int(order.size()) - half ? float(tp) / (int(order.size()) - half) : 0.0f);
+			half ? float(fp) / half : 0.0f, int(order.size()) - half ? float(tp) / (int(order.size()) - half) : 0.0f,
+			n3 ? float(f3) / n3 : 0.0f, int(order.size()) - n3 ? float(r3) / (int(order.size()) - n3) : 0.0f);
 	}
 	// (waits still standing as the round ends, 20 s and more: they never came to anything - stuck too)
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
