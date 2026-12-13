@@ -9625,7 +9625,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		}
 		// (Death Race: slowed - a freeze crate's 50 for two seconds, toronto's fourth pad is one - near a jump it can't make at
 		// that pace: stands still till it wears off, not "stalled at the gap" into going for it at 40 and into the acid)
-		if (LsDraceOn() && !r.tele && !r.climb && toEdge < 60.0f && bot->pev->maxspeed < Q_max(120.0f, 0.8f * (r.hopSpeed > 0.0f ? r.hopSpeed : 230.0f)))
+		if (LsDraceOn() && !r.tele && !r.climb && toEdge < 60.0f && bot->pev->maxspeed < 100.0f)
 		{
 			r.stallSince = now;
 			r.goForItUntil = 0.0f;
