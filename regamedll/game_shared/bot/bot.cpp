@@ -278,6 +278,7 @@ void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sho
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec);
+void LsDrStage(CBasePlayer *bot, int stage, float forward, float side);	// (bot/cs_bot_ls_deathrun.cpp: Death Race ls_dr path only)
 void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigned short buttons, int msec);	// (bot/cs_bot_ls_deathrun.cpp: Death Race only)
 
 void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
@@ -305,20 +306,27 @@ void CBot::ExecuteCommand()
 
 	// Loner-Strike: a surf bot's movement, when the brain steers surf (bot_ls_surf, bot/cs_bot_surf.cpp)
 	LsSurfDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 1, m_forwardSpeed, m_strafeSpeed);
 
 	// Loner-Strike: on a train or a lift - getting on, standing still, getting off (bot/cs_bot_ls_ride.cpp)
 	LsRideDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 2, m_forwardSpeed, m_strafeSpeed);
 
 	// Loner-Strike: Zombie Escape, a boost - the base crouched at a ledge's foot, the climber up off its head (bot/cs_bot_ls_ze.cpp)
 	LsZeBoostDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 3, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: Zombie Escape, along the middle of a beam (bot/cs_bot_ls_ze.cpp)
 	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 4, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: a strafe jump (bot/cs_bot_ls_airmove.cpp)
 	LsAirDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 5, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: Death Race, clear of the death crates (bot/cs_bot_ls_deathrace.cpp)
 	LsDraceDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 6, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: in deep water, swum up to what's above - a human at the surface, the way out (bot/cs_bot_ls_ze.cpp)
 	LsSwimDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 7, m_forwardSpeed, m_strafeSpeed);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present

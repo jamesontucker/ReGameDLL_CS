@@ -5167,6 +5167,7 @@ struct Runner
 	float cmdYaw = 0.0f, cmdFwd = 0.0f, cmdSide = 0.0f, cmdAt = -9.0f;	// (ls_dr path: the command as the engine got it, after every drive)
 	unsigned short cmdBtn = 0;
 	int cmdMsec = 0;
+	float stF[8] = {}, stS[8] = {};	// (ls_dr path: the keys after each drive - surf, ride, ZE boost, ZE beam, air, Death Race crates, swim)
 	int badCrate[4] = { -1, -1, -1, -1 };	// crates it went for and didn't get to lately
 	float badUntil[4] = {};
 	int badNext = 0;
@@ -10419,7 +10420,9 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		bool burns = false;
 		// (Death Race: a crate is no floor - it breaks at the touch; toronto's big room has a speed crate standing out over its
 		// pit's edge, and the runners stepped onto it and fell with it. What holds is what's under it)
-		float feetZ = bot->pev->origin.z - HalfHumanHeight;
+		// (Death Race: a ducked body's feet are 18 under its middle, not 36 - toronto's runner at its big room's column corner, ducked
+		// by the stock stuck jumps, was judged 18 under its own floor: never let round the hole, held there two minutes with a queue behind, N1)
+		float feetZ = bot->pev->origin.z - ((LsDraceOn() && (bot->pev->flags & FL_DUCKING)) ? 18.0f : HalfHumanHeight);
 		auto holds = [&](bool hull) -> bool {
 			TraceResult ft;
 			Vector top(q.x, q.y, hull ? feetZ + HalfHumanHeight + 2.0f : bot->pev->origin.z);
@@ -10788,10 +10791,8 @@ const char *LsDrWaitWhy(CCSBot *bot)
 		return "wall";
 	if (now - r.laneHeldAt < 3.0f)
 		return "lane";
-	if (r.gateWait >= 0)
-		return "gate";
-	if (now < r.holdUntil + 1.0f)
-		return "hold";
+	// (not gateWait or holdUntil by themselves: gateWait stays set while the runner does other things - toronto's runner backing and
+	// forth on an acid pad for 282 s read as waiting at a gate, N1 - and holdUntil is every landing's settle; a real hold names itself)
 	if (r.done)
 		return "done";
 	return nullptr;
@@ -10846,6 +10847,17 @@ int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec)
 		return 0;
 	int m = int(toGo / along * 1000.0f);
 	return m >= 1 && m < msec ? m : 0;
+}
+
+void LsDrStage(CBasePlayer *bot, int stage, float forward, float side)
+{
+	if (!LsDraceOn() || !bot || stage < 0 || stage > 7)
+		return;
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	LsDr::s_run[idx].stF[stage] = forward;
+	LsDr::s_run[idx].stS[stage] = side;
 }
 
 void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigned short buttons, int msec)
@@ -12087,6 +12099,8 @@ void CCSBot::LsDrDumpPath()
 			tr0.fStartSolid ? 1 : 0, tr0.fAllSolid ? 1 : 0, in ? STRING(in->pev->classname) : "-",
 			tr1.flFraction, tr1.fStartSolid ? 1 : 0, hit ? hit->entindex() : -1, hit ? STRING(hit->pev->classname) : "-", hit && hit->pev->targetname ? STRING(hit->pev->targetname) : "",
 			tr1.vecPlaneNormal.x, tr1.vecPlaneNormal.y);
+		CONSOLE_ECHO("   stages surf %.0f/%.0f ride %.0f/%.0f zeboost %.0f/%.0f zebeam %.0f/%.0f air %.0f/%.0f crates %.0f/%.0f swim %.0f/%.0f\n",
+			r.stF[1], r.stS[1], r.stF[2], r.stS[2], r.stF[3], r.stS[3], r.stF[4], r.stS[4], r.stF[5], r.stS[5], r.stF[6], r.stS[6], r.stF[7], r.stS[7]);
 	}
 	CONSOLE_ECHO("   t %.2f armedAgo %.2f jumpedAgo %.2f hold %.2f airJump %d pathIndex %d/%d goalBy '%s' %.2f ago jumping %d\n", gpGlobals->time,
 		gpGlobals->time - r.armedAt, gpGlobals->time - r.jumpedAt, Q_max(0.0f, r.holdUntil - gpGlobals->time), LsAirJumping(idx) ? 1 : 0,
