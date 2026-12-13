@@ -6061,6 +6061,10 @@ static bool DraceOpenDoorAcross(const CNavArea *fromArea, const CNavArea *area, 
 		CBaseEntity *pDoor = dl.door;
 		if (!pDoor || static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_TOP)
 			continue;
+		// (a leaf swung across - not a sliding door slid open: jailbreak_b2's touch door at the top of its tower rises, ducked under;
+		// read as a leaf across, its link was no way while it stood open and runners there turned back down the stairs)
+		if (!FClassnameIs(pDoor->pev, "func_door_rotating"))
+			continue;
 		if (!IsIntersectingBox(a, b, pDoor->pev->absmin - Vector(18, 18, 40), pDoor->pev->absmax + Vector(18, 18, 40)))
 			continue;
 		TraceResult tr;
