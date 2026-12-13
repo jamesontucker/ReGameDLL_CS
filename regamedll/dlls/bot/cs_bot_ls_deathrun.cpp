@@ -6994,7 +6994,7 @@ int CCSBot::LsDraceRunTick()
 					s_sacrifices = 0;
 				}
 				// (four a round at most: simple's wide four-high wall can take that many; capped at two, it timed out rounds)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 4)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 8)
 				{
 					int pick = -1, pickKey = 1 << 30;
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
