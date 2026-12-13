@@ -551,7 +551,8 @@ bool CCSBot::LearnStep()
 				// the step was never walked onto. The floor a step's reach from this node's height comes first)
 				// (and in Death Race: abo's ramps up to its finish room run over the floor below them with crouch room under - the
 				// ground search took that floor, the step up the ramp read as a wall, and the course never got to the finish)
-				if ((cv_bot_ls_nav_drop.value > 0.0f || LsDraceOn()) && to.z < from.z - StepHeight)
+				// (LsDraceOn wants a nav: while one is learned, a Death Race map)
+				if ((cv_bot_ls_nav_drop.value > 0.0f || LsDraceMap()) && to.z < from.z - StepHeight)
 				{
 					TraceResult up;
 					Vector top(pos.x, pos.y, from.z + JumpCrouchHeight);
