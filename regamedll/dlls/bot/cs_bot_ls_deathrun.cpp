@@ -9176,6 +9176,33 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 		return false;
 	float tAir = (268.3f + sqrtf(disc)) / grav;
 	Vector2D u = v / sp, side(-u.y, u.x);
+	// (over the gap, not a hop on along this floor: toronto's runners at a pad's lip at 60 "landed on floor" a step on, on the
+	// same pad, hopped about on it and off its side - the flight has to carry past where the floor ahead starts again)
+	{
+		Vector2D o2 = bot->pev->origin.Make2D();
+		float feetZ = bot->pev->origin.z - HalfHumanHeight;
+		float lipA = -1.0f, farA = -1.0f;
+		for (float a = 0.0f; a <= 260.0f; a += 4.0f)
+		{
+			float gz;
+			Vector gn;
+			Vector q(o2.x + u.x * a, o2.y + u.y * a, Q_max(bot->pev->origin.z, r.landing.z + HalfHumanHeight));
+			bool fl = GroundBelow(q, HalfHumanHeight + StepHeight + 48.0f, &gz, &gn) && gz > Q_min(feetZ, r.landing.z) - StepHeight - 8.0f && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+			if (lipA < 0.0f && !fl)
+				lipA = a;
+			else if (lipA >= 0.0f && fl)
+			{
+				farA = a;
+				break;
+			}
+		}
+		if (farA > 0.0f && sp * tAir < farA + 6.0f)
+		{
+			s_hopWhy = "short of the gap";
+			s_hopAt = Vector(o2.x + u.x * sp * tAir, o2.y + u.y * sp * tAir, r.landing.z);
+			return false;
+		}
+	}
 	static const float offs[5][2] = { { 0, 0 }, { -10, 0 }, { 10, 0 }, { 0, -8 }, { 0, 8 } };
 	for (const auto &o : offs)
 	{
