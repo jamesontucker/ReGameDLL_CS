@@ -3636,8 +3636,8 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 	{
 		Vector cb = *B->GetCenter(), ca2 = *A->GetCenter();
 		float za = A->GetZ(&cb), zb = B->GetZ(&cb);
-		if (zb - za <= StepHeight)
-			return -1;	// (level, or a drop: not this check's)
+		if (zb - za <= StepHeight || zb - za > 66.0f)
+			return -1;	// (level, or a drop, or higher than any jump: not this check's)
 		int tested = 0;
 		for (int side = 0; side < 4; side++)
 		{
@@ -3731,6 +3731,8 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 			any = true;
 			continue;
 		}
+		if (pb.z - pa.z > 66.0f)
+			return -1;	// (higher than any jump: a push's, a ladder's, the learner's own - not this check's: deathrace_simple's launch up out of its pit)
 		if (pb.z - pa.z > StepHeight)
 		{
 			// (a climb: a jump up from the edge - room to rise straight up there to the higher floor, then across onto it; and no
