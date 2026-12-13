@@ -1993,6 +1993,7 @@ struct CrateLink
 };
 struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false, swim = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
+static std::vector<char> s_crateFloor;	// (Death Race: index -> an area down in a pool with death crates under its surface)
 static int s_sqGen = 0;	// (bumped each time the lanes are made again)
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
@@ -3819,6 +3820,14 @@ static int DraceSwimLanes()
 			CONSOLE_ECHO("ls_drace swim: %d death crates in it (of %d crates)\n", int(in.size()), crates);
 		if (in.empty())
 			continue;
+		// (its floor's areas: under the surface, inside it)
+		s_crateFloor.resize(s_areas.size(), 0);
+		for (size_t ia = 0; ia < s_areas.size(); ia++)
+		{
+			Vector c = *s_areas[ia]->GetCenter();
+			if (c.x > wlo.x && c.x < whi.x && c.y > wlo.y && c.y < whi.y && c.z < surf - 8.0f && c.z > wlo.z - 24.0f)
+				s_crateFloor[ia] = 1;
+		}
 		const float cell = 8.0f, clear = 16.0f + 3.0f;
 		int nx = int((whi.x - wlo.x) / cell), ny = int((whi.y - wlo.y) / cell);
 		if (nx < 2 || ny < 2 || nx * ny > 40000)
@@ -4456,6 +4465,7 @@ static void Build()
 	s_crateLinkOut.clear();
 	s_squeezes.clear();
 	s_sqGen++;
+	s_crateFloor.clear();
 	s_pushes.clear();
 	s_ladders.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
@@ -5552,7 +5562,23 @@ static bool DraceGapTooFar(const CNavArea *fromArea, const CNavArea *area)
 	return tooFar;
 }
 
+static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea);
+bool LsDrLaneLink(const CNavArea *from, const CNavArea *to);
+// (Death Race: into a pool with death crates under its surface other than along a swim lane - off the bank anywhere, down
+// among the crates: dear. toronto's runners jumped in for its floor areas at the old links and met the crates, one a round)
 float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
+{
+	float c = LsDrLinkCostBase(area, fromArea);
+	if (c < 0.0f || !LsDraceOn() || !area || !fromArea)
+		return c;
+	int ia = LsDr::Index(fromArea), ib = LsDr::Index(area);
+	if (ib >= 0 && size_t(ib) < LsDr::s_crateFloor.size() && LsDr::s_crateFloor[ib] && !(ia >= 0 && size_t(ia) < LsDr::s_crateFloor.size() && LsDr::s_crateFloor[ia])
+		&& !LsDrLaneLink(fromArea, area))
+		c += 3000.0f;
+	return c;
+}
+
+static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 {
 	using namespace LsDr;
 	if (!fromArea || !area)
