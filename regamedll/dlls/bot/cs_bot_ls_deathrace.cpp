@@ -545,13 +545,14 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
 			float roll = float(h % 100000u) / 100000.0f;
 			float sk = me->LsSkill(), ag = me->LsAggro();
-			float p = 0.004f * (1.0f - sk) * (1.0f - sk) + 0.0015f * ag * (1.0f - sk) + 0.0002f;
+			// (tuned on simple: at a third of this, 0 in 1170 passes - the lane's own line held them off it)
+			float p = 0.012f * (1.0f - sk) * (1.0f - sk) + 0.0045f * ag * (1.0f - sk) + 0.0006f;
 			if (roll < p)
 			{
-				if (now < 40.0f)
+				if (now < 30.0f)
 				{
-					wx -= 60.0f * away.x;
-					wy -= 60.0f * away.y;
+					wx -= 140.0f * away.x;
+					wy -= 140.0f * away.y;
 					changed = true;
 				}
 				continue;
