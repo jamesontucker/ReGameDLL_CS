@@ -9170,12 +9170,15 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	float sp = v.Length();
 	// (at a run: a jump's run-up, the gap code's to time - but Death Race runs everything at a run: toronto's runners cut the
 	// corners of the walk round its big room's pit at full pace and fell 500 into it; at a run there too, unless a jump's armed)
-	if (sp > 130.0f && !(LsDraceOn() && !s_run[bot->entindex()].gapArmed))
+	if (sp > 130.0f && !(LsDraceOn() && (!s_run[bot->entindex()].gapArmed || s_run[bot->entindex()].tele)))
 		return;
 	// (a gap jump armed and the runner short of its takeoff edge, or a paced hop: the gap code times that edge itself)
 	{
 		const Runner &r = s_run[bot->entindex()];
-		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f))
+		// (Death Race: a walk - a lane, a hole, a wall's mouth - is no jump: guarded like any walk; toronto's runners in the lanes
+		// along its big room's pit, and one walking into a crate to open a wall, slid off into it)
+		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f)
+			&& !(LsDraceOn() && r.tele))
 			return;
 		if (gpGlobals->time < r.goForItUntil)
 			return;	// (going for it at a gap it stood at too long)
