@@ -5406,6 +5406,10 @@ void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 {
 	if (!bot || !bot->IsBot() || !bot->IsAlive() || bot->pev->waterlevel < 2 || cv_bot_ls_swim.value <= 0.0f)
 		return;
+	// (Death Race: swimming a lane among death crates - its own keys (LsDrDriveKeys); the full-speed push here, whenever it slowed
+	// below 50 for a turn, shot toronto's swimmers 70 past their pool's corner into a crate)
+	if (LsDrSwimming(bot->entindex()))
+		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	Vector want;
 	bool have = false;

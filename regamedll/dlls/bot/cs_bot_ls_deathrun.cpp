@@ -10526,6 +10526,12 @@ bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal)
 	return false;
 }
 
+bool LsDrSwimming(int idx)
+{
+	using namespace LsDr;
+	return LsDraceOn() && idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time - s_run[idx].swimAimAt < 0.3f;
+}
+
 bool LsDrFast(CBasePlayer *bot)
 {
 	using namespace LsDr;
@@ -11141,7 +11147,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				Vector past(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
 				bool smallBlock = !GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz));
 				float top = (smallBlock && !DrOff(2)) ? 1.15f : 1.35f;
-				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
+				// (Death Race, onto a small block over a hurt: within a sixth of its pace - toronto's hop onto its first pad went at 124 for
+				// 150, five sixths, and came down 29 short in the acid, M4)
+				float lowF = (LsDraceOn() && smallBlock) ? 0.85f : 0.6f;
+				bool paced = r.hopSpeed > 0.0f ? (speed > lowF * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
 				// (going for it: at the lip it jumps with the pace it has)
 				if (goForIt && pastArea && toEdge < 8.0f)
 					paced = true;
