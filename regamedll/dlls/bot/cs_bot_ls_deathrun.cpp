@@ -8477,8 +8477,34 @@ void CCSBot::LsDrPathTick()
 				}
 			}
 		}
+		// (Death Race: into water with death crates under it - toronto's pool: a slant off the lip down to the gap's floor between
+		// them crossed a crate's corner on the way down. Straight in along the link's own way, from the bank's edge level with the
+		// middle of the area below, into the middle of it)
+		bool wetEntry = false;
+		if (LsDraceOn() && !climb && LsDraceAreaWet(B) == CONTENTS_WATER && LsDraceNearDeath(*B->GetCenter(), 48.0f))
+		{
+			DirectionToVector2D((NavDirType)to.how, &d);
+			Vector bc = *B->GetCenter();
+			Vector ta(bc.x, bc.y, A->GetZ(&bc));
+			const Extent *ea = A->GetExtent();
+			if (to.how == NORTH || to.how == SOUTH)
+			{
+				ta.x = Q_max(ea->lo.x + 8.0f, Q_min(bc.x, ea->hi.x - 8.0f));
+				ta.y = (to.how == NORTH) ? ea->lo.y : ea->hi.y;
+			}
+			else
+			{
+				ta.y = Q_max(ea->lo.y + 8.0f, Q_min(bc.y, ea->hi.y - 8.0f));
+				ta.x = (to.how == EAST) ? ea->hi.x : ea->lo.x;
+			}
+			ta.z = A->GetZ(&ta);
+			takeoff = ta;
+			land = bc;
+			edgeAlong = DotProduct(takeoff.Make2D(), d);
+			wetEntry = true;
+		}
 		// (a jump the areas' edges don't give at any pace, found from a small floor's lip instead: that one, exactly)
-		const LinkJump *lj = (!climb && !DrOff(4096)) ? LsDrLinkJump(A, B, takeoff, d, s_hurts) : nullptr;
+		const LinkJump *lj = (!climb && !DrOff(4096) && !wetEntry) ? LsDrLinkJump(A, B, takeoff, d, s_hurts) : nullptr;
 		if (lj)
 		{
 			takeoff = lj->takeoff;
@@ -8678,6 +8704,9 @@ void CCSBot::LsDrPathTick()
 			// the way up; with the feet tucked the body clears it, as people jump through a low doorway)
 			if (lj)
 				r.paceCached = lj->pace;
+			// (into water among death crates: a step off the lip, straight - no running jump over them)
+			if (wetEntry)
+				r.paceCached = 110.0f;
 			r.tuckCached = false;
 			{
 				float vh = r.paceCached > 0.0f ? r.paceCached : 240.0f, az = A->GetZ(&takeoff);
@@ -9639,7 +9668,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// (and the jump's way is from where it is to the landing - toronto's runners came at its first pad from the floor beside
 		// the link's own takeoff, steered straight for the landing across the way the link points, never in its window, and ran
 		// off the bank: the way, the lip along it and the pace along it all from here)
-		if (LsDraceOn() && !r.slimeJump && !r.climb && !r.tele && !r.hurdle)
+		if (LsDraceOn() && !r.slimeJump && !r.climb && !r.tele && !r.hurdle && LsDraceWater(r.landing + Vector(0, 0, 8.0f)) != CONTENTS_WATER)
 		{
 			Vector2D dl = r.landing.Make2D() - o;
 			float dll = dl.Length();
