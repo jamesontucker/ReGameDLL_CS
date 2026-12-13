@@ -6500,7 +6500,8 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// pit - picked, the runner went over the edge with it, three a run)
 		{
 			float cz;
-			if (!DraceFloorPast(Vector(mid.x, mid.y, lo.z - 1.0f), 48.0f, &cz) || DeadlyAt(s_hurts, Vector(mid.x, mid.y, cz)))
+			Vector cn;
+			if (!GroundBelow(Vector(mid.x, mid.y, lo.z - 1.0f), 48.0f, &cz, &cn) || DeadlyAt(s_hurts, Vector(mid.x, mid.y, cz)))	// (a crate under it holds it up: simple's stacks)
 				continue;
 		}
 		// (not over slime or lava on the way: abo's runners went for an uzi past its pool, jumped early and burned)
