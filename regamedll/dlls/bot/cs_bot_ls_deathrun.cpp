@@ -11468,13 +11468,27 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > (pastArea ? 110.0f : 190.0f);	// (from the real lip: a short run's pace)
 				// (Death Race, a hop onto a small block: within a sixth of its pace, as the takeoff wants it - "on pace" at 125 for 180,
 				// toronto's runner wasn't braked, was refused 8 from the pad's lip and walked into the acid, M7)
-				if (LsDraceOn() && r.hopSpeed > 0.0f && r.hopSpeed < 245.0f && !r.slimeJump && !r.climb)
+				// (judged by where it comes down from the lip at the pace it has, from as far out as it takes to stop - not refused 8 from
+				// the lip with no room left to stop; a pace rule of 0.85 instead held runners on toronto's fourth pad for good, M8/M10)
+				if (LsDraceOn() && onPace && r.hopSpeed > 0.0f && r.hopSpeed < 245.0f && !r.slimeJump && !r.climb && toEdge > 0.0f && toEdge < stopIn + 8.0f)
 				{
 					float hz2;
 					Vector hn2;
 					Vector past2(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
 					if (!GroundBelow(past2, 80.0f, &hz2, &hn2) || DeadlyAt(s_hurts, Vector(past2.x, past2.y, hz2)))
-						onPace = speed > 0.85f * r.hopSpeed;
+					{
+						float dz2 = r.landing.z - (bot->pev->origin.z - HalfHumanHeight) - 18.0f;
+						float disc2 = 268.3f * 268.3f - 1600.0f * dz2;
+						if (disc2 > 0.0f)
+						{
+							// (the pace it'll have at the lip, still gaining on the way there)
+							float vLip = Q_min(r.hopSpeed, sqrtf(Q_max(0.0f, speed * speed + 2.0f * Q_max(0.0f, 5.0f * r.hopSpeed - 4.0f * speed) * toEdge)));
+							float reach = toEdge + Q_max(speed, vLip) * (268.3f + sqrtf(disc2)) / 800.0f;
+							float need2 = DotProduct(r.landing.Make2D() - bot->pev->origin.Make2D(), r.gapDir);
+							if (reach < need2 - 20.0f)
+								onPace = false;
+						}
+					}
 				}
 				// (a slime jump wants its pace, not most of it: abo's runners came at the lip on a slant at 156 along it - "on pace" -
 				// ran off unjumped and burned; stopped short, they back off for another run)
