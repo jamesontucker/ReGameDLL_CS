@@ -7469,7 +7469,7 @@ int CCSBot::LsDraceRunTick()
 					}
 				}
 				bool wallRoom = rows > 0 && s_wallSacs[link] < 4 && s_sacrifices < 10;	// (rows still standing across it, four at the most at one wall)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= RoundStart() && now - s_lastSacrifice > 20.0f && wallRoom)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && (r.sacrificeUntil <= RoundStart() || r.sacrificeUntil < now - 30.0f) && now - s_lastSacrifice > 20.0f && wallRoom)
 				{
 					int pick = -1, pickKey = 1 << 30;
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
@@ -7488,7 +7488,7 @@ int CCSBot::LsDraceRunTick()
 							continue;
 						// (nor one picked before this round that came back alive: it never asks again - picked again and again, toronto's
 						// big room wall stood shut five minutes with two runners waiting at it)
-						if (o.sacrificeUntil > RoundStart())
+						if (o.sacrificeUntil > RoundStart() && o.sacrificeUntil > now - 30.0f)	// (again after half a minute: once each, six runners at toronto's maze all came back and nobody was left to go)
 							continue;
 						// (who goes: one out of the race anyway - furthest behind, then the fewest crates and least health -
 						// not the leader; the same answer for everyone waiting)
