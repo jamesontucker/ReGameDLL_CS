@@ -9758,6 +9758,24 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 	return true;
 }
 
+// Death Race: someone standing on a hop's landing, or in the air near it on the way there - DraceHopLands' check, from
+// the landing the jump is armed for (no flight worked out: in time to stop short of the lip)
+static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r)
+{
+	for (int c = 1; c <= gpGlobals->maxClients; c++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(c);
+		if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
+			continue;
+		Vector2D rel = p->pev->origin.Make2D() - r.landing.Make2D();
+		if (rel.IsLengthLessThan(44.0f) && Q_fabs(p->pev->origin.z - (r.landing.z + HalfHumanHeight)) < 48.0f)
+			return true;
+		if (!(p->pev->flags & FL_ONGROUND) && p->pev->waterlevel < 2 && rel.IsLengthLessThan(170.0f) && (p->pev->origin - bot->pev->origin).Make2D().Length() > 24.0f)
+			return true;
+	}
+	return false;
+}
+
 // Death Race: near a slime jump's lip, a command every server frame (CBot::Think), as a person's game sends - at the bots'
 // 30 a second a knife's run covers 8 units a command, and abo's runners left the lip between two of them unjumped
 bool LsDrFast(CBasePlayer *bot)
@@ -10478,6 +10496,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// (Death Race: on pace but the hop not taken - someone on the landing, one in the air before it, a landing short: stopped
 				// too, not run on off the lip - toronto's runner at the bank's lip at 126 with a mate on the first pad walked into the acid)
 				if (landRefused && LsDraceOn())
+					onPace = false;
+				// (and before the takeoff window, from as far out as it takes to stop: a mate standing on the landing or in the air on
+				// the way to it - refused at 8 from the lip at 160, toronto's runner slid off the first pad's lip into the acid)
+				if (LsDraceOn() && !r.slimeJump && !r.climb && toEdge < stopIn + 8.0f && toEdge > 0.0f && DraceLandingBusy(bot, r))
 					onPace = false;
 				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
