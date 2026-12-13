@@ -6671,6 +6671,7 @@ struct Runner
 	Vector stepTo;					// stepping there while it holds
 	float stepUntil = 0.0f;
 	float leapLookAt = -9.0f, leapNoteAt = -9.0f;	// (Death Race) a godmode crate leap's flight last traced
+	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
 	float shiftO = 0.0f, shiftAt = -9.0f;
@@ -8552,6 +8553,14 @@ int CCSBot::LsDraceRunTick()
 		if (gl >= 0)
 		{
 			const GodLeap &G = s_godLeaps[gl];
+			// (its own keys at the edge and in the air: no gap of the path's armed, no edge guard holding it back from the edge it runs
+			// off on purpose, no filter letting go of its jump over the crates - calle's leaps came down where they left from, b83)
+			auto leapKeys = [&]() {
+				r.leapCtlUntil = now + 0.3f;
+				r.gapArmed = false;
+				r.hopSpeed = 0.0f;
+				r.slimeJump = false;
+			};
 			bool god = LsDraceGodLeft(this) > 0.5f;
 			bool ground = (pev->flags & FL_ONGROUND) != 0;
 			float feet = GetFeetZ();
@@ -8560,6 +8569,7 @@ int CCSBot::LsDraceRunTick()
 			bool floorLive = pF && pF->pev->solid != SOLID_NOT && pF->pev->health > 0.0f;
 			if (r.godLeap >= 0)
 			{
+				leapKeys();
 				if (!ground)
 				{
 					// (in the air: at the crate till the godmode's on, then down onto where it lands)
@@ -8590,6 +8600,7 @@ int CCSBot::LsDraceRunTick()
 			else if (!ground && !god && LsDraceCrateLive(G.crate) && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(120.0f) && feet > G.land.z + 40.0f)
 			{
 				// (off the edge at a run, on the way to the crate: in the air for it)
+				leapKeys();
 				r.godLeap = gl;
 				r.godLeapAt = now;
 				LsTraceNote(UTIL_VarArgs("drace: off the edge for the godmode crate at %.0f %.0f %.0f, %.0f u/s", pev->origin.x, pev->origin.y, feet, pev->velocity.Length2D()));
@@ -8604,6 +8615,7 @@ int CCSBot::LsDraceRunTick()
 				float tl = toT.Length();
 				if (tl < 160.0f)
 				{
+					leapKeys();
 					Run();
 					r.holdUntil = 0.0f;
 					Vector2D v = pev->velocity.Make2D();
@@ -12368,6 +12380,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		return;
 	if (!(bot->pev->flags & FL_ONGROUND) || (*buttons & IN_JUMP) || bot->pev->movetype == MOVETYPE_FLY || bot->pev->waterlevel >= 2)
 		return;
+	if (LsDraceOn() && gpGlobals->time < s_run[bot->entindex()].leapCtlUntil)
+		return;	// (a godmode crate leap: off the edge on purpose)
 	edict_t *gEnt = bot->pev->groundentity;
 	if (gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f))
 		return;	// (a moving floor: the ride's own rules)
@@ -12768,7 +12782,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		*buttons |= IN_DUCK;
 	// (Death Race: a jump key from anything but this code's own jumps - the stock look-ahead, a stuck wiggle - let go of where the
 	// way it goes comes down on a hurting floor or into slime: toronto's runners on a pad's lip took it into the acid)
-	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f)
+	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f && now >= r.leapCtlUntil)
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0);
 		// (the way it moves, the way it faces, and all round it close by: a jump on the spot at a lip drifts - toronto's runners
