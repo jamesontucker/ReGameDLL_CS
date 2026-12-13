@@ -6386,7 +6386,7 @@ static bool DraceWallAhead(float myToEnd, float *near = nullptr)
 // leader; one it can still use this round, not one by a death crate
 // (stalled: seconds it's stood at a wall of death crates with nothing to open it - then only an uzi or an HE, and from
 // further the longer it's stood)
-static bool DraceFloorPast(const Vector &from, float depth, float *z);
+static bool DraceFloorPast(const Vector &from, float depth, float *z, bool *death = nullptr);
 int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 {
 	int idx = entindex();
@@ -9757,8 +9757,10 @@ void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Ve
 // conveyor crept them north, then stepped off at 100 with no jump - 27 of 32 deaths in a run there; drtest2 2048 off
 static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 // (Death Race: the floor under a spot, looked past crates - they break at the touch and are no floor)
-static bool DraceFloorPast(const Vector &from, float depth, float *z)
+static bool DraceFloorPast(const Vector &from, float depth, float *z, bool *death)
 {
+	if (death)
+		*death = false;
 	Vector top = from;
 	edict_t *ign = nullptr;
 	for (int tries = 0; tries < 4; tries++)
@@ -9772,6 +9774,8 @@ static bool DraceFloorPast(const Vector &from, float depth, float *z)
 			*z = tr.vecEndPos.z;
 			return true;
 		}
+		if (death && LsDraceCrateKind(LsDraceCrateOf(tr.pHit)) == LSC_DEATH)
+			*death = true;
 		ign = tr.pHit;
 		top = tr.vecEndPos - Vector(0, 0, 1.0f);
 	}
@@ -9866,7 +9870,12 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		if (!LsDraceOn() && GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
 			continue;
 		float z2;
-		bool below = LsDraceOn() ? DraceFloorPast(q, 800.0f, &z2) : GroundBelow(q, 800.0f, &z2, &n);
+		bool deathBelow = false;
+		bool below = LsDraceOn() ? DraceFloorPast(q, 800.0f, &z2, &deathBelow) : GroundBelow(q, 800.0f, &z2, &n);
+		// (Death Race: a death crate on the way down is no drop - toronto's start walkway runs over the tops of the crates in the
+		// lane below it, and runners walked off it onto them, one a round)
+		if (deathBelow)
+			below = false;
 		// (Death Race: slime or lava down there is no floor that holds - held at the lip unless at a run for the jump)
 		if (below && LsDraceOn())
 		{
