@@ -8788,16 +8788,32 @@ void CCSBot::LsDrPathTick()
 							r.hopSpeed = 40.0f;
 					}
 				}
-				// (eyes level on the lane's next point while swimming it: the forward key in water goes the way the eyes point)
+				// (swimming: back onto the lane's line, not straight at its next point - a point a little way on along the line from where the
+				// body is beside it. Aimed at the far point, a swimmer 10 off the line stayed 10 off it, and toronto's pool gaps leave a body 16
+				// a side: M3's two crate deaths there were 14 and 15 off the middle of a gap)
+				Vector aim = r.landing;
+				if (q.swim && pev->waterlevel >= 1 && r.sqAt >= 1 && r.sqAt < int(q.pts.size()))
+				{
+					Vector2D a = q.pts[r.sqAt - 1].Make2D(), ab = q.pts[r.sqAt].Make2D() - a;
+					float len = ab.Length();
+					if (len > 1.0f)
+					{
+						Vector2D u = ab / len;
+						float along = Q_max(0.0f, Q_min(len, DotProduct(pev->origin.Make2D() - a, u)));
+						Vector2D onLine = a + u * Q_min(len, along + 28.0f);
+						aim = Vector(onLine.x, onLine.y, r.landing.z);
+					}
+				}
+				// (eyes level on where it's swimming while swimming it: the forward key in water goes the way the eyes point)
 				if (q.swim && pev->waterlevel >= 2 && r.sqAt < int(q.pts.size()))
 				{
-					Vector lk(q.pts[r.sqAt].x, q.pts[r.sqAt].y, pev->origin.z + pev->view_ofs.z);
+					Vector lk(aim.x, aim.y, pev->origin.z + pev->view_ofs.z);
 					SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
 				}
 				r.climb = false;
 				r.armedAt = now;
 				r.jumpedAt = -9.0f;
-				LsSteer(r.landing);
+				LsSteer(aim);
 				LsWhy("drace: through the death crates");
 				return;
 			}
