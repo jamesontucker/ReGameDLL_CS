@@ -9761,7 +9761,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		}
 		if ((r.slimeJump || (LsDraceOn() && r.hopSpeed > 0.0f && !r.tele)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
 			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : 0.55f * r.hopSpeed)
-			&& now - r.jumpedAt > 0.8f)
+			&& now - r.jumpedAt > 0.8f
+			// (not while it's coming back in off a run-up: on toronto's small pads the run-up's end is short of the lip by less
+			// than it takes to get up to pace, and it backed off again, and again, the round out)
+			&& !(speed > 15.0f && now - r.backSetAt < 1.5f && now >= r.backUntil))
 		{
 			r.backUntil = Q_max(r.backUntil, now + 0.35f);
 			r.backFrom = o;
