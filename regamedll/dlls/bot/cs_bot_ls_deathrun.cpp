@@ -9539,7 +9539,26 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				Q_max(0.0f, r.backUntil - now), Q_max(0.0f, r.brakeUntil - now), Q_max(0.0f, r.holdUntil - now), now - r.armedAt, now - r.landedAt);
 		// (a slime jump short of its pace near the lip: kept off it - the edge guard stands aside for an armed jump, and abo's
 		// runners crept off the lip at 46 into the slime; backed off, for a run at it)
-		if (r.slimeJump && !r.climb && toEdge < 14.0f && toEdge > -2.0f && speed < (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f
+		// (Death Race: past the nav area's edge with floor still under it, the edge is the floor's real lip - toronto's start bank
+		// runs on 22 past its area beside the first pad; runners there were "past the edge", out of the jump's window, and walked
+		// off the lip into the acid)
+		if (LsDraceOn() && !r.slimeJump && !r.climb && !r.tele && toEdge < 4.0f && toEdge > -60.0f)
+		{
+			float feetZ = bot->pev->origin.z - HalfHumanHeight;
+			float a = 0.0f;
+			for (; a <= 64.0f; a += 4.0f)
+			{
+				float gz;
+				Vector gn;
+				Vector q(o.x + r.gapDir.x * a, o.y + r.gapDir.y * a, bot->pev->origin.z);
+				if (!GroundBelow(q, HalfHumanHeight + StepHeight, &gz, &gn) || gz < feetZ - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+					break;
+			}
+			r.edge = DotProduct(o, r.gapDir) + a;
+			toEdge = a;
+		}
+		if ((r.slimeJump || (LsDraceOn() && r.hopSpeed > 0.0f && !r.tele)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
+			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : 0.55f * r.hopSpeed)
 			&& now - r.jumpedAt > 0.8f)
 		{
 			r.backUntil = Q_max(r.backUntil, now + 0.35f);
