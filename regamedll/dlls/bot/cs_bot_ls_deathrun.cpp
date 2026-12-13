@@ -7587,8 +7587,12 @@ int CCSBot::LsDraceRunTick()
 							continue;
 						// (who goes: one out of the race anyway - furthest behind, then the fewest crates and least health -
 						// not the leader; the same answer for everyone waiting)
+						// (Death Race: the one at the front of the wait - nearest the wall along the course - not the one furthest back: at
+						// toronto's big room wall the waiters queue in a one-body lane, and a pick at the back can't get past the bodies in
+						// front of it; it stood there till its time ran out, and the next pick was the back one again. At one wall "out of
+						// the race anyway" means nothing - they're all stopped there)
 						float behindBy = DraceToEnd(p);
-						int key = int(-Q_max(0.0f, behindBy) / 50.0f) * 100000 + LsDracePicks(c) * 10000 + int(p->pev->health) * 10 + (c * 131 + seed * 17) % 10;
+						int key = (LsDraceOn() ? int(Q_max(0.0f, behindBy) / 24.0f) : int(-Q_max(0.0f, behindBy) / 50.0f)) * 100000 + LsDracePicks(c) * 10000 + int(p->pev->health) * 10 + (c * 131 + seed * 17) % 10;
 						if (key < pickKey)
 						{
 							pickKey = key;
@@ -8532,6 +8536,9 @@ void CCSBot::LsDrPathTick()
 					// its big room's one-body lane behind the one at its mouth, each letting the one ahead go first, the round out)
 					if (now - o.clearLastAt < 1.0f)
 						continue;
+					// (a runner walking in to open a wall doesn't wait on others in the lane: it's the one that has to get there)
+					if (LsDraceOn() && now < r.sacrificeUntil)
+						continue;
 					float theirLeft = left(p->pev->origin, o.sqAt);
 					if (theirLeft < mineLeft - 2.0f || (Q_fabs(theirLeft - mineLeft) <= 2.0f && c < idx))
 						queue = true;
@@ -8565,6 +8572,15 @@ void CCSBot::LsDrPathTick()
 							const Runner &o2 = s_run[c];
 							if (o2.sqLink != sq && !theirFwd.IsLengthGreaterThan(30.0f))
 								continue;
+							// (Death Race: one on this same lane goes by the lane's own order - who has less of it left, ties to the lower
+							// index - not by who stands in whose way: M1's three at toronto's big room lane mouth stood either side of its
+							// first point, each with another "ahead" toward it, and none moved for five minutes)
+							if (LsDraceOn() && o2.sqLink == sq && o2.sqAt >= 0 && o2.sqAt < int(q.pts.size()))
+							{
+								float theirLeft = left(p->pev->origin, o2.sqAt);
+								if (theirLeft > mineLeft + 2.0f || (Q_fabs(theirLeft - mineLeft) <= 2.0f && c > idx))
+									continue;
+							}
 							queue = true;
 						}
 					}
