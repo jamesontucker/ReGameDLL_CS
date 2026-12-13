@@ -1991,7 +1991,7 @@ struct CrateLink
 	Vector a, b;				// its line, floor to floor (walked straight once the crates are gone)
 	int floorAll = -1;			// (Death Race) floor all along that line (-1 not looked yet): else it's a gap with crates on its far side
 };
-struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
+struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false, swim = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
 static int s_sqGen = 0;	// (bumped each time the lanes are made again)
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
@@ -3775,6 +3775,234 @@ static int DraceWaterDives()
 	return made;
 }
 
+// Death Race: swims across a pool with death crates under its surface - toronto's pool has six in a 2x3 grid, their tops 16
+// under the water: a body swimming over one touches it, so a pool like that is swum along its gaps, as a careful player
+// does. A grid (8 units) over the pool of spots where a hull floats clear of every death crate in it by a margin; from each
+// area on the pool's bank, a flood over them to the other bank areas within a water jump of the surface the nav doesn't join
+// to it: linked, a lane like DraceSqueezes' (walked off the bank into the water, swum along it, out with a water jump)
+static int DraceSwimLanes()
+{
+	int made = 0;
+	int crates = LsDraceCrateCount();
+	LsDraceCratesSolid(false);
+	for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr && s_squeezes.size() < 640;)
+	{
+		Vector wlo = pW->pev->absmin, whi = pW->pev->absmax;
+		if (whi.z - wlo.z < 40.0f)
+			continue;
+		float surf = whi.z;
+		if (LsDraceWater(Vector((wlo.x + whi.x) * 0.5f, (wlo.y + whi.y) * 0.5f, surf - 4.0f)) != CONTENTS_WATER)
+			continue;
+		// (the death crates a floating body meets: in the pool, their tops up near the surface)
+		std::vector<int> in;
+		for (int c = 0; c < crates; c++)
+		{
+			if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+				continue;
+			Vector lo, hi;
+			LsDraceCrateBox(c, &lo, &hi);
+			if (hi.x < wlo.x || lo.x > whi.x || hi.y < wlo.y || lo.y > whi.y || hi.z < surf - 90.0f || lo.z > surf + 8.0f)
+				continue;
+			in.push_back(c);
+		}
+		if (in.empty())
+			continue;
+		const float cell = 8.0f, clear = 16.0f + 3.0f;
+		int nx = int((whi.x - wlo.x) / cell), ny = int((whi.y - wlo.y) / cell);
+		if (nx < 2 || ny < 2 || nx * ny > 40000)
+			continue;
+		auto clearOf = [&](float x, float y) {
+			float c = 999.0f;
+			for (int k : in)
+			{
+				Vector lo, hi;
+				LsDraceCrateBox(k, &lo, &hi);
+				float cx = Q_max(lo.x, Q_min(x, hi.x)), cy = Q_max(lo.y, Q_min(y, hi.y));
+				c = Q_min(c, Q_max(Q_fabs(x - cx), Q_fabs(y - cy)));
+			}
+			return c;
+		};
+		std::vector<char> freeAt(nx * ny, 0);
+		for (int j = 0; j < ny; j++)
+			for (int i = 0; i < nx; i++)
+			{
+				float x = wlo.x + (i + 0.5f) * cell, y = wlo.y + (j + 0.5f) * cell;
+				if (clearOf(x, y) < clear || LsDraceWater(Vector(x, y, surf - 8.0f)) != CONTENTS_WATER)
+					continue;
+				TraceResult tr;
+				Vector body(x, y, surf - 18.0f);
+				UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.fAllSolid)
+					continue;
+				freeAt[j * nx + i] = 1;
+			}
+		auto cellOf = [&](float x, float y) {
+			int i = int((x - wlo.x) / cell), j = int((y - wlo.y) / cell);
+			return (i < 0 || j < 0 || i >= nx || j >= ny) ? -1 : j * nx + i;
+		};
+		auto cellPos = [&](int k) { return Vector(wlo.x + (k % nx + 0.5f) * cell, wlo.y + (k / nx + 0.5f) * cell, surf - 18.0f); };
+		// (a straight swim between two spots: every spot along it free)
+		auto lineFree = [&](const Vector &a, const Vector &b) {
+			float len = (b - a).Make2D().Length();
+			for (float t = 0.0f; t <= len; t += 4.0f)
+			{
+				float f = len > 0.0f ? t / len : 0.0f;
+				int k = cellOf(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
+				if (k < 0 || !freeAt[k])
+					return false;
+			}
+			return true;
+		};
+		// (the banks: areas beside the pool, not over it, from just under the surface to a water jump over it; each one's spots:
+		// free ones within 40 of it, near the pool's side)
+		struct Bank { int area; std::vector<int> cells; };
+		std::vector<Bank> banks;
+		for (size_t ia = 0; ia < s_areas.size(); ia++)
+		{
+			CNavArea *E = s_areas[ia];
+			if (s_deadly[ia])
+				continue;
+			const Extent *ex = E->GetExtent();
+			float gx = Q_max(0.0f, Q_max(wlo.x - ex->hi.x, ex->lo.x - whi.x)), gy = Q_max(0.0f, Q_max(wlo.y - ex->hi.y, ex->lo.y - whi.y));
+			if (gx > 40.0f || gy > 40.0f || (gx <= 0.0f && gy <= 0.0f))
+				continue;
+			float z = Q_min(ex->lo.z, ex->hi.z);
+			if (z < surf - 8.0f || z > surf + 28.0f)
+				continue;
+			Bank b;
+			b.area = int(ia);
+			for (int k = 0; k < nx * ny; k++)
+			{
+				if (!freeAt[k])
+					continue;
+				Vector p = cellPos(k);
+				float dx = Q_max(0.0f, Q_max(ex->lo.x - p.x, p.x - ex->hi.x)), dy = Q_max(0.0f, Q_max(ex->lo.y - p.y, p.y - ex->hi.y));
+				if (dx <= 40.0f && dy <= 40.0f)
+					b.cells.push_back(k);
+			}
+			if (!b.cells.empty())
+				banks.push_back(b);
+		}
+		for (const Bank &A : banks)
+		{
+			// (a flood from all its spots)
+			std::vector<int> par(nx * ny, -2);
+			std::vector<int> queue;
+			for (int k : A.cells)
+			{
+				par[k] = -1;
+				queue.push_back(k);
+			}
+			for (size_t qi = 0; qi < queue.size(); qi++)
+			{
+				int k = queue[qi], i = k % nx, j = k / nx;
+				static const int dd[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+				for (const auto &d : dd)
+				{
+					int i2 = i + d[0], j2 = j + d[1];
+					if (i2 < 0 || j2 < 0 || i2 >= nx || j2 >= ny)
+						continue;
+					int k2 = j2 * nx + i2;
+					if (!freeAt[k2] || par[k2] != -2)
+						continue;
+					// (no corner cut between two spots that aren't free)
+					if (d[0] && d[1] && (!freeAt[j * nx + i2] || !freeAt[j2 * nx + i]))
+						continue;
+					par[k2] = k;
+					queue.push_back(k2);
+				}
+			}
+			for (const Bank &B : banks)
+			{
+				if (&A == &B || s_areas[A.area]->IsConnected(s_areas[B.area], NUM_DIRECTIONS))
+					continue;
+				// (to the far bank's spot nearest its area, of those the flood reached)
+				const Extent *bx = s_areas[B.area]->GetExtent();
+				int end = -1;
+				float endD = 1e9f;
+				for (int k : B.cells)
+				{
+					if (par[k] == -2)
+						continue;
+					Vector p = cellPos(k);
+					float d = Q_max(0.0f, Q_max(bx->lo.x - p.x, p.x - bx->hi.x)) + Q_max(0.0f, Q_max(bx->lo.y - p.y, p.y - bx->hi.y));
+					if (d < endD)
+					{
+						endD = d;
+						end = k;
+					}
+				}
+				if (end < 0)
+					continue;
+				std::vector<Vector> way;
+				for (int k = end; k >= 0; k = par[k])
+					way.push_back(cellPos(k));
+				std::reverse(way.begin(), way.end());
+				// (in off the near bank's nearest point, out onto the far one's: both a step from the water)
+				Vector from, to;
+				{
+					Vector w0 = way.front(), w1 = way.back();
+					s_areas[A.area]->GetClosestPointOnArea(&w0, &from);
+					s_areas[B.area]->GetClosestPointOnArea(&w1, &to);
+				}
+				// (the drop in and the climb out stay clear of the crates too)
+				auto edgeFree = [&](const Vector &a, const Vector &b) {
+					float len = (b - a).Make2D().Length();
+					for (float t = 0.0f; t <= len; t += 4.0f)
+					{
+						float f = len > 0.0f ? t / len : 0.0f;
+						if (clearOf(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f) < clear)
+							return false;
+					}
+					return true;
+				};
+				if (!edgeFree(from, way.front()) || !edgeFree(way.back(), to))
+					continue;
+				Squeeze sq;
+				sq.from = A.area;
+				sq.to = B.area;
+				sq.swim = true;
+				sq.pts.push_back(from);
+				// (straightened where a straight swim stays on free spots)
+				size_t at = 0;
+				sq.pts.push_back(way[0]);
+				while (at + 1 < way.size())
+				{
+					size_t far = at + 1;
+					for (size_t t = way.size() - 1; t > at + 1; t--)
+						if (lineFree(way[at], way[t]))
+						{
+							far = t;
+							break;
+						}
+					sq.pts.push_back(way[far]);
+					at = far;
+				}
+				sq.pts.push_back(to);
+				sq.room = 64.0f;
+				for (size_t t = 1; t + 2 < sq.pts.size(); t++)
+				{
+					float len = (sq.pts[t + 1] - sq.pts[t]).Make2D().Length();
+					for (float u = 0.0f; u <= len; u += 4.0f)
+					{
+						Vector p = sq.pts[t] + (sq.pts[t + 1] - sq.pts[t]) * (len > 0.0f ? u / len : 0.0f);
+						sq.room = Q_min(sq.room, clearOf(p.x, p.y) - 16.0f);
+					}
+				}
+				NavDirType dir = Q_fabs(to.x - from.x) > Q_fabs(to.y - from.y) ? (to.x > from.x ? EAST : WEST) : (to.y > from.y ? SOUTH : NORTH);
+				s_areas[A.area]->ConnectTo(s_areas[B.area], dir);
+				s_out[A.area].push_back(B.area);
+				s_squeezes.push_back(sq);
+				made++;
+				if (cv_bot_ls_trace.value >= 2.0f)
+					CONSOLE_ECHO("ls_drace swim: area %d -> %d, %d points, room %.0f\n", s_areas[A.area]->GetID(), s_areas[B.area]->GetID(), int(sq.pts.size()), sq.room);
+			}
+		}
+	}
+	LsDraceCratesSolid(true);
+	return made;
+}
+
 // Death Race: pushes as ways - from each floor under a trigger_push (always on) to the floor it throws you onto, one way;
 // walked into at its middle (LsDrPathTick), then the push does the rest
 static int DracePushLinks(size_t n)
@@ -4496,6 +4724,9 @@ static void Build()
 		int dives = DraceWaterDives();
 		if (dives)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d ways down through deep water to a hole in its floor\n", dives);
+		int swims = DraceSwimLanes();
+		if (swims)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d swims along the gaps of a pool with death crates under its surface\n", swims);
 		DraceCrateLinks(n);
 		int laddered = DraceLadderLinks(n);
 		if (laddered)
@@ -7892,9 +8123,23 @@ void CCSBot::LsDrPathTick()
 					continue;
 				if (sqWas != sq || r.sqAt < 0 || r.sqAt >= int(q.pts.size()))
 				{
-					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f) && !(q.dive && pev->waterlevel >= 1))
+					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f) && !((q.dive || q.swim) && pev->waterlevel >= 1))
 						continue;	// (further on: not a jump)
 					r.sqAt = 0;
+					// (a swim already in the water: on from the point of it nearest, not back to the bank)
+					if (q.swim && pev->waterlevel >= 1 && q.pts.size() >= 3)
+					{
+						float best = 1e9f;
+						for (size_t t = 1; t + 1 < q.pts.size(); t++)
+						{
+							float d = (pev->origin - q.pts[t]).Make2D().Length();
+							if (d < best)
+							{
+								best = d;
+								r.sqAt = int(t);
+							}
+						}
+					}
 					// (a dive already in the water: on from over the hole - not back to the ledge it came off)
 					if (q.dive && pev->waterlevel >= 1 && q.pts.size() >= 4)
 						r.sqAt = 2;
