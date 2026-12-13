@@ -10558,6 +10558,27 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 	}
 	LsDrDriveKeys(bot, forward, strafe, buttons);
+	// (Death Race: no jump toward a death crate close ahead that isn't an armed jump's own - a jump can't be steered off it in the
+	// air: jailbreak_b2's runners jumped at the uzi crate by its lift's doorway and came down on the death crate past it, three
+	// leaders in three runs)
+	if (LsDraceOn() && bot->m_iTeam == CT && (*buttons & IN_JUMP) && (bot->pev->flags & FL_ONGROUND))
+	{
+		bool LsDrHurdleOn(int idx);
+		const Runner &rj = s_run[bot->entindex()];
+		float t = gpGlobals->time;
+		bool own = (rj.gapArmed && t - rj.armedAt < 0.4f) || LsDrHurdleOn(bot->entindex()) || t < rj.slimeArmedUntil || t - rj.climbJumpAt < 0.15f;
+		Vector2D v = bot->pev->velocity.Make2D();
+		if (!own && v.IsLengthGreaterThan(60.0f))
+		{
+			Vector2D dir = v.Normalize();
+			float feet = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+			bool near = false;
+			for (float a = 16.0f; a <= 96.0f && !near; a += 16.0f)
+				near = LsDraceNearDeath(Vector(bot->pev->origin.x + dir.x * a, bot->pev->origin.y + dir.y * a, feet), 2.0f);
+			if (near)
+				*buttons &= ~IN_JUMP;
+		}
+	}
 	LsDrEdgeGuard(bot, forward, strafe, buttons);
 	int idx = bot->entindex();
 	if (idx >= 1 && idx <= MAX_CLIENTS)
