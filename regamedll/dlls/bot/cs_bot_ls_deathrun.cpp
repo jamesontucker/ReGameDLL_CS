@@ -6385,7 +6385,7 @@ bool CCSBot::LsDrTick()
 			}
 			// (a door nothing names that isn't use-only opens at a touch: walked into - jailbreak_b2's two at the top of its tower.
 			// Waiting in front of it, nobody ever touched it)
-			if (!presser && pDoor && !(pDoor->pev->spawnflags & SF_DOOR_USE_ONLY) && FStringNull(pDoor->pev->targetname) && DoorShut(s_doorLinks[r.openDoor]))
+			if (LsDraceOn() && !presser && pDoor && !(pDoor->pev->spawnflags & SF_DOOR_USE_ONLY) && FStringNull(pDoor->pev->targetname) && DoorShut(s_doorLinks[r.openDoor]))
 			{
 				Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
 				Vector o = pev->origin;
@@ -9447,12 +9447,12 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		float z;
 		Vector n;
 		bool burns = false;
-		// (a wall there, not an edge: the point ahead inside a pillar or a cell's wall reads as no floor under it -
+		// (Death Race: a wall there, not an edge: the point ahead inside a pillar or a cell's wall reads as no floor under it -
 		// jailbreak_b2's runners stood the round in their cell doors "held at an edge" by the post beside them)
 		{
 			TraceResult wt;
 			UTIL_TraceLine(bot->pev->origin, q, ignore_monsters, dont_ignore_glass, bot->edict(), &wt);
-			if ((wt.fStartSolid || wt.flFraction < 1.0f) && !(wt.pHit && !FNullEnt(wt.pHit) && LsDraceOn() && LsDraceCrateOf(wt.pHit) >= 0))
+			if (LsDraceOn() && (wt.fStartSolid || wt.flFraction < 1.0f) && !(wt.pHit && !FNullEnt(wt.pHit) && LsDraceCrateOf(wt.pHit) >= 0))
 				continue;
 		}
 		if (GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
