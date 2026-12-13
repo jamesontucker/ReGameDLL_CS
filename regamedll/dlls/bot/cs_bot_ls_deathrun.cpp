@@ -11566,6 +11566,29 @@ void LsDrCommand()
 		}
 		return;
 	}
+	// ls_dr lanes <x> <y> <r>: every lane with a point within r of a spot - its areas, kind, room and points
+	if (CMD_ARGC() >= 5 && FStrEq(CMD_ARGV(1), "lanes"))
+	{
+		Vector2D c(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)));
+		float rad = Q_atof(CMD_ARGV(4));
+		for (size_t k = 0; k < s_squeezes.size(); k++)
+		{
+			const Squeeze &q = s_squeezes[k];
+			bool near = false;
+			for (const Vector &p : q.pts)
+				near = near || (p.Make2D() - c).IsLengthLessThan(rad);
+			if (!near)
+				continue;
+			char line[1024];
+			int n = Q_snprintf(line, sizeof(line), "ls_dr lane %d: #%d -> #%d%s%s%s room %.1f:", int(k), q.from >= 0 ? s_areas[q.from]->GetID() : -1, q.to >= 0 ? s_areas[q.to]->GetID() : -1,
+				q.swim ? " swim" : "", q.dive ? " dive" : "", q.beam ? " beam" : "", q.room);
+			for (const Vector &p : q.pts)
+				if (n < int(sizeof(line)) - 24)
+					n += Q_snprintf(line + n, sizeof(line) - n, " (%.0f %.0f %.0f)", p.x, p.y, p.z);
+			CONSOLE_ECHO("%s\n", line);
+		}
+		return;
+	}
 	// ls_dr path: every runner's path near it, the jump armed and where it's steering
 	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "path"))
 	{
