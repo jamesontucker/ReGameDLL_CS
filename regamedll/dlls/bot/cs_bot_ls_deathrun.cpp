@@ -9652,6 +9652,28 @@ void LsDrTestArm(int idx, const Vector &takeoff, const Vector &landing, const Ve
 // jump armed but past the nav area's edge (the floor goes on 35 units more), backing up and coming on in turn while the spawn
 // conveyor crept them north, then stepped off at 100 with no jump - 27 of 32 deaths in a run there; drtest2 2048 off
 static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+// (Death Race: the floor under a spot, looked past crates - they break at the touch and are no floor)
+static bool DraceFloorPast(const Vector &from, float depth, float *z)
+{
+	Vector top = from;
+	edict_t *ign = nullptr;
+	for (int tries = 0; tries < 4; tries++)
+	{
+		TraceResult tr;
+		UTIL_TraceLine(top, Vector(from.x, from.y, from.z - depth), ignore_monsters, ign, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f)
+			return false;
+		if (!(tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateOf(tr.pHit) >= 0))
+		{
+			*z = tr.vecEndPos.z;
+			return true;
+		}
+		ign = tr.pHit;
+		top = tr.vecEndPos - Vector(0, 0, 1.0f);
+	}
+	return false;
+}
+
 static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	using namespace LsDr;
@@ -9703,16 +9725,44 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		float z;
 		Vector n;
 		bool burns = false;
-		if (lane && HullFloorAt(q, bot->pev->origin.z - HalfHumanHeight, StepHeight + 26.0f))
+		// (Death Race: a crate is no floor - it breaks at the touch; toronto's big room has a speed crate standing out over its
+		// pit's edge, and the runners stepped onto it and fell with it. What holds is what's under it)
+		float feetZ = bot->pev->origin.z - HalfHumanHeight;
+		auto holds = [&](bool hull) -> bool {
+			TraceResult ft;
+			Vector top(q.x, q.y, hull ? feetZ + HalfHumanHeight + 2.0f : bot->pev->origin.z);
+			Vector bot2(q.x, q.y, feetZ - StepHeight - 26.0f + (hull ? HalfHumanHeight : 0.0f));
+			edict_t *ign = nullptr;
+			for (int tries = 0; tries < 3; tries++)
+			{
+				if (hull)
+					UTIL_TraceHull(top, bot2, ignore_monsters, human_hull, ign, &ft);
+				else
+					UTIL_TraceLine(top, bot2, ignore_monsters, ign, &ft);
+				if (ft.fStartSolid || ft.fAllSolid)
+					return hull ? false : true;	// (inside something: a wall, as before)
+				if (ft.flFraction >= 1.0f)
+					return false;
+				int ck = (LsDraceOn() && ft.pHit && !FNullEnt(ft.pHit)) ? LsDraceCrateOf(ft.pHit) : -1;
+				if (ck < 0)
+					return !DeadlyAt(s_hurts, Vector(q.x, q.y, ft.vecEndPos.z - (hull ? HalfHumanHeight : 0.0f)));
+				ign = ft.pHit;
+				top = ft.vecEndPos - Vector(0, 0, 1.0f);
+			}
+			return false;
+		};
+		if (lane && holds(true))
+			continue;
+		if (!lane && LsDraceOn() && UTIL_PointContents(q) != CONTENTS_SOLID && holds(false))
 			continue;
 		// (Death Race: a wall ahead is a wall, not a hole - the look started inside it and found no floor: toronto's runners
 		// were "held at an edge" against the ramp room's walls a hundred times a round)
 		if (LsDraceOn() && UTIL_PointContents(q) == CONTENTS_SOLID)
 			continue;
-		if (GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
+		if (!LsDraceOn() && GroundBelow(q, HalfHumanHeight + StepHeight + 26.0f, &z, &n))
 			continue;
 		float z2;
-		bool below = GroundBelow(q, 800.0f, &z2, &n);
+		bool below = LsDraceOn() ? DraceFloorPast(q, 800.0f, &z2) : GroundBelow(q, 800.0f, &z2, &n);
 		// (Death Race: slime or lava down there is no floor that holds - held at the lip unless at a run for the jump)
 		if (below && LsDraceOn())
 		{
