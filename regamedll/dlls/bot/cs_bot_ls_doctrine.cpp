@@ -1643,6 +1643,8 @@ int CCSBot::LsRtExit()
 	CNavArea *mine = GetLastKnownArea();
 	if (!ns || !mine)
 		return 0;
+	const LsDocLane *lane = LsDocLaneTo(0, zone);
+	int nlane = lane ? lane->n : 0;
 	LsRtTeam &t = LsRtTeamNow();
 	bool sniper = LsGunClass(this) == LSG_SNIPER;
 	float left = TheCSBots()->GetBombTimeLeft();
@@ -1680,13 +1682,16 @@ int CCSBot::LsRtExit()
 			if (!clear)
 				continue;
 		}
-		// what it watches from there: where saving CTs shot Ts from such spots, in its sight
+		// what it watches from there: where saving CTs shot Ts from such spots, else the Ts' way between the site and
+		// their spawn (out of the blast), in its sight
 		Vector eye = at + Vector(0, 0, 28.0f), look;
 		bool sees = false;
 		float sightLen = 0.0f;
-		for (int k = 0; k < nl && !sees; k++)
+		for (int k = 0; k < nl + nlane && !sees; k++)
 		{
-			Vector p = LsRtVec(looks[k]) + Vector(0, 0, 20.0f);
+			Vector p = (k < nl ? LsRtVec(looks[k]) : lane->p[k - nl] + Vector(0, 0, 36.0f)) + Vector(0, 0, 20.0f);
+			if (k >= nl && (p - bomb).IsLengthLessThan(1750.0f))
+				continue;
 			float len = float((p - eye).Length());
 			if (len < 250.0f || len > 3500.0f)
 				continue;
@@ -2016,7 +2021,9 @@ void CCSBot::LsRtSplit()
 				continue;
 			CCSBot *pBot = static_cast<CCSBot *>(pPlayer);
 			LsRtBot &o = LsRtOf(pBot);
-			if (o.phase == 1 || o.phase == 2)
+			// (one not on a way yet who will be - retaking, not saving, not in already - counts as coming)
+			if (o.phase == 1 || o.phase == 2 || (o.phase == 0 && !pBot->m_lsSaving && pBot->LsRetakeRush()
+				&& (bomb - pPlayer->pev->origin).IsLengthGreaterThan(750.0f)))
 				going++;
 			if (o.phase == 2)
 			{
