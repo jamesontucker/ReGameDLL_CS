@@ -6950,7 +6950,8 @@ struct Runner
 	bool stairOk = false;
 	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
 	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
-	float heNoRoomAt = -99.0f;		// (Death Race) an HE in hand at a wall, no floor behind to back off to its throw
+	float heNoRoomAt = -99.0f;
+	float crateWayAt = -99.0f;		// (Death Race) a hop refused for a death crate on its way down, then: stopped short of that lip, no going for it		// (Death Race) an HE in hand at a wall, no floor behind to back off to its throw
 	int rideW = -1, rideSpot = -1;	// (Death Race) the ride's wall it was let onto, and which of its clear spots (RideWall)
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
 	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
@@ -9724,7 +9725,11 @@ int CCSBot::LsDraceRunTick()
 			// (seen from here - nothing but crates between: shot from here; not yet: on up to it)
 			TraceResult los;
 			UTIL_TraceLine(pev->origin + pev->view_ofs, mid, ignore_monsters, ENT(pev), &los);
-			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit))) || (RW.ride >= 0 && dMouth < 300.0f);
+			// (or close to its mouth on the mouth's floor: a wall down past a ledge is hidden by the ledge itself - toronto's start walkway
+			// ends over a lane of death crates; coming up to the edge the runners lost sight of them, the path ran them at the drop, and
+			// the edge guard caught them too late at a run: six of nine crate deaths on b98)
+			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit))) || (RW.ride >= 0 && dMouth < 300.0f)
+				|| (dMouth < 200.0f && Q_fabs(GetFeetZ() - RW.a.z) < 40.0f);
 			// (held at it a moment ago: still held, out of sight a moment or not - jailbreak_b2's landings, met from the flight
 			// below: the stair hid the crate as the runner bobbed, and it climbed on toward it and waited by turns)
 			bool held = r.wallLink == link && now - r.wallSeenAt < 2.0f;
@@ -13622,7 +13627,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				r.stallAt = o;
 				r.stallLand = r.landing;
 			}
-			else if (now - r.stallSince > r.stallPatience)
+			else if (now - r.stallSince > r.stallPatience && !(LsDraceOn() && now - r.crateWayAt < 3.0f))	// (not onto death crates)
 			{
 				r.goForItUntil = now + 2.5f;
 				r.stallSince = now;
@@ -13850,6 +13855,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				{
 					paced = DraceHopLands(bot, r);
 					landRefused = !paced;
+					if (!paced && s_hopWhy && !Q_strcmp(s_hopWhy, "a death crate on the way"))
+						r.crateWayAt = now;
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
 					{
 						r.edgeNoteAt = now;
@@ -13952,6 +13959,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				if (LsDraceOn() && !r.slimeJump && !r.climb && toEdge < stopIn + 8.0f && toEdge > 0.0f && DraceLandingBusy(bot, r))
 					onPace = false;
 				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
+				// (a drop with death crates on the way down, refused a moment ago: stopped from well back, not slid off the lip at a run -
+				// toronto's start walkway ends over a lane of them, six of nine crate deaths on b98)
+				if (LsDraceOn() && now - r.crateWayAt < 3.0f && toEdge < stopIn + 32.0f && toEdge > -20.0f && speed > 30.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 			}
 		}
