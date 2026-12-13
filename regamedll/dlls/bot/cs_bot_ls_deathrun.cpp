@@ -7213,14 +7213,16 @@ int CCSBot::LsDraceRunTick()
 					LsWhy(god ? "drace: down through the death crates, godmode on" : "drace: leaps at the godmode crate");
 					return 1;
 				}
-				if (floorLive && feet > bf->hi.z - 12.0f && feet < bf->hi.z + 20.0f && pev->origin.x > bf->lo.x - 16.0f && pev->origin.x < bf->hi.x + 16.0f
-					&& pev->origin.y > bf->lo.y - 16.0f && pev->origin.y < bf->hi.y + 16.0f)
+				// (down at the floor that breaks, or beside it among the crates: onto it and broken - calle's runner came down a few
+				// units off the hatch, on the deck by it)
+				Vector bc = bf ? (bf->lo + bf->hi) * 0.5f : Vector(0, 0, 0);
+				if (floorLive && feet > bf->hi.z - 12.0f && feet < bf->hi.z + 20.0f && (pev->origin - bc).Make2D().IsLengthLessThan(150.0f))
 				{
 					r.godLeapAt = Q_max(r.godLeapAt, now - 10.0f);	// (as long as the floor takes, up to a few seconds past the godmode)
 					LsDraceBreakFloor(bf->lo, bf->hi);
 					return 1;
 				}
-				if (feet < G.takeoff.z - 30.0f || now - r.godLeapAt > 1.0f)
+				if (feet < G.land.z + 40.0f || (feet > G.takeoff.z - 30.0f && now - r.godLeapAt > 1.0f) || now - r.godLeapAt > 12.0f)
 				{
 					// (down - on the floor under it, or back on the edge it left from, missed: the course on from there)
 					LsTraceNote(UTIL_VarArgs("drace: leap through the godmode crate done, %s, feet %.0f", god ? "godmode on" : "no godmode", feet));
@@ -8767,6 +8769,13 @@ void CCSBot::LsDrPathTick()
 	if (!LsDrJumps() || m_pathLength < 2)
 	{
 		r.gapArmed = false;
+		return;
+	}
+	// (Death Race: on a leap through a godmode crate - LsDraceRunTick's own moves)
+	if (r.godLeap >= 0 && now - r.godLeapAt < 14.0f)
+	{
+		r.gapArmed = false;
+		r.sqLink = -1;
 		return;
 	}
 	// (in the air on a jump: keep steering for the landing)
