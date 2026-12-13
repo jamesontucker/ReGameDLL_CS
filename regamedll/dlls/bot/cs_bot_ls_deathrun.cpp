@@ -9631,6 +9631,25 @@ int CCSBot::LsDraceRunTick()
 						LsWhy("drace: on to the wall to open it");
 						return -1;
 					}
+					// (a crate standing up on a ledge - badday's start wall stands on a strip 48 over the floor: walked at, the runner met the
+					// strip's side and never the crate, the wall shut the round long - jumped up into it, ducked for a high one)
+					if (r.sacrificeIn && (pev->flags & FL_ONGROUND) && now - r.climbJumpAt > 1.0f)
+					{
+						float rise = lo.z - GetFeetZ();
+						Vector2D toB = (SL.b - pev->origin).Make2D();
+						float tb = toB.Length();
+						float gapC = Q_max(Q_max(lo.x - pev->origin.x, pev->origin.x - hi.x), Q_max(lo.y - pev->origin.y, pev->origin.y - hi.y)) - 16.0f;
+						if (rise > StepHeight && rise <= 58.0f && gapC < 40.0f && tb > 1.0f)
+						{
+							r.climbJumpAt = now;
+							r.lowClimbAt = now;
+							r.blockDir = toB / tb;
+							r.blockUntil = now + 0.7f;
+							if (rise > 36.0f)
+								r.duckUntil = now + 0.8f;
+							LsTraceNote(UTIL_VarArgs("drace: jumps up into the death crate %.0f up to open the wall", rise));
+						}
+					}
 					LsSteer(r.sacrificeIn ? Vector(SL.b.x, SL.b.y, pev->origin.z) : mouth);
 					LsWhy("drace: walks into the death crate to open the wall");
 					return 1;
