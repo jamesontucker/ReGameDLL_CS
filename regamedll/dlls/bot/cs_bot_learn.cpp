@@ -549,7 +549,9 @@ bool CCSBot::LearnStep()
 				// (Loner-Strike, with bot_ls_nav_drop set: the ground search takes the lowest floor unless the next is half a
 				// player higher - under a step that floats (a spiral stair, a catwalk's treads) that's the floor below it, and
 				// the step was never walked onto. The floor a step's reach from this node's height comes first)
-				if (cv_bot_ls_nav_drop.value > 0.0f && to.z < from.z - StepHeight)
+				// (and in Death Race: abo's ramps up to its finish room run over the floor below them with crouch room under - the
+				// ground search took that floor, the step up the ramp read as a wall, and the course never got to the finish)
+				if ((cv_bot_ls_nav_drop.value > 0.0f || LsDraceOn()) && to.z < from.z - StepHeight)
 				{
 					TraceResult up;
 					Vector top(pos.x, pos.y, from.z + JumpCrouchHeight);
