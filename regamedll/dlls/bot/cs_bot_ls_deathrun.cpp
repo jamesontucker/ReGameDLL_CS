@@ -8446,8 +8446,11 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 	// front meet them first - a runner falling behind may end the round with none. The user's call, 2026-12-12)
 	float skill = GetProfile() ? GetProfile()->GetSkill() : 0.5f;
 	bool none = false;
-	(void)leader;
 	float reach = (120.0f + 300.0f * greed) * (0.6f + 0.7f * skill);
+	// (the one out front reaches further for them, racing for the lead with what's on the way: on toronto the back half picked up more
+	// than the front, b82, against the user's crate rule)
+	if (leader)
+		reach *= 1.35f;
 	// (a wall of death crates ahead that only a gun or an HE opens, and neither in hand: an uzi or an HE is worth a
 	// long way, even back a little)
 	float wallNear = -1.0f;
@@ -9460,6 +9463,7 @@ int CCSBot::LsDraceRunTick()
 
 	// where it is in the race (the leader detours less; the far behind fight anyone)
 	float lead = 1e9f;
+	int ahead = 0;	// (runners further on than this one)
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
@@ -9468,8 +9472,11 @@ int CCSBot::LsDraceRunTick()
 		float t = DraceToEnd(p);
 		if (t >= 0.0f)
 			lead = Q_min(lead, t);
+		if (t >= 0.0f && myToEnd >= 0.0f && t < myToEnd - 1.0f)
+			ahead++;
 	}
 	bool leader = myToEnd >= 0.0f && myToEnd <= lead + 1.0f;
+	bool front = myToEnd >= 0.0f && ahead < 3;	// (among the first three)
 	float behind = (myToEnd >= 0.0f && lead < 1e8f) ? myToEnd - lead : 0.0f;
 
 	// the finish: up to the button, look at it, use (any finish button in reach on the way does)
@@ -9797,7 +9804,7 @@ int CCSBot::LsDraceRunTick()
 				if (!rideCol && stalled > 4.0f && now >= r.crateNextAt)
 				{
 					r.crateNextAt = now + 1.0f;
-					int c = LsDraceCratePick(myToEnd, leader, stalled - 4.0f);
+					int c = LsDraceCratePick(myToEnd, front, stalled - 4.0f);
 					if (c >= 0)
 					{
 						Vector clo, chi;
@@ -10090,7 +10097,7 @@ int CCSBot::LsDraceRunTick()
 	if (now >= r.crateNextAt && r.gateWait < 0 && (pev->flags & FL_ONGROUND) && m_lastKnownArea && m_lastKnownArea->Contains(&pev->origin))
 	{
 		r.crateNextAt = now + RANDOM_FLOAT(0.3f, 0.5f);
-		int c = LsDraceCratePick(myToEnd, leader);
+		int c = LsDraceCratePick(myToEnd, front);
 		if (c >= 0)
 		{
 			Vector lo, hi;
