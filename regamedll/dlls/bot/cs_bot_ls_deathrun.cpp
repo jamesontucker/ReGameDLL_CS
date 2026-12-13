@@ -5694,7 +5694,9 @@ static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 	// across its acid: the nav joined pads 225 apart, and pad 213 to 209 over pad 211 between them - runners jumped the whole
 	// way, came down on 211 and walked off it into the acid, held at an edge and then "went for it". No way: the pads a jump
 	// apart are. Worked out once a link a nav. Deathrun's own gaps as they were)
-	if (LsDraceOn() && DraceGapTooFar(fromArea, area))
+	// (a lane - a swim, a dive, a beam, a squeeze - is its own way, made where a body gets: no jump to judge. toronto's swims
+	// across its pool read as a 275 jump over no floor, and no way)
+	if (LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapTooFar(fromArea, area))
 		return -1.0f;
 	return 250.0f + 2.0f * sep;
 }
