@@ -9284,6 +9284,12 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 				s_hopWhy = "someone on the landing";
 				return false;
 			}
+			// (nor one on the way there now, in the air: two off toronto's bank at once met over the acid)
+			if (!(p->pev->flags & FL_ONGROUND) && p->pev->waterlevel < 2 && (p->pev->origin.Make2D() - land).IsLengthLessThan(170.0f))
+			{
+				s_hopWhy = "one in the air before it";
+				return false;
+			}
 		}
 	}
 	s_hopWhy = "";
