@@ -3883,6 +3883,15 @@ static int DraceSwimLanes()
 			if (!b.cells.empty())
 				banks.push_back(b);
 		}
+		if (cv_bot_ls_trace.value >= 2.0f)
+		{
+			int nf = 0;
+			for (char f : freeAt)
+				nf += f;
+			CONSOLE_ECHO("ls_drace swim: water %.0f %.0f %.0f .. %.0f %.0f %.0f, %d death crates, %d of %d spots free, %d banks\n", wlo.x, wlo.y, wlo.z, whi.x, whi.y, whi.z, int(in.size()), nf, nx * ny, int(banks.size()));
+			for (const Bank &b : banks)
+				CONSOLE_ECHO("ls_drace swim:   bank area %d, %d spots\n", s_areas[b.area]->GetID(), int(b.cells.size()));
+		}
 		for (const Bank &A : banks)
 		{
 			// (a flood from all its spots)
@@ -3957,7 +3966,11 @@ static int DraceSwimLanes()
 					return true;
 				};
 				if (!edgeFree(from, way.front()) || !edgeFree(way.back(), to))
+				{
+					if (cv_bot_ls_trace.value >= 2.0f)
+						CONSOLE_ECHO("ls_drace swim: area %d -> %d, the way in or out passes a death crate\n", s_areas[A.area]->GetID(), s_areas[B.area]->GetID());
 					continue;
+				}
 				Squeeze sq;
 				sq.from = A.area;
 				sq.to = B.area;
@@ -10127,6 +10140,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		}
 		bool goForIt = now < r.goForItUntil;
 		bool pastArea = false;
+		bool landRefused = false;	// (Death Race: the hop judged by its landing and not taken)
 		// (only onto a floor that stays put - world or a still brush, not a turning pillar or a train: deathrun_death's start
 		// jumps onto its turning pillars want the area's edge and the full run, 82% -> 53% through its opening with the lip)
 		auto stillFloor = [&](const Vector &at) -> bool {
@@ -10338,6 +10352,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f))
 				{
 					paced = DraceHopLands(bot, r);
+					landRefused = !paced;
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
 					{
 						r.edgeNoteAt = now;
@@ -10431,6 +10446,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// ran off unjumped and burned; stopped short, they back off for another run)
 				if (r.slimeJump)
 					onPace = speed > (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f);
+				// (Death Race: on pace but the hop not taken - someone on the landing, one in the air before it, a landing short: stopped
+				// too, not run on off the lip - toronto's runner at the bank's lip at 126 with a mate on the first pad walked into the acid)
+				if (landRefused && LsDraceOn())
+					onPace = false;
 				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 			}
