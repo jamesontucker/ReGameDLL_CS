@@ -493,6 +493,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		return;
 	if (LsDraceGodLeft(bot) > 1.0f)
 		return;	// (godmode: they're nothing)
+	bool LsRideBusy(CBasePlayer *bot);
+	if (LsRideBusy(bot))
+		return;	// (on a lift's ride: the ride code's moves)
 	bool LsDrHurdleOn(int idx);
 	if (LsDrHurdleOn(bot->entindex()))
 		return;	// (a duck-jump over them: the jump's own line)

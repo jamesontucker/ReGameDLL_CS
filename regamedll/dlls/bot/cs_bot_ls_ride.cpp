@@ -1037,6 +1037,21 @@ bool LsRideLink(const CNavArea *area, const CNavArea *fromArea)
 	return fromArea && LinkOf(area, fromArea) >= 0;
 }
 
+// (Death Race's course build: the ride links as they stand now, as a number that changes when they do - 0 with none read yet.
+// A course built before the rides were read has no way down jailbreak_b2's lift; it's built again once they are)
+unsigned int LsRideLinkSig()
+{
+	if (!LsRideOn() || !Ready() || s_links.empty())
+		return 0;
+	unsigned int h = 2166136261u;
+	for (const Link &l : s_links)
+	{
+		h = (h ^ unsigned(l.aFrom)) * 16777619u;
+		h = (h ^ unsigned(l.aTo)) * 16777619u;
+	}
+	return h ? h : 1;
+}
+
 struct RBot;
 static float LinkCost(CCSBot *bot, int k);
 
