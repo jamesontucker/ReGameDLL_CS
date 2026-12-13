@@ -5606,6 +5606,40 @@ static bool DraceGapTooFar(const CNavArea *fromArea, const CNavArea *area)
 	return tooFar;
 }
 
+// (Death Race: anywhere under a jump's line with no floor within a fall that's survived, or a hurt or slime on the floor there)
+static bool DraceGapOverDeath(const CNavArea *fromArea, const CNavArea *area)
+{
+	using namespace LsDr;
+	static std::map<std::pair<const CNavArea *, const CNavArea *>, bool> s_cache;
+	static int s_cacheFor = -1;
+	if (s_cacheFor != g_lsNavLoads)
+	{
+		s_cacheFor = g_lsNavLoads;
+		s_cache.clear();
+	}
+	auto key = std::make_pair(fromArea, area);
+	auto it = s_cache.find(key);
+	if (it != s_cache.end())
+		return it->second;
+	Vector bc = *area->GetCenter(), pa, pb;
+	fromArea->GetClosestPointOnArea(&bc, &pa);
+	area->GetClosestPointOnArea(&pa, &pb);
+	float len = (pb - pa).Make2D().Length(), low = Q_min(pa.z, pb.z);
+	bool death = false;
+	for (float t = 8.0f; t < len - 4.0f && !death; t += 8.0f)
+	{
+		float f = t / len;
+		Vector m(pa.x + (pb.x - pa.x) * f, pa.y + (pb.y - pa.y) * f, Q_max(pa.z, pb.z) + 8.0f);
+		float gz;
+		Vector gn;
+		bool floor = GroundBelow(m, 8.0f + 260.0f + (m.z - low), &gz, &gn);
+		int w = floor ? LsDraceWater(Vector(m.x, m.y, gz + 4.0f)) : 0;
+		death = !floor || w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(m.x, m.y, gz));
+	}
+	s_cache[key] = death;
+	return death;
+}
+
 static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea);
 bool LsDrLaneLink(const CNavArea *from, const CNavArea *to);
 // (Death Race: into a pool with death crates under its surface other than along a swim lane - off the bank anywhere, down
@@ -5704,6 +5738,10 @@ static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 	// across its pool read as a 275 jump over no floor, and no way)
 	if (LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapTooFar(fromArea, area))
 		return -1.0f;
+	// (Death Race: a jump over a pit or a hurt is a risk a person takes only when there's no way round - toronto's corner jump from its
+	// top walkway into the big room's middle column, over the 700-deep pit, beat the walk round its end; five died on it in M1)
+	if (LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapOverDeath(fromArea, area))
+		return 1500.0f + 250.0f + 2.0f * sep;
 	return 250.0f + 2.0f * sep;
 }
 
@@ -9191,6 +9229,11 @@ void CCSBot::LsDrPathTick()
 				}
 			}
 		}
+		// (Death Race: a gap a few big areas on, its takeoff far off - not armed yet: armed, the runner steers straight at its landing.
+		// Toronto's runners in the big area by its pool had the first pad's hop, 750 away past two corners, armed and pushed at the
+		// wall toward it, backing off for a run-up, 4-7 stuck there a round. The path walks them to it first)
+		if (LsDraceOn() && i > m_pathIndex && !climb && (pev->origin - takeoff).Make2D().IsLengthGreaterThan(400.0f))
+			break;
 		// (Death Race: into water with death crates under it - toronto's pool: a slant off the lip down to the gap's floor between
 		// them crossed a crate's corner on the way down. Straight in along the link's own way, from the bank's edge level with the
 		// middle of the area below, into the middle of it)
@@ -9253,7 +9296,10 @@ void CCSBot::LsDrPathTick()
 		// cross a hole on the way - temple's top corridor starts off the strip's head, and runners armed for its first gap
 		// from there ran the diagonal over the lava beside the corridor; every one of them that got that far, 24 of 24.
 		// Until the way to the edge is straight floor, the path walks it; on the takeoff's floor it always is)
-		if (!onA && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
+		// (Death Race: on the takeoff's floor too - a slant jump's landing isn't ahead of the edge, and the straight line to it leaves
+		// the floor beside the takeoff: toronto's top walkway has a corner jump into its big room's middle column, and runners steered
+		// at its landing from the walkway walked off its side into the 700-deep pit, five in a round, M1)
+		if ((!onA || LsDraceOn()) && !LsDrFloorAlong(pev->origin, land, d, edgeAlong))
 		{
 			// (to a spot on the jump's own line a few steps short of the edge, where the way there is floor: from the side at
 			// full speed, deathrun_death's runners came across its narrow takeoff strip too late to turn and ran on off the
@@ -9517,6 +9563,13 @@ void CCSBot::LsDrPathTick()
 					LsSteer(pev->origin - Vector(d.x * 48.0f, d.y * 48.0f, 0.0f));
 				return;
 			}
+		}
+		if (LsDraceOn() && cv_bot_ls_trace.value > 0.0f && ((r.landing - land).IsLengthGreaterThan(8.0f) || now - r.armedAt > 1.0f))
+		{
+			char note[200];
+			Q_snprintf(note, sizeof(note), "drace: gap armed link %d -> %d, takeoff %.0f %.0f, land %.0f %.0f %.0f, %.0f away, on its floor %d, pace %.0f", A->GetID(), B->GetID(),
+				takeoff.x, takeoff.y, land.x, land.y, land.z, (takeoff - pev->origin).Make2D().Length(), onA ? 1 : 0, climb ? 150.0f : r.paceCached);
+			LsTraceNote(note);
 		}
 		r.gapArmed = true;
 		r.hopSpeed = climb ? 150.0f : r.paceCached;
