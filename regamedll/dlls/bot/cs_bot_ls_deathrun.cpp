@@ -2461,6 +2461,33 @@ static Vector DoorWaitSpot(int link, const Vector &from)
 	return spot;
 }
 
+// (Death Race) through the door already: on the course's far side of its plane by more than a body - jailbreak_b2's runners
+// ducked through the touch door at the top of its tower as it came down, and waited for it from the far side, the round out
+static bool DracePastDoor(int link, const Vector &o)
+{
+	if (link < 0 || size_t(link) >= s_doorLinks.size())
+		return false;
+	const DoorLink &dl = s_doorLinks[link];
+	CBaseEntity *pDoor = dl.door;
+	if (!pDoor || dl.from < 0 || dl.to < 0 || size_t(dl.from) >= s_toEnd.size() || size_t(dl.to) >= s_toEnd.size())
+		return false;
+	float ef = s_toEnd[dl.from], et = s_toEnd[dl.to];
+	if (ef < 0.0f || et < 0.0f || ef == et)
+		return false;
+	int fwd = et < ef ? dl.to : dl.from;
+	Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+	if (FClassnameIs(pDoor->pev, "func_door"))
+	{
+		Vector shift = pDoor->pev->origin - static_cast<CBaseToggle *>(pDoor)->m_vecPosition1;
+		lo = lo - shift;
+		hi = hi - shift;
+	}
+	Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+	int ax = size.x < size.y ? 0 : 1;
+	float sign = (*s_areas[fwd]->GetCenter())[ax] < mid[ax] ? -1.0f : 1.0f;
+	return (o[ax] - mid[ax]) * sign > size[ax] * 0.5f + 24.0f && Q_fabs(o.z - HalfHumanHeight - lo.z) < 48.0f;
+}
+
 static std::vector<Death> s_deaths;
 static int s_endIdx = -1, s_startIdx = -1, s_tStartIdx = -1;
 static Vector s_end;
@@ -6158,6 +6185,11 @@ bool CCSBot::LsDrTick()
 	// a shut door on the way: the button that opens it (one runner at a time: the nearest), else a wait
 	if (r.openDoor >= int(s_doorLinks.size()))
 		r.openDoor = -1;
+	if (r.openDoor >= 0 && LsDraceOn() && DracePastDoor(r.openDoor, pev->origin))
+	{
+		r.openDoor = -1;
+		r.moveState = -1.0f;	// (back on the course)
+	}
 	if (r.openDoor >= 0)
 	{
 		const DoorLink &dl = s_doorLinks[r.openDoor];
@@ -8319,6 +8351,42 @@ void CCSBot::LsDrPathTick()
 					continue;
 				if (sqWas != sq || r.sqAt < 0 || r.sqAt >= int(q.pts.size()))
 				{
+					// (back on a lane it was part way along - a door's wait or a crate's detour took a tick: on from where it is on
+					// it, not from its start. jailbreak_b2's slalom of death crates across its top corridor: runners half way down it
+					// turned back for its start, or, more than 250 from it, dropped the lane and walked into the crates)
+					int resume = 0;
+					float resumeD = (pev->origin - q.pts[0]).Make2D().Length();
+					for (size_t t = 0; t + 1 < q.pts.size(); t++)
+					{
+						Vector2D a2 = q.pts[t].Make2D(), ab = q.pts[t + 1].Make2D() - a2;
+						float len2 = ab.LengthSquared();
+						float u = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(pev->origin.Make2D() - a2, ab) / len2)) : 1.0f;
+						float d = (pev->origin.Make2D() - (a2 + ab * u)).Length();
+						if (d < resumeD - 0.5f && Q_fabs(q.pts[t + 1].z - GetFeetZ()) < 40.0f)
+						{
+							resumeD = d;
+							resume = int(t) + 1;
+						}
+					}
+					// (straight on to that point only clear of the death crates: else an earlier one, back to the start)
+					for (; resume > 0; resume--)
+					{
+						Vector2D d2 = (q.pts[resume] - pev->origin).Make2D();
+						float dl = d2.Length();
+						bool clear = true;
+						for (float f = 0.0f; clear && f <= dl; f += 6.0f)
+						{
+							Vector2D p2 = pev->origin.Make2D() + d2 * (dl > 1.0f ? f / dl : 0.0f);
+							clear = !LsDraceNearDeath(Vector(p2.x, p2.y, GetFeetZ()), 1.5f);
+						}
+						if (clear)
+							break;
+					}
+					if (resume > 0)
+					{
+						r.sqAt = resume;
+						goto sqResumed;
+					}
 					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f))
 						continue;	// (further on: not a jump)
 					// (and its start in reach in a straight line - not through a wall: jailbreak_b2's runners in their cells
@@ -8330,6 +8398,7 @@ void CCSBot::LsDrPathTick()
 						continue;	// (the path on to its start first)
 					r.sqAt = 0;
 				}
+			sqResumed:
 				r.sqLink = sq;
 				// (on to the next point when at this one - in a tight lane, nearer, or when past it along its segment)
 				float reach = q.room < 8.0f ? 6.0f : 14.0f;
@@ -8604,7 +8673,26 @@ void CCSBot::LsDrPathTick()
 						// for it to open - jailbreak_b2's start doors open into the tower across the way to its staircase)
 						CBaseEntity *pHitDoor = CBaseEntity::Instance(tr.pHit);
 						Vector ra, rb;
-						if (LsDraceOn() && pHitDoor && static_cast<CBaseToggle *>(pHitDoor)->m_toggle_state == TS_AT_TOP && !DraceOpenDoorAcross(A, B, &ra, &rb))
+						// (a sliding door open with room under or beside it - jailbreak_b2's touch door at the top of its tower rises 56, ducked
+						// under: no leaf to go round - through where there's room, ducked if that's all, as for a door seen opening)
+						if (LsDraceOn() && pHitDoor && FClassnameIs(pHitDoor->pev, "func_door") && static_cast<CBaseToggle *>(pHitDoor)->m_toggle_state == TS_AT_TOP)
+						{
+							int dk = LsDrDoorLinkFor(tr.pHit);
+							Vector through;
+							bool duck = false;
+							if (dk >= 0 && DoorGap(dk, pev->origin, &through, &duck))
+							{
+								r.doorLink = dk;
+								r.doorThrough = through;
+								r.doorThroughUntil = now + 2.0f;
+								r.doorDuck = duck;
+								LsSteer(through);
+								r.goalBy = "through the door"; r.goalByAt = now;
+								LsWhy("deathrun: door open");
+								return;
+							}
+						}
+						if (LsDraceOn() && pHitDoor && !FClassnameIs(pHitDoor->pev, "func_door") && static_cast<CBaseToggle *>(pHitDoor)->m_toggle_state == TS_AT_TOP && !DraceOpenDoorAcross(A, B, &ra, &rb))
 						{
 							// (open, a way round its leaf's end: along that way, not straight at the leaf - jailbreak_b2's runners pushed on
 							// the start door's south leaf, the way round it a body's width south of where they pressed)
