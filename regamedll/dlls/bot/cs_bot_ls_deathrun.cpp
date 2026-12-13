@@ -2063,6 +2063,16 @@ static float CrateLinkExtra(int i, int j)
 	// into the slime pool under the landing, not onto the landing; abo's pool has no other way and stays the course)
 	if (j >= 0 && size_t(j) < s_areas.size() && ::LsDraceAreaWet(s_areas[j]) && !(i >= 0 && size_t(i) < s_areas.size() && ::LsDraceAreaWet(s_areas[i])))
 		return 3000.0f;
+	// (down into a pool with death crates under its surface, not along a swim lane: the course goes along a lane - toronto's
+	// went to the pool floor's areas among its crates, and the runners jumped in for them)
+	if (j >= 0 && size_t(j) < s_crateFloor.size() && s_crateFloor[j] && !(i >= 0 && size_t(i) < s_crateFloor.size() && s_crateFloor[i]))
+	{
+		bool lane = false;
+		for (const Squeeze &q : s_squeezes)
+			lane = lane || (q.from == i && q.to == j);
+		if (!lane)
+			return 3000.0f;
+	}
 	int k = CrateLinkOf(i, j);
 	if (k < 0)
 		return 0.0f;
