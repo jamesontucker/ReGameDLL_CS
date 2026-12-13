@@ -2083,7 +2083,7 @@ struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; };	//
 static std::vector<Squeeze> s_squeezes;
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
-struct LadderLink { int from, to; Vector foot, top; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
+struct LadderLink { int from, to; Vector foot, top, lo, hi; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
 static std::vector<LadderLink> s_ladders;
 static std::vector<Finish> s_finish;
 static int s_finishPick = -1;
@@ -4186,6 +4186,8 @@ static int DraceLadderLinks(size_t n)
 		ll.from = foot;
 		ll.to = top;
 		ll.foot = Vector(Q_max(lo.x, Q_min(footAt.x, hi.x)), Q_max(lo.y, Q_min(footAt.y, hi.y)), footAt.z);
+		ll.lo = lo;
+		ll.hi = hi;
 		Vector2D in = (*s_areas[top]->GetCenter() - topAt).Make2D();
 		ll.top = topAt + (in.IsLengthGreaterThan(1.0f) ? Vector(in.x, in.y, 0.0f).Normalize() * 24.0f : Vector(0, 0, 0));
 		if (!linked)
@@ -8906,8 +8908,21 @@ void CCSBot::LsDrPathTick()
 					{
 						r.gapArmed = false;
 						Vector top = ll.top;
-						LsSteer(top);
-						SetLookAt("Loner-Strike: up the ladder", &top, PRIORITY_HIGH, 0.3f);
+						// (facing the ladder, looking up it, till the feet are at its top; then off onto the floor there - calle's plank
+						// is beside the ladder's top, not up its face: steered at the plank all the way, runners slid along the
+						// ladder off its end and down again)
+						if (GetFeetZ() < ll.hi.z - 6.0f)
+						{
+							Vector lc((ll.lo.x + ll.hi.x) * 0.5f, (ll.lo.y + ll.hi.y) * 0.5f, pev->origin.z);
+							Vector up(lc.x, lc.y, pev->origin.z + 160.0f);
+							LsSteer(lc);
+							SetLookAt("Loner-Strike: up the ladder", &up, PRIORITY_HIGH, 0.3f);
+						}
+						else
+						{
+							LsSteer(top);
+							SetLookAt("Loner-Strike: off the ladder", &top, PRIORITY_HIGH, 0.3f);
+						}
 						LsWhy("drace: up the ladder");
 						return;
 					}
