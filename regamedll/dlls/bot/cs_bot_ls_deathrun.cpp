@@ -8391,27 +8391,21 @@ void CCSBot::LsDrPathTick()
 				// (who's further along: the way left to the lane's end, from where each one is - not the point each one's
 				// steering for, which runs ahead of one pushed back behind another: two at simple's 64-unit gap waited on
 				// each other, the one in front for the one behind it)
-				// (and from where each one really is on the lane - its nearest point on the lane's line - not the point it steers for:
-				// one pushed back off the line with its point well on read "ahead" of the one really in front, and toronto's two at its
-				// maze's top lane each let the other go first for minutes)
-				auto left = [&q](const Vector &at, int) {
-					float best = 1e18f, rest = 0.0f;
-					for (size_t t = 0; t + 1 < q.pts.size(); t++)
-					{
-						Vector2D a = q.pts[t].Make2D(), ab = q.pts[t + 1].Make2D() - a;
-						float l2 = ab.x * ab.x + ab.y * ab.y;
-						float f = l2 > 0.01f ? Q_max(0.0f, Q_min(1.0f, DotProduct(at.Make2D() - a, ab) / l2)) : 0.0f;
-						Vector2D pr = a + ab * f;
-						float d2 = (at.Make2D() - pr).LengthSquared();
-						if (d2 < best)
-						{
-							best = d2;
-							rest = (q.pts[t + 1].Make2D() - pr).Length();
-							for (size_t u = t + 1; u + 1 < q.pts.size(); u++)
-								rest += (q.pts[u + 1] - q.pts[u]).Make2D().Length();
-						}
-					}
-					return rest;
+				// (ties to the lower index: toronto's two at its maze's top lane each let the other go first for minutes)
+				auto left = [&q](const Vector &at, int k) {
+					// (on the segment it's walking - into its point k - from where it really is along that segment; a body not in yet
+					// (k 0) is the whole lane plus its way to the mouth behind everyone in it: projected onto the whole line, runners still
+					// coming to the mouth read as far along it, and simple's field locked up with everyone letting someone go first)
+					k = Q_max(0, Q_min(k, int(q.pts.size()) - 1));
+					float rest = 0.0f;
+					for (size_t u = size_t(k); u + 1 < q.pts.size(); u++)
+						rest += (q.pts[u + 1] - q.pts[u]).Make2D().Length();
+					if (k == 0)
+						return rest + (at - q.pts[0]).Make2D().Length();
+					Vector2D a = q.pts[k - 1].Make2D(), ab = q.pts[k].Make2D() - a;
+					float l2 = ab.x * ab.x + ab.y * ab.y;
+					float f = l2 > 0.01f ? Q_max(0.0f, Q_min(1.0f, DotProduct(at.Make2D() - a, ab) / l2)) : 1.0f;
+					return rest + (q.pts[k].Make2D() - (a + ab * f)).Length();
 				};
 				float mineLeft = left(pev->origin, r.sqAt);
 				bool queue = false;
