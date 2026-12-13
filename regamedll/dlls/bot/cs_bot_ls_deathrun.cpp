@@ -1990,7 +1990,7 @@ struct CrateLink
 	float latLo = 0.0f, latHi = 0.0f, floorZ = 0.0f;
 	Vector a, b;				// its line, floor to floor (walked straight once the crates are gone)
 };
-struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false; };	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
+struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
@@ -3613,6 +3613,166 @@ static int DraceSlimeBeams()
 	return made;
 }
 
+// Death Race: down through deep water - abo's water pool has an 80-unit hole in its floor, and the floor under it is where the
+// course goes on: the nav has no areas in the water, so the course ended on the ledge above it. Each func_water of water (not
+// slime or lava) at least 64 deep: the holes in its floor a hull drops through to a floor with an area at most 400 below (a
+// fall of that does about 40), and the areas round the pool a runner gets into the water from - its edge at the surface, or
+// above it by up to 300 (landing in water hurts nothing). Linked as a lane: to the water, over the hole at the surface, then
+// no keys - a body sinks in water - down through it (LsDrPathTick; LsDraceDrive doesn't swim it up)
+static int DraceWaterDives()
+{
+	int made = 0;
+	for (CBaseEntity *pW = nullptr; (pW = UTIL_FindEntityByClassname(pW, "func_water")) != nullptr && s_squeezes.size() < 640;)
+	{
+		Vector wlo = pW->pev->absmin, whi = pW->pev->absmax;
+		if (whi.z - wlo.z < 64.0f)
+			continue;
+		Vector wmid((wlo.x + whi.x) * 0.5f, (wlo.y + whi.y) * 0.5f, whi.z - 2.0f);
+		if (LsDraceWater(wmid) != CONTENTS_WATER)
+			continue;
+		// (the holes: spots whose floor is far under the pool's bottom, with room for a hull, grouped)
+		struct Hole { float x = 0, y = 0, n = 0, floor = 0; int area = -1; };
+		std::vector<Hole> holes;
+		int why[6] = {};
+		for (float y = wlo.y + 16.0f; y < whi.y - 8.0f; y += 16.0f)
+			for (float x = wlo.x + 16.0f; x < whi.x - 8.0f; x += 16.0f)
+			{
+				TraceResult tr;
+				Vector top(x, y, wlo.z + 24.0f);
+				// (crates in the shaft break as a body falls onto them - abo's hole has a frost crate in it and a random one at its
+				// foot: looked past; a death crate there is no way down)
+				edict_t *ign = nullptr;
+				bool deathIn = false;
+				for (int tries = 0; tries < 4; tries++)
+				{
+					UTIL_TraceHull(top, Vector(x, y, wlo.z - 460.0f), ignore_monsters, human_hull, ign, &tr);
+					int ck = (tr.pHit && !FNullEnt(tr.pHit) && tr.flFraction < 1.0f) ? LsDraceCrateOf(tr.pHit) : -1;
+					if (ck < 0)
+						break;
+					if (LsDraceCrateKind(ck) == LSC_DEATH)
+					{
+						deathIn = true;
+						break;
+					}
+					ign = tr.pHit;
+					top = tr.vecEndPos - Vector(0, 0, 1.0f);
+				}
+				if (deathIn)
+					continue;
+				if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+				{
+					why[0]++;
+					continue;
+				}
+				float floor = tr.vecEndPos.z - HalfHumanHeight;
+				if (floor > wlo.z - 96.0f || floor < wlo.z - 400.0f || DeadlyAt(s_hurts, Vector(x, y, floor)))
+				{
+					why[1]++;
+					continue;
+				}
+				int w = LsDraceWater(Vector(x, y, floor + 2.0f));
+				if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+					continue;
+				Vector body(x, y, floor + HalfHumanHeight + 1.0f);
+				CNavArea *A = TheNavAreaGrid.GetNavArea(&body, 60.0f);
+				int ia = A ? Index(A) : -1;
+				if (ia < 0 || s_deadly[ia] || Q_fabs(A->GetZ(&body) - floor) > 18.0f)
+				{
+					why[2]++;
+					continue;
+				}
+				Hole *h = nullptr;
+				for (Hole &o : holes)
+					if (Q_fabs(o.x / o.n - x) < 64.0f && Q_fabs(o.y / o.n - y) < 64.0f && Q_fabs(o.floor - floor) < 40.0f)
+					{
+						h = &o;
+						break;
+					}
+				if (!h)
+				{
+					holes.push_back(Hole());
+					h = &holes.back();
+					h->floor = floor;
+					h->area = ia;
+				}
+				h->x += x;
+				h->y += y;
+				h->n += 1.0f;
+			}
+		if (cv_bot_ls_trace.value >= 2.0f)
+			CONSOLE_ECHO("ls_drace dive: water %.0f %.0f %.0f .. %.0f %.0f %.0f, %d holes (no floor %d, floor height %d, no area %d)\n", wlo.x, wlo.y, wlo.z, whi.x, whi.y, whi.z, int(holes.size()), why[0], why[1], why[2]);
+		if (holes.empty())
+			continue;
+		// (the ways in: areas by the pool, at its surface or above it)
+		for (size_t ia = 0; ia < s_areas.size(); ia++)
+		{
+			CNavArea *E = s_areas[ia];
+			if (s_deadly[ia])
+				continue;
+			const Extent *ex = E->GetExtent();
+			float gx = Q_max(0.0f, Q_max(wlo.x - ex->hi.x, ex->lo.x - whi.x)), gy = Q_max(0.0f, Q_max(wlo.y - ex->hi.y, ex->lo.y - whi.y));
+			if (gx > 40.0f || gy > 40.0f || (gx <= 0.0f && gy <= 0.0f))
+				continue;	// (by it, not over it)
+			Vector c = *E->GetCenter();
+			if (c.z < whi.z - 24.0f || c.z > whi.z + 300.0f)
+				continue;
+			for (const Hole &h : holes)
+			{
+				Vector hc(h.x / h.n, h.y / h.n, wlo.z);
+				int ib = h.area;
+				if (ib == int(ia) || E->IsConnected(s_areas[ib], NUM_DIRECTIONS))
+					continue;
+				// (into the water from the area's edge nearest the hole: the edge point, then a step out over the water)
+				Vector edge;
+				E->GetClosestPointOnArea(&hc, &edge);
+				Vector2D out = (hc - edge).Make2D();
+				if (out.Length() < 1.0f)
+					continue;
+				out = out.Normalize();
+				Vector over(edge.x + out.x * 40.0f, edge.y + out.y * 40.0f, whi.z - 8.0f);
+				if (LsDraceWater(over) != CONTENTS_WATER)
+				{
+					// (the step out over the water isn't over it: further out, a little)
+					over = Vector(edge.x + out.x * 72.0f, edge.y + out.y * 72.0f, whi.z - 8.0f);
+					if (LsDraceWater(over) != CONTENTS_WATER)
+					{
+						if (cv_bot_ls_trace.value >= 2.0f)
+							CONSOLE_ECHO("ls_drace dive: area %d, no water out from its edge %.0f %.0f\n", E->GetID(), edge.x, edge.y);
+						continue;
+					}
+				}
+				// (nothing in the way at the surface from there to over the hole)
+				TraceResult tr;
+				Vector surf(hc.x, hc.y, whi.z - 8.0f);
+				UTIL_TraceHull(over, surf, ignore_monsters, head_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.flFraction < 1.0f)
+				{
+					if (cv_bot_ls_trace.value >= 2.0f)
+						CONSOLE_ECHO("ls_drace dive: area %d, the swim to the hole blocked (%s %.2f)\n", E->GetID(), tr.fStartSolid ? "start solid" : "hit", tr.flFraction);
+					continue;
+				}
+				Squeeze sq;
+				sq.from = int(ia);
+				sq.to = ib;
+				sq.dive = true;
+				sq.room = 64.0f;
+				sq.pts.push_back(edge);
+				sq.pts.push_back(over);
+				sq.pts.push_back(surf);
+				sq.pts.push_back(Vector(hc.x, hc.y, h.floor));
+				NavDirType dir = Q_fabs(hc.x - edge.x) > Q_fabs(hc.y - edge.y) ? (hc.x > edge.x ? EAST : WEST) : (hc.y > edge.y ? SOUTH : NORTH);
+				E->ConnectTo(s_areas[ib], dir);
+				s_out[ia].push_back(ib);
+				s_squeezes.push_back(sq);
+				made++;
+				if (cv_bot_ls_trace.value >= 2.0f)
+					CONSOLE_ECHO("ls_drace dive: area %d -> %d through the hole at %.0f %.0f (floor %.0f), %d spots\n", E->GetID(), s_areas[ib]->GetID(), hc.x, hc.y, h.floor, int(h.n));
+			}
+		}
+	}
+	return made;
+}
+
 // Death Race: pushes as ways - from each floor under a trigger_push (always on) to the floor it throws you onto, one way;
 // walked into at its middle (LsDrPathTick), then the push does the rest
 static int DracePushLinks(size_t n)
@@ -4330,6 +4490,9 @@ static void Build()
 		int beams = DraceSlimeBeams();
 		if (beams)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d walks over slime or lava linked across (the nav had no areas on them)\n", beams);
+		int dives = DraceWaterDives();
+		if (dives)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d ways down through deep water to a hole in its floor\n", dives);
 		DraceCrateLinks(n);
 		int laddered = DraceLadderLinks(n);
 		if (laddered)
@@ -6074,6 +6237,49 @@ int CCSBot::LsDraceRunTick()
 	int here = Index(m_lastKnownArea ? m_lastKnownArea : AreaAt(pev->origin));
 	float myToEnd = here >= 0 ? s_toEnd[here] : -1.0f;
 
+	// (on dry floor past a slime pool's lip where the nav has no area - abo's first pit's far lip is 25 short of its floor's area -
+	// the last area known is still the pool's, and the path from it ran the runner back off the lip into the slime it had just
+	// jumped: the dry area next to the pool it stands by is where it is)
+	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea)
+	{
+		int wetHere = LsDraceAreaWet(m_lastKnownArea);
+		int feetWet = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
+		if ((wetHere == CONTENTS_SLIME || wetHere == CONTENTS_LAVA) && feetWet != CONTENTS_SLIME && feetWet != CONTENTS_LAVA && here >= 0 && size_t(here) < s_out.size())
+		{
+			CNavArea *best = nullptr;
+			float bestD = 64.0f;
+			for (int nb : s_out[here])
+			{
+				if (nb < 0 || size_t(nb) >= s_areas.size())
+					continue;
+				CNavArea *B = s_areas[nb];
+				int w = LsDraceAreaWet(B);
+				if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+					continue;
+				Vector cp;
+				B->GetClosestPointOnArea(&pev->origin, &cp);
+				float d = (cp - pev->origin).Make2D().Length();
+				if (d < bestD && Q_fabs(cp.z - GetFeetZ()) < 20.0f)
+				{
+					bestD = d;
+					best = B;
+				}
+			}
+			if (best)
+			{
+				m_lastKnownArea = best;
+				here = Index(best);
+				myToEnd = here >= 0 ? s_toEnd[here] : -1.0f;
+				if (HasPath() && m_pathIndex < m_pathLength && m_path[m_pathIndex].area)
+				{
+					int wp = LsDraceAreaWet(m_path[m_pathIndex].area);
+					if (wp == CONTENTS_SLIME || wp == CONTENTS_LAVA)
+						DestroyPath();
+				}
+			}
+		}
+	}
+
 	// (up again once through a low hole)
 	if (r.holeDuckUntil > 0.0f && now > r.holeDuckUntil)
 	{
@@ -6173,7 +6379,10 @@ int CCSBot::LsDraceRunTick()
 			LsWhy("drace: on for the slime jump");
 			return 1;
 		}
-		if (!crateRun && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
+		// (with a godmode crate's seconds on, slime and lava are nothing: waded through on the course, no jump - abo's lower
+		// pools are laid out for that, a godmode crate before each)
+		bool godWade = LsDraceGodLeft(this) > 2.5f;
+		if (!crateRun && !godWade && !(wet == CONTENTS_SLIME || wet == CONTENTS_LAVA) && HasPath() && m_pathIndex < m_pathLength && m_lastKnownArea
 			&& (pev->flags & FL_ONGROUND))
 		{
 			// (the first wet area a few steps on, not only the next: abo's pit is reached down a ramp whose areas' middles
@@ -6320,8 +6529,10 @@ int CCSBot::LsDraceRunTick()
 					float lipA = 0.0f, landA = 0.0f, hdz = 0.0f;
 					bool hull = DraceSlimeHull(takeoff, d, edict(), &lipA, &landA, &hdz);
 					float travel = landA - lipA;
-					float tTuck = (268.3f + sqrtf(Q_max(0.0f, 268.3f * 268.3f - 1600.0f * (hdz - 18.0f)))) / 800.0f;
-					float cmdStep = paceCan * 0.015f + 1.0f;	// (a frame's travel near the lip, LsDrFast)
+					// (a gravity crate's lighter fall carries further: the jump's lift is the same, its fall slower)
+					float grav = 800.0f * (pev->gravity > 0.05f ? pev->gravity : 1.0f);
+					float tTuck = (268.3f + sqrtf(Q_max(0.0f, 268.3f * 268.3f - 2.0f * grav * (hdz - 18.0f)))) / grav;
+					float cmdStep = paceCan * Q_max(0.01f, gpGlobals->frametime) * 1.2f + 0.5f;	// (the press window: a frame's travel and a bit near the lip, LsDrFast)
 					float sk = LsSkill(), ag = LsAggro();
 					float spare = paceCan * tTuck - travel - cmdStep;
 					float want = 4.0f + 22.0f * (1.0f - sk) * (1.0f - 0.5f * ag);
@@ -6368,7 +6579,8 @@ int CCSBot::LsDraceRunTick()
 						{
 							r.crateNextAt = now + 0.8f;
 							int c = LsDraceCratePick(myToEnd, false);
-							if (c >= 0 && LsDraceCrateKind(c) == LSC_SPEED)
+							int ck = c >= 0 ? LsDraceCrateKind(c) : -1;
+							if (ck == LSC_SPEED || ck == LSC_GOD || ck == LSC_GRAVITY)
 							{
 								Vector clo, chi;
 								LsDraceCrateBox(c, &clo, &chi);
@@ -6379,7 +6591,7 @@ int CCSBot::LsDraceRunTick()
 								Run();
 								r.crateGoal = c;
 								r.crateUntil = now + (to - pev->origin).Length() / 200.0f + 3.0f;
-								LsTraceNote("drace: back for a speed crate to jump the slime");
+								LsTraceNote(ck == LSC_GOD ? "drace: back for a godmode crate to wade the slime" : ck == LSC_GRAVITY ? "drace: back for a gravity crate to jump the slime" : "drace: back for a speed crate to jump the slime");
 								return 0;
 							}
 						}
@@ -6461,7 +6673,8 @@ int CCSBot::LsDraceRunTick()
 						{
 							r.slimeEarlyAt = now;
 							float e = 1.0f - sk;
-							r.slimeEarly = RANDOM_FLOAT(0.0f, 16.0f * e * e * (0.6f + 0.6f * ag));
+							// (most take it from the lip; now and then one goes a stride early - weak ones often, top ones hardly)
+							r.slimeEarly = RANDOM_FLOAT(0.0f, 1.0f) < (0.03f + 0.55f * e * e) * (0.6f + 0.6f * ag) ? RANDOM_FLOAT(4.0f, 14.0f) : 0.0f;
 						}
 						// (no wait left over from before the crate: the slide brake short of a lip for a runner told to wait
 						// pushed abo's runners back off the lip at 320, the jump key cleared, again and again)
@@ -7730,6 +7943,21 @@ void CCSBot::LsDrPathTick()
 						r.landing = Vector(t.x, t.y, q.pts[r.sqAt].z);
 					}
 				}
+				// (a dive: over the hole, no keys - a body sinks in water - down through it, looking down at it)
+				if (q.dive && r.sqAt >= 3)
+				{
+					r.gapArmed = true;
+					r.tele = true;
+					r.hopSpeed = 120.0f;
+					r.climb = false;
+					r.armedAt = now;
+					r.jumpedAt = -9.0f;
+					r.landing = q.pts[3];
+					r.holdLook = q.pts[3];
+					LsSteer(r.landing);
+					LsWhy("drace: dives for the hole");
+					return;
+				}
 				r.gapArmed = true;
 				r.tele = true;
 				// (slower between them - the narrower, the slower: a run's momentum carries a hull into one)
@@ -8307,6 +8535,15 @@ void CCSBot::LsDrPathTick()
 				s_jumpSpeed = 0.0f;
 				if (ok && !DrOff(16777216) && l2.z < land.z - StepHeight)
 					ok = false;	// (came down below where it's going: not this pace)
+				// (Death Race: nor a pace that comes down by a death crate, or flies the body past one - toronto's drop from its
+				// walkway into the crate corridor at a full run carried runners into the crate wall beyond the landing)
+				if (ok && LsDraceOn())
+					for (float t = 0.0f; t <= 1.0f && ok; t += 0.125f)
+					{
+						Vector q(takeoff.x + (l2.x - takeoff.x) * t, takeoff.y + (l2.y - takeoff.y) * t, l2.z);
+						if (LsDraceNearDeath(q, 20.0f))
+							ok = false;
+					}
 				if (ok)
 				{
 					r.paceCached = sp;
@@ -8837,17 +9074,31 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 		return false;
 	float feet = bot->pev->origin.z - HalfHumanHeight;
 	float dz = r.landing.z - feet - (r.duckJump ? 18.0f : 0.0f);
-	float disc = 268.3f * 268.3f - 1600.0f * dz;
+	float grav = 800.0f * (bot->pev->gravity > 0.05f ? bot->pev->gravity : 1.0f);
+	float disc = 268.3f * 268.3f - 2.0f * grav * dz;
 	if (disc < 0.0f)
 		return false;
-	float tAir = (268.3f + sqrtf(disc)) / 800.0f;
-	Vector2D u = v / sp;
-	for (float e : { 0.0f, -10.0f, 10.0f })
+	float tAir = (268.3f + sqrtf(disc)) / grav;
+	Vector2D u = v / sp, side(-u.y, u.x);
+	static const float offs[5][2] = { { 0, 0 }, { -10, 0 }, { 10, 0 }, { 0, -8 }, { 0, 8 } };
+	for (const auto &o : offs)
 	{
-		Vector2D p = bot->pev->origin.Make2D() + v * tAir + u * e;
+		Vector2D p = bot->pev->origin.Make2D() + v * tAir + u * o[0] + side * o[1];
 		Vector c(p.x, p.y, r.landing.z + HalfHumanHeight + 24.0f);
 		TraceResult tr;
-		UTIL_TraceHull(c, Vector(p.x, p.y, r.landing.z + HalfHumanHeight - 24.0f), ignore_monsters, human_hull, bot->edict(), &tr);
+		edict_t *ign = bot->edict();
+		// (a crate on the landing breaks at the touch - toronto's fourth pad is all freeze crate: the floor under it is the
+		// landing; a death crate there is no landing)
+		for (int tries = 0; tries < 3; tries++)
+		{
+			UTIL_TraceHull(c, Vector(p.x, p.y, r.landing.z + HalfHumanHeight - 24.0f), ignore_monsters, human_hull, ign, &tr);
+			int ck = (tr.pHit && !FNullEnt(tr.pHit)) ? LsDraceCrateOf(tr.pHit) : -1;
+			if (ck < 0 || !(tr.fStartSolid || tr.flFraction < 1.0f))
+				break;
+			if (LsDraceCrateKind(ck) == LSC_DEATH)
+				return false;
+			ign = tr.pHit;
+		}
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
 			return false;
 		Vector at(p.x, p.y, tr.vecEndPos.z - HalfHumanHeight);
@@ -9040,6 +9291,14 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		char note[160];
 		Q_snprintf(note, sizeof(note), "drace: off the slime lip unjumped, %.0f past the edge, %.0f u/s along, armed %.2f s ago, early %.0f",
 			DotProduct(bot->pev->origin.Make2D(), r.gapDir) - r.edge, DotProduct(bot->pev->velocity.Make2D(), r.gapDir), now - r.armedAt, r.slimeEarly);
+		static_cast<CCSBot *>(bot)->LsTraceNote(note);
+	}
+	// (and off it after the press: how long the press took to take - to tell a press the game didn't take)
+	if (!ground && !r.wasAir && r.slimeJump && now - r.jumpedAt <= 0.5f && bot->m_iTeam == CT && cv_bot_ls_trace.value > 0.0f)
+	{
+		char note[160];
+		Q_snprintf(note, sizeof(note), "drace: off the slime lip %.0f ms after the press, %.0f past the edge, %.0f u/s along, up %.0f",
+			(now - r.jumpedAt) * 1000.0f, DotProduct(bot->pev->origin.Make2D(), r.gapDir) - r.edge, DotProduct(bot->pev->velocity.Make2D(), r.gapDir), bot->pev->velocity.z);
 		static_cast<CCSBot *>(bot)->LsTraceNote(note);
 	}
 	if (ground && r.wasAir)
@@ -9256,7 +9515,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			// (a slime jump's edge is the hull's own lip, the last spot it stands on: pressed within a command's travel short of
 			// it - a command a frame near the lip, as a person's game sends (LsDrFast) - plus this attempt's misjudgment, if any)
 			if (r.slimeJump && !r.climb)
-				early = Q_max(0.0f, speed) * (LsDrFast(bot) ? Q_max(0.01f, gpGlobals->frametime) * 1.5f : float(g_flBotCommandInterval)) + 1.0f + r.slimeEarly;
+				early = Q_max(0.0f, speed) * (LsDrFast(bot) ? Q_max(0.01f, gpGlobals->frametime) * 1.2f : float(g_flBotCommandInterval)) + 0.5f + r.slimeEarly;
 			// (not twice off one takeoff - but down from the last jump, the next goes as soon as it's due: jigsaw2's first pillar
 			// is 58 across, the runner lands on it at a run and is off its far side before 0.8 s from the last jump are up)
 			if (toEdge < early && toEdge > -20.0f && (now - r.jumpedAt > 0.8f || r.landedAt > r.jumpedAt))
@@ -9378,9 +9637,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						if (cv_bot_ls_trace.value > 0.0f)
 						{
 							char note[240];
-							Q_snprintf(note, sizeof(note), "deathrun: jump from %.0f %.0f at %.0f (pace %.0f) for %.0f %.0f %.0f, edge %.1f, moving %.0f deg, line %.0f deg%s", bot->pev->origin.x, bot->pev->origin.y,
+							Q_snprintf(note, sizeof(note), "deathrun: jump from %.0f %.0f at %.0f (pace %.0f) for %.0f %.0f %.0f, edge %.1f, moving %.0f deg, line %.0f deg%s%s%s%s", bot->pev->origin.x, bot->pev->origin.y,
 								speed, r.hopSpeed, r.landing.x, r.landing.y, r.landing.z, toEdge, atan2f(bot->pev->velocity.y, bot->pev->velocity.x) * 180.0f / float(M_PI),
-								atan2f(r.gapDir.y, r.gapDir.x) * 180.0f / float(M_PI), r.duckJump ? ", tucked" : "");
+								atan2f(r.gapDir.y, r.gapDir.x) * 180.0f / float(M_PI), r.duckJump ? ", tucked" : "", (bot->pev->oldbuttons & IN_JUMP) ? ", jump held before" : "",
+								(bot->pev->flags & FL_DUCKING) ? ", ducked" : "", LsDrFast(bot) ? ", fast" : "");
 							me->LsTraceNote(note);
 						}
 					}
@@ -9971,6 +10231,15 @@ void LsDraceCommand()
 }
 
 // Death Race: this runner is on a duck-jump over death crates (armed, or in the air on it)
+// (Death Race: on a dive through deep water to a hole in its floor - LsDraceDrive doesn't swim it up)
+bool LsDrDiving(int idx)
+{
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return false;
+	const LsDr::Runner &r = LsDr::s_run[idx];
+	return r.sqLink >= 0 && size_t(r.sqLink) < LsDr::s_squeezes.size() && LsDr::s_squeezes[r.sqLink].dive && gpGlobals->time - r.armedAt < 0.5f;
+}
+
 // (Death Race: a runner cutting a lane's corner toward a death crate it misjudged - LsDraceDrive gives it no berth)
 bool LsDrMisjudging(int idx)
 {

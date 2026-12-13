@@ -518,7 +518,8 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	if (swim && room < 0.0f)
 		margin = Q_max(margin, 12.0f);	// (toronto's gaps between them are 64: a hull and 16 a side - more and it pushes from both)
 	// (head under: up to the top - runners sank to the bottom of toronto's pool between its crates and drowned there)
-	if (bot->pev->waterlevel >= 3)
+	bool LsDrDiving(int idx);
+	if (bot->pev->waterlevel >= 3 && !LsDrDiving(bot->entindex()))
 		*buttons |= IN_JUMP;
 	Vector ahead = o + Vector(v.x, v.y, 0.0f) * (swim ? 0.4f : 0.18f);
 	float zlo = o.z - HalfHumanHeight - 8.0f, zhi = o.z + HalfHumanHeight + 8.0f;

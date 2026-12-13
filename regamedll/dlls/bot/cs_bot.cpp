@@ -116,12 +116,21 @@ bool CCSBot::Jump(bool mustJump)
 				continue;
 			Vector2D v = dirs[k].Normalize();
 			for (float a = 24.0f; a <= 120.0f; a += 24.0f)
+			{
 				for (float dz = 8.0f; dz <= 72.0f; dz += 16.0f)
 				{
 					int w = LsDraceWater(Vector(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() - dz));
 					if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
 						return false;
 				}
+				// (nor toward a hurting floor below - toronto's acid under its pads is a trigger_hurt: runners standing at a pad's
+				// lip took the look-ahead jump down into it)
+				TraceResult tr;
+				Vector q(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() + 8.0f);
+				UTIL_TraceLine(q, q - Vector(0, 0, 400.0f), ignore_monsters, ENT(pev), &tr);
+				if (tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecEndPos.z < GetFeetZ() - StepHeight && LsDrDeadlySpot(tr.vecEndPos))
+					return false;
+			}
 		}
 	}
 
