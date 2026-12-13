@@ -8740,7 +8740,9 @@ void CCSBot::LsDrPathTick()
 		r.landing = land;
 		r.gapDir = d;
 		r.edge = edgeAlong;
-		r.duckJump = land.z > A->GetZ(&takeoff) + 12.0f || r.tuckCached;
+		// (Death Race: every jump over a hole tucked, as people jump them - the feet up 18 carry a hop a tenth further: toronto's
+		// runners came off a small pad at 145-160 after its short run and landed short of the next one untucked)
+		r.duckJump = land.z > A->GetZ(&takeoff) + 12.0f || r.tuckCached || LsDraceOn();
 		r.tightLine = lj != nullptr && !Dr2Off(16);
 		LsSteer(land);
 		r.goalBy = "gap armed"; r.goalByAt = now;
