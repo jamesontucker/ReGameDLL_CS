@@ -6695,6 +6695,50 @@ int CCSBot::LsDraceRunTick()
 		StandUp();
 	}
 
+	// in deep water with a way down through a hole in its floor, and not on it: swum to over the hole, then down. abo's runners
+	// who fell in off the ledge (not the dive's own way in) had the ledge, 100 over the water, as their area and swam at the
+	// pool's wall under it for the round)
+	if (pev->waterlevel >= 2)
+	{
+		int pick = -1;
+		float pickD = 1e9f;
+		float meToEnd = DraceToEnd(this);
+		for (size_t k = 0; k < s_squeezes.size(); k++)
+		{
+			const Squeeze &q = s_squeezes[k];
+			if (!q.dive || q.pts.size() < 4 || q.to < 0 || size_t(q.to) >= s_toEnd.size() || s_toEnd[q.to] < 0.0f)
+				continue;
+			if (meToEnd >= 0.0f && s_toEnd[q.to] > meToEnd + 100.0f)
+				continue;
+			float dz = pev->origin.z - q.pts[2].z, d = (pev->origin - q.pts[2]).Make2D().Length();
+			if (dz > 80.0f || dz < -200.0f || d > 700.0f || d >= pickD)
+				continue;
+			// (the same water: nothing solid between at the surface)
+			TraceResult wt;
+			UTIL_TraceHull(pev->origin, Vector(q.pts[2].x, q.pts[2].y, pev->origin.z), ignore_monsters, head_hull, ENT(pev), &wt);
+			if (wt.fStartSolid || wt.flFraction < 1.0f)
+				continue;
+			pick = int(k);
+			pickD = d;
+		}
+		if (pick >= 0)
+		{
+			const Squeeze &q = s_squeezes[pick];
+			r.sqLink = pick;
+			r.sqAt = pickD < 20.0f ? 3 : 2;
+			r.gapArmed = true;
+			r.tele = true;
+			r.hopSpeed = 120.0f;
+			r.climb = false;
+			r.armedAt = now;
+			r.jumpedAt = -9.0f;
+			r.landing = q.pts[r.sqAt];
+			r.holdLook = q.pts[3];
+			LsSteer(r.landing);
+			LsWhy(r.sqAt >= 3 ? "drace: dives for the hole" : "drace: swims for the hole");
+			return 1;
+		}
+	}
 	// in slime or lava: out of it at a run, on along the course - no waiting, no crate, no fight. abo's toxic pools
 	// burn a hundred a second; runners that landed in one stood about in it and every one of them died
 	{
