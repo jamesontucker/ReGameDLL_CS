@@ -63,6 +63,7 @@ Vector CBot::GetAutoaimVector(float flDelta)
 }
 
 bool LsAirFast(CBasePlayer *bot);
+bool LsDrFast(CBasePlayer *bot);	// (bot/cs_bot_ls_deathrun.cpp)
 void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
 
 void CBot::BotThink()
@@ -87,8 +88,9 @@ void CBot::BotThink()
 		ExecuteCommand();
 		LsMark("bot think end", entindex());
 	}
-	// Loner-Strike: on a strafe jump, a command every server frame, as a person's game sends (bot/cs_bot_ls_airmove.cpp)
-	else if (LsAirFast(this) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
+	// Loner-Strike: on a strafe jump, a command every server frame, as a person's game sends (bot/cs_bot_ls_airmove.cpp); and
+	// a Death Race runner at a slime jump's lip (bot/cs_bot_ls_deathrun.cpp)
+	else if ((LsAirFast(this) || LsDrFast(this)) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
 		ExecuteCommand();
 }
 
@@ -347,7 +349,7 @@ void CBot::ExecuteCommand()
 
 	// save the command time
 	// (Loner-Strike: a command a frame keeps the part of a millisecond it can't send for the next)
-	if (LsAirFast(this) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
+	if ((LsAirFast(this) || LsDrFast(this)) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
 		m_flPreviousCommandTime += adjustedMSec * 0.001f;
 	else
 		m_flPreviousCommandTime = gpGlobals->time;

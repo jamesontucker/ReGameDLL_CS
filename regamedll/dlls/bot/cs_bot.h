@@ -2345,7 +2345,7 @@ bool LsDrHurdleOn(int idx);
 void LsDraceCratesSolid(bool on);
 int LsDraceWater(const Vector &p);
 float LsDraceWaterTop(const Vector &p);
-float LsDraceAreaCost(CCSBot *bot, const CNavArea *area);
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea = nullptr);
 int LsDraceAreaWet(const CNavArea *area);
 float LsDraceGodLeft(CBasePlayer *p);
 void LsDraceStep();
@@ -2371,6 +2371,8 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
 int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+bool LsDrFast(CBasePlayer *bot);	// (Death Race: a command a frame near a slime jump's lip)
+bool LsDrDeadlySpot(const Vector &floor);	// (deathrun: a floor spot that kills - a hurt, or by a death crate)
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
 bool LsSjOn();
 bool LsSjHasBall(CBasePlayer *pPlayer);	// that one has the ball now (cs_bot_ls_soccer.cpp)
@@ -3269,7 +3271,7 @@ public:
 				if (drCost < 0.0f)
 					return -1.0f;
 				// (Death Race: a death crate's edge dear, a bad crate a little)
-				drCost *= LsDraceAreaCost(m_bot, area);
+				drCost *= LsDraceAreaCost(m_bot, area, fromArea);
 				float drLink = LsDrLinkCost(area, fromArea);
 				if (drLink < 0.0f)
 					return -1.0f;	// (through a shut door)

@@ -447,7 +447,8 @@ int LsDraceAreaWet(const CNavArea *area)
 	return id < s_lsAreaHurtWet.size() ? s_lsAreaHurtWet[id] : 0;
 }
 
-float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
+bool LsDrLaneLink(const CNavArea *from, const CNavArea *to);	// (cs_bot_ls_deathrun.cpp)
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea)
 {
 	if (!LsDraceOn())
 		return 1.0f;
@@ -463,12 +464,14 @@ float LsDraceAreaCost(CCSBot *bot, const CNavArea *area)
 		return cost;
 	const Extent *e = area->GetExtent();
 	float sx = Q_max(1.0f, e->hi.x - e->lo.x), sy = Q_max(1.0f, e->hi.y - e->lo.y);
+	// (come to along a lane: it was made clear of the death crates - only the crates walked through count)
+	bool lane = fromArea && LsDrLaneLink(fromArea, area);
 	for (int i : s_lsAreaCrates[id])
 	{
 		if (i < 0 || size_t(i) >= s_lsCrates.size())
 			continue;
 		const LsCrate &c = s_lsCrates[i];
-		if (!LsCrateAlive(c))
+		if (!LsCrateAlive(c) || (lane && c.kind == LSC_DEATH))
 			continue;
 		float pad = c.kind == LSC_DEATH ? 16.0f + 12.0f : 16.0f;
 		float f = LsOverlap1(e->lo.x, e->hi.x, c.lo.x - pad, c.hi.x + pad) * LsOverlap1(e->lo.y, e->hi.y, c.lo.y - pad, c.hi.y + pad) / (sx * sy);
@@ -508,6 +511,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	bool LsDrSacrificing(int idx);
 	if (LsDrSacrificing(bot->entindex()))
 		return;	// (walking into one on purpose, to open a wall nobody else can)
+	bool LsDrMisjudging(int idx);
+	if (LsDrMisjudging(bot->entindex()))
+		return;	// (a lane's corner cut toward one, misjudged)
 	LsCratesRead();
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	float margin = LsDraceMargin(me);
@@ -524,7 +530,8 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	if (swim && room < 0.0f)
 		margin = Q_max(margin, 12.0f);	// (toronto's gaps between them are 64: a hull and 16 a side - more and it pushes from both)
 	// (head under: up to the top - runners sank to the bottom of toronto's pool between its crates and drowned there)
-	if (bot->pev->waterlevel >= 3)
+	bool LsDrDiving(int idx);
+	if (bot->pev->waterlevel >= 3 && !LsDrDiving(bot->entindex()))
 		*buttons |= IN_JUMP;
 	Vector ahead = o + Vector(v.x, v.y, 0.0f) * (swim ? 0.4f : 0.18f);
 	float zlo = o.z - HalfHumanHeight - 8.0f, zhi = o.z + HalfHumanHeight + 8.0f;
@@ -587,6 +594,36 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			wx += push * away.x;
 			wy += push * away.y;
 			changed = true;
+		}
+	}
+	// (fast - a speed crate's pace, a slope's - with a death crate close along the way it's going: eased off, as a person does
+	// running down among them; abo's runners came down its slope after the first pit at 250-330 and slid into its crates)
+	if ((bot->pev->flags & FL_ONGROUND) && !swim)
+	{
+		float sp = v.Length();
+		if (sp > 170.0f)
+		{
+			Vector far = o + Vector(v.x, v.y, 0.0f) * 0.45f;
+			for (const LsCrate &k : s_lsCrates)
+			{
+				if (k.kind != LSC_DEATH || k.lo.z > zhi || k.hi.z < zlo - 24.0f || !LsCrateAlive(k))
+					continue;
+				if (LsBoxDist2D(far, k.lo, k.hi) - 16.0f < margin + 10.0f)
+				{
+					// (keys against the run, down to a careful pace)
+					float ux = v.x / sp, uy = v.y / sp;
+					float along = wx * ux + wy * uy;
+					if (along > 0.0f)
+					{
+						wx -= along * ux;
+						wy -= along * uy;
+					}
+					wx -= 120.0f * ux;
+					wy -= 120.0f * uy;
+					changed = true;
+					break;
+				}
+			}
 		}
 	}
 	if (!changed)
@@ -854,8 +891,8 @@ void LsDraceStep()
 					&& L.last.z + HalfHumanHeight + 8.0f > c.lo.z && L.last.z - HalfHumanHeight - 8.0f < c.hi.z)
 					crate = int(k);
 			}
-			bool LsDrSacrificing(int idx);
-			if (crate >= 0 && LsDrSacrificing(i))
+			bool LsDrSacrificeActive(int idx);
+			if (crate >= 0 && LsDrSacrificeActive(i))
 			{
 				// (walked into it on purpose, to open a wall nobody could: not an accident)
 				R.sacrifices++;

@@ -7799,6 +7799,10 @@ bool CCSBot::LsStepOutCheck()
 	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
 	if (LsZpOn() && !LsZpZombie())
 		return false;
+	// (Death Race: a race, no enemy round any corner - and eyes off the way along a pit's edge walked toronto's runners off it,
+	// six a round in its big room)
+	if (LsDraceOn())
+		return false;
 	// (a sniper racing to its opening hold: it has to be there before they cross - dust2's T, slowed to a walk
 	// clearing angles, got to mid at 14 s for a crossing due at 6-10 s)
 	if (LsOpeningOn())
