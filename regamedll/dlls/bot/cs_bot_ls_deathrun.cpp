@@ -2382,6 +2382,14 @@ static bool DoorShut(const DoorLink &dl)
 	Vector b = *s_areas[dl.to]->GetCenter() + Vector(0, 0, HalfHumanHeight + 4.0f);
 	TraceResult tr;
 	UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &tr);
+	// (Death Race: past crates on the way - they break at a touch: jailbreak_b2's top touch door has a freeze crate in front of it,
+	// the door never read shut, nobody walked into it, and every runner queued there the round long)
+	for (int k = 0; k < 3 && LsDraceOn() && tr.flFraction < 1.0f && !tr.fStartSolid && tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateEnt(VARS(tr.pHit)); k++)
+	{
+		Vector from = tr.vecEndPos;
+		edict_t *ign = tr.pHit;
+		UTIL_TraceHull(from, b, ignore_monsters, human_hull, ign, &tr);
+	}
 	return tr.flFraction < 1.0f && tr.pHit == pDoor->edict();
 }
 
