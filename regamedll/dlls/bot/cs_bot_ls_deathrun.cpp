@@ -9778,7 +9778,7 @@ void CCSBot::LsDrPathTick()
 		// straight line or one beside it: walked, along that line. jailbreak_b2's flights have a rail up each side and the areas'
 		// middles in line with the rail's edge - runners jumped the "gap", hit the rail, came down on the first tread and backed off
 		// to jump again, the round long)
-		if (LsDraceOn() && !climb && land.z - A->GetZ(&takeoff) >= StepHeight && land.z - A->GetZ(&takeoff) < 120.0f && (pev->flags & FL_ONGROUND))
+		if (LsDraceOn() && land.z - A->GetZ(&takeoff) >= StepHeight && land.z - A->GetZ(&takeoff) < 120.0f && (pev->flags & FL_ONGROUND))
 		{
 			Vector2D tl = (land - takeoff).Make2D();
 			float tlen = tl.Length();
@@ -9794,10 +9794,16 @@ void CCSBot::LsDrPathTick()
 						return false;
 					if (gz - prevZ > StepHeight + 1.0f || prevZ - gz > StepHeight + 1.0f)
 						return false;
-					TraceResult ht;
-					Vector body(q.x, q.y, gz + HalfHumanHeight + 1.0f);
-					UTIL_TraceHull(body, body, ignore_monsters, human_hull, ENT(pev), &ht);
-					if (ht.fStartSolid || ht.fAllSolid)
+					// (a body there - stepped up onto the next tread when it's that close to its riser)
+					bool fits = false;
+					for (float up = 1.0f; up <= StepHeight + 2.0f && !fits; up += 4.0f)
+					{
+						TraceResult ht;
+						Vector body(q.x, q.y, gz + HalfHumanHeight + up);
+						UTIL_TraceHull(body, body, ignore_monsters, human_hull, ENT(pev), &ht);
+						fits = !ht.fStartSolid && !ht.fAllSolid;
+					}
+					if (!fits)
 						return false;
 					prevZ = gz;
 				}
