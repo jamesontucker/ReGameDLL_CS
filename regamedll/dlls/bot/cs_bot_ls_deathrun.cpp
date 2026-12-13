@@ -8518,7 +8518,7 @@ void CCSBot::LsDrPathTick()
 					// (Death Race: a lane a step or more on, from an area it isn't at yet - the path walks it there first: toronto's runner at
 					// its maze mouth took the top lane two walk links ahead, steered straight at its first point across a death crate's
 					// margin and stood held by the berth, the runner behind it held too - M2)
-					if (i > m_pathIndex && !onA && !((q.dive || q.swim) && pev->waterlevel >= 1)
+					if (LsDraceOn() && i > m_pathIndex && !onA && !((q.dive || q.swim) && pev->waterlevel >= 1)
 						&& (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(40.0f))
 					{
 						Vector pa;
