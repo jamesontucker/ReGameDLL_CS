@@ -9944,12 +9944,10 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: no listed pace for it and the landing a small block over a hole or a hurt - toronto's acid pads: the pace that
 		// comes down on the landing, not a full run; at 234 a runner on a pad was refused "no floor" 24 from the lip, the landing
 		// 55 behind it, and went off into the acid, M7)
+		// (and any gap no listed pace lands on - each came down by a death crate: toronto's walkway drop, 164 down to a landing 49 out
+		// between crates, was taken at a full run's 250, M8 - the pace that comes down on its landing, unless that's a full jump anyway)
 		if (LsDraceOn() && !climb && r.hopSpeed <= 0.0f && !wetEntry)
 		{
-			float hz;
-			Vector hn;
-			Vector past(land.x + d.x * 40.0f, land.y + d.y * 40.0f, land.z + 24.0f);
-			if (!GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz)))
 			{
 				float dz = land.z - A->GetZ(&takeoff) - 18.0f;
 				float disc = 268.3f * 268.3f - 1600.0f * dz;
@@ -10342,8 +10340,16 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		const Runner &r = s_run[bot->entindex()];
 		// (Death Race: a walk - a lane, a hole, a wall's mouth - is no jump: guarded like any walk; toronto's runners in the lanes
 		// along its big room's pit, and one walking into a crate to open a wall, slid off into it)
+		// (Death Race: only on the jump's own line - 20 to one side of its takeoff the lip isn't the takeoff: toronto's runners came to its
+		// start walkway's lip 40 east of the drop's takeoff, over the death crate below, and walked off onto it, M8)
+		bool offLine = false;
+		if (LsDraceOn() && r.gapArmed)
+		{
+			Vector2D rel = bot->pev->origin.Make2D() - r.takeoff.Make2D();
+			offLine = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x) > 20.0f;
+		}
 		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f)
-			&& !(LsDraceOn() && r.tele))
+			&& !(LsDraceOn() && r.tele) && !offLine)
 			return;
 		if (gpGlobals->time < r.goForItUntil)
 			return;	// (going for it at a gap it stood at too long)
@@ -10632,6 +10638,10 @@ static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r, float toEdge = 0
 		{
 			float tAir = (268.3f + sqrtf(disc)) / grav;
 			L1 = bot->pev->origin.Make2D() + v / sp * Q_max(0.0f, toEdge) + v * tAir;
+			// (only a landing past the one it's armed for: short of it, the segment ran back over the runner's own pad, and a mate
+			// standing anywhere behind on toronto's acid pads held runners at the lip for good, M7/M8)
+			if (DotProduct(L1 - L0, r.gapDir) <= 0.0f)
+				L1 = L0;
 		}
 	}
 	Vector2D seg = L1 - L0;

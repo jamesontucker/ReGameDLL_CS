@@ -297,7 +297,9 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 			Vector stepAhead = pev->origin + lookAheadRange * aheadRay;
 			stepAhead.z += HalfHumanHeight;
 
-			if (GetSimpleGroundHeightWithFloor(&stepAhead, &ground))
+			// (Loner-Strike: not a Death Race runner with a gap armed - that jump is the gap code's, judged by where it lands: the
+			// stock one went at 19-32 off toronto's acid pads into the acid, refused by the gap code as too slow, M7/M8)
+			if (GetSimpleGroundHeightWithFloor(&stepAhead, &ground) && !(drRunner && LsDraceOn()))
 			{
 				jumped = DiscontinuityJump(ground, ONLY_JUMP_DOWN, MUST_JUMP);
 			}
