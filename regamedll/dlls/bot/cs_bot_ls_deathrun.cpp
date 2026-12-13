@@ -8041,7 +8041,24 @@ void CCSBot::LsDrPathTick()
 				// (open, and the hole further along the wall than it stands - the wall's one link is at one column of it:
 				// along to the hole's mouth first; simple's runners spread along its wide wall pressed into it where they
 				// stood, "stuck" by the 10, while the hole stood open 300 off)
-				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f)
+				// (straight along only over floor all the way - toronto's runners went "along the wall" to an opened hole across the
+				// pit in the middle of its big room, fell 500 and died: else the path's own way there)
+				bool alongFloor = true;
+				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f))
+				{
+					Vector2D dl = (L.a - pev->origin).Make2D();
+					float dlen = dl.Length();
+					float feet = GetFeetZ();
+					for (float t = 16.0f; t < dlen && alongFloor; t += 16.0f)
+					{
+						Vector q(pev->origin.x + dl.x / dlen * t, pev->origin.y + dl.y / dlen * t, pev->origin.z);
+						float gz;
+						Vector gn;
+						if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+							alongFloor = false;
+					}
+				}
+				if (!live && !L.hurdle && alongFloor && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f)
 					&& Q_fabs(pev->origin.z - HalfHumanHeight - L.a.z) < 60.0f)
 				{
 					r.landing = L.a;
