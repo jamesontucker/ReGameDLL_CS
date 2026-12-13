@@ -747,6 +747,12 @@ int CCSBot::FindOurPositionOnPath(Vector *close, bool local) const
 
 		distSq = (pos - feet).LengthSquared();
 
+		// (Loner-Strike: Death Race - a stretch higher over the feet than any jump isn't where it is on the path: toronto's runners
+		// fallen off its start ramp into the corner below were placed on the ramp's top, past the way back up, and jumped at the
+		// corner's wall for minutes, M6/M7)
+		if (LsDraceOn() && (pev->flags & FL_ONGROUND) && pos.z - feet.z > JumpCrouchHeight)
+			continue;
+
 		// keep the closest point so far
 		if (distSq < closeDistSq)
 		{
