@@ -7842,6 +7842,10 @@ int CCSBot::LsDraceRunTick()
 						if (!p || !p->IsAlive() || p->m_iTeam != CT || !p->IsBot() || (p->pev->origin - mid).Make2D().IsLengthGreaterThan(600.0f))
 							continue;
 						const Runner &o = s_run[c];
+						// (not one that's had its go and lived - the crate shot first, or its walk in missed: picked again and again, it
+						// held every runner at jailbreak_b2's middle landing the round long, waiting on one that never went)
+						if (o.sacrificeUntil > 0.0f && now >= o.sacrificeUntil)
+							continue;
 						// (held at this wall a while - its count kept through a crate's detour - and back at it now)
 						bool atWall = o.clearSince > 0.0f && now - o.clearSince >= 12.0f;
 						if (!atWall && o.wallLink >= 0 && size_t(o.wallLink) < s_crateLinks.size() && now - o.wallSince >= 12.0f && now - o.wallSeenAt < 4.0f)
