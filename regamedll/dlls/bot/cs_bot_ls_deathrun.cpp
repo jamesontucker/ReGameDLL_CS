@@ -7462,7 +7462,9 @@ int CCSBot::LsDraceRunTick()
 						if (!p || !p->IsAlive() || p->m_iTeam != CT || !p->IsBot() || (p->pev->origin - mid).Make2D().IsLengthGreaterThan(600.0f))
 							continue;
 						const Runner &o = s_run[c];
-						if (o.clearSince <= 0.0f || now - o.clearSince < 12.0f)
+						// (only one that has waited as long as it waits before going in itself: picked sooner, it didn't ask yet, and the
+						// others kept picking it - toronto's walls stood shut a long while)
+						if (o.clearSince <= 0.0f || now - o.clearSince < Q_max(12.0f, 22.0f + 10.0f * (1.0f - static_cast<CCSBot *>(p)->LsAggro())))
 							continue;
 						// (not one holding a gun or an HE for it: that one's opening it the other way, and never walks in - picked, it left
 						// toronto's left-corridor wall shut the round out with three runners waiting on it)
@@ -7514,6 +7516,13 @@ int CCSBot::LsDraceRunTick()
 					// twenty at most in all)
 					if (!r.sacrificeIn && r.sacrificeUntil - now < 6.0f && now - s_lastSacrifice < 14.0f)
 						r.sacrificeUntil = now + 6.0f;
+					// (a long way off the mouth: there along the path - the course - not straight at it: toronto's pick 400 off its big room's
+					// wall steered straight for it across the pit's corner, was held at the edge and stood there till its time ran out)
+					if (!r.sacrificeIn && (pev->origin - mouth).Make2D().IsLengthGreaterThan(120.0f))
+					{
+						LsWhy("drace: on to the wall to open it");
+						return -1;
+					}
 					LsSteer(r.sacrificeIn ? Vector(SL.b.x, SL.b.y, pev->origin.z) : mouth);
 					LsWhy("drace: walks into the death crate to open the wall");
 					return 1;
