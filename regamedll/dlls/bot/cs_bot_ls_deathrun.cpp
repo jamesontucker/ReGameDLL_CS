@@ -6496,14 +6496,6 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// (nowhere near a death crate)
 		if (!god && LsDraceNearDeath(floor, 0.5f * Q_max(hi.x - lo.x, hi.y - lo.y) + 12.0f))
 			continue;
-		// (standing on floor, not out over a pit: toronto's big room has a speed crate sticking out past its column's edge over the
-		// pit - picked, the runner went over the edge with it, three a run)
-		{
-			float cz;
-			Vector cn;
-			if (!GroundBelow(Vector(mid.x, mid.y, lo.z - 1.0f), 48.0f, &cz, &cn) || DeadlyAt(s_hurts, Vector(mid.x, mid.y, cz)))	// (a crate under it holds it up: simple's stacks)
-				continue;
-		}
 		// (not over slime or lava on the way: abo's runners went for an uzi past its pool, jumped early and burned)
 		{
 			bool burns = false;
