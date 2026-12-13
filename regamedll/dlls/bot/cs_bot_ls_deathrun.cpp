@@ -2111,6 +2111,7 @@ struct RideWall
 	Vector board, lo, hi, delta;	// where it's boarded; the mover's box there (z: the floor stood on); how far it goes from there
 	Vector wait;					// where to wait for it: back from where it's boarded, clear of the walk's crates
 	std::vector<int> walk;			// death crates on the walk onto it (no way round them for a body)
+	bool noRound = false;			// (no way round on its own straight walk - the walk's crates of the others boarded at its stop are its too)
 	std::vector<int> sweep;			// death crates anywhere in what it sweeps
 	std::vector<Vector2D> spots;	// clear spots on it now, all the way (offsets from its middle), a rider each
 	Vector2D sacSpot;				// no clear spot: the one with the fewest under it
@@ -3750,12 +3751,15 @@ static int DraceRideWalls()
 				if (on)
 					W.walk.push_back(c);
 			}
+		W.noRound = !round;
+		// (no way round and nothing on its own line: the same stop's other walks' crates are looked at after - its way in is
+		// theirs, jailbreak_b2's areas either side of the lift's doorway)
 		std::vector<Vector2D> all;
 		RideWallSpots(W, true, &all, nullptr, nullptr);
 		if (dbg)
 			CONSOLE_ECHO("ls_drace ride wall: link %d -> %d, %d on the walk (way round %d), %d in the sweep, %d spots clear with all of them standing\n",
 				W.from->GetID(), W.to->GetID(), int(W.walk.size()), round ? 1 : 0, int(W.sweep.size()), int(all.size()));
-		if (W.walk.empty() && !all.empty())
+		if (W.walk.empty() && !all.empty() && !W.noRound)
 			continue;
 		// where to wait: back from where it's boarded, clear of the walk's crates by a body and a little
 		W.wait = W.board;
@@ -3809,6 +3813,26 @@ static int DraceRideWalls()
 		s_crateLinks.push_back(l);
 		s_rideWalls.push_back(W);
 		RideWallRefresh(s_rideWalls.back(), true);
+	}
+	// (a walk with no way round of its own: the crates on the walks of the others boarded at the same stop - same mover box - are on its)
+	for (RideWall &W : s_rideWalls)
+	{
+		if (!W.noRound)
+			continue;
+		for (const RideWall &O : s_rideWalls)
+			if (&O != &W && (O.lo - W.lo).Length() < 1.0f && (O.hi - W.hi).Length() < 1.0f)
+				for (int c : O.walk)
+					if (std::find(W.walk.begin(), W.walk.end(), c) == W.walk.end())
+						W.walk.push_back(c);
+		RideWallRefresh(W, true);
+	}
+	// (and a wall with nothing on its walk and a clear spot after all: none)
+	for (RideWall &W : s_rideWalls)
+	{
+		std::vector<Vector2D> all;
+		RideWallSpots(W, true, &all, nullptr, nullptr);
+		if (W.walk.empty() && !all.empty() && W.link >= 0 && size_t(W.link) < s_crateLinks.size())
+			s_crateLinks[W.link].crates.clear();
 	}
 	return int(s_rideWalls.size());
 }
