@@ -595,6 +595,18 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		}
 		if (Q_min(now, soon) >= margin)
 			continue;
+		// (trace: which crate a runner that isn't moving is kept off - toronto's maze mouth, keys toward a lane point taken out, N1/N2)
+		if (cv_bot_ls_trace.value > 0.0f && v.IsLengthLessThan(20.0f))
+		{
+			static float s_berthNoteAt[MAX_CLIENTS + 1];
+			int bi = bot->entindex();
+			if (bi >= 1 && bi <= MAX_CLIENTS && (gpGlobals->time - s_berthNoteAt[bi] > 1.0f || gpGlobals->time < s_berthNoteAt[bi]))
+			{
+				s_berthNoteAt[bi] = gpGlobals->time;
+				me->LsTraceNote(UTIL_VarArgs("drace: berth from #%d (%.0f %.0f .. %.0f %.0f) now %.1f soon %.1f margin %.1f room %.1f skill %.2f aggro %.2f",
+					int(&k - &s_lsCrates[0]), k.lo.x, k.lo.y, k.hi.x, k.hi.y, now, soon, margin, room, me->LsSkill(), me->LsAggro()));
+			}
+		}
 		// (the part of the move toward it goes; right at it, a step away as well)
 		float toward = -(wx * away.x + wy * away.y);
 		if (toward > 0.0f)

@@ -9710,11 +9710,25 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: well off the jump's own line - first to a spot on it behind the takeoff, over floor all the way; the floor check
 		// above stops at the edge's plane, and toronto's runner on its top walkway, 11 short of that plane but 247 to the side of the
 		// takeoff of the link 308 -> 99, steered straight at the landing across the big room's pit - M2)
-		if (LsDraceOn() && !climb && !onA)
+		// (on the takeoff's own floor too, for a hop onto a small landing - a hole or a hurt just past it: toronto's pad 213 is 88 across
+		// for the body, its area 25; a runner down on its far corner, 55 off the line to pad 211 and level with the edge, was "on" the
+		// takeoff's floor, armed there with no run, refused as slow, backed up and came on again for 282 s, N1)
+		bool smallLand = false;
+		if (LsDraceOn() && !climb && onA)
+		{
+			float sz;
+			Vector sn;
+			Vector past(land.x + d.x * 40.0f, land.y + d.y * 40.0f, land.z + 24.0f);
+			smallLand = !GroundBelow(past, 80.0f, &sz, &sn) || DeadlyAt(s_hurts, Vector(past.x, past.y, sz));
+			// (already on its way along the line at a run: left to it, not sent back for a few units to the side)
+			if (smallLand && DotProduct(pev->velocity.Make2D(), d) > 80.0f)
+				smallLand = false;
+		}
+		if (LsDraceOn() && !climb && (!onA || smallLand))
 		{
 			Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
 			float lat = Q_fabs(rel.x * d.y - rel.y * d.x);
-			if (lat > 24.0f)
+			if (lat > (onA ? 16.0f : 24.0f))
 			{
 				// (64 behind the takeoff, or nearer it where that's off the floor: toronto's start walkway is narrower than 64 behind its
 				// drop's takeoffs, and runners off the line stood at its lip with no way in line, M12)
@@ -9737,11 +9751,15 @@ void CCSBot::LsDrPathTick()
 				{
 					LsSteer(spot3);
 					r.goalBy = "in line for the jump"; r.goalByAt = now;
-					LsDrNoArm(this, r, "off its line: in line first", A, B);
+					LsDrNoArm(this, r, onA ? "off its line on its floor: in line first" : "off its line: in line first", A, B);
+					break;
 				}
-				else
+				if (!onA)
+				{
 					LsDrNoArm(this, r, "off its line, no straight floor to it", A, B);
-				break;
+					break;
+				}
+				// (on its floor with no spot in line: armed from where it is, as before)
 			}
 		}
 		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
