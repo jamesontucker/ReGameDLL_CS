@@ -4905,6 +4905,20 @@ bool LsSightReady()
 	return s_know.ready;
 }
 
+// The nav's areas are about to be freed (DestroyNavigationMap: a new map, or the same map's nav loaded again - the end
+// of bot_nav_analyze does that mid-map). The knowledge's areas and index are theirs: nothing may read them till
+// LsSightStep starts over for the new nav (g_lsNavLoads moved on). Read stale, LsArrival walked freed areas' links
+// and the Windows server crashed right after "Navigation file ... saved."
+void LsSightNavGone()
+{
+	s_know.tried = false;	// (started over at the next step with a nav, however that nav came)
+	s_know.ready = false;
+	s_know.stage = STAGE_PAIRS;
+	s_know.count = 0;
+	s_know.areas.clear();
+	s_know.index.clear();
+}
+
 static int LsKnowIndex(const CNavArea *a)
 {
 	if (!a || s_know.index.empty() || a->GetID() >= s_know.index.size())
