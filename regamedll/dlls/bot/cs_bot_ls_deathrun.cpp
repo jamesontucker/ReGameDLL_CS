@@ -5140,6 +5140,10 @@ struct Runner
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
+	Vector holeSteer;				// (Death Race) round a hole in the nav's floor to the next area: by there (cached)
+	float holeAt = -9.0f;			// ...worked out then
+	int holeFor = -1;				// ...for that path index's area
+	bool holeFound = false;
 	int badCrate[4] = { -1, -1, -1, -1 };	// crates it went for and didn't get to lately
 	float badUntil[4] = {};
 	int badNext = 0;
@@ -6955,6 +6959,12 @@ int CCSBot::LsDraceRunTick()
 					break;
 				P = A;
 			}
+			// (not where the way over it is a lane - abo's second pool is crossed on its two diagonal beams: runners on a beam had the slime
+			// "ahead" and jumped off it into the slime at a walk, X5)
+			if (N && P && LsDrLaneLink(P, N))
+				N = nullptr;
+			if (N && P && r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && s_squeezes[r.sqLink].beam && now - r.armedAt < 0.5f)
+				N = nullptr;
 			if (N && P)
 			{
 				Vector far = *N->GetCenter();
@@ -7166,6 +7176,10 @@ int CCSBot::LsDraceRunTick()
 					}
 					else
 						tooFar = across > 0.0f && across - 16.0f > 0.66f * paceCan;
+					// (no dry floor across at all within a jump's reach - not a jump: the path's own way (X5's runners on abo's beams armed
+					// "across -1" and jumped into the slime)
+					if (!hull && across < 0.0f)
+						goto slimeSkip;
 					if (!tooFar)
 						r.slimeWaitSince = -1.0f;
 					else if (r.slimeWaitSince < 0.0f || now - r.slimeWaitSince > 300.0f)
@@ -7318,6 +7332,7 @@ int CCSBot::LsDraceRunTick()
 					}
 				}
 			}
+		slimeSkip:;
 		}
 	}
 
@@ -9689,6 +9704,122 @@ void CCSBot::LsDrPathTick()
 		r.goalBy = "gap armed"; r.goalByAt = now;
 		SetLookAt("Loner-Strike: the jump", &land, PRIORITY_HIGH, 0.3f);
 		return;
+	}
+	// (Death Race: the walk to the path's next point crosses no floor - a nav made with crates for floor, its areas reaching out over a pit
+	// the crates hang over: toronto's big room joins its middle column to the floor west of it along an edge over the 700-deep pit, and
+	// the real way, a strip of floor just north of it, is in no area; the edge guard held nine runners there for minutes (M3). As a person
+	// goes round a hole: the nearest floor of the next area, by a spot both legs to it are floor)
+	if (LsDraceOn() && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength && m_pathIndex >= 1 && !m_path[m_pathIndex].ladder && m_path[m_pathIndex].how <= GO_WEST)
+	{
+		const CNavArea *B = m_path[m_pathIndex].area;
+		Vector P = m_path[m_pathIndex].pos;
+		auto floorOk = [&](const Vector2D &q, float zRef, float *gzOut) -> bool {
+			float gz;
+			Vector gn;
+			if (!GroundBelow(Vector(q.x, q.y, zRef + HalfHumanHeight), HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < zRef - StepHeight - 4.0f || gn.z < 0.7f)
+				return false;
+			int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+			if (w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+				return false;
+			if (gzOut)
+				*gzOut = gz;
+			return true;
+		};
+		// (the hull's whole width: its middle and 14 each side, across the way)
+		auto lineOk = [&](const Vector &a, const Vector &b) -> bool {
+			Vector2D ab = (b - a).Make2D();
+			float len = ab.Length();
+			if (len < 1.0f)
+				return true;
+			Vector2D u = ab / len, sd(-u.y, u.x);
+			float feet = a.z - HalfHumanHeight;
+			for (float t = 8.0f; t <= len; t += 8.0f)
+			{
+				Vector2D q = a.Make2D() + u * t;
+				if (!floorOk(q, feet, nullptr) || !floorOk(q + sd * 14.0f, feet, nullptr) || !floorOk(q - sd * 14.0f, feet, nullptr))
+					return false;
+			}
+			return true;
+		};
+		bool fresh = B && r.holeFor == B->GetID() && now - r.holeAt < 0.4f;
+		if (fresh && r.holeFound && (r.holeSteer - pev->origin).Make2D().IsLengthLessThan(16.0f))
+			fresh = false;	// (there: on from it)
+		if (fresh)
+		{
+			if (r.holeFound)
+			{
+				LsSteer(r.holeSteer);
+				r.goalBy = "round the hole"; r.goalByAt = now;
+				return;
+			}
+		}
+		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, !lineOk(pev->origin, P)))
+		{
+			// (the next area's floor nearest its point)
+			const Extent *eb = B->GetExtent();
+			float best = 1e9f, feet = GetFeetZ();
+			Vector T = P;
+			bool haveT = false;
+			for (float x = eb->lo.x + 8.0f; x <= eb->hi.x - 7.9f; x += 8.0f)
+				for (float y = eb->lo.y + 8.0f; y <= eb->hi.y - 7.9f; y += 8.0f)
+				{
+					Vector2D q(x, y);
+					float gz;
+					if (!floorOk(q, feet, &gz) || !floorOk(q + Vector2D(14, 0), feet, nullptr) || !floorOk(q - Vector2D(14, 0), feet, nullptr)
+						|| !floorOk(q + Vector2D(0, 14), feet, nullptr) || !floorOk(q - Vector2D(0, 14), feet, nullptr))
+						continue;
+					float d = (q - P.Make2D()).Length();
+					if (d < best)
+					{
+						best = d;
+						T = Vector(x, y, gz + HalfHumanHeight);
+						haveT = true;
+					}
+				}
+			Vector steer;
+			bool found = false;
+			if (haveT && lineOk(pev->origin, T))
+			{
+				steer = T;
+				found = true;
+			}
+			else if (haveT)
+			{
+				// (a spot between: on floor, both legs floor, the shortest way round)
+				float bestLen = 1e9f;
+				Vector2D mid = (pev->origin.Make2D() + T.Make2D()) * 0.5f;
+				for (float rad = 24.0f; rad <= 200.0f; rad += 24.0f)
+					for (int k = 0; k < 16; k++)
+					{
+						float a = float(k) * float(M_PI) / 8.0f;
+						Vector2D q = mid + Vector2D(cosf(a), sinf(a)) * rad;
+						float gz;
+						if (!floorOk(q, feet, &gz))
+							continue;
+						Vector W(q.x, q.y, gz + HalfHumanHeight);
+						float len = (W - pev->origin).Make2D().Length() + (T - W).Make2D().Length();
+						if (len < bestLen && lineOk(pev->origin, W) && lineOk(W, T))
+						{
+							bestLen = len;
+							steer = W;
+							found = true;
+						}
+					}
+			}
+			if (found)
+			{
+				r.holeFound = true;
+				r.holeSteer = steer;
+				LsSteer(steer);
+				r.goalBy = "round the hole"; r.goalByAt = now;
+				if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 1.0f)
+				{
+					r.noArmNoteAt = now;
+					LsTraceNote(UTIL_VarArgs("drace: round a hole to #%d, by %.0f %.0f (its point %.0f %.0f has no floor on the way)", B->GetID(), steer.x, steer.y, P.x, P.y));
+				}
+				return;
+			}
+		}
 	}
 	// (a hole in the floor it's walking over, inside the stretch it's on - a trap floor broken under part of one long
 	// area, as temple's strip: off the block between two holes, runners ran on into the second one, unseen)
