@@ -8138,6 +8138,28 @@ void CCSBot::LsDrPathTick()
 							}
 						}
 						r.landing = (along < 0.0f && side.IsLengthGreaterThan(6.0f)) ? L.a : L.b;
+						// (Death Race: straight at it only over floor - toronto's runners went for the far end of the hole at its
+						// left corridor's corner across the corner of its big room's pit: along the hole's own line instead)
+						{
+							Vector2D dl = (r.landing - pev->origin).Make2D();
+							float dlen = dl.Length();
+							float feet = GetFeetZ();
+							bool ok = true;
+							for (float t = 16.0f; t < dlen && ok; t += 16.0f)
+							{
+								Vector q(pev->origin.x + dl.x / dlen * t, pev->origin.y + dl.y / dlen * t, pev->origin.z);
+								float gz;
+								Vector gn;
+								if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+									ok = false;
+							}
+							if (!ok)
+							{
+								float onLine = Q_max(0.0f, Q_min(len, along + 24.0f));
+								Vector2D p2 = L.a.Make2D() + dir * onLine;
+								r.landing = Vector(p2.x, p2.y, r.landing.z);
+							}
+						}
 						// (now and then the hole misjudged - a weak or reckless runner's: a corner cut toward a death crate still
 						// standing beside it; the user's call, 2026-12-12 - some break a death crate)
 						{
@@ -9441,11 +9463,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			{
 				TraceResult tr;
 				Vector q(bot->pev->origin.x + v.x * a, bot->pev->origin.y + v.y * a, feet + 8.0f);
-				UTIL_TraceLine(q, q - Vector(0, 0, 400.0f), ignore_monsters, bot->edict(), &tr);
-				if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecEndPos.z >= feet - StepHeight)
+				UTIL_TraceLine(q, q - Vector(0, 0, 1000.0f), ignore_monsters, bot->edict(), &tr);
+				if (tr.fStartSolid || tr.vecEndPos.z >= feet - StepHeight)
 					continue;
 				int w = LsDraceWater(Vector(tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z + 2.0f));
-				if (DeadlyAt(s_hurts, tr.vecEndPos) || w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+				// (or a drop a fall from would kill - toronto's big room's pit, 700 down)
+				if (tr.flFraction >= 1.0f || DeadlyAt(s_hurts, tr.vecEndPos) || w == CONTENTS_SLIME || w == CONTENTS_LAVA || feet - tr.vecEndPos.z > 400.0f)
 					bad = true;
 			}
 		}
