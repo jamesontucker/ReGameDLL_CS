@@ -4092,6 +4092,33 @@ static void Build()
 		}
 		if (high)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d nav links up more than a jump cut\n", high);
+		// (and a nav ladder whose top or foot area is nowhere near its own top or foot - jailbreak_b2's bunk-bed ladders, 68 tall,
+		// have tops on the cell block's roof 1150 units off: runners in their cells climbed the bunk for a path over the roof)
+		int ladderCut = 0;
+		for (CNavLadder *l : TheNavLadderList)
+		{
+			auto far = [](CNavArea *a, const Vector &at) {
+				if (!a)
+					return false;
+				Vector c;
+				a->GetClosestPointOnArea(&at, &c);
+				return (c - at).Make2D().IsLengthGreaterThan(80.0f) || Q_fabs(c.z - at.z) > 48.0f;
+			};
+			CNavArea **tops[4] = { &l->m_topForwardArea, &l->m_topLeftArea, &l->m_topRightArea, &l->m_topBehindArea };
+			for (CNavArea **t : tops)
+				if (far(*t, l->m_top))
+				{
+					*t = nullptr;
+					ladderCut++;
+				}
+			if (far(l->m_bottomArea, l->m_bottom))
+			{
+				l->m_bottomArea = nullptr;
+				ladderCut++;
+			}
+		}
+		if (ladderCut)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d nav ladder ends far from the ladder cut\n", ladderCut);
 	}
 
 	size_t n = IndexNav();
@@ -4436,6 +4463,33 @@ static void Build()
 				}
 				if (bestT && !DrOff(16))
 					pressArea = bestT;
+			}
+			// (Death Race: no terrorist's side - the nearest floor the runners get to, in sight of it, over a nearest area they
+			// don't: jailbreak_b2's start button stands by the door, and its nearest area straddles the door's line - unreached,
+			// the gate read "no button opens it" some builds, and nobody pressed it all round)
+			if (LsDraceOn() && (!pressArea || Index(pressArea) < 0 || s_prog[Index(pressArea)] < 0.0f))
+			{
+				CNavArea *bestC = nullptr;
+				float bestD = 1e9f;
+				for (size_t i = 0; i < s_areas.size(); i++)
+				{
+					if (s_prog[i] < 0.0f || s_deadly[i])
+						continue;
+					CNavArea *A = s_areas[i];
+					Vector c;
+					A->GetClosestPointOnArea(&t.btn, &c);
+					float d = (c - t.btn).Make2D().Length();
+					if (d > 120.0f || Q_fabs(c.z + HumanHeight * 0.75f - t.btn.z) > 90.0f || d >= bestD)
+						continue;
+					TraceResult tr;
+					UTIL_TraceLine(c + Vector(0, 0, HumanHeight * 0.75f), t.btn, ignore_monsters, nullptr, &tr);
+					if (tr.flFraction < 1.0f && tr.pHit != pBtn->edict())
+						continue;
+					bestD = d;
+					bestC = A;
+				}
+				if (bestC)
+					pressArea = bestC;
 			}
 			if (pressArea)
 			{
@@ -5673,6 +5727,17 @@ bool CCSBot::LsDrTick()
 				LsWhy("deathrun: opens the door (use)");
 				return true;
 			}
+			// (a door nothing names that isn't use-only opens at a touch: walked into - jailbreak_b2's two at the top of its tower.
+			// Waiting in front of it, nobody ever touched it)
+			if (!presser && pDoor && !(pDoor->pev->spawnflags & SF_DOOR_USE_ONLY) && FStringNull(pDoor->pev->targetname) && DoorShut(s_doorLinks[r.openDoor]))
+			{
+				Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+				Vector o = pev->origin;
+				Vector near(Q_max(lo.x, Q_min(o.x, hi.x)), Q_max(lo.y, Q_min(o.y, hi.y)), o.z);
+				MoveTowardsPosition(&near);
+				LsWhy("deathrun: opens the door (touch)");
+				return true;
+			}
 			// (waits right in front of it, as people do, in the queue there - not wherever it saw the door shut: starwars' runners
 			// waited back in its room on floors that drop before the door opens)
 			if (!presser)
@@ -5800,30 +5865,74 @@ bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
 	Runner &r = s_run[entindex()];
 	float now = gpGlobals->time;
 	Vector c = pBtn->Center(), lo = pBtn->pev->absmin, hi = pBtn->pev->absmax, size = hi - lo, o = pev->origin;
-	// (the face: the thin side toward it - not beside it; the other face when that one's in a wall)
+	// (the face: the thin side toward it - not beside it; the other face when that one's in a wall. A square one - a pedestal - any
+	// of its four sides, the nearest a body stands at clear of the death crates: jailbreak_b2's start button stands between the
+	// door and the end of a wall of them, and its side toward the runners is 10 from a crate - the presser held off it for a minute)
 	Vector front = c;
-	if (size.x < size.y)
-		front.x += (o.x >= c.x ? 1.0f : -1.0f) * (0.5f * size.x + 22.0f);
-	else
-		front.y += (o.y >= c.y ? 1.0f : -1.0f) * (0.5f * size.y + 22.0f);
-	TraceResult ft;
-	Vector fz(front.x, front.y, o.z);
-	UTIL_TraceHull(fz, fz, ignore_monsters, human_hull, ENT(pev), &ft);
-	if (ft.fStartSolid)
 	{
-		if (size.x < size.y)
-			front.x = c.x - (front.x - c.x);
+		float sz = spot.z + HalfHumanHeight;
+		Vector cand[4];
+		int nc = 0;
+		bool square = Q_fabs(size.x - size.y) < 8.0f;
+		if (square || size.x < size.y)
+		{
+			cand[nc++] = Vector(c.x + (o.x >= c.x ? 1.0f : -1.0f) * (0.5f * size.x + 22.0f), c.y, sz);
+			cand[nc++] = Vector(c.x - (o.x >= c.x ? 1.0f : -1.0f) * (0.5f * size.x + 22.0f), c.y, sz);
+		}
+		if (square || size.x >= size.y)
+		{
+			cand[nc++] = Vector(c.x, c.y + (o.y >= c.y ? 1.0f : -1.0f) * (0.5f * size.y + 22.0f), sz);
+			cand[nc++] = Vector(c.x, c.y - (o.y >= c.y ? 1.0f : -1.0f) * (0.5f * size.y + 22.0f), sz);
+		}
+		float best = 1e9f;
+		int pick = -1;
+		for (int k = 0; k < nc; k++)
+		{
+			TraceResult ft;
+			UTIL_TraceHull(cand[k], cand[k], ignore_monsters, human_hull, ENT(pev), &ft);
+			if (ft.fStartSolid || ft.fAllSolid)
+				continue;
+			bool clear = true;
+			for (int ci = 0, crates = LsDraceCrateCount(); ci < crates && clear; ci++)
+			{
+				if (LsDraceCrateKind(ci) != LSC_DEATH || !LsDraceCrateLive(ci))
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(ci, &clo, &chi);
+				if (clo.z > cand[k].z + HalfHumanHeight || chi.z < cand[k].z - HalfHumanHeight)
+					continue;
+				float cx = Q_max(clo.x, Q_min(cand[k].x, chi.x)), cy = Q_max(clo.y, Q_min(cand[k].y, chi.y));
+				clear = Q_max(Q_fabs(cand[k].x - cx), Q_fabs(cand[k].y - cy)) >= DRACE_CLEAR;
+			}
+			// (the near faces first; a clear one beats one by a crate)
+			float d = (cand[k] - o).Make2D().Length() + (clear ? 0.0f : 5000.0f);
+			if (d < best)
+			{
+				best = d;
+				pick = k;
+			}
+		}
+		if (pick >= 0)
+			front = cand[pick];
 		else
-			front.y = c.y - (front.y - c.y);
+			front = cand[0];
 	}
 	front.z = o.z;
 	float far = (front - o).Make2D().Length();
-	if (far > 110.0f || Q_fabs(spot.z + HalfHumanHeight - o.z) > 70.0f)
+	bool around = false;	// (the face round the far side of it: walked to by the path, not straight through the button)
+	if (far <= 110.0f && far > 8.0f)
+	{
+		TraceResult wt;
+		UTIL_TraceHull(o, front, ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, ENT(pev), &wt);
+		around = wt.flFraction < 1.0f && !(wt.pHit && !FNullEnt(wt.pHit) && LsDraceCrateOf(wt.pHit) >= 0);
+	}
+	if (far > 110.0f || around || Q_fabs(spot.z + HalfHumanHeight - o.z) > 70.0f)
 	{
 		bool headed = IsMovingTo() && Q_fabs(m_stateTimestamp - r.moveState) < 0.05f;
 		if (!headed)
 		{
-			Vector to = spot;
+			// (to the face it presses from: the nav's nearest point to the button can be the other side of it)
+			Vector to = Q_fabs(spot.z + HalfHumanHeight - o.z) > 70.0f ? spot : Vector(front.x, front.y, spot.z);
 			MoveTo(&to, FASTEST_ROUTE);
 			r.moveState = m_stateTimestamp;
 			Run();
@@ -7473,6 +7582,13 @@ void CCSBot::LsDrPathTick()
 				{
 					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f))
 						continue;	// (further on: not a jump)
+					// (and its start in reach in a straight line - not through a wall: jailbreak_b2's runners in their cells
+					// took the lane past the post in the corridor, 120 off through the cell's bars, and walked into the bars)
+					TraceResult st;
+					Vector s0(q.pts[0].x, q.pts[0].y, q.pts[0].z + HalfHumanHeight + 1.0f);
+					UTIL_TraceHull(pev->origin, Vector(s0.x, s0.y, Q_max(s0.z, pev->origin.z)), ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, ENT(pev), &st);
+					if (st.flFraction < 1.0f && !(st.pHit && !FNullEnt(st.pHit) && LsDraceCrateOf(st.pHit) >= 0) && (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(32.0f))
+						continue;	// (the path on to its start first)
 					r.sqAt = 0;
 				}
 				r.sqLink = sq;
