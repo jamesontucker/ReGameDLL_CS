@@ -9996,8 +9996,17 @@ int CCSBot::LsDraceRunTick()
 					// wall steered straight for it across the pit's corner, was held at the edge and stood there till its time ran out)
 					if (!r.sacrificeIn && (pev->origin - mouth).Make2D().IsLengthGreaterThan(120.0f))
 					{
+						// (a path to the mouth itself, not the course: simple's course goes on through the open hole in its wall, and a pick
+						// sent along it never came to the shut part's mouth - picked again and again, a 247 s round on b100)
+						Vector m2(SL.a.x, SL.a.y, SL.a.z + 2.0f);
+						if (r.moveState != m_stateTimestamp || !HasPath() || (GetPathEndpoint() - m2).Make2D().IsLengthGreaterThan(48.0f))
+						{
+							MoveTo(&m2, FASTEST_ROUTE);
+							r.moveState = m_stateTimestamp;
+						}
+						Run();
 						LsWhy("drace: on to the wall to open it");
-						return -1;
+						return 0;
 					}
 					// (a crate standing up on a ledge - badday's start wall stands on a strip 48 over the floor: walked at, the runner met the
 					// strip's side and never the crate, the wall shut the round long - jumped up into it, ducked for a high one)
