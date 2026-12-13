@@ -2171,8 +2171,11 @@ static float DraceClimbExtra(const CNavArea *A, const CNavArea *B)
 		rise = Q_max(zb - za, pb.z - pa.z);
 		s_rise[key] = rise;
 	}
+	// (a low passage crawled through ducked: a way only for want of a standing one - jailbreak_b2's runners crawled under its
+	// floating staircase and stuck there under the third step)
+	float crawl = s_crouchLinks.count(std::make_pair(A->GetID(), B->GetID())) ? 400.0f + 2.0f * (pb - pa).Length() : 0.0f;
 	if (rise <= StepHeight + 2.0f || LsDraceWater(pa + Vector(0, 0, 4.0f)))
-		return 0.0f;	// (out of water: the swim up's its own)
+		return crawl;	// (out of water: the swim up's its own)
 	// (a ladder's climb is its own: climbed, not jumped)
 	const NavLadderList *up = A->GetLadderList(LADDER_UP);
 	for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
@@ -2195,7 +2198,7 @@ static float DraceClimbExtra(const CNavArea *A, const CNavArea *B)
 			return 0.0f;
 	// (past a plain jump's 40 or so a duck-jump, easily missed: a long way round first - jailbreak_b2's floor up 48 over its
 	// staircase's stringer onto the third step, where the runners crouched against the stringer)
-	return 150.0f + 4.0f * rise + (rise > 40.0f ? 600.0f : 0.0f);
+	return crawl + 150.0f + 4.0f * rise + (rise > 40.0f ? 600.0f : 0.0f);
 }
 
 static float CrateLinkExtra(int i, int j)
@@ -3554,6 +3557,35 @@ static int DraceSqueezes()
 // past a post beside a wall of death crates - is walked through where it does, as a lane (a squeeze of two points). Drops,
 // climbs and real jumps are the gap code's.
 // The check of one link: -1 not a walking link, 0 straight across, 1 only off the straight line (*la, *lb, *rm the lane), 2 no body
+// (Death Race) a walk up a stair a tread at a time, with the player's hull: along at a step's height over where it stands, then
+// down onto the footing (the learner's LsStairWalk, cs_bot_learn.cpp) - jailbreak_b2's floating staircase, two steps between
+// two of its areas, read as a 32 climb
+static bool DraceStairWalk(const Vector &from, const Vector &to)
+{
+	Vector cur = from;
+	Vector2D d = (to - from).Make2D();
+	float len = d.Length();
+	if (len < 1.0f || Q_fabs(to.z - from.z) > 4.0f * StepHeight)
+		return false;
+	d = d / len;
+	for (float a = 4.0f; ; a += 4.0f)
+	{
+		bool last = a >= len;
+		Vector2D xy = last ? to.Make2D() : from.Make2D() + d * a;
+		TraceResult tr;
+		float up = cur.z + StepHeight + 1.0f + HalfHumanHeight;
+		UTIL_TraceHull(Vector(cur.x, cur.y, up), Vector(xy.x, xy.y, up), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction < 1.0f)
+			return false;
+		UTIL_TraceHull(Vector(xy.x, xy.y, up), Vector(xy.x, xy.y, cur.z - StepHeight - 1.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			return false;
+		cur = Vector(xy.x, xy.y, tr.vecEndPos.z - HalfHumanHeight);
+		if (last)
+			return Q_fabs(cur.z - to.z) <= StepHeight;
+	}
+}
+
 static std::vector<std::pair<Vector, Vector>> s_roomBoxes;	// (the live death crates, read before they're made not solid for the traces)
 static void DraceRoomRead()
 {
@@ -3597,7 +3629,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 	float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
 	*separated = Q_max(sx, sy) > 2.0f;
 	if (Q_max(sx, sy) > 80.0f)
-		return -1;	// (a jump's)
+		{ if (say) CONSOLE_ECHO("  -1 at %d\n", 1); return -1; }	// (a jump's)
 	// (Death Race: one over the other - a floor above part of this one, jailbreak_b2's staircase over the floor under it: the climb
 	// is only from this one's floor out past the higher one's edge, up and onto it)
 	if (sx < -4.0f && sy < -4.0f && LsDraceOn())
@@ -3605,7 +3637,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 		Vector cb = *B->GetCenter(), ca2 = *A->GetCenter();
 		float za = A->GetZ(&cb), zb = B->GetZ(&cb);
 		if (zb - za <= StepHeight)
-			return -1;	// (level, or a drop: not this check's)
+			{ if (say) CONSOLE_ECHO("  -1 at %d\n", 2); return -1; }	// (level, or a drop: not this check's)
 		int tested = 0;
 		for (int side = 0; side < 4; side++)
 		{
@@ -3645,7 +3677,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 	if (corner)
 	{
 		if (!LsDraceOn())
-			return -1;
+			{ if (say) CONSOLE_ECHO("  -1 at %d\n", 3); return -1; }
 		float alo = alongX ? ea->lo.y : ea->lo.x, ahi = alongX ? ea->hi.y : ea->hi.x, blo = alongX ? eb->lo.y : eb->lo.x, bhi = alongX ? eb->hi.y : eb->hi.x;
 		float m = (Q_max(alo, blo) + Q_min(ahi, bhi)) * 0.5f;
 		cornerA = Q_max(alo + 1.0f, Q_min(m, ahi - 1.0f));
@@ -3674,10 +3706,29 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 		Vector pa = alongX ? Vector(inA, tA, 0.0f) : Vector(tA, inA, 0.0f), pb = alongX ? Vector(inB, tB, 0.0f) : Vector(tB, inB, 0.0f);
 		pa.z = A->GetZ(&pa);
 		pb.z = B->GetZ(&pb);
+		// (the real floors there, not the areas' planes: a staircase's area slopes over steps that stand above it in places)
+		{
+			float gz;
+			Vector gn;
+			if (GroundBelow(Vector(pa.x, pa.y, pa.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+				pa.z = gz;
+			if (GroundBelow(Vector(pb.x, pb.y, pb.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+				pb.z = gz;
+		}
 		if (pa.z - pb.z > StepHeight)
 		{
 			if (li == 0)
-				return -1;	// (a drop: the gap code's)
+				{ if (say) CONSOLE_ECHO("  -1 at %d\n", 4); return -1; }	// (a drop: the gap code's)
+			continue;
+		}
+		if (pb.z - pa.z > StepHeight && DraceStairWalk(pa, pb))
+		{
+			if (say)
+				CONSOLE_ECHO("  stairs %.0f %.0f %.0f -> %.0f %.0f %.0f: through\n", pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
+			if (li == 0)
+				return 0;
+			level = true;
+			any = true;
 			continue;
 		}
 		if (pb.z - pa.z > StepHeight)
@@ -3692,8 +3743,23 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 			float dz = pb.z - pa.z;
 			Vector ta = alongX ? Vector(edgeA - sgn * Q_min(16.0f, wa * 0.5f), tA, pa.z) : Vector(tA, edgeA - sgn * Q_min(16.0f, wa * 0.5f), pa.z);
 			Vector lb2 = alongX ? Vector(edgeB + sgn * Q_min(16.0f, wb * 0.5f), tB, pb.z) : Vector(tB, edgeB + sgn * Q_min(16.0f, wb * 0.5f), pb.z);
+			{
+				float gz;
+				Vector gn;
+				if (GroundBelow(Vector(ta.x, ta.y, ta.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+					ta.z = gz;
+				if (GroundBelow(Vector(lb2.x, lb2.y, lb2.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+					lb2.z = gz;
+				dz = lb2.z - ta.z;
+				if (dz <= StepHeight)
+				{
+					// (a step after all, on the real floors: walked - the level try below)
+					climbing = false;
+					goto levelTry;
+				}
+			}
 			TraceResult up, across;
-			UTIL_TraceHull(Vector(ta.x, ta.y, pa.z + 21.0f), Vector(ta.x, ta.y, pb.z + 23.0f), ignore_monsters, head_hull, nullptr, &up);
+			UTIL_TraceHull(Vector(ta.x, ta.y, ta.z + 21.0f), Vector(ta.x, ta.y, lb2.z + 23.0f), ignore_monsters, head_hull, nullptr, &up);
 			if (up.fStartSolid || up.fAllSolid)
 			{
 				unknown++;
@@ -3702,11 +3768,11 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 			bool cb = dz > 63.0f || blocks(up);
 			if (!cb)
 			{
-				UTIL_TraceHull(Vector(ta.x, ta.y, pb.z + 23.0f), Vector(lb2.x, lb2.y, pb.z + 23.0f), ignore_monsters, head_hull, nullptr, &across);
+				UTIL_TraceHull(Vector(ta.x, ta.y, lb2.z + 23.0f), Vector(lb2.x, lb2.y, lb2.z + 23.0f), ignore_monsters, head_hull, nullptr, &across);
 				cb = blocks(across);
 			}
 			if (say)
-				CONSOLE_ECHO("  climb %.0f %.0f %.0f -> %.0f %.0f %.0f (up %.0f): %s\n", ta.x, ta.y, pa.z, lb2.x, lb2.y, pb.z, dz, cb ? "BLOCKED" : "through");
+				CONSOLE_ECHO("  climb %.0f %.0f %.0f -> %.0f %.0f %.0f (up %.0f): %s\n", ta.x, ta.y, ta.z, lb2.x, lb2.y, lb2.z, dz, cb ? "BLOCKED" : "through");
 			if (cb)
 				blocked++;
 			else
@@ -3715,6 +3781,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 		}
 		if (climbing)
 			continue;
+	levelTry:
 		level = true;
 		float top = Q_max(pa.z, pb.z) + 19.0f + 2.0f;
 		TraceResult tr;
@@ -3776,7 +3843,7 @@ static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float
 		}
 	}
 	if (!level)
-		return -1;
+		{ if (say) CONSOLE_ECHO("  -1 at %d\n", 5); return -1; }
 	if (!any)
 		return blocked ? 2 : -1;	// (no start a body stands at anywhere along it: not this check's to judge)
 	return bestRoom > -1e8f ? 1 : 0;
