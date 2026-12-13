@@ -9532,6 +9532,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	{
 		float toEdge = r.edge - DotProduct(o, r.gapDir);
 		float speed = DotProduct(bot->pev->velocity.Make2D(), r.gapDir);
+		if (cv_bot_ls_trace.value >= 2.0f && LsDraceOn() && r.hopSpeed > 0.0f && !r.slimeJump && !r.tele && toEdge < 80.0f)
+			CONSOLE_ECHO("ls_drace hop %d: t %.2f edge %.1f along %.0f pace %.0f back %.2f brake %.2f hold %.2f fresh %.2f landed %.2f\n", idx, now, toEdge, speed, r.hopSpeed,
+				Q_max(0.0f, r.backUntil - now), Q_max(0.0f, r.brakeUntil - now), Q_max(0.0f, r.holdUntil - now), now - r.armedAt, now - r.landedAt);
 		// (a slime jump short of its pace near the lip: kept off it - the edge guard stands aside for an armed jump, and abo's
 		// runners crept off the lip at 46 into the slime; backed off, for a run at it)
 		if (r.slimeJump && !r.climb && toEdge < 14.0f && toEdge > -2.0f && speed < (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f
