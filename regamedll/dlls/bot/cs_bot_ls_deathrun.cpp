@@ -9623,6 +9623,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				speed = DotProduct(bot->pev->velocity.Make2D(), d);
 			}
 		}
+		// (Death Race: slowed - a freeze crate's 50 for two seconds, toronto's fourth pad is one - near a jump it can't make at
+		// that pace: stands still till it wears off, not "stalled at the gap" into going for it at 40 and into the acid)
+		if (LsDraceOn() && !r.tele && !r.climb && toEdge < 60.0f && bot->pev->maxspeed < Q_max(120.0f, 0.8f * (r.hopSpeed > 0.0f ? r.hopSpeed : 230.0f)))
+		{
+			r.stallSince = now;
+			r.goForItUntil = 0.0f;
+			r.backUntil = 0.0f;
+			*forward = *strafe = 0.0f;
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
+			return;
+		}
 		if ((r.slimeJump || (LsDraceOn() && r.hopSpeed > 0.0f && !r.tele)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
 			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : 0.55f * r.hopSpeed)
 			&& now - r.jumpedAt > 0.8f)
