@@ -6679,6 +6679,7 @@ struct Runner
 	bool stairOk = false;
 	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
 	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
+	float heNoRoomAt = -99.0f;		// (Death Race) an HE in hand at a wall, no floor behind to back off to its throw
 	int rideW = -1, rideSpot = -1;	// (Death Race) the ride's wall it was let onto, and which of its clear spots (RideWall)
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
 	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
@@ -9408,7 +9409,9 @@ int CCSBot::LsDraceRunTick()
 				}
 				LsWhy("drace: shoots the death crate in the way");
 			}
-			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f)
+			// (or from where it stands, with no floor behind it to back off onto - jailbreak_b2's first flight: its HE holder stood 115
+			// from the landing's crate the round long, neither throwing nor picked to walk in, and the wall never opened)
+			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && (d >= 200.0f || (d >= 110.0f && now - r.heNoRoomAt < 1.0f)))
 			{
 				// (no gun: an HE at them, from back off)
 				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -9541,7 +9544,6 @@ int CCSBot::LsDraceRunTick()
 							float pf = p->pev->origin.z - ((p->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
 							farMouth = (p->pev->origin - ML.a).Make2D().IsLengthGreaterThan(220.0f) || Q_fabs(pf - ML.a.z) > 40.0f;
 						}
-							continue;
 						// (who goes: one out of the race anyway - furthest behind, then the fewest crates and least health -
 						// not the leader; the same answer for everyone waiting)
 						float behindBy = DraceToEnd(p);
@@ -9649,6 +9651,8 @@ int CCSBot::LsDraceRunTick()
 					r.stepTo = back;
 					r.stepUntil = now + 0.25f;
 				}
+				else if (!gun && HasNamedPlayerItem("weapon_hegrenade"))
+					r.heNoRoomAt = now;
 			}
 			r.moveState = -1.0f;
 			LsDraceHeld(idx);
