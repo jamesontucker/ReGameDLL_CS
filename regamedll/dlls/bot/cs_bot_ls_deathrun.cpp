@@ -10348,6 +10348,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			Vector2D rel = bot->pev->origin.Make2D() - r.takeoff.Make2D();
 			offLine = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x) > 20.0f;
 		}
+		// (off the line it's guarded by the body's own floor a short look ahead, as in a lane - the look 24 ahead found no floor every
+		// way on toronto's small acid pads and held a runner on one for good, M11)
+		if (offLine)
+			lane = true;
 		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f)
 			&& !(LsDraceOn() && r.tele) && !offLine)
 			return;
