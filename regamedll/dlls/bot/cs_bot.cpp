@@ -103,7 +103,8 @@ bool CCSBot::Jump(bool mustJump)
 		return false;
 	// Loner-Strike: Death Race - nor a stock jump toward slime or lava close ahead: abo's runners took the look-ahead jump
 	// 70 short of its pool's lip and landed in the middle of it. The run-up jump at the lip presses the key itself
-	if (m_iTeam == CT && LsDraceOn() && (pev->flags & FL_ONGROUND))
+	// (in the air too, in Death Race: a key pressed just before landing jumps as the feet touch - toronto's bank edge, N3)
+	if (m_iTeam == CT && LsDraceOn() && ((pev->flags & FL_ONGROUND) || pev->movetype != MOVETYPE_FLY))
 	{
 		// (the way it moves and the way it faces - backing off for a run-up it faces the pool, and the look-ahead looks
 		// the way it faces)

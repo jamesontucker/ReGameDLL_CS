@@ -9710,11 +9710,12 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: well off the jump's own line - first to a spot on it behind the takeoff, over floor all the way; the floor check
 		// above stops at the edge's plane, and toronto's runner on its top walkway, 11 short of that plane but 247 to the side of the
 		// takeoff of the link 308 -> 99, steered straight at the landing across the big room's pit - M2)
-		// (on the takeoff's own floor too, for a hop onto a small landing - a hole or a hurt just past it: toronto's pad 213 is 88 across
+		// (on the takeoff's own floor too, when that's a small block, for a hop onto a small landing - a hole or a hurt just past it: toronto's
+		// bank is no small block - sent in line there, unarmed, runners met the stock jump at its lip, N3. Toronto's pad 213 is 88 across
 		// for the body, its area 25; a runner down on its far corner, 55 off the line to pad 211 and level with the edge, was "on" the
 		// takeoff's floor, armed there with no run, refused as slow, backed up and came on again for 282 s, N1)
 		bool smallLand = false;
-		if (LsDraceOn() && !climb && onA)
+		if (LsDraceOn() && !climb && onA && A->GetExtent()->hi.x - A->GetExtent()->lo.x <= 64.0f && A->GetExtent()->hi.y - A->GetExtent()->lo.y <= 64.0f)
 		{
 			float sz;
 			Vector sn;
@@ -10471,8 +10472,14 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		if (LsDraceOn() && !lane)
 		{
 			const Runner &rr = s_run[bot->entindex()];
-			if (rr.holeFound && gpGlobals->time - rr.holeAt < 0.5f && DraceStandOk(q.Make2D(), feetZ, nullptr))
-				continue;
+			if (rr.holeFound && gpGlobals->time - rr.holeAt < 0.5f)
+			{
+				// (looked at no further than the spot it's making for: past it the look left the leg that was found floor, N2)
+				float toSpot = (rr.holeSteer - bot->pev->origin).Make2D().Length();
+				Vector qh = toSpot < ahead ? Vector(bot->pev->origin.x + d.x * toSpot, bot->pev->origin.y + d.y * toSpot, q.z) : q;
+				if (DraceStandOk(qh.Make2D(), feetZ, nullptr))
+					continue;
+			}
 		}
 		if (!lane && LsDraceOn() && UTIL_PointContents(q) != CONTENTS_SOLID && holds(false))
 			continue;
@@ -10606,6 +10613,16 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 		{
 			s_hopWhy = "short of the gap";
 			s_hopAt = Vector(o2.x + u.x * sp * tAir, o2.y + u.y * sp * tAir, r.landing.z);
+			return false;
+		}
+		// (and where it comes down is the landing's floor, not this one's lip: on a slant, no floor ahead along the way it moves, a hop
+		// from the middle of toronto's bank "landed" on the bank's own edge - level with the pad - and the stock jump took it on into the
+		// acid, N3)
+		Vector2D down = o2 + u * (sp * tAir);
+		if ((lipA >= 0.0f && sp * tAir < lipA + 8.0f) || (down - r.landing.Make2D()).IsLengthGreaterThan(64.0f))
+		{
+			s_hopWhy = "not onto its landing";
+			s_hopAt = Vector(down.x, down.y, r.landing.z);
 			return false;
 		}
 	}
@@ -10939,9 +10956,33 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		*forward = wish.x * c + wish.y * sn;
 		*strafe = wish.x * sn - wish.y * c;
 	}
+	// (Death Race: rounding a hole in the nav - the leg to the spot was found floor for the body's box all along: the keys straight along it,
+	// not the stock walk's or its stuck wiggle's. Wiggling, the keys pointed over the pit, the edge guard held them, and toronto's runner at its
+	// big room's column corner stood there with a queue behind it for minutes, N1/N2; no stuck jump there either)
+	if (LsDraceOn() && ground && bot->m_iTeam == CT && !r.gapArmed && r.holeFound && now - r.holeAt < 0.5f && now - r.goalByAt < 0.3f
+		&& !Q_strcmp(r.goalBy, "round the hole") && bot->pev->waterlevel < 2 && now >= r.holdUntil && now >= r.brakeUntil)
+	{
+		Vector2D to = (r.holeSteer - bot->pev->origin).Make2D();
+		float dist = to.Length();
+		if (dist > 2.0f)
+		{
+			// (a walk's pace by the hole, slower the last bit: it turns at the spot onto the next leg)
+			float pace = Q_min(200.0f, 90.0f + dist * 2.0f);
+			Vector2D wish = to / dist * pace;
+			float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+			float c = cosf(yaw), sn = sinf(yaw);
+			*forward = wish.x * c + wish.y * sn;
+			*strafe = wish.x * sn - wish.y * c;
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+			if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		}
+	}
 	// (Death Race: a jump key from anything but this code's own jumps - the stock look-ahead, a stuck wiggle - let go of where the
 	// way it goes comes down on a hurting floor or into slime: toronto's runners on a pad's lip took it into the acid)
-	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f)
+	// (in the air too: a key pressed just before landing jumps as the feet touch - toronto's runner came down on its bank's edge at 174
+	// and the stock jump went with it into the acid, N3)
+	if (LsDraceOn() && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f && bot->pev->movetype != MOVETYPE_FLY && bot->pev->waterlevel < 2)
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0);
 		// (the way it moves, the way it faces, and all round it close by: a jump on the spot at a lip drifts - toronto's runners
@@ -12350,7 +12391,9 @@ float LsDrSqueezeRoom(int idx)
 	// the corner of calle's #10 to the mouth with the lane's half unit of room as its margin, twice)
 	const Squeeze &q = s_squeezes[r.sqLink];
 	CBasePlayer *p = UTIL_PlayerByIndex(idx);
-	if (p && r.sqAt <= 0 && !q.pts.empty() && (p->pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(10.0f))
+	// (but near it, the lane's own room: toronto's maze-top lane starts 4 from death crate #130 for the body - held off it by the full margin,
+	// 11, runners never came within 10 of the mouth to get the lane's room, and stood there pushing, 5-10 a round, M13-N3)
+	if (p && r.sqAt <= 0 && !q.pts.empty() && (p->pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(LsDraceOn() ? 36.0f : 10.0f))
 		return -1.0f;
 	return q.room;
 }
