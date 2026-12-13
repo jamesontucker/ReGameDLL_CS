@@ -9673,11 +9673,21 @@ void CCSBot::LsDrPathTick()
 			float lat = Q_fabs(rel.x * d.y - rel.y * d.x);
 			if (lat > 24.0f)
 			{
-				Vector2D sp = takeoff.Make2D() - d * 64.0f;
-				Vector spot3(sp.x, sp.y, pev->origin.z);
-				float gz;
-				Vector gn;
-				bool ok = GroundBelow(spot3, 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(sp.x, sp.y, gz)) && LsDrFloorAlong(pev->origin, spot3, d, 1e9f);
+				// (64 behind the takeoff, or nearer it where that's off the floor: toronto's start walkway is narrower than 64 behind its
+				// drop's takeoffs, and runners off the line stood at its lip with no way in line, M12)
+				Vector2D sp;
+				Vector spot3;
+				bool ok = false;
+				for (float back : { 64.0f, 44.0f, 28.0f, 14.0f })
+				{
+					sp = takeoff.Make2D() - d * back;
+					spot3 = Vector(sp.x, sp.y, pev->origin.z);
+					float gz;
+					Vector gn;
+					ok = GroundBelow(spot3, 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(sp.x, sp.y, gz)) && LsDrFloorAlong(pev->origin, spot3, d, 1e9f);
+					if (ok || !LsDraceOn())
+						break;
+				}
 				if (ok && (spot3 - pev->origin).Make2D().IsLengthGreaterThan(12.0f))
 				{
 					LsSteer(spot3);
@@ -10333,6 +10343,7 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	// turns by a drop; unguarded, toronto's runners pushed off a lane by the crate margin or the stuck step-out walked off the
 	// big room's column into its pit, five a run: guarded by the body's own floor, a short look ahead)
 	bool lane = LsDraceOn() && s_run[bot->entindex()].gapArmed && s_run[bot->entindex()].sqLink >= 0;
+	bool deathOnly = false;	// (Death Race, a jump armed but off its line: only a lip over a death crate is guarded)
 	if (sp > 130.0f && !(LsDraceOn() && (!s_run[bot->entindex()].gapArmed || s_run[bot->entindex()].tele)))
 		return;
 	// (a gap jump armed and the runner short of its takeoff edge, or a paced hop: the gap code times that edge itself)
@@ -10343,18 +10354,21 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// (Death Race: only on the jump's own line - 20 to one side of its takeoff the lip isn't the takeoff: toronto's runners came to its
 		// start walkway's lip 40 east of the drop's takeoff, over the death crate below, and walked off onto it, M8)
 		bool offLine = false;
+		deathOnly = false;
 		if (LsDraceOn() && r.gapArmed)
 		{
 			Vector2D rel = bot->pev->origin.Make2D() - r.takeoff.Make2D();
 			offLine = Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x) > 20.0f;
 		}
-		// (off the line it's guarded by the body's own floor a short look ahead, as in a lane - the look 24 ahead found no floor every
-		// way on toronto's small acid pads and held a runner on one for good, M11)
-		if (offLine)
-			lane = true;
+		// (off the line only the death crate below is guarded - held at every lip off its line, runners stood on toronto's small acid pads
+		// and its walkway for good, M10-M12)
 		if (r.gapArmed && gpGlobals->time - r.armedAt < 0.35f && (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f)
-			&& !(LsDraceOn() && r.tele) && !offLine)
-			return;
+			&& !(LsDraceOn() && r.tele))
+		{
+			if (!offLine)
+				return;
+			deathOnly = true;
+		}
 		if (gpGlobals->time < r.goForItUntil)
 			return;	// (going for it at a gap it stood at too long)
 	}
@@ -10430,6 +10444,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// (but a runner picked to open a wall with its life goes down onto it - the start walkway's wall crate is below its lip: M9's
 		// pick stood "held at an edge" the round out once the guard stopped deferring off the jump's line)
 		if (deathBelow && gpGlobals->time < s_run[bot->entindex()].sacrificeUntil)
+			continue;
+		if (deathOnly && !deathBelow)
 			continue;
 		if (deathBelow)
 			below = false;
