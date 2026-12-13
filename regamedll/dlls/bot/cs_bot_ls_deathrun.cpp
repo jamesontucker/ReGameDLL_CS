@@ -6178,6 +6178,18 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 }
 
 // Death Race, each think: -1 on with the course as deathrun runs it; 0 or 1 what LsDrTick returns
+// (Death Race) a standing hull has floor at q (its middle, at about body height): within reach below, not hurting - a point's
+// floor runs 16 past where a body can stand at a lip, and runners steered along such lines stood half over toronto's pit
+static bool HullFloorAt(const Vector &q, float feetZ, float below)
+{
+	TraceResult tr;
+	Vector c(q.x, q.y, feetZ + HalfHumanHeight + 2.0f);
+	UTIL_TraceHull(c, c - Vector(0, 0, below + 2.0f), ignore_monsters, human_hull, nullptr, &tr);
+	if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
+		return false;
+	return !DeadlyAt(s_hurts, Vector(q.x, q.y, tr.vecEndPos.z - HalfHumanHeight));
+}
+
 // A jump over slime or lava, measured with the player's own hull (Death Race): from a point near the lip along d, the last
 // spot a standing hull still has dry floor under it (*lipA, along d from 'from'), and the first spot past the pool where it has
 // dry floor again (*landA), with that floor's height against the takeoff's (*dz). A hull stands with half of itself over a
@@ -6994,7 +7006,7 @@ int CCSBot::LsDraceRunTick()
 					s_sacrifices = 0;
 				}
 				// (four a round at most: simple's wide four-high wall can take that many; capped at two, it timed out rounds)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 8)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 4)
 				{
 					int pick = -1, pickKey = 1 << 30;
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
@@ -8068,7 +8080,7 @@ void CCSBot::LsDrPathTick()
 						float gz;
 						Vector gn;
 						if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz))
-							|| LsDraceNearDeath(Vector(q.x, q.y, gz), 12.0f))
+							|| LsDraceNearDeath(Vector(q.x, q.y, gz), 12.0f) || !HullFloorAt(q, feet, StepHeight + 24.0f))
 							alongFloor = false;	// (and clear of death crates: toronto's runner pressed along its stacked wall's corner, held off by the berth)
 					}
 				}
@@ -8150,7 +8162,8 @@ void CCSBot::LsDrPathTick()
 								Vector q(pev->origin.x + dl.x / dlen * t, pev->origin.y + dl.y / dlen * t, pev->origin.z);
 								float gz;
 								Vector gn;
-								if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+								if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz))
+									|| !HullFloorAt(q, feet, StepHeight + 24.0f))
 									ok = false;
 							}
 							if (!ok)
