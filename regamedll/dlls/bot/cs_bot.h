@@ -2352,7 +2352,8 @@ float LsDraceGodLeft(CBasePlayer *p);
 void LsDraceStep();
 int LsDraceWinButtons();
 CBaseEntity *LsDraceWinButton(int i);
-void LsDraceHeld(int idx);
+void LsDraceHeld(int idx, const char *why = "held");	// (why: the round summary's waiting/stuck split)
+const char *LsDraceHeldWhy(int idx);
 bool LsDraceUseLeft(int idx, int kind);
 int LsDraceShotCrate();
 int LsDraceGunReady(CBasePlayer *p);
@@ -2375,6 +2376,7 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal);	// (Death Race: frozen, held, or a body in the way - no bad area)
 bool LsDrSwimming(int idx);	// (Death Race: swimming a lane - LsDrDriveKeys has its keys)
 float LsDraceHeldAt(int idx);
+const char *LsDrWaitWhy(CCSBot *bot);	// (Death Race: what a runner stands still for on purpose now, or null)
 bool LsDrFast(CBasePlayer *bot);	// (Death Race: a command a frame near a slime jump's lip)
 bool LsDrDeadlySpot(const Vector &floor);	// (deathrun: a floor spot that kills - a hurt, or by a death crate)
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)

@@ -6435,7 +6435,7 @@ bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
 	r.holdLook = c;
 	r.moveState = -1.0f;
 	r.waypoint = -1;
-	LsDraceHeld(entindex());
+	LsDraceHeld(entindex(), "press");
 	return true;
 }
 
@@ -7264,7 +7264,7 @@ int CCSBot::LsDraceRunTick()
 								return 0;
 							}
 						}
-						LsDraceHeld(idx);
+						LsDraceHeld(idx, "slime crate");
 						LsWhy("drace: waits at the slime - too far to jump without a speed crate");
 						return 1;
 					}
@@ -7302,7 +7302,7 @@ int CCSBot::LsDraceRunTick()
 							r.stepTo = takeoff - Vector(d.x, d.y, 0.0f) * 230.0f;
 							r.stepUntil = now + 0.25f;
 						}
-						LsDraceHeld(idx);
+						LsDraceHeld(idx, "slime turn");
 						LsWhy("drace: waits its turn at the slime");
 						return 1;
 					}
@@ -7449,7 +7449,7 @@ int CCSBot::LsDraceRunTick()
 				{
 					r.holdUntil = now + 0.15f;
 					r.holdLook = G.mid;
-					LsDraceHeld(idx);
+					LsDraceHeld(idx, "gate");
 					LsWhy("drace: the gate's opening");
 					return 1;
 				}
@@ -7493,7 +7493,7 @@ int CCSBot::LsDraceRunTick()
 			r.holdUntil = now + 0.25f;
 			r.holdLook = G.mid;
 			r.moveState = -1.0f;
-			LsDraceHeld(idx);
+			LsDraceHeld(idx, "gate");
 			LsWhy("drace: waits at the gate");
 			return 1;
 		}
@@ -7775,7 +7775,7 @@ int CCSBot::LsDraceRunTick()
 				r.stepUntil = now + 0.25f;
 			}
 			r.moveState = -1.0f;
-			LsDraceHeld(idx);
+			LsDraceHeld(idx, "wall");
 			return 1;
 		}
 	}
@@ -8945,7 +8945,7 @@ void CCSBot::LsDrPathTick()
 					r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
 					r.holdLook = q.pts.back();
 					r.armedAt = now;
-					LsDraceHeld(idx);
+					LsDraceHeld(idx, "lane");
 					LsWhy("drace: lets one through the lane first");
 					return;
 				}
@@ -9196,7 +9196,7 @@ void CCSBot::LsDrPathTick()
 									r.stepTo = L.a - Vector(dir.x, dir.y, 0.0f) * 110.0f;
 									r.stepUntil = now + 0.25f;
 								}
-								LsDraceHeld(idx);
+								LsDraceHeld(idx, "hole");
 								LsWhy("drace: lets one through the hole first");
 								return;
 							}
@@ -10764,6 +10764,34 @@ bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal)
 			return true;
 	}
 	return false;
+}
+
+// (Death Race, the round summary) what a runner stands still for on purpose now: frozen by a crate, held by one of its waits
+// (named by LsDraceHeld), a wall of death crates it waits to see opened, a lane's queue, a shut gate - or null. The summary splits
+// standing still into waiting (this, and the wait went on) and stuck (none of these, or a wait still standing at the round's end)
+const char *LsDrWaitWhy(CCSBot *bot)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || !bot || bot->m_iTeam != CT)
+		return nullptr;
+	int idx = bot->entindex();
+	const Runner &r = s_run[idx];
+	float now = gpGlobals->time;
+	if (bot->pev->maxspeed < 100.0f)
+		return "frozen";
+	if (now - LsDraceHeldAt(idx) < 1.0f)
+		return LsDraceHeldWhy(idx);
+	if (now - r.clearLastAt < 3.0f)
+		return "wall";
+	if (now - r.laneHeldAt < 3.0f)
+		return "lane";
+	if (r.gateWait >= 0)
+		return "gate";
+	if (now < r.holdUntil + 1.0f)
+		return "hold";
+	if (r.done)
+		return "done";
+	return nullptr;
 }
 
 bool LsDrSwimming(int idx)

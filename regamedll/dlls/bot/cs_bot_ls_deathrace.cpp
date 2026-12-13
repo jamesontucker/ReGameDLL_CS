@@ -673,11 +673,16 @@ struct LsDraceLife
 	bool alive = false;
 	bool held = false;				// standing still on purpose this frame (a gate, a crate being cleared)
 	float heldAt = -99.0f;
+	const char *heldWhy = "held";	// (what for: LsDraceHeld's caller)
+	float waitT = 0.0f, freeT = 0.0f;	// (this stand: seconds still on purpose - LsDrWaitWhy - and seconds still for no reason)
+	bool waitNoted = false, realNoted = false;
+	const char *waitWhy = "";		// (this stand's last wait reason)
 	int uses[LSC_KINDS] = {};		// crates of each kind it got this life
 	int picks = 0;					// good crates this round
 	int crateDeaths = 0;			// death crate deaths this round (not sacrifices)
 	Vector last;
 	Vector stillFrom;				// where it was when it last moved off
+	Vector waitFrom;				// (the waiting/stuck split's stand: where it began)
 	float stillSince = 0.0f;
 	bool stuckNoted = false;
 	std::vector<int> close;			// death crates it's within 64 units of now
@@ -697,6 +702,12 @@ struct LsDraceRound
 	int runners = 0;
 	int passes = 0, crateDeaths = 0, otherDeaths = 0, playerDeaths = 0, stuck = 0, picks = 0, sacrifices = 0;
 	int shotCrates = 0;
+	int waits = 0, realStuck = 0, openWaits = 0;
+	float waitSecs = 0.0f;			// (the noted waits' seconds, summed as each ends)	// (standing still 10 s: on purpose / for no reason / a wait still standing at the end)
+	float stepAt = -1.0f;
+	static const int WHYS = 16;
+	const char *whyName[WHYS] = {};	// (the waits by reason; the reasons are string constants)
+	int whyN[WHYS] = {};
 };
 
 static LsDraceRound s_lsRound;
@@ -735,10 +746,33 @@ CBaseEntity *LsDraceWinButton(int i)
 	return (i >= 0 && size_t(i) < s_lsWinButtons.size()) ? (CBaseEntity *)s_lsWinButtons[i] : nullptr;
 }
 
-void LsDraceHeld(int idx)
+void LsDraceHeld(int idx, const char *why)
 {
 	if (idx >= 1 && idx <= MAX_CLIENTS)
+	{
 		s_lsLife[idx].heldAt = gpGlobals->time;
+		s_lsLife[idx].heldWhy = why ? why : "held";
+	}
+}
+
+const char *LsDraceHeldWhy(int idx)
+{
+	return (idx >= 1 && idx <= MAX_CLIENTS) ? s_lsLife[idx].heldWhy : "held";
+}
+
+// (the round's waits by reason, for its summary: "wall 3 lane 2 ...")
+static void LsDraceWaitTally(const char *why)
+{
+	LsDraceRound &R = s_lsRound;
+	for (int k = 0; k < LsDraceRound::WHYS; k++)
+	{
+		if (!R.whyName[k] || !Q_strcmp(R.whyName[k], why))
+		{
+			R.whyName[k] = why;
+			R.whyN[k]++;
+			return;
+		}
+	}
 }
 
 float LsDraceHeldAt(int idx)
@@ -819,6 +853,27 @@ static void LsDraceSum(const char *why)
 			R.number, bn[0], bn[0] ? float(bp[0]) / bn[0] : 0.0f, bd[0], bn[1], bn[1] ? float(bp[1]) / bn[1] : 0.0f, bd[1], bn[2], bn[2] ? float(bp[2]) / bn[2] : 0.0f, bd[2],
 			half ? float(fp) / half : 0.0f, int(order.size()) - half ? float(tp) / (int(order.size()) - half) : 0.0f);
 	}
+	// (waits still standing as the round ends, 20 s and more: they never came to anything - stuck too)
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		const LsDraceLife &L = s_lsLife[i];
+		if (!p || p->m_iTeam != CT || !p->IsAlive() || !p->IsBot() || !L.waitNoted || L.realNoted || L.waitT < 20.0f || R.finisherIdx == i)
+			continue;
+		R.openWaits++;
+		CONSOLE_ECHO("ls_drace: wait never ended \"%s\" (%s, %.0f s) at %.0f %.0f %.0f\n", STRING(p->pev->netname), L.waitWhy, L.waitT, L.last.x, L.last.y, L.last.z);
+	}
+	{
+		char whys[256] = "";
+		for (int k = 0; k < LsDraceRound::WHYS && R.whyName[k]; k++)
+			Q_snprintf(whys + Q_strlen(whys), sizeof(whys) - Q_strlen(whys), "%s%s %d", whys[0] ? ", " : "", R.whyName[k], R.whyN[k]);
+		float secs = R.waitSecs;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+			if (s_lsLife[i].waitNoted)
+				secs += s_lsLife[i].waitT;
+		CONSOLE_ECHO("ls_drace round %d waits: waiting %d (%s; %.0f s in all), stuck %d (real %d, waits never ended %d)\n", R.number, R.waits, whys[0] ? whys : "-", secs,
+			R.realStuck + R.openWaits, R.realStuck, R.openWaits);
+	}
 	const char *end = R.finisher[0] ? "winbut" : (alive == 1 ? "survivor" : (alive == 0 ? "all-dead" : "time"));
 	CONSOLE_ECHO("ls_drace round %d %s: end %s finisher \"%s\" bot %d at %.1f s; runners %d alive %d; good crates %d (bots min %d avg %.2f); death crate passes %d deaths %d; other deaths %d; by players %d; stuck %d; shots at death crates %d; sacrifices %d (%s); no crate: %s\n",
 		R.number, STRING(gpGlobals->mapname), end, R.finisher, R.finisherBot ? 1 : 0, R.finishAt, R.runners, alive, R.picks, bots ? minPicks : 0,
@@ -853,6 +908,10 @@ void LsDraceStep()
 			s_lsLife[i].crateDeaths = 0;
 			s_lsLife[i].stuckNoted = false;
 			s_lsLife[i].stillSince = now;
+			s_lsLife[i].waitT = s_lsLife[i].freeT = 0.0f;
+			s_lsLife[i].waitNoted = s_lsLife[i].realNoted = false;
+			if (UTIL_PlayerByIndex(i))
+				s_lsLife[i].waitFrom = UTIL_PlayerByIndex(i)->pev->origin;
 			s_lsLife[i].close.clear();
 		}
 		std::fill(s_lsWinDown.begin(), s_lsWinDown.end(), 0);
@@ -883,6 +942,50 @@ void LsDraceStep()
 		s_lsWinDown[b] = down ? 1 : 0;
 	}
 
+	// what each runner stands still for on purpose (LsDrWaitWhy), and runners queued behind one that does: a body within 56 in
+	// front of it (toward its path's next point) that is waiting - a queue at a wall, a lane, a gate is waiting too
+	float dt = R.stepAt > 0.0f ? Q_min(0.5f, Q_max(0.0f, now - R.stepAt)) : 0.0f;
+	R.stepAt = now;
+	const char *wy[MAX_CLIENTS + 1] = {};
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p && p->IsAlive() && p->m_iTeam == CT && p->IsBot())
+			wy[i] = LsDrWaitWhy(static_cast<CCSBot *>(p));
+	}
+	for (int pass = 0; pass < 4; pass++)
+	{
+		bool more = false;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (wy[i] || !p || !p->IsAlive() || p->m_iTeam != CT || !p->IsBot())
+				continue;
+			CCSBot *b = static_cast<CCSBot *>(p);
+			if (!b->HasPath() || b->LsPathIndex() < 0 || b->LsPathIndex() >= b->LsPathLength())
+				continue;
+			Vector2D fwd = (b->GetPathPosition(b->LsPathIndex()) - p->pev->origin).Make2D();
+			if (!fwd.IsLengthGreaterThan(1.0f))
+				continue;
+			fwd = fwd.Normalize();
+			for (int c = 1; c <= gpGlobals->maxClients; c++)
+			{
+				CBasePlayer *o = UTIL_PlayerByIndex(c);
+				if (c == i || !wy[c] || !o || !o->IsAlive())
+					continue;
+				Vector2D rel = (o->pev->origin - p->pev->origin).Make2D();
+				float d = rel.Length();
+				if (d < 1.0f || d > 56.0f || Q_fabs(o->pev->origin.z - p->pev->origin.z) > 48.0f || DotProduct(rel / d, fwd) < 0.3f)
+					continue;
+				wy[i] = "queue";
+				more = true;
+				break;
+			}
+		}
+		if (!more)
+			break;
+	}
+
 	// players: lives, godmode, near passes of death crates, standing still
 	int runners = 0;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -899,6 +1002,9 @@ void LsDraceStep()
 				L.uses[k] = 0;
 			L.stillFrom = p->pev->origin;
 			L.stillSince = now;
+			L.waitFrom = p->pev->origin;
+			L.waitT = L.freeT = 0.0f;
+			L.waitNoted = L.realNoted = false;
 			L.close.clear();
 			s_lsGodSince[i] = 0.0f;
 		}
@@ -966,7 +1072,8 @@ void LsDraceStep()
 		}
 		L.close.swap(close);
 		// (standing still 10 s, not on purpose and not in a fight: stuck - once till it moves on)
-		if ((L.last - L.stillFrom).Make2D().IsLengthGreaterThan(64.0f) || now - L.heldAt < 0.5f)
+		bool movedOn = (L.last - L.stillFrom).Make2D().IsLengthGreaterThan(64.0f);
+		if (movedOn || now - L.heldAt < 0.5f)
 		{
 			L.stillFrom = L.last;
 			L.stillSince = now;
@@ -978,6 +1085,41 @@ void LsDraceStep()
 			R.stuck++;
 			CONSOLE_ECHO("ls_drace: stuck \"%s\" at %.0f %.0f %.0f %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z, now - R.start);
 			static_cast<CCSBot *>(p)->LsTraceNote("drace: stuck 10 s");
+		}
+		// (the split: a stand - not 64 off where it stopped - is seconds still on purpose and seconds still for no reason; 10 s
+		// for no reason is real stuck, 10 s on purpose (and more than for no reason) a wait. Held moments don't start it over)
+		if (p->IsBot())
+		{
+			if ((L.last - L.waitFrom).Make2D().IsLengthGreaterThan(64.0f))
+			{
+				if (L.waitNoted)
+					R.waitSecs += L.waitT;
+				L.waitT = L.freeT = 0.0f;
+				L.waitNoted = L.realNoted = false;
+				L.waitFrom = L.last;
+			}
+			if (wy[i])
+			{
+				L.waitT += dt;
+				L.waitWhy = wy[i];
+			}
+			else if (!static_cast<CCSBot *>(p)->IsAttacking())
+				L.freeT += dt;
+			if (!L.realNoted && L.freeT > 10.0f)
+			{
+				L.realNoted = true;
+				R.realStuck++;
+				CONSOLE_ECHO("ls_drace: real stuck \"%s\" at %.0f %.0f %.0f %.1f s (waited %.0f s before, %s)\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z,
+					now - R.start, L.waitT, L.waitWhy[0] ? L.waitWhy : "-");
+				static_cast<CCSBot *>(p)->LsTraceNote("drace: real stuck 10 s");
+			}
+			if (!L.waitNoted && !L.realNoted && L.waitT > 10.0f && L.waitT >= L.freeT)
+			{
+				L.waitNoted = true;
+				R.waits++;
+				LsDraceWaitTally(L.waitWhy);
+				CONSOLE_ECHO("ls_drace: waiting \"%s\" (%s) at %.0f %.0f %.0f %.1f s\n", STRING(p->pev->netname), L.waitWhy, L.last.x, L.last.y, L.last.z, now - R.start);
+			}
 		}
 	}
 	R.runners = Q_max(R.runners, runners);
