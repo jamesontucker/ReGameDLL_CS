@@ -9926,6 +9926,27 @@ void CCSBot::LsDrPathTick()
 		}
 		r.gapArmed = true;
 		r.hopSpeed = climb ? 150.0f : r.paceCached;
+		// (Death Race: no listed pace for it and the landing a small block over a hole or a hurt - toronto's acid pads: the pace that
+		// comes down on the landing, not a full run; at 234 a runner on a pad was refused "no floor" 24 from the lip, the landing
+		// 55 behind it, and went off into the acid, M7)
+		if (LsDraceOn() && !climb && r.hopSpeed <= 0.0f && !wetEntry)
+		{
+			float hz;
+			Vector hn;
+			Vector past(land.x + d.x * 40.0f, land.y + d.y * 40.0f, land.z + 24.0f);
+			if (!GroundBelow(past, 80.0f, &hz, &hn) || DeadlyAt(s_hurts, Vector(past.x, past.y, hz)))
+			{
+				float dz = land.z - A->GetZ(&takeoff) - 18.0f;
+				float disc = 268.3f * 268.3f - 1600.0f * dz;
+				float dist = DotProduct((land - takeoff).Make2D(), d);
+				if (disc > 0.0f && dist > 0.0f)
+				{
+					float pace = dist / ((268.3f + sqrtf(disc)) / 800.0f) + 8.0f;
+					if (pace < 240.0f)
+						r.hopSpeed = Q_max(60.0f, pace);
+				}
+			}
+		}
 		r.climb = climb;
 		r.armedAt = now;
 		r.takeoff = takeoff;
@@ -11416,6 +11437,16 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				float sp2 = bot->pev->velocity.Make2D().Length();
 				float stopIn = 8.0f + sp2 * sp2 / 1600.0f;
 				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > (pastArea ? 110.0f : 190.0f);	// (from the real lip: a short run's pace)
+				// (Death Race, a hop onto a small block: within a sixth of its pace, as the takeoff wants it - "on pace" at 125 for 180,
+				// toronto's runner wasn't braked, was refused 8 from the pad's lip and walked into the acid, M7)
+				if (LsDraceOn() && r.hopSpeed > 0.0f && r.hopSpeed < 245.0f && !r.slimeJump && !r.climb)
+				{
+					float hz2;
+					Vector hn2;
+					Vector past2(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
+					if (!GroundBelow(past2, 80.0f, &hz2, &hn2) || DeadlyAt(s_hurts, Vector(past2.x, past2.y, hz2)))
+						onPace = speed > 0.85f * r.hopSpeed;
+				}
 				// (a slime jump wants its pace, not most of it: abo's runners came at the lip on a slant at 156 along it - "on pace" -
 				// ran off unjumped and burned; stopped short, they back off for another run)
 				if (r.slimeJump)
