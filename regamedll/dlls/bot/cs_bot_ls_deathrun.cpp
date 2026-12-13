@@ -6884,6 +6884,70 @@ int CCSBot::LsDraceRunTick()
 				if (len > 1.0f)
 				{
 					d = d / len;
+					// (the shortest way across, not the line to the path's next point: abo's first pit runs north-south and the far
+					// area's middle lies up the pit, so runners jumped 14-24 degrees off square - a tenth of the jump gone - and came
+					// down short in the slime at its far wall, 4-6 a round. Turned up to 50 degrees either way, the line whose wet
+					// stretch is shortest, landing on dry floor as high as the takeoff)
+					{
+						auto crossing = [&](const Vector2D &dd, float *dryAt, Vector *dryPt) {
+							float wetAt = -1.0f;
+							for (float a = 0.0f; a <= 480.0f; a += 4.0f)
+							{
+								Vector q(takeoff.x + dd.x * a, takeoff.y + dd.y * a, takeoff.z);
+								float gz;
+								Vector gn;
+								if (!GroundBelow(q + Vector(0, 0, 40.0f), 200.0f, &gz, &gn))
+									continue;
+								int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+								bool wetHere = w == CONTENTS_SLIME || w == CONTENTS_LAVA;
+								if (wetHere && wetAt < 0.0f)
+								{
+									if (a > 220.0f)
+										return -1.0f;
+									wetAt = a;
+								}
+								else if (!wetHere && wetAt >= 0.0f && gz > takeoff.z - StepHeight && gn.z >= 0.7f)
+								{
+									*dryAt = a;
+									*dryPt = Vector(q.x, q.y, gz);
+									return a - wetAt;
+								}
+							}
+							return -1.0f;
+						};
+						float dry0 = 0.0f;
+						Vector pt0;
+						float best = crossing(d, &dry0, &pt0);
+						Vector2D bestD = d;
+						float bestDry = dry0;
+						Vector bestPt = pt0;
+						for (float ang = -50.0f; ang <= 50.01f && best > 0.0f; ang += 5.0f)
+						{
+							if (Q_fabs(ang) < 1.0f)
+								continue;
+							float rad = ang * float(M_PI) / 180.0f, cs = cosf(rad), sn = sinf(rad);
+							Vector2D dd(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+							float dryA = 0.0f;
+							Vector pt;
+							float c = crossing(dd, &dryA, &pt);
+							if (c > 0.0f && c < best - 2.0f)
+							{
+								best = c;
+								bestD = dd;
+								bestDry = dryA;
+								bestPt = pt;
+							}
+						}
+						if (best > 0.0f && (bestD.x != d.x || bestD.y != d.y))
+						{
+							d = bestD;
+							far = Vector(takeoff.x + d.x * (bestDry + 48.0f), takeoff.y + d.y * (bestDry + 48.0f), bestPt.z);
+							float gzF;
+							Vector gnF;
+							if (!GroundBelow(far + Vector(0, 0, 40.0f), 40.0f + StepHeight, &gzF, &gnF) || gzF < bestPt.z - StepHeight)
+								far = bestPt + Vector(d.x * 16.0f, d.y * 16.0f, 0.0f);
+						}
+					}
 					// (a takeoff already in it - the ramp's foot under the slime: back up the ramp to its last dry floor)
 					{
 						float gz0;
