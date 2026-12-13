@@ -8262,7 +8262,7 @@ void CCSBot::LsDrPathTick()
 				}
 				r.sqLink = sq;
 				// (on to the next point when at this one - in a tight lane, nearer, or when past it along its segment)
-				float reach = q.room < 8.0f ? 6.0f : 14.0f;
+				float reach = (q.room < 8.0f || q.swim) ? 6.0f : 14.0f;	// (a swim's corners too: a body in water drifts on past a turn)
 				while (r.sqAt + 1 < int(q.pts.size()))
 				{
 					bool at = (pev->origin - q.pts[r.sqAt]).Make2D().IsLengthLessThan(reach);
@@ -8429,6 +8429,10 @@ void CCSBot::LsDrPathTick()
 				r.tele = true;
 				// (slower between them - the narrower, the slower: a run's momentum carries a hull into one)
 				r.hopSpeed = q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
+				// (swimming a pool's gaps among death crates: slow, as a careful swimmer - toronto's runners at a swim's pace drifted
+				// past its turns into the crates, two a run)
+				if (q.swim && pev->waterlevel >= 1)
+					r.hopSpeed = 100.0f;
 				r.climb = false;
 				r.armedAt = now;
 				r.jumpedAt = -9.0f;
