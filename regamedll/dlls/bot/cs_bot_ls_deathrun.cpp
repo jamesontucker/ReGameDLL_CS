@@ -6383,6 +6383,10 @@ bool CCSBot::LsDrTick()
 	// a shut door on the way: the button that opens it (one runner at a time: the nearest), else a wait
 	if (r.openDoor >= int(s_doorLinks.size()))
 		r.openDoor = -1;
+	// (Death Race: a door far on along the way isn't the runner's business yet - jailbreak_b2's second touch door, 700 off down the
+	// top corridor, had runners in the lanes through its death crates walking at it by turns, out of their lane)
+	if (r.openDoor >= 0 && LsDraceOn() && (pev->origin - s_doorLinks[r.openDoor].at).Make2D().IsLengthGreaterThan(250.0f))
+		r.openDoor = -1;
 	if (r.openDoor >= 0 && LsDraceOn() && DracePastDoor(r.openDoor, pev->origin))
 	{
 		r.openDoor = -1;
@@ -9487,6 +9491,7 @@ void CCSBot::LsDrPathTick()
 		}
 		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
 		// door1: runners jumped into the shut door again and again. Its button or a wait, as for any door on the way)
+		if (!LsDraceOn() || (pev->origin - takeoff).Make2D().IsLengthLessThan(250.0f))
 		{
 			TraceResult dt;
 			Vector a(takeoff.x, takeoff.y, A->GetZ(&takeoff) + HalfHumanHeight + 4.0f), b(land.x, land.y, land.z + HalfHumanHeight + 4.0f);
