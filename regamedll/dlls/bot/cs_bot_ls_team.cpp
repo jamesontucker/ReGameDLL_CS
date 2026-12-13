@@ -535,7 +535,7 @@ void CCSBot::LsTeamTick()
 	// a retake: the CTs don't all come in the same way - each, once a round, takes a way in from
 	// a side the others aren't coming from (the defuser goes straight for it)
 	// (era doctrine's split by the site's ways in instead, cs_bot_ls_doctrine.cpp)
-	if (m_iTeam == CT && m_lsRetakeWayRound != round && TheCSBots()->IsBombPlanted() && GetGameState()->GetBombPosition() && !LsDoctrineOn(LSD_RETAKESPLIT))
+	if (m_iTeam == CT && m_lsRetakeWayRound != round && TheCSBots()->IsBombPlanted() && GetGameState()->GetBombPosition() && !LsDoctrineOn(LSD_RETAKESPLIT) && !LsRtSplitsHere())
 		LsRetakeApproach();
 
 	// a CT AWPer early in the round takes a perch over the site it's going to hold (once a
