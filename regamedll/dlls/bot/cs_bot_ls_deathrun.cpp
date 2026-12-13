@@ -9552,9 +9552,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	float sp = v.Length();
 	// (at a run: a jump's run-up, the gap code's to time - but Death Race runs everything at a run: toronto's runners cut the
 	// corners of the walk round its big room's pit at full pace and fell 500 into it; at a run there too, unless a jump's armed)
-	// (lanes through death crates are floor by their making - guarded they stood stuck where one turns by a drop)
-	if (LsDraceOn() && s_run[bot->entindex()].gapArmed && s_run[bot->entindex()].sqLink >= 0)
-		return;
+	// (lanes through death crates are floor by their making - guarded by the look a point ahead, they stood stuck where one
+	// turns by a drop; unguarded, toronto's runners pushed off a lane by the crate margin or the stuck step-out walked off the
+	// big room's column into its pit, five a run: guarded by the body's own floor, a short look ahead)
+	bool lane = LsDraceOn() && s_run[bot->entindex()].gapArmed && s_run[bot->entindex()].sqLink >= 0;
 	if (sp > 130.0f && !(LsDraceOn() && (!s_run[bot->entindex()].gapArmed || s_run[bot->entindex()].tele)))
 		return;
 	// (a gap jump armed and the runner short of its takeoff edge, or a paced hop: the gap code times that edge itself)
@@ -9583,11 +9584,13 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	for (int k = 0; k < nd; k++)
 	{
 		Vector2D d = dirs[k];
-		float ahead = 16.0f + 8.0f + sp * sp / 1600.0f;
+		float ahead = lane ? 4.0f + sp * sp / 1600.0f : 16.0f + 8.0f + sp * sp / 1600.0f;
 		Vector q(bot->pev->origin.x + d.x * ahead, bot->pev->origin.y + d.y * ahead, bot->pev->origin.z);
 		float z;
 		Vector n;
 		bool burns = false;
+		if (lane && HullFloorAt(q, bot->pev->origin.z - HalfHumanHeight, StepHeight + 26.0f))
+			continue;
 		// (Death Race: a wall ahead is a wall, not a hole - the look started inside it and found no floor: toronto's runners
 		// were "held at an edge" against the ramp room's walls a hundred times a round)
 		if (LsDraceOn() && UTIL_PointContents(q) == CONTENTS_SOLID)
