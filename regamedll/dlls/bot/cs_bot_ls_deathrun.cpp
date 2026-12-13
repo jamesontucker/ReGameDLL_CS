@@ -9678,7 +9678,9 @@ void CCSBot::LsDrPathTick()
 				Vector2D sp;
 				Vector spot3;
 				bool ok = false;
-				for (float back : { 64.0f, 44.0f, 28.0f, 14.0f })
+				// (only 64: nearer spots on toronto's acid pads were the next pad, and the floor-along check doesn't see the acid -
+				// runners aimed across it from the bank and jumped from the bank's lip, short, M14)
+				for (float back : { 64.0f })
 				{
 					sp = takeoff.Make2D() - d * back;
 					spot3 = Vector(sp.x, sp.y, pev->origin.z);
