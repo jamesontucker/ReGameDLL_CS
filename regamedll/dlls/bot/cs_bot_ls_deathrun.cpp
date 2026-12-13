@@ -8987,7 +8987,10 @@ void CCSBot::LsDrPathTick()
 							// the whole queue at simple's wall)
 							const Runner &o = s_run[c];
 							bool going = o.tele && now - o.armedAt < 0.4f && ((o.landing - L.b).Make2D().IsLengthLessThan(8.0f) || (o.landing - L.a).Make2D().IsLengthLessThan(8.0f));
-							if (going && theirs < mine && theirs < len + 40.0f)
+							// (and not one through already, past the far side - one standing just past it, its next way starting there,
+							// held badday's whole queue at its doorway hole, each in turn)
+							float theirAlong = DotProduct(p->pev->origin.Make2D() - L.a.Make2D(), dir);
+							if (going && theirs < mine && theirs < len + 40.0f && theirAlong < len - 8.0f)
 							{
 								r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
 								r.holdLook = L.b;
