@@ -5122,6 +5122,7 @@ struct Runner
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
+	int sacLink = -1, sacSeed = -1;	// (Death Race) the wall it was picked for, that round
 	float sacNoteAt = -9.0f;	// (trace) the last sacrifice note
 	float poolDiveAt = -9.0f;	// (Death Race) swimming for a hole in a pool's floor, last
 	float laneHeldSince = 0.0f, laneHeldAt = -9.0f;	// (Death Race) held at a lane for another, since; last held
@@ -7452,6 +7453,21 @@ int CCSBot::LsDraceRunTick()
 					}
 					rows = int(at.size());
 				}
+				// (a pick that came back alive - stuck on the way, the wall out of its reach - isn't one of the wall's: toronto's big room wall
+				// had its four picks used up by runners that never got to it, and stood shut the round out with four waiting)
+				for (int c = 1; c <= gpGlobals->maxClients; c++)
+				{
+					Runner &o = s_run[c];
+					CBasePlayer *op = UTIL_PlayerByIndex(c);
+					if (o.sacLink >= 0 && o.sacrificeUntil > 0.0f && now > o.sacrificeUntil + 1.0f && op && op->IsAlive() && o.sacSeed == seed)
+					{
+						if (s_wallSacs[o.sacLink] > 0)
+							s_wallSacs[o.sacLink]--;
+						if (s_sacrifices > 0)
+							s_sacrifices--;
+						o.sacLink = -1;
+					}
+				}
 				bool wallRoom = rows > 0 && s_wallSacs[link] < 4 && s_sacrifices < 10;	// (rows still standing across it, four at the most at one wall)
 				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= RoundStart() && now - s_lastSacrifice > 20.0f && wallRoom)
 				{
@@ -7494,6 +7510,8 @@ int CCSBot::LsDraceRunTick()
 						s_lastSacrifice = now;
 						s_sacrifices++;
 						s_wallSacs[link]++;
+						r.sacLink = link;
+						r.sacSeed = seed;
 						r.sacrificeUntil = now + 8.0f;
 						LsTraceNote("drace: walks into the wall to open it");
 					}
