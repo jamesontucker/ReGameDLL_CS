@@ -2067,7 +2067,7 @@ static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pair
 // Death Race (bot_ls_deathrace): the finish buttons (the course ends at the one it reaches first), the gates
 // across the course (a door, a wall the map breaks or switches away: the start's countdown), and the walls
 // of death crates the nav goes up to on both sides (a way through once they're shot)
-struct Finish { EntityHandle<CBaseEntity> btn; Vector spot; int idx = -1; bool reached = false; };
+struct Finish { EntityHandle<CBaseEntity> btn; Vector spot; int idx = -1; bool reached = false; bool surf = false; Vector2D uphill = Vector2D(0, 0); };	// (surf: pressed from the top of a steep ramp, climbed from its foot at spot, uphill that way)
 struct Gate { EntityHandle<CBaseEntity> ent; Vector a, b, mid; int from = -1; float prog = -1.0f, toEnd = -1.0f; int trap = -1; };
 struct CrateLink
 {
@@ -5830,6 +5830,52 @@ static int GodLeapOf(int ia, int ib)
 	return -1;
 }
 
+// (Death Race) a steep ramp under a button no floor is near, down to a floor: its foot (*foot) and the way up it (*uphill). badday's two
+// winbuts are at the tops of 63-degree ramps rising from its end room's floor - no floor within reach, the nav never got to one
+static bool DraceSurfFoot(const Vector &c, Vector *foot, Vector2D *uphill)
+{
+	static const float rr[4] = { 16.0f, 32.0f, 48.0f, 72.0f };
+	for (int ri = 0; ri < 4; ri++)
+		for (int a = 0; a < 8; a++)
+		{
+			float ang = float(a) * float(M_PI) * 0.25f;
+			Vector2D d(cosf(ang), sinf(ang));
+			Vector p(c.x + d.x * rr[ri], c.y + d.y * rr[ri], c.z - 4.0f);
+			TraceResult tr;
+			UTIL_TraceLine(p, p - Vector(0, 0, 160.0f), ignore_monsters, nullptr, &tr);
+			if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.25f || tr.vecPlaneNormal.z >= 0.7f)
+				continue;
+			// (down the ramp, along its fall line, till what's under is a floor that holds)
+			Vector2D down(tr.vecPlaneNormal.x, tr.vecPlaneNormal.y);
+			if (!down.IsLengthGreaterThan(0.1f))
+				continue;
+			down = down.Normalize();
+			Vector q = tr.vecEndPos;
+			for (int k = 0; k < 120; k++)
+			{
+				Vector n2(q.x + down.x * 8.0f, q.y + down.y * 8.0f, q.z + 4.0f);
+				TraceResult dt;
+				UTIL_TraceLine(n2, n2 - Vector(0, 0, 400.0f), ignore_monsters, nullptr, &dt);
+				if (dt.fStartSolid || dt.flFraction >= 1.0f)
+					break;
+				if (dt.vecPlaneNormal.z >= 0.7f)
+				{
+					// (a body's room on it, past the ramp's toe)
+					Vector f2(dt.vecEndPos.x + down.x * 18.0f, dt.vecEndPos.y + down.y * 18.0f, dt.vecEndPos.z);
+					TraceResult ht;
+					UTIL_TraceHull(Vector(f2.x, f2.y, f2.z + HalfHumanHeight + 2.0f), Vector(f2.x, f2.y, f2.z + HalfHumanHeight + 2.0f), ignore_monsters, human_hull, nullptr, &ht);
+					if (ht.fStartSolid || ht.fAllSolid || DeadlyAt(s_hurts, f2))
+						break;
+					*foot = f2;
+					*uphill = Vector2D(-down.x, -down.y);
+					return true;
+				}
+				q = dt.vecEndPos;
+			}
+		}
+	return false;
+}
+
 static void DraceFinish()
 {
 	s_finish.clear();
@@ -5863,6 +5909,25 @@ static void DraceFinish()
 			}
 		}
 		f.reached = f.idx >= 0 && bestD <= 100.0f;
+		// (no floor in reach: up a steep ramp under it, from its foot - on the course)
+		Vector foot;
+		Vector2D up;
+		if (!f.reached && LsDraceOn() && DraceSurfFoot(c, &foot, &up))
+		{
+			CNavArea *FA = TheNavAreaGrid.GetNavArea(&foot, 60.0f);
+			int fi = FA ? Index(FA) : -1;
+			if (fi >= 0 && s_prog[fi] >= 0.0f && !s_deadly[fi])
+			{
+				f.idx = fi;
+				f.spot = foot;
+				f.surf = true;
+				f.uphill = up;
+				f.reached = true;
+				CONSOLE_ECHO("Loner-Strike Death Race: finish button %d pressed from the top of a steep ramp, climbed from %.0f %.0f %.0f (up %.2f %.2f)\n", b, foot.x, foot.y, foot.z, up.x, up.y);
+			}
+			else
+				CONSOLE_ECHO("Loner-Strike Death Race: finish button %d over a steep ramp from %.0f %.0f %.0f, its foot not on the course yet\n", b, foot.x, foot.y, foot.z);
+		}
 		if (f.reached && s_prog[f.idx] < bestProg)
 		{
 			bestProg = s_prog[f.idx];
@@ -6854,6 +6919,7 @@ struct Runner
 	float leapLookAt = -9.0f, leapNoteAt = -9.0f;	// (Death Race) a godmode crate leap's flight last traced
 	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
+	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
 	Vector2D surfDir = Vector2D(0, 0);	// ...the way it pushes, in the world
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
@@ -9391,6 +9457,53 @@ int CCSBot::LsDraceRunTick()
 		const Finish &f = s_finish[b];
 		CBaseEntity *pBtn = f.btn;
 		if (!pBtn || f.idx < 0)
+			continue;
+		// (a steep ramp's: from its foot, up it - the push held into the slope, a little off by skill: a weak runner's try slides back
+		// and goes again - and the button pressed from up there)
+		if (f.surf && (pev->origin - f.spot).Make2D().IsLengthLessThan(320.0f)
+			&& (Q_fabs(GetFeetZ() - f.spot.z) < 40.0f || (now < r.surfUntil + 0.5f && GetFeetZ() > f.spot.z - 10.0f)))
+		{
+			Vector c = pBtn->Center();
+			Vector eye = pev->origin + pev->view_ofs;
+			float feet = GetFeetZ();
+			bool ground = (pev->flags & FL_ONGROUND) != 0;
+			Vector2D toFoot = (f.spot - pev->origin).Make2D();
+			bool atFoot = ground && feet < f.spot.z + 10.0f;
+			if ((c - eye).Length() < 70.0f)
+			{
+				SetLookAt("Loner-Strike: drace finish", &c, PRIORITY_HIGH, 0.4f, false, 3.0f);
+				r.surfDir = f.uphill;
+				r.surfUntil = now + 0.2f;
+				UTIL_MakeVectors(pev->v_angle);
+				if (DotProduct((c - eye).Normalize(), gpGlobals->v_forward) > 0.8f)
+					UseEnvironment();
+				LsWhy("drace: presses the finish from up the ramp");
+				return 1;
+			}
+			if (atFoot && toFoot.IsLengthGreaterThan(14.0f) && now >= r.surfUntil)
+			{
+				LsSteer(Vector(f.spot.x, f.spot.y, pev->origin.z));
+				LsWhy("drace: to the foot of the ramp to the finish");
+				return 1;
+			}
+			if (atFoot && now - r.surfTryAt > 1.5f)
+			{
+				// (a new try: this one's aim off the slope's line by skill - a top runner within a degree or two)
+				float sk = LsSkill();
+				float sd = 1.5f + 14.0f * (1.0f - sk) * (1.0f - sk);
+				r.surfErr = RANDOM_FLOAT(-1.0f, 1.0f) * sd;
+				r.surfTryAt = now;
+				LsTraceNote(UTIL_VarArgs("drace: up the ramp to the finish, %.1f degrees off", r.surfErr));
+			}
+			float e = r.surfErr * float(M_PI / 180.0);
+			r.surfDir = Vector2D(f.uphill.x * cosf(e) - f.uphill.y * sinf(e), f.uphill.x * sinf(e) + f.uphill.y * cosf(e));
+			r.surfUntil = now + 0.3f;
+			SetLookAt("Loner-Strike: drace finish", &c, PRIORITY_HIGH, 0.4f, false, 3.0f);
+			r.holdUntil = 0.0f;
+			LsWhy("drace: climbs the ramp to the finish");
+			return 1;
+		}
+		if (f.surf)
 			continue;
 		if ((pev->origin - f.spot).Make2D().IsLengthLessThan(int(b) == s_finishPick ? 300.0f : 160.0f) && Q_fabs(pev->origin.z - HalfHumanHeight - f.spot.z) < 90.0f)
 		{
