@@ -7210,7 +7210,10 @@ int CCSBot::LsDraceRunTick()
 				// (the shot only at a death crate the line meets first, with a round in the clip: 1458 "shots" a round at
 				// toronto's walls, the uzi's three rounds sprayed into whatever stood in front)
 				int firstHit = (los.pHit && !FNullEnt(los.pHit)) ? LsDraceCrateOf(los.pHit) : -1;
-				bool clearShot = los.flFraction >= 1.0f || (firstHit >= 0 && LsDraceCrateKind(firstHit) == LSC_DEATH);
+				// (or a crate of any kind in front of it - a shot breaks it, the next one goes on to the death crate: toronto's left
+				// corridor has a random crate between the uzi and the death crate, and its holder stood there "shooting" without a
+				// shot the round out)
+				bool clearShot = los.flFraction >= 1.0f || (firstHit >= 0 && (LsDraceCrateKind(firstHit) == LSC_DEATH || LsDraceOn()));
 				if (d >= 56.0f && clearShot && pGun && pGun->m_iId == gun && pGun->m_iClip > 0 && DotProduct(to, gpGlobals->v_forward) > 0.99f)
 				{
 					PrimaryAttack();
@@ -7301,6 +7304,10 @@ int CCSBot::LsDraceRunTick()
 							continue;
 						const Runner &o = s_run[c];
 						if (o.clearSince <= 0.0f || now - o.clearSince < 12.0f)
+							continue;
+						// (not one holding a gun or an HE for it: that one's opening it the other way, and never walks in - picked, it left
+						// toronto's left-corridor wall shut the round out with three runners waiting on it)
+						if (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade"))
 							continue;
 						// (who goes: one out of the race anyway - furthest behind, then the fewest crates and least health -
 						// not the leader; the same answer for everyone waiting)
