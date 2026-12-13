@@ -4364,7 +4364,15 @@ static void DraceFinish()
 			Vector p;
 			s_areas[i]->GetClosestPointOnArea(&c, &p);
 			float up = c.z - p.z;
-			if (up < -24.0f || up > 110.0f)
+			// (or in reach at a jump's top - abo's winbut is 146 over the slope under it: people jump and use it there)
+			bool jumpReach = false;
+			if (up > 110.0f)
+			{
+				Vector apex(p.x, p.y, p.z + HalfHumanHeight + 44.0f), lo = pBtn->pev->absmin, hi = pBtn->pev->absmax;
+				Vector gap(Q_max(Q_max(lo.x - apex.x, 0.0f), apex.x - hi.x), Q_max(Q_max(lo.y - apex.y, 0.0f), apex.y - hi.y), Q_max(Q_max(lo.z - apex.z, 0.0f), apex.z - hi.z));
+				jumpReach = gap.Length() <= 62.0f;
+			}
+			if (up < -24.0f || (up > 110.0f && !jumpReach))
 				continue;
 			float d = (p - c).Make2D().Length();
 			if (d < bestD)
@@ -8144,6 +8152,13 @@ void CCSBot::LsDrPostUpdate()
 				if (!r.useDown)
 					UseEnvironment();
 				r.useDown = !r.useDown;
+			}
+			// (Death Race: right under it and only a jump's height short - abo's winbut sits 146 over the slope below it: a jump, and
+			// the use at its top, as people press it)
+			else if (LsDraceOn() && (pev->flags & FL_ONGROUND) && lo.z > o.z && Vector2D(gap.x, gap.y).Length() < 48.0f
+				&& Vector(gap.x, gap.y, Q_max(0.0f, gap.z - 44.0f)).Length() <= 60.0f && DotProduct(to, gpGlobals->v_forward) > 0.8f)
+			{
+				Jump(MUST_JUMP);
 			}
 			return;
 		}
