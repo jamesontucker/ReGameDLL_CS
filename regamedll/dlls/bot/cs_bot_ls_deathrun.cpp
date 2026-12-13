@@ -5638,9 +5638,15 @@ static bool DraceGapOverDeath(const CNavArea *fromArea, const CNavArea *area)
 		Vector m(pa.x + (pb.x - pa.x) * f, pa.y + (pb.y - pa.y) * f, Q_max(pa.z, pb.z) + 8.0f);
 		float gz;
 		Vector gn;
-		bool floor = GroundBelow(m, 8.0f + 260.0f + (m.z - low), &gz, &gn);
-		int w = floor ? LsDraceWater(Vector(m.x, m.y, gz + 4.0f)) : 0;
-		death = !floor || w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(m.x, m.y, gz));
+		// (the hull's width, not its middle only: toronto's link 308 -> 99 runs down its big room's middle column 7 in from the pit's edge)
+		Vector2D u = (pb - pa).Make2D() / Q_max(1.0f, len), sd(-u.y, u.x);
+		for (float off : { 0.0f, 14.0f, -14.0f })
+		{
+			Vector m2(m.x + sd.x * off, m.y + sd.y * off, m.z);
+			bool floor = GroundBelow(m2, 8.0f + 260.0f + (m.z - low), &gz, &gn);
+			int w = floor ? LsDraceWater(Vector(m2.x, m2.y, gz + 4.0f)) : 0;
+			death = death || !floor || w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(m2.x, m2.y, gz));
+		}
 	}
 	s_cache[key] = death;
 	return death;
@@ -9343,6 +9349,13 @@ void CCSBot::LsDrPathTick()
 					land.z = B->GetZ(&land);
 				}
 			}
+		}
+		// (Death Race: no jump goes that far - a "gap" link the nav made along a floor, toronto's 308 -> 99 down its big room's column, 374
+		// long: armed, the runner ran at it and jumped off the column into the pit, four a round (M4). Walked, as the path has it)
+		if (LsDraceOn() && !climb && (land - takeoff).Make2D().IsLengthGreaterThan(280.0f) && land.z > A->GetZ(&takeoff) - 120.0f)
+		{
+			LsDrNoArm(this, r, "too long for a jump: walked", A, B);
+			break;
 		}
 		// (Death Race: a gap a few big areas on, its takeoff far off - not armed yet: armed, the runner steers straight at its landing.
 		// Toronto's runners in the big area by its pool had the first pad's hop, 750 away past two corners, armed and pushed at the
