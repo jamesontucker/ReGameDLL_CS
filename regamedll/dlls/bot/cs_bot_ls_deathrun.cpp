@@ -3831,18 +3831,20 @@ static int DraceSwimLanes()
 			return c;
 		};
 		std::vector<char> freeAt(nx * ny, 0);
+		std::vector<float> clr(nx * ny, -1.0f);	// (each spot's clearance from the crates; -1 no swimming there)
 		for (int j = 0; j < ny; j++)
 			for (int i = 0; i < nx; i++)
 			{
 				float x = wlo.x + (i + 0.5f) * cell, y = wlo.y + (j + 0.5f) * cell;
-				if (clearOf(x, y) < clear || LsDraceWater(Vector(x, y, surf - 8.0f)) != CONTENTS_WATER)
+				float cl = clearOf(x, y);
+				if (cl < clear || LsDraceWater(Vector(x, y, surf - 8.0f)) != CONTENTS_WATER)
 					continue;
 				TraceResult tr;
 				Vector body(x, y, surf - 18.0f);
 				UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
 				if (tr.fStartSolid || tr.fAllSolid)
 					continue;
-				freeAt[j * nx + i] = 1;
+				clr[j * nx + i] = cl;
 			}
 		auto cellOf = [&](float x, float y) {
 			int i = int((x - wlo.x) / cell), j = int((y - wlo.y) / cell);
@@ -3861,6 +3863,12 @@ static int DraceSwimLanes()
 			}
 			return true;
 		};
+		// (twice: down the gaps' middles first - spots with room to spare - then any spot a hull fits)
+		std::set<std::pair<int, int>> linked;
+		for (float thr : { clear + 8.0f, clear })
+		{
+		for (int k = 0; k < nx * ny; k++)
+			freeAt[k] = clr[k] >= thr ? 1 : 0;
 		// (the banks: areas beside the pool, not over it, from just under the surface to a water jump over it; each one's spots:
 		// free ones within 40 of it, near the pool's side)
 		struct Bank { int area; std::vector<int> cells; };
@@ -3931,7 +3939,7 @@ static int DraceSwimLanes()
 			}
 			for (const Bank &B : banks)
 			{
-				if (&A == &B || s_areas[A.area]->IsConnected(s_areas[B.area], NUM_DIRECTIONS))
+				if (&A == &B || s_areas[A.area]->IsConnected(s_areas[B.area], NUM_DIRECTIONS) || linked.count(std::make_pair(A.area, B.area)))
 					continue;
 				// (to the far bank's spot nearest its area, of those the flood reached)
 				const Extent *bx = s_areas[B.area]->GetExtent();
@@ -4015,9 +4023,11 @@ static int DraceSwimLanes()
 				s_out[A.area].push_back(B.area);
 				s_squeezes.push_back(sq);
 				made++;
+				linked.insert(std::make_pair(A.area, B.area));
 				if (cv_bot_ls_trace.value >= 2.0f)
 					CONSOLE_ECHO("ls_drace swim: area %d -> %d, %d points, room %.0f\n", s_areas[A.area]->GetID(), s_areas[B.area]->GetID(), int(sq.pts.size()), sq.room);
 			}
+		}
 		}
 	}
 	LsDraceCratesSolid(true);
