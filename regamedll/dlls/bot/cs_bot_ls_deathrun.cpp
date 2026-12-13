@@ -2040,6 +2040,10 @@ static bool WallLow(const CrateLink &l)
 	return false;
 }
 
+// (a wall of death crates still standing: someone dies to open it, or a gun or an HE is spent on it - a long way round
+// is taken first, as a person does: at 2500 toronto's runners took two death crates at its maze's bottom row, a sacrifice
+// each, over the freeze-crate lane at the top a thousand units round)
+static const float DRACE_WALL_COST = 6000.0f;
 static int CrateLinkOf(int i, int j)
 {
 	if (i < 0 || size_t(i) >= s_crateLinkOut.size())
@@ -2066,7 +2070,7 @@ static float CrateLinkExtra(int i, int j)
 		return 300.0f;
 	for (int c : l.crates)
 		if (WallBlocks(l, c))
-			return 2500.0f;
+			return DRACE_WALL_COST;
 	return 0.0f;
 }
 
@@ -5619,7 +5623,7 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 		for (int c : s_crateLinks[k].crates)
 			live = live || (s_crateLinks[k].hurdle ? (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c)) : WallBlocks(s_crateLinks[k], c));
 		if (live)
-			return s_crateLinks[k].hurdle ? 300.0f + 2.0f * sep : 2500.0f + 2.0f * sep;
+			return s_crateLinks[k].hurdle ? 300.0f + 2.0f * sep : DRACE_WALL_COST + 2.0f * sep;
 		return 250.0f + 2.0f * sep;
 	}
 	// (Death Race: a gap past a running jump's reach with nothing or a hurting pool anywhere under its line - toronto's pads
@@ -10812,7 +10816,7 @@ void LsDrCommand()
 				float step = dist * ac * dc + lc;
 				total += step;
 				CONSOLE_ECHO("  %d: #%u -> #%u dist %.0f area %.2f x %.2f link %.0f = %.0f (sum %.0f)%s%s toEnd %.0f\n", k, A->GetID(), B->GetID(), dist, ac, dc, lc, step, total,
-					cl >= 0 ? (CrateLinkExtra(ia, ib) >= 2500.0f ? " DEATH WALL" : " crate link") : "", sq >= 0 ? " lane" : "", ib >= 0 ? s_toEnd[ib] : -1.0f);
+					cl >= 0 ? (CrateLinkExtra(ia, ib) >= DRACE_WALL_COST ? " DEATH WALL" : " crate link") : "", sq >= 0 ? " lane" : "", ib >= 0 ? s_toEnd[ib] : -1.0f);
 			}
 		}
 		return;
