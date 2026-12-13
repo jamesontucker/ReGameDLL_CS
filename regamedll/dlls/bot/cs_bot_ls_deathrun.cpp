@@ -8768,6 +8768,30 @@ void CCSBot::LsDrPathTick()
 					// (a dive already in the water: on from over the hole - not back to the ledge it came off)
 					if (q.dive && pev->waterlevel >= 1 && q.pts.size() >= 4)
 						r.sqAt = 2;
+					// (Death Race: already along the lane - on its line past its start - on from there, not back to its start: toronto's
+					// runner out of the one-body lane by the big room's wall was sent back up it to its first point, head on into the one
+					// coming down, and the two stood there for minutes, M14)
+					if (LsDraceOn() && !q.swim && !q.dive && q.pts.size() >= 3)
+					{
+						float best = Q_max(12.0f, q.room + 10.0f);
+						for (size_t t = 1; t < q.pts.size(); t++)
+						{
+							Vector2D a2 = q.pts[t - 1].Make2D(), ab = q.pts[t].Make2D() - a2;
+							float len = ab.Length();
+							if (len < 1.0f)
+								continue;
+							Vector2D rel = pev->origin.Make2D() - a2;
+							float along = DotProduct(rel, ab / len);
+							if (along < 0.0f || along > len || Q_fabs(pev->origin.z - q.pts[t].z - HalfHumanHeight) > 40.0f)
+								continue;
+							float side = Q_fabs(rel.x * ab.y - rel.y * ab.x) / len;
+							if (side < best && (t > 1 || along > 8.0f))
+							{
+								best = side;
+								r.sqAt = int(t);
+							}
+						}
+					}
 				}
 				r.sqLink = sq;
 				// (on to the next point when at this one - in a tight lane, nearer, or when past it along its segment)
