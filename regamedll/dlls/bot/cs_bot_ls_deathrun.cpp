@@ -9748,8 +9748,10 @@ int CCSBot::LsDraceRunTick()
 			// (or close to its mouth on the mouth's floor: a wall down past a ledge is hidden by the ledge itself - toronto's start walkway
 			// ends over a lane of death crates; coming up to the edge the runners lost sight of them, the path ran them at the drop, and
 			// the edge guard caught them too late at a run: six of nine crate deaths on b98)
-			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit))) || (RW.ride >= 0 && dMouth < 300.0f)
-				|| (dMouth < 200.0f && Q_fabs(GetFeetZ() - RW.a.z) < 40.0f);
+			// (b99 also counted a wall as seen within 200 of its mouth, for walls down past a ledge; on simple it held runners at the shut
+			// part of its wall who'd have gone on to the open hole - wall waits doubled, a sacrifice a round, b99/b100 - and was taken out:
+			// toronto's walkway drop is stopped by judging the drop early, b102)
+			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit))) || (RW.ride >= 0 && dMouth < 300.0f);
 			// (held at it a moment ago: still held, out of sight a moment or not - jailbreak_b2's landings, met from the flight
 			// below: the stair hid the crate as the runner bobbed, and it climbed on toward it and waited by turns)
 			bool held = r.wallLink == link && now - r.wallSeenAt < 2.0f;
