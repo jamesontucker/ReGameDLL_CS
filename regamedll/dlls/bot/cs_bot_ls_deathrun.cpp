@@ -6384,6 +6384,7 @@ static bool DraceWallAhead(float myToEnd, float *near = nullptr)
 // leader; one it can still use this round, not one by a death crate
 // (stalled: seconds it's stood at a wall of death crates with nothing to open it - then only an uzi or an HE, and from
 // further the longer it's stood)
+static bool DraceFloorPast(const Vector &from, float depth, float *z);
 int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 {
 	int idx = entindex();
@@ -6543,7 +6544,6 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 // Death Race, each think: -1 on with the course as deathrun runs it; 0 or 1 what LsDrTick returns
 // (Death Race) a standing hull has floor at q (its middle, at about body height): within reach below, not hurting - a point's
 // floor runs 16 past where a body can stand at a lip, and runners steered along such lines stood half over toronto's pit
-static bool DraceFloorPast(const Vector &from, float depth, float *z);
 static bool HullFloorAt(const Vector &q, float feetZ, float below)
 {
 	TraceResult tr;
