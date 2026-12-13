@@ -8375,6 +8375,22 @@ void CCSBot::LsDrPathTick()
 						float len = ab.Length();
 						at = len > 1.0f && DotProduct(pev->origin.Make2D() - q.pts[r.sqAt - 1].Make2D(), ab / len) >= len - 2.0f;
 					}
+					// (Death Race: round a corner already - on the next segment's line, past its start, the corner close behind - though
+					// never within reach of the point: K26's two at toronto's maze top lane, one past the corner still making for it, the
+					// other stood on it; each let the other go first for minutes, and the hold-breaker walked the first back into the
+					// second)
+					if (!at && LsDraceOn() && !q.swim && !q.dive)
+					{
+						Vector2D bc = (q.pts[r.sqAt + 1] - q.pts[r.sqAt]).Make2D();
+						float len = bc.Length();
+						if (len > 1.0f)
+						{
+							Vector2D rel = pev->origin.Make2D() - q.pts[r.sqAt].Make2D();
+							float along = DotProduct(rel, bc / len);
+							float side = Q_fabs(rel.x * bc.y - rel.y * bc.x) / len;
+							at = along > 2.0f && along < len && side < Q_max(10.0f, q.room + 4.0f) && rel.IsLengthLessThan(56.0f);
+						}
+					}
 					if (!at)
 						break;
 					r.sqAt++;
