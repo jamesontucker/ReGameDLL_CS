@@ -278,6 +278,7 @@ void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sho
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec);
+void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigned short buttons, int msec);	// (bot/cs_bot_ls_deathrun.cpp: Death Race only)
 
 void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
 
@@ -363,6 +364,8 @@ void CBot::ExecuteCommand()
 		PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons & ~IN_JUMP, 0, byte(lsSplit));
 		adjustedMSec = byte(adjustedMSec - lsSplit);
 	}
+	// (Loner-Strike: Death Race, ls_dr path - the command as it went to the engine, after every drive)
+	LsDrCmdSent(this, botCmd.viewangles.y, botCmd.forwardmove, botCmd.sidemove, botCmd.buttons, adjustedMSec);
 	PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, 0, adjustedMSec);
 
 	// (Loner-Strike: its light level, as a game reports a player's - the engine sets 0 for a bot's move)

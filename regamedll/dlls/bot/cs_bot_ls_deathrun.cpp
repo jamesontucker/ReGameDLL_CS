@@ -5164,6 +5164,9 @@ struct Runner
 	Vector holeT;					// ...the next area's floor it goes on to from there
 	bool holeLeg2 = false;			// ...on the second leg, to holeT
 	const char *holeWhy = "";		// ...what the last look found (ls_dr path)
+	float cmdYaw = 0.0f, cmdFwd = 0.0f, cmdSide = 0.0f, cmdAt = -9.0f;	// (ls_dr path: the command as the engine got it, after every drive)
+	unsigned short cmdBtn = 0;
+	int cmdMsec = 0;
 	int badCrate[4] = { -1, -1, -1, -1 };	// crates it went for and didn't get to lately
 	float badUntil[4] = {};
 	int badNext = 0;
@@ -10845,6 +10848,22 @@ int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec)
 	return m >= 1 && m < msec ? m : 0;
 }
 
+void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigned short buttons, int msec)
+{
+	if (!LsDraceOn() || !bot)
+		return;
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	LsDr::Runner &r = LsDr::s_run[idx];
+	r.cmdYaw = yaw;
+	r.cmdFwd = forward;
+	r.cmdSide = side;
+	r.cmdBtn = buttons;
+	r.cmdMsec = msec;
+	r.cmdAt = gpGlobals->time;
+}
+
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	LsDrDriveKeys(bot, forward, strafe, buttons);
@@ -12052,6 +12071,23 @@ void CCSBot::LsDrDumpPath()
 		Q_max(0.0f, r.noWayJumpUntil - gpGlobals->time), r.waypoint);
 	CONSOLE_ECHO("   keys fwd %.0f side %.0f buttons %x %.2f ago, basevel %.0f %.0f, solid %d, lipRun %.1f\n", r.keyFwd, r.keySide, unsigned(r.keyBtn), gpGlobals->time - r.keyAt,
 		pev->basevelocity.x, pev->basevelocity.y, int(pev->solid), Q_max(0.0f, r.lipRunUntil - gpGlobals->time));
+	{
+		// (what the engine got, after every drive, and what's in the way of the body along it: a runner pushing but not moving)
+		float cy = r.cmdYaw * float(M_PI / 180.0), cc = cosf(cy), cs = sinf(cy);
+		Vector2D w(r.cmdFwd * cc + r.cmdSide * cs, r.cmdFwd * cs - r.cmdSide * cc);
+		TraceResult tr0, tr1;
+		UTIL_TraceHull(pev->origin, pev->origin + Vector(0, 0, 0.1f), dont_ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, edict(), &tr0);
+		Vector dir = w.IsLengthGreaterThan(1.0f) ? Vector(w.Normalize().x, w.Normalize().y, 0.0f) : Vector(0, 0, 0);
+		UTIL_TraceHull(pev->origin, pev->origin + dir * 12.0f, dont_ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, edict(), &tr1);
+		CBaseEntity *hit = tr1.pHit ? CBaseEntity::Instance(tr1.pHit) : nullptr;
+		CBaseEntity *in = tr0.pHit ? CBaseEntity::Instance(tr0.pHit) : nullptr;
+		CONSOLE_ECHO("   cmd fwd %.0f side %.0f yaw %.0f buttons %x msec %d %.2f ago: world move %.0f %.0f; flags%s%s%s maxspeed %.0f; here startsolid %d allsolid %d (%s); 12 along %.2f startsolid %d hit #%d %s '%s' plane %.2f %.2f\n",
+			r.cmdFwd, r.cmdSide, r.cmdYaw, unsigned(r.cmdBtn), r.cmdMsec, gpGlobals->time - r.cmdAt, w.x, w.y,
+			(pev->flags & FL_ONGROUND) ? " onground" : "", (pev->flags & FL_FROZEN) ? " FROZEN" : "", (pev->flags & FL_DUCKING) ? " ducking" : "", pev->maxspeed,
+			tr0.fStartSolid ? 1 : 0, tr0.fAllSolid ? 1 : 0, in ? STRING(in->pev->classname) : "-",
+			tr1.flFraction, tr1.fStartSolid ? 1 : 0, hit ? hit->entindex() : -1, hit ? STRING(hit->pev->classname) : "-", hit && hit->pev->targetname ? STRING(hit->pev->targetname) : "",
+			tr1.vecPlaneNormal.x, tr1.vecPlaneNormal.y);
+	}
 	CONSOLE_ECHO("   t %.2f armedAgo %.2f jumpedAgo %.2f hold %.2f airJump %d pathIndex %d/%d goalBy '%s' %.2f ago jumping %d\n", gpGlobals->time,
 		gpGlobals->time - r.armedAt, gpGlobals->time - r.jumpedAt, Q_max(0.0f, r.holdUntil - gpGlobals->time), LsAirJumping(idx) ? 1 : 0,
 		m_pathIndex, m_pathLength, r.goalBy, gpGlobals->time - r.goalByAt, IsJumping() ? 1 : 0);
