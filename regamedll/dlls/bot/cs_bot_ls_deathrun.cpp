@@ -8277,6 +8277,13 @@ void CCSBot::LsDrPathTick()
 						r.jumpedAt = -9.0f;
 						LsSteer(r.landing);
 						LsWhy("drace: through the hole in the death crates");
+						if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 2.0f)
+						{
+							r.noArmNoteAt = now;
+							char note[200];
+							Q_snprintf(note, sizeof(note), "drace: through hole %d, %.0f %.0f -> %.0f %.0f, steering for %.0f %.0f", k, L.a.x, L.a.y, L.b.x, L.b.y, r.landing.x, r.landing.y);
+							LsTraceNote(note);
+						}
 						return;
 					}
 				}
@@ -9489,15 +9496,18 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f)
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0);
-		Vector2D dirs[2] = { bot->pev->velocity.Make2D(), Vector2D(cosf(yw), sinf(yw)) };
+		// (the way it moves, the way it faces, and all round it close by: a jump on the spot at a lip drifts - toronto's runners
+		// held at its pit's edge hopped there and one hop went over)
+		Vector2D dirs[10] = { bot->pev->velocity.Make2D(), Vector2D(cosf(yw), sinf(yw)), Vector2D(1, 0), Vector2D(-1, 0), Vector2D(0, 1), Vector2D(0, -1),
+			Vector2D(0.707f, 0.707f), Vector2D(-0.707f, 0.707f), Vector2D(0.707f, -0.707f), Vector2D(-0.707f, -0.707f) };
 		float feet = bot->pev->origin.z - HalfHumanHeight;
 		bool bad = false;
-		for (int k = 0; k < 2 && !bad; k++)
+		for (int k = 0; k < 10 && !bad; k++)
 		{
 			if (!dirs[k].IsLengthGreaterThan(0.5f))
 				continue;
 			Vector2D v = dirs[k].Normalize();
-			for (float a = 24.0f; a <= 120.0f && !bad; a += 24.0f)
+			for (float a = 24.0f; a <= (k < 2 ? 120.0f : 32.0f) && !bad; a += (k < 2 ? 24.0f : 8.0f))
 			{
 				TraceResult tr;
 				Vector q(bot->pev->origin.x + v.x * a, bot->pev->origin.y + v.y * a, feet + 8.0f);
