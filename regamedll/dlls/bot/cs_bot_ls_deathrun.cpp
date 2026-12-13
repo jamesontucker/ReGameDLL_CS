@@ -5122,6 +5122,7 @@ struct Runner
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
+	float poolDiveAt = -9.0f;	// (Death Race) swimming for a hole in a pool's floor, last
 	float laneHeldSince = 0.0f, laneHeldAt = -9.0f;	// (Death Race) held at a lane for another, since; last held
 	float needGravUntil = 0.0f;	// (Death Race) at a wall a gravity crate jumps: one wanted, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
@@ -6725,6 +6726,7 @@ int CCSBot::LsDraceRunTick()
 		{
 			const Squeeze &q = s_squeezes[pick];
 			r.sqLink = pick;
+			r.poolDiveAt = now;
 			r.sqAt = pickD < 20.0f ? 3 : 2;
 			r.gapArmed = true;
 			r.tele = true;
@@ -8195,6 +8197,10 @@ void CCSBot::LsDrPathTick()
 	}
 	if (LsAirJumping(idx) && !(pev->flags & FL_ONGROUND))
 		return;	// (in the air on a strafe jump)
+	// (Death Race: swimming for a hole in a pool's floor - LsDraceRunTick has it: the path's own lane code steered it back to the
+	// ledge it fell from and queued it behind the others)
+	if (LsDraceOn() && now - r.poolDiveAt < 0.3f)
+		return;
 	// (Death Race: a slime jump armed this think by the runner code - LsDraceRunTick, before this - stays armed: this path tick
 	// let go of it in the same think, every think, so the drive never saw it - abo's runners ran off the lip unjumped or took
 	// the stock jump at whatever pace they had, and burned)
