@@ -10475,6 +10475,38 @@ void LsDrCommand()
 		}
 		return;
 	}
+	// ls_dr route [bot index]: each runner's whole path, step by step: walking distance, area cost (deathrun x Death Race
+	// crates), link cost, how the step is linked (crate wall, lane), and the running total
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "route"))
+	{
+		int only = CMD_ARGC() >= 3 ? Q_atoi(CMD_ARGV(2)) : 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || !p->IsBot() || !p->IsAlive() || p->m_iTeam != CT || (only && i != only))
+				continue;
+			CCSBot *b = static_cast<CCSBot *>(p);
+			float total = 0.0f;
+			CONSOLE_ECHO("ls_dr route #%d at %.0f %.0f %.0f, path %d/%d:\n", i, p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, b->LsPathIndex(), b->LsPathLength());
+			for (int k = 1; k < b->LsPathLength(); k++)
+			{
+				CNavArea *A = b->LsPathArea(k - 1), *B = b->LsPathArea(k);
+				if (!A || !B)
+					continue;
+				float dist = (*B->GetCenter() - *A->GetCenter()).Length();
+				float ac = LsDrAreaCost(B), dc = LsDraceAreaCost(b, B), lc = LsDrLinkCost(B, A);
+				int ia = Index(A), ib = Index(B), cl = CrateLinkOf(ia, ib), sq = -1;
+				for (size_t q = 0; q < s_squeezes.size() && sq < 0; q++)
+					if (s_squeezes[q].from == ia && s_squeezes[q].to == ib)
+						sq = int(q);
+				float step = dist * ac * dc + lc;
+				total += step;
+				CONSOLE_ECHO("  %d: #%u -> #%u dist %.0f area %.2f x %.2f link %.0f = %.0f (sum %.0f)%s%s toEnd %.0f\n", k, A->GetID(), B->GetID(), dist, ac, dc, lc, step, total,
+					cl >= 0 ? (CrateLinkExtra(ia, ib) >= 2500.0f ? " DEATH WALL" : " crate link") : "", sq >= 0 ? " lane" : "", ib >= 0 ? s_toEnd[ib] : -1.0f);
+			}
+		}
+		return;
+	}
 	// ls_dr ents <x> <y> <z> <r>: entities round a spot, their solid type and box (a trigger's state)
 	if (CMD_ARGC() >= 6 && FStrEq(CMD_ARGV(1), "ents"))
 	{
