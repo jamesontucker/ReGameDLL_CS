@@ -1637,6 +1637,10 @@ int CCSBot::LsRtExit()
 	Vector bomb;
 	if (!LsPlantedBomb(&bomb))
 		return 0;
+	// (knowing where to save for the exit kill is a player who knows the map: nearly every good one, a newer one now
+	// and then - the rest just hide out of the blast)
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.95f : 0.2f + 0.75f * LsSkill()))
+		return 0;
 	int zone = LsDocZoneOf(bomb, 1500.0f);
 	const LsRtPt *spots[8], *looks[8];
 	int ns = LsRtPoints(zone, 'E', spots, 8), nl = LsRtPoints(zone, 'L', looks, 8);
@@ -1978,6 +1982,13 @@ void CCSBot::LsRtSplit()
 		d.phase = 5;
 		if (dist < 750.0f)
 			return;		// (in already)
+		// (playing the call - its way, its stack, the wait - is a team player's habit: a match team nearly always, a
+		// pub one by how much they play for the team and how good they are; the rest just run at the bomb)
+		if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.95f : Q_min(0.95f, 0.25f + 0.45f * LsTeamwork() + 0.3f * LsSkill())))
+		{
+			LsRtLog(this, t.call ? "d2b_skip" : "split_skip", "teamwork=%.2f skill=%.2f", LsTeamwork(), LsSkill());
+			return;
+		}
 		int best = -1;
 		float bestScore = 1e9f;
 		for (int k = 0; k < t.nWays; k++)
