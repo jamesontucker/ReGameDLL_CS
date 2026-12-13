@@ -495,7 +495,13 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		return;	// (godmode: they're nothing)
 	bool LsRideBusy(CBasePlayer *bot);
 	if (LsRideBusy(bot))
-		return;	// (on a lift's ride: the ride code's moves)
+	{
+		// (on the lift itself: the ride code's moves. Walking to it or waiting by it, the death crates are kept clear of as ever -
+		// jailbreak_b2's lift has one in its doorway, and runners walked to the lift's stop straight into it)
+		edict_t *g = bot->pev->groundentity;
+		if (!(bot->pev->flags & FL_ONGROUND) || (g && !FNullEnt(g) && g != INDEXENT(0) && !LsDraceCrateEnt(VARS(g))))
+			return;
+	}
 	bool LsDrHurdleOn(int idx);
 	if (LsDrHurdleOn(bot->entindex()))
 		return;	// (a duck-jump over them: the jump's own line)
