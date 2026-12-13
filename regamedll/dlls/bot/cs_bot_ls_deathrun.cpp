@@ -5153,6 +5153,9 @@ struct Runner
 	float holeAt = -9.0f;			// ...worked out then
 	int holeFor = -1;				// ...for that path index's area
 	bool holeFound = false;
+	Vector holeT;					// ...the next area's floor it goes on to from there
+	bool holeLeg2 = false;			// ...on the second leg, to holeT
+	const char *holeWhy = "";		// ...what the last look found (ls_dr path)
 	int badCrate[4] = { -1, -1, -1, -1 };	// crates it went for and didn't get to lately
 	float badUntil[4] = {};
 	int badNext = 0;
@@ -7483,8 +7486,20 @@ int CCSBot::LsDraceRunTick()
 	// death crates in the way (a wall of them, the only way): shot from back off, or a wait for someone to
 	if (HasPath() && LsDraceGodLeft(this) <= 3.0f)
 	{
-		for (int k = Q_max(1, m_pathIndex - 1); k < m_pathLength && k <= m_pathIndex + 4; k++)
+		// (as far on as 520 along the path, not four steps: toronto's big room wall is seven areas on from the column, and the
+		// runners queued there never knew there was a wall - they pushed at the bodies in front for the whole wait, eight "stuck"
+		// a round, M6; a wall in sight within 450 is waited for wherever it's seen from)
+		float along = 0.0f;
+		Vector alongAt = pev->origin;
+		for (int k = Q_max(1, m_pathIndex - 1); k < m_pathLength && k <= m_pathIndex + 12; k++)
 		{
+			if (k >= m_pathIndex)
+			{
+				along += (m_path[k].pos - alongAt).Make2D().Length();
+				alongAt = m_path[k].pos;
+				if (along > 520.0f && k > m_pathIndex + 4)
+					break;
+			}
 			int link = CrateLinkOf(Index(m_path[k - 1].area), Index(m_path[k].area));
 			if (link < 0 || s_crateLinks[link].hurdle || DraceGravityHurdle(s_crateLinks[link], this))
 				continue;
@@ -8517,15 +8532,25 @@ void CCSBot::LsDrPathTick()
 				return true;
 			Vector2D u = ab / len, sd(-u.y, u.x);
 			float feet = a.z - HalfHumanHeight;
+			// (the hull's sides from 16 out: where it stands is floor already - a runner by the floor's very edge read its own spot as no
+			// floor on the way, and round-the-hole picked the same spot 7 off it again and again: toronto's column, M6, a minute)
 			for (float t = 8.0f; t <= len; t += 8.0f)
 			{
 				Vector2D q = a.Make2D() + u * t;
-				if (!floorOk(q, feet, nullptr) || !floorOk(q + sd * 14.0f, feet, nullptr) || !floorOk(q - sd * 14.0f, feet, nullptr))
+				if (!floorOk(q, feet, nullptr) || (t >= 16.0f && (!floorOk(q + sd * 14.0f, feet, nullptr) || !floorOk(q - sd * 14.0f, feet, nullptr))))
 					return false;
 			}
 			return true;
 		};
 		bool fresh = B && r.holeFor == B->GetID() && now - r.holeAt < 0.4f;
+		// (at the spot between: on to the next area's floor from it - the leg from there was floor - not worked out again from the spot)
+		if (fresh && r.holeFound && !r.holeLeg2 && (r.holeSteer - pev->origin).Make2D().IsLengthLessThan(16.0f))
+		{
+			r.holeLeg2 = true;
+			r.holeSteer = r.holeT;
+			r.holeAt = now;
+			r.holeWhy = "on from the spot";
+		}
 		if (fresh && r.holeFound && (r.holeSteer - pev->origin).Make2D().IsLengthLessThan(16.0f))
 			fresh = false;	// (there: on from it)
 		if (fresh)
@@ -8537,7 +8562,7 @@ void CCSBot::LsDrPathTick()
 				return;
 			}
 		}
-		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, !lineOk(pev->origin, P)))
+		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, r.holeLeg2 = false, r.holeWhy = "its line is floor", !lineOk(pev->origin, P)))
 		{
 			// (the next area's floor nearest its point)
 			const Extent *eb = B->GetExtent();
@@ -8562,10 +8587,13 @@ void CCSBot::LsDrPathTick()
 				}
 			Vector steer;
 			bool found = false;
+			bool leg2 = false;
+			r.holeWhy = haveT ? "no way round" : "no floor in the area";
 			if (haveT && lineOk(pev->origin, T))
 			{
 				steer = T;
 				found = true;
+				leg2 = true;
 			}
 			else if (haveT)
 			{
@@ -8594,6 +8622,9 @@ void CCSBot::LsDrPathTick()
 			{
 				r.holeFound = true;
 				r.holeSteer = steer;
+				r.holeT = T;
+				r.holeLeg2 = leg2;
+				r.holeWhy = leg2 ? "straight to its floor" : "by a spot";
 				LsSteer(steer);
 				r.goalBy = "round the hole"; r.goalByAt = now;
 				if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 1.0f)
@@ -8834,8 +8865,7 @@ void CCSBot::LsDrPathTick()
 						unsigned int h = unsigned(idx * 2654435761u) ^ unsigned((sq + 1) * 40503u) ^ unsigned(seed * 9973u) ^ 0x7f4a7c15u;
 						h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
 						float roll = float(h % 100000u) / 100000.0f;
-						float sk = LsSkill(), ag = LsAggro();
-						float p = 0.016f * (1.0f - sk) * (1.0f - sk) + 0.006f * ag * (1.0f - sk) + 0.0006f;	// (simple, 6 rounds of mid bots at twice this: 5 deaths - a few per 10 wanted)
+						float p = LsDraceMisjudgeP(this, 1.0f);	// (simple, 6 rounds of mid bots at twice the old curve: 5 deaths - a few per 10 wanted)
 						r.sqMissAt = roll < p ? 0.25f + 0.5f * float((h >> 7) % 1000u) / 1000.0f : -1.0f;
 					}
 					float along = q.pts.size() > 1 ? float(r.sqAt) / float(q.pts.size() - 1) : 0.0f;
@@ -8871,6 +8901,7 @@ void CCSBot::LsDrPathTick()
 								r.slimeNoteAt = now;
 								LsTraceNote("drace: misjudges the lane, cuts toward a death crate");
 							}
+							LsDraceMisjudgeNote(this, 1000 + sq, "a lane");
 						}
 					}
 				}
@@ -9114,9 +9145,7 @@ void CCSBot::LsDrPathTick()
 								unsigned int h = unsigned(idx * 2654435761u) ^ unsigned((k + 7) * 69069u) ^ unsigned(seed * 9973u) ^ 0x2545f491u;
 								h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
 								float roll = float(h % 100000u) / 100000.0f;
-								float sk = LsSkill(), ag = LsAggro();
-								float p = 0.016f * (1.0f - sk) * (1.0f - sk) + 0.006f * ag * (1.0f - sk) + 0.0006f;
-								r.sqMissAt = roll < p ? 1.0f : -1.0f;
+								r.sqMissAt = roll < LsDraceMisjudgeP(this, 1.0f) ? 1.0f : -1.0f;
 							}
 							if (r.sqMissAt > 0.0f && along > -48.0f && along < len + 8.0f)
 							{
@@ -9149,6 +9178,7 @@ void CCSBot::LsDrPathTick()
 										r.slimeNoteAt = now;
 										LsTraceNote("drace: misjudges the hole, cuts toward a death crate");
 									}
+									LsDraceMisjudgeNote(this, 2000 + k, "a hole");
 								}
 							}
 						}
@@ -10499,8 +10529,26 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 
 // Death Race: someone standing on a hop's landing, or in the air near it on the way there - DraceHopLands' check, from
 // the landing the jump is armed for (no flight worked out: in time to stop short of the lip)
-static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r)
+static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r, float toEdge = 0.0f)
 {
+	// (and where it really comes down at the pace it has, from the lip: toronto's runner at its start walkway's drop ran at 180 for a
+	// landing 50 past the lip - its pace would carry it 110 further, onto a mate standing there; the hop was refused at 24 from the
+	// lip, too late to stop, and it went off onto the death crate below, M6. The busy check read only the landing it was armed for)
+	Vector2D L0 = r.landing.Make2D(), L1 = L0;
+	{
+		Vector2D v = bot->pev->velocity.Make2D();
+		float sp = v.Length();
+		float dz = r.landing.z - (bot->pev->origin.z - HalfHumanHeight) - (r.duckJump ? 18.0f : 0.0f);
+		float grav = 800.0f * (bot->pev->gravity > 0.05f ? bot->pev->gravity : 1.0f);
+		float disc = 268.3f * 268.3f - 2.0f * grav * dz;
+		if (sp > 40.0f && disc >= 0.0f)
+		{
+			float tAir = (268.3f + sqrtf(disc)) / grav;
+			L1 = bot->pev->origin.Make2D() + v / sp * Q_max(0.0f, toEdge) + v * tAir;
+		}
+	}
+	Vector2D seg = L1 - L0;
+	float segLen = seg.Length();
 	for (int c = 1; c <= gpGlobals->maxClients; c++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(c);
@@ -10509,6 +10557,12 @@ static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r)
 		Vector2D rel = p->pev->origin.Make2D() - r.landing.Make2D();
 		if (rel.IsLengthLessThan(44.0f) && Q_fabs(p->pev->origin.z - (r.landing.z + HalfHumanHeight)) < 48.0f)
 			return true;
+		if (segLen > 8.0f && Q_fabs(p->pev->origin.z - (r.landing.z + HalfHumanHeight)) < 48.0f)
+		{
+			float t = Q_max(0.0f, Q_min(segLen, DotProduct(rel, seg / segLen)));
+			if ((rel - seg / segLen * t).IsLengthLessThan(44.0f))
+				return true;
+		}
 		if (!(p->pev->flags & FL_ONGROUND) && p->pev->waterlevel < 2 && rel.IsLengthLessThan(170.0f) && (p->pev->origin - bot->pev->origin).Make2D().Length() > 24.0f)
 			return true;
 	}
@@ -11298,7 +11352,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					onPace = false;
 				// (and before the takeoff window, from as far out as it takes to stop: a mate standing on the landing or in the air on
 				// the way to it - refused at 8 from the lip at 160, toronto's runner slid off the first pad's lip into the acid)
-				if (LsDraceOn() && !r.slimeJump && !r.climb && toEdge < stopIn + 8.0f && toEdge > 0.0f && DraceLandingBusy(bot, r))
+				if (LsDraceOn() && !r.slimeJump && !r.climb && toEdge < stopIn + 8.0f && toEdge > 0.0f && DraceLandingBusy(bot, r, toEdge))
 					onPace = false;
 				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
@@ -11768,6 +11822,8 @@ void CCSBot::LsDrDumpPath()
 		CONSOLE_ECHO("   dr sqLink %d sqAt %d laneHeld %.1f (last %.1f ago) clear %.1f (last %.1f ago) maxspeed %.0f sac %.1f wallLink? hurdle %d bad:%s\n", r.sqLink, r.sqAt,
 			r.laneHeldSince > 0.0f ? gpGlobals->time - r.laneHeldSince : 0.0f, gpGlobals->time - r.laneHeldAt, r.clearSince > 0.0f ? gpGlobals->time - r.clearSince : 0.0f,
 			gpGlobals->time - r.clearLastAt, pev->maxspeed, Q_max(0.0f, r.sacrificeUntil - gpGlobals->time), r.hurdle ? 1 : 0, bad);
+		CONSOLE_ECHO("   hole #%d %.1f ago '%s' found %d leg2 %d steer %.0f %.0f to %.0f %.0f; edge held %.1f ago\n", r.holeFor, gpGlobals->time - r.holeAt, r.holeWhy,
+			r.holeFound ? 1 : 0, r.holeLeg2 ? 1 : 0, r.holeSteer.x, r.holeSteer.y, r.holeT.x, r.holeT.y, gpGlobals->time - r.edgeNoteAt);
 	}
 	for (int k = Q_max(0, m_pathIndex - 2); k < m_pathLength && k <= m_pathIndex + 5; k++)
 		CONSOLE_ECHO("   %s%d: #%d how %d pos %.0f %.0f %.0f%s%s\n", k == m_pathIndex ? ">" : " ", k, m_path[k].area ? m_path[k].area->GetID() : -1, int(m_path[k].how),

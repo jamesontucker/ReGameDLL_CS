@@ -482,6 +482,32 @@ float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromAre
 
 // ---- steering: clear of the death crates -------------------------------------------------------
 
+// (Death Race) the chance a runner misjudges one death crate, lane or hole this round: a weak runner's, a reckless one's, none
+// for the best - the user's bar: present, scaled by skill and personality, near zero for top skill. The old curve had a floor
+// for everyone (0.0006) and a top player's chance was a quarter of a weak one's; two top players died to crates in M6
+float LsDraceMisjudgeP(CCSBot *me, float scale)
+{
+	float sk = me->LsSkill(), ag = me->LsAggro();
+	float t = Q_max(0.0f, Q_min(1.0f, (0.92f - sk) / 0.92f));
+	return scale * (0.016f + 0.006f * ag) * t * t;
+}
+
+// (Death Race) a misjudge acting: a trace note, once a crate (or lane) a few seconds, with the runner's skill
+void LsDraceMisjudgeNote(CCSBot *me, int what, const char *kind)
+{
+	static float s_at[MAX_CLIENTS + 1];
+	static int s_what[MAX_CLIENTS + 1];
+	int i = me->entindex();
+	if (cv_bot_ls_trace.value <= 0.0f || i < 1 || i > MAX_CLIENTS)
+		return;
+	float now = gpGlobals->time;
+	if (s_what[i] == what + 1 && now - s_at[i] < 3.0f && now >= s_at[i])
+		return;
+	s_what[i] = what + 1;
+	s_at[i] = now;
+	me->LsTraceNote(UTIL_VarArgs("drace: misjudges %s (#%d), skill %.2f aggro %.2f", kind, what, me->LsSkill(), me->LsAggro()));
+}
+
 static float LsDraceMargin(CCSBot *me)
 {
 	// (a careful, skilled runner keeps more room; nobody keeps none)
@@ -543,24 +569,26 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		Vector2D away;
 		float now = LsBoxDist2D(o, k.lo, k.hi, &away) - 16.0f;
 		float soon = LsBoxDist2D(ahead, k.lo, k.hi) - 16.0f;
-		// (now and then one misjudged - a weak runner's, a reckless one's, almost never a top player's: no berth from it,
-		// a drift its way, and it may be the one that kills him. The user's call, 2026-12-12: some break a death crate)
+		// (now and then one misjudged - a weak runner's, a reckless one's, never a top player's: no berth from it and a drift
+		// its way at the runner's own pace, and it may be the one that kills him. The user's call, 2026-12-12: some break a death
+		// crate. It was a 140 shove whatever the pace: toronto's swimmers at 20-50 were thrown onto the pool's crates, two of
+		// them top players (M6) - a drift at a swimmer's pace is a swimmer's misjudge)
 		{
 			int ci = int(&k - &s_lsCrates[0]);
 			int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
 			unsigned int h = unsigned(bot->entindex() * 2654435761u) ^ unsigned(ci * 40503u) ^ unsigned(seed * 9973u);
 			h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
 			float roll = float(h % 100000u) / 100000.0f;
-			float sk = me->LsSkill(), ag = me->LsAggro();
-			// (tuned on simple: at a third of this, 0 in 1170 passes - the lane's own line held them off it)
-			float p = 0.012f * (1.0f - sk) * (1.0f - sk) + 0.0045f * ag * (1.0f - sk) + 0.0006f;
-			if (roll < p)
+			if (roll < LsDraceMisjudgeP(me, 0.75f))
 			{
-				if (now < 30.0f)
+				if (now < 24.0f)
 				{
-					wx -= 140.0f * away.x;
-					wy -= 140.0f * away.y;
+					float pace = Q_max(40.0f, v.Length());
+					float drift = Q_min(110.0f, (0.35f + 0.5f * (1.0f - me->LsSkill())) * pace);
+					wx -= drift * away.x;
+					wy -= drift * away.y;
 					changed = true;
+					LsDraceMisjudgeNote(me, ci, "a death crate");
 				}
 				continue;
 			}

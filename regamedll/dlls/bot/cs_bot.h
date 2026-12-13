@@ -2345,6 +2345,8 @@ void LsDraceCratesSolid(bool on);
 int LsDraceWater(const Vector &p);
 float LsDraceWaterTop(const Vector &p);
 float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea = nullptr);
+float LsDraceMisjudgeP(CCSBot *me, float scale);
+void LsDraceMisjudgeNote(CCSBot *me, int what, const char *kind);
 int LsDraceAreaWet(const CNavArea *area);
 float LsDraceGodLeft(CBasePlayer *p);
 void LsDraceStep();
