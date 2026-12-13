@@ -7000,13 +7000,34 @@ int CCSBot::LsDraceRunTick()
 				if (s_lastSacrifice > now + 1.0f)
 					s_lastSacrifice = -99.0f;	// (a new map: the clock went back)
 				int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+				static std::map<int, int> s_wallSacs;	// (this round's sacrifices at each wall)
 				if (seed != s_sacrificeRound)
 				{
 					s_sacrificeRound = seed;
 					s_sacrifices = 0;
+					s_wallSacs.clear();
 				}
-				// (four a round at most: simple's wide four-high wall can take that many; capped at two, it timed out rounds)
-				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && s_sacrifices < 4)
+				// (at most what this wall takes - one for each row of its death crates across the way still standing - not a cap for the
+				// round: toronto's maze has several walls, and four a round left its last ones shut; simple's wide wall still gets no more
+				// than its rows. A safety cap of ten a round)
+				int rows = 0;
+				{
+					const CrateLink &WL = s_crateLinks[link];
+					std::vector<int> at;
+					for (int c : WL.crates)
+					{
+						if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+							continue;
+						Vector clo, chi;
+						LsDraceCrateBox(c, &clo, &chi);
+						int key = int(clo[WL.axis] / 8.0f);
+						if (std::find(at.begin(), at.end(), key) == at.end())
+							at.push_back(key);
+					}
+					rows = int(at.size());
+				}
+				bool wallRoom = rows > 0 && s_wallSacs[link] < 4 && s_sacrifices < 10;	// (rows still standing across it, four at the most at one wall)
+				if (stalled > 22.0f + 10.0f * (1.0f - LsAggro()) && r.sacrificeUntil <= 0.0f && now - s_lastSacrifice > 20.0f && wallRoom)
 				{
 					int pick = -1, pickKey = 1 << 30;
 					for (int c = 1; c <= gpGlobals->maxClients; c++)
@@ -7031,6 +7052,7 @@ int CCSBot::LsDraceRunTick()
 					{
 						s_lastSacrifice = now;
 						s_sacrifices++;
+						s_wallSacs[link]++;
 						r.sacrificeUntil = now + 8.0f;
 						LsTraceNote("drace: walks into the wall to open it");
 					}
