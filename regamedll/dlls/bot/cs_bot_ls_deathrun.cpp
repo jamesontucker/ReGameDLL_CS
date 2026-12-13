@@ -1990,6 +1990,7 @@ struct CrateLink
 	float latLo = 0.0f, latHi = 0.0f, floorZ = 0.0f;
 	Vector a, b;				// its line, floor to floor (walked straight once the crates are gone)
 	int floorAll = -1;			// (Death Race) floor all along that line (-1 not looked yet): else it's a gap with crates on its far side
+	float top = 0.0f;			// (its crates' top)
 };
 struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false, swim = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
@@ -2008,6 +2009,13 @@ static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
 // (a death crate of a wall still standing that blocks the way even crouched - one from 40 over the floor up is ducked
 // under: a sacrifice at simple's four-high wall breaks the bottom row and the hole under the next is crouched through)
 // (the wall's own floor: its lowest crate's base - a row standing on a strip has the strip as its floor)
+// (Death Race: a wall a runner on a gravity crate duck-jumps: at 0.7 gravity the jump's 64 up, ducked in the air 18 more -
+// one crate high and one thick. toronto's start has a gravity crate in the pocket before its last wall: grabbed, jumped,
+// nobody walks into it)
+static bool DraceGravityHurdle(const CrateLink &l, const CBasePlayer *p)
+{
+	return p && p->pev->gravity > 0.05f && p->pev->gravity < 0.8f && l.top - l.floorZ <= 66.0f && l.hi - l.lo <= 66.0f;
+}
 static float WallBase(const CrateLink &l)
 {
 	float base = 1e9f;
@@ -3077,6 +3085,7 @@ static void DraceCrateLinks(size_t n)
 				top = Q_max(top, khi.z);
 			}
 			l.hurdle = top - l.floorZ <= 47.0f && l.hi - l.lo <= 64.0f;
+			l.top = top;
 			l.a = Vector(a.x, a.y, za);
 			l.b = Vector(b.x, b.y, zb);
 			l.from = ia; l.to = ib;
@@ -5111,6 +5120,7 @@ struct Runner
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
+	float needGravUntil = 0.0f;	// (Death Race) at a wall a gravity crate jumps: one wanted, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
 	bool sacrificeIn = false;
 	float runUpUntil = 0.0f, runUpBackUntil = 0.0f, slimeArmedUntil = 0.0f, slimeNoteAt = -9.0f;	// (Death Race) backing off from slime's lip for a speed crate's full run		// (Death Race) the sacrifice on its last steps, straight in (no margin from the crates then)
@@ -6438,7 +6448,8 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 			continue;
 		Vector mid = (lo + hi) * 0.5f;
 		float d = (Vector(Q_max(lo.x, Q_min(pev->origin.x, hi.x)), Q_max(lo.y, Q_min(pev->origin.y, hi.y)), 0.0f) - Vector(pev->origin.x, pev->origin.y, 0.0f)).Length();
-		bool opener = (needGun && (kind == LSC_UZI || kind == LSC_HE)) || (kind == LSC_SPEED && gpGlobals->time < s_run[idx].needSpeedUntil);
+		bool opener = (needGun && (kind == LSC_UZI || kind == LSC_HE)) || (kind == LSC_SPEED && gpGlobals->time < s_run[idx].needSpeedUntil)
+			|| (kind == LSC_GRAVITY && gpGlobals->time < s_run[idx].needGravUntil);
 		if (stalled > 0.0f && !opener)
 			continue;
 		if (d > (opener ? Q_max(reach, openerReach) : reach))
@@ -7230,7 +7241,7 @@ int CCSBot::LsDraceRunTick()
 		for (int k = Q_max(1, m_pathIndex - 1); k < m_pathLength && k <= m_pathIndex + 4; k++)
 		{
 			int link = CrateLinkOf(Index(m_path[k - 1].area), Index(m_path[k].area));
-			if (link < 0 || s_crateLinks[link].hurdle)
+			if (link < 0 || s_crateLinks[link].hurdle || DraceGravityHurdle(s_crateLinks[link], this))
 				continue;
 			// (a wall it's already through - the path a step behind still has it: toronto's runner through the hole in its
 			// left corridor's wall stood past it "waiting for the crates in the way" for the rest of the round)
@@ -7312,6 +7323,9 @@ int CCSBot::LsDraceRunTick()
 				// (nothing to open it, and nobody opening it: back for an uzi or an HE, from further the longer the wait -
 				// simple's runners stood five minutes at its wall once the guns there were spent)
 				float stalled = now - r.clearSince;
+				// (one crate high and thick: a gravity crate opens it as well as a gun - jumped over)
+				if (s_crateLinks[link].top - s_crateLinks[link].floorZ <= 66.0f && s_crateLinks[link].hi - s_crateLinks[link].lo <= 66.0f)
+					r.needGravUntil = now + 1.5f;
 				if (stalled > 4.0f && now >= r.crateNextAt)
 				{
 					r.crateNextAt = now + 1.0f;
@@ -8663,9 +8677,10 @@ void CCSBot::LsDrPathTick()
 						return;
 					}
 				}
-				if (live && !L.hurdle)
+				bool hurd = L.hurdle || DraceGravityHurdle(L, this);
+				if (live && !hurd)
 					continue;	// (a wall still standing: shot or waited at - LsDraceRunTick - never jumped at)
-				if (live && L.hurdle)
+				if (live && hurd)
 				{
 					int ax = L.axis, lat = 1 - ax;
 					float sign = (*B->GetCenter())[ax] > (*A->GetCenter())[ax] ? 1.0f : -1.0f;
