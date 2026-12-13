@@ -8054,8 +8054,9 @@ void CCSBot::LsDrPathTick()
 						Vector q(pev->origin.x + dl.x / dlen * t, pev->origin.y + dl.y / dlen * t, pev->origin.z);
 						float gz;
 						Vector gn;
-						if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
-							alongFloor = false;
+						if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz))
+							|| LsDraceNearDeath(Vector(q.x, q.y, gz), 12.0f))
+							alongFloor = false;	// (and clear of death crates: toronto's runner pressed along its stacked wall's corner, held off by the berth)
 					}
 				}
 				if (!live && !L.hurdle && alongFloor && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f)
