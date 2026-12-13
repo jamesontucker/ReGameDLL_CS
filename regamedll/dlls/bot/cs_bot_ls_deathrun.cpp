@@ -6645,6 +6645,56 @@ static bool DraceSlimeHull(const Vector &from, const Vector2D &d, edict_t *ignor
 	return false;
 }
 
+// (Death Race) Where to walk to get a crate: its middle when there's floor under it; when it stands out over a pit, a hurt or slime -
+// toronto's big room has a speed crate hanging off its middle column over the 700-deep pit - the nearest spot on floor beside it
+// where the body touches it. Walked to the middle, the touch broke it and the runner walked on into the pit, three a round (M2)
+static Vector DraceCrateApproach(int c, const Vector &from)
+{
+	using namespace LsDr;
+	Vector lo, hi;
+	LsDraceCrateBox(c, &lo, &hi);
+	Vector mid((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, lo.z + 2.0f);
+	auto floorAt = [&](const Vector2D &q) -> bool {
+		float gz;
+		Vector gn;
+		if (!GroundBelow(Vector(q.x, q.y, lo.z + 24.0f), 24.0f + 48.0f, &gz, &gn) || gz < lo.z - 40.0f || gn.z < 0.7f)
+			return false;
+		int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+		return w != CONTENTS_SLIME && w != CONTENTS_LAVA && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+	};
+	if (floorAt(mid.Make2D()))
+		return mid;
+	float best = 1e9f;
+	Vector bestAt = mid;
+	const float out = 10.0f;	// (the body's middle this far off a face: its hull overlaps, the touch breaks the crate)
+	for (int side = 0; side < 4; side++)
+	{
+		for (float t = 0.0f; t <= 1.001f; t += 0.125f)
+		{
+			Vector2D q;
+			if (side == 0)
+				q = Vector2D(lo.x - out, lo.y + (hi.y - lo.y) * t);
+			else if (side == 1)
+				q = Vector2D(hi.x + out, lo.y + (hi.y - lo.y) * t);
+			else if (side == 2)
+				q = Vector2D(lo.x + (hi.x - lo.x) * t, lo.y - out);
+			else
+				q = Vector2D(lo.x + (hi.x - lo.x) * t, hi.y + out);
+			// (room for the whole body there: floor under its middle and a hull's half each way along the face)
+			Vector2D a = side < 2 ? Vector2D(0, 12) : Vector2D(12, 0);
+			if (!floorAt(q) || !floorAt(q + a) || !floorAt(q - a))
+				continue;
+			float d = (q - from.Make2D()).Length();
+			if (d < best)
+			{
+				best = d;
+				bestAt = Vector(q.x, q.y, lo.z + 2.0f);
+			}
+		}
+	}
+	return bestAt;
+}
+
 int CCSBot::LsDraceRunTick()
 {
 	int idx = entindex();
@@ -7148,7 +7198,7 @@ int CCSBot::LsDraceRunTick()
 							{
 								Vector clo, chi;
 								LsDraceCrateBox(c, &clo, &chi);
-								Vector to((clo.x + chi.x) * 0.5f, (clo.y + chi.y) * 0.5f, clo.z + 2.0f);
+								Vector to = DraceCrateApproach(c, pev->origin);
 								MoveTo(&to, FASTEST_ROUTE);
 								r.moveState = m_stateTimestamp;
 								r.waypoint = -1;
@@ -7499,7 +7549,7 @@ int CCSBot::LsDraceRunTick()
 					{
 						Vector clo, chi;
 						LsDraceCrateBox(c, &clo, &chi);
-						Vector to((clo.x + chi.x) * 0.5f, (clo.y + chi.y) * 0.5f, clo.z + 2.0f);
+						Vector to = DraceCrateApproach(c, pev->origin);
 						MoveTo(&to, FASTEST_ROUTE);
 						r.moveState = m_stateTimestamp;
 						r.waypoint = -1;
@@ -7700,7 +7750,7 @@ int CCSBot::LsDraceRunTick()
 		{
 			Vector lo, hi;
 			LsDraceCrateBox(c, &lo, &hi);
-			Vector to((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, lo.z + 2.0f);
+			Vector to = DraceCrateApproach(c, pev->origin);
 			MoveTo(&to, FASTEST_ROUTE);
 			r.moveState = m_stateTimestamp;
 			r.waypoint = -1;
@@ -8450,6 +8500,17 @@ void CCSBot::LsDrPathTick()
 				{
 					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f) && !((q.dive || q.swim) && pev->waterlevel >= 1))
 						continue;	// (further on: not a jump)
+					// (Death Race: a lane a step or more on, from an area it isn't at yet - the path walks it there first: toronto's runner at
+					// its maze mouth took the top lane two walk links ahead, steered straight at its first point across a death crate's
+					// margin and stood held by the berth, the runner behind it held too - M2)
+					if (i > m_pathIndex && !onA && !((q.dive || q.swim) && pev->waterlevel >= 1)
+						&& (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(40.0f))
+					{
+						Vector pa;
+						A->GetClosestPointOnArea(&pev->origin, &pa);
+						if ((pa - pev->origin).Make2D().IsLengthGreaterThan(24.0f))
+							break;
+					}
 					r.sqAt = 0;
 					// (a swim already in the water: on from the point of it nearest, not back to the bank)
 					if (q.swim && pev->waterlevel >= 1 && q.pts.size() >= 3)
