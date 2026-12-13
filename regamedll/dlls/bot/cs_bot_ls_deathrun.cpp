@@ -9168,8 +9168,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		return;	// (a moving floor: the ride's own rules)
 	Vector2D v = bot->pev->velocity.Make2D();
 	float sp = v.Length();
-	if (sp > 130.0f)
-		return;	// (at a run: a jump's run-up, the gap code's to time)
+	// (at a run: a jump's run-up, the gap code's to time - but Death Race runs everything at a run: toronto's runners cut the
+	// corners of the walk round its big room's pit at full pace and fell 500 into it; at a run there too, unless a jump's armed)
+	if (sp > 130.0f && !(LsDraceOn() && !s_run[bot->entindex()].gapArmed))
+		return;
 	// (a gap jump armed and the runner short of its takeoff edge, or a paced hop: the gap code times that edge itself)
 	{
 		const Runner &r = s_run[bot->entindex()];
