@@ -5585,6 +5585,9 @@ struct Runner
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
 	float shiftO = 0.0f, shiftAt = -9.0f;
+	const CNavArea *stairA = nullptr, *stairB = nullptr;	// (Death Race) a stair walk's line for this link (stairO aside), worked out at stairAt
+	float stairO = 0.0f, stairAt = -9.0f;
+	bool stairOk = false;
 	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
 	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
@@ -9760,6 +9763,72 @@ void CCSBot::LsDrPathTick()
 			{
 				LsDrNoArm(this, r, "floor all across", A, B);
 				continue;
+			}
+		}
+		// (Death Race: stairs up more than a step between two areas - a step at a time all the way, a body standing on each one, on the
+		// straight line or one beside it: walked, along that line. jailbreak_b2's flights have a rail up each side and the areas'
+		// middles in line with the rail's edge - runners jumped the "gap", hit the rail, came down on the first tread and backed off
+		// to jump again, the round long)
+		if (LsDraceOn() && !climb && land.z - A->GetZ(&takeoff) >= StepHeight && land.z - A->GetZ(&takeoff) < 120.0f && (pev->flags & FL_ONGROUND))
+		{
+			Vector2D tl = (land - takeoff).Make2D();
+			float tlen = tl.Length();
+			Vector2D dir2 = tlen > 1.0f ? tl / tlen : Vector2D(1, 0), perp(-dir2.y, dir2.x);
+			auto stairs = [&](float o) {
+				float prevZ = A->GetZ(&takeoff);
+				for (float a2 = 0.0f; a2 <= tlen + 0.1f; a2 += 6.0f)
+				{
+					Vector q(takeoff.x + dir2.x * a2 + perp.x * o, takeoff.y + dir2.y * a2 + perp.y * o, prevZ + StepHeight + HalfHumanHeight + 2.0f);
+					float gz;
+					Vector gn;
+					if (!GroundBelow(q, HalfHumanHeight + 2.0f * StepHeight + 6.0f, &gz, &gn) || gn.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+						return false;
+					if (gz - prevZ > StepHeight + 1.0f || prevZ - gz > StepHeight + 1.0f)
+						return false;
+					TraceResult ht;
+					Vector body(q.x, q.y, gz + HalfHumanHeight + 1.0f);
+					UTIL_TraceHull(body, body, ignore_monsters, human_hull, ENT(pev), &ht);
+					if (ht.fStartSolid || ht.fAllSolid)
+						return false;
+					prevZ = gz;
+				}
+				return Q_fabs(prevZ - land.z) <= StepHeight + 2.0f;
+			};
+			if (r.stairA != A || r.stairB != B || now - r.stairAt > 1.0f || now < r.stairAt)
+			{
+				r.stairA = A;
+				r.stairB = B;
+				r.stairAt = now;
+				r.stairOk = false;
+				r.stairO = 0.0f;
+				for (float o = 0.0f; o <= 40.0f && !r.stairOk; o += 8.0f)
+				{
+					if (stairs(o))
+					{
+						r.stairOk = true;
+						r.stairO = o;
+					}
+					else if (o > 0.0f && stairs(-o))
+					{
+						r.stairOk = true;
+						r.stairO = -o;
+					}
+				}
+			}
+			if (r.stairOk)
+			{
+				// (onto the line, then up it to the far end)
+				Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
+				float along = DotProduct(rel, dir2), across = DotProduct(rel, perp);
+				Vector aim;
+				if (Q_fabs(across - r.stairO) > 6.0f && along < 12.0f)
+					aim = Vector(takeoff.x + perp.x * r.stairO - dir2.x * 4.0f, takeoff.y + perp.y * r.stairO - dir2.y * 4.0f, pev->origin.z);
+				else
+					aim = Vector(land.x + perp.x * r.stairO + dir2.x * 16.0f, land.y + perp.y * r.stairO + dir2.y * 16.0f, land.z);
+				LsSteer(aim);
+				r.goalBy = "up the stairs"; r.goalByAt = now;
+				LsDrNoArm(this, r, "stairs", A, B);
+				return;
 			}
 		}
 		// (a crack narrower than a body, at about the same height - a doorway's threshold between two floors: walked over, not
