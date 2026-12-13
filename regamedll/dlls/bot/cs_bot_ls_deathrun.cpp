@@ -9828,7 +9828,7 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 	for (int k = 0; k < nd; k++)
 	{
 		Vector2D d = dirs[k];
-		float ahead = lane ? 4.0f + sp * sp / 1600.0f : 16.0f + 8.0f + sp * sp / 1600.0f;
+		float ahead = lane ? 10.0f + sp * sp / 1600.0f : 16.0f + 8.0f + sp * sp / 1600.0f;	// (a lane: a hand's width ahead - at 4 toronto's runners still slid off its big room's column at the junction)
 		Vector q(bot->pev->origin.x + d.x * ahead, bot->pev->origin.y + d.y * ahead, bot->pev->origin.z);
 		float z;
 		Vector n;
