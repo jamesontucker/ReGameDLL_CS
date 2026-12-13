@@ -508,8 +508,10 @@ static LsStuckRules LsStuckRulesFor(int kind)
 // past the 2000-health wall, health 1: the humans ran on, it dropped them 700 units down to a dead end
 static bool LsTouchFloor(CBaseEntity *p)
 {
+	// (not a Death Race crate: it breaks at a touch by design, and it's a crate, not a floor - toronto's runners on its last
+	// pad crouched "across" the random crate past it and never jumped for the bank)
 	return p && FClassnameIs(p->pev, "func_breakable") && (p->pev->spawnflags & SF_BREAK_TOUCH) && p->pev->takedamage != DAMAGE_NO
-		&& p->pev->health <= 2.4f && p->pev->solid != SOLID_NOT;
+		&& p->pev->health <= 2.4f && p->pev->solid != SOLID_NOT && !LsDraceCrateEnt(p->pev);
 }
 
 static CBaseEntity *LsTouchFloorAt(CCSBot *me, const Vector &at)
