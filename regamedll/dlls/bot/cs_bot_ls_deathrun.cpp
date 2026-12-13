@@ -9231,7 +9231,9 @@ bool LsDrFast(CBasePlayer *bot)
 		return false;
 	const Runner &r = s_run[idx];
 	float now = gpGlobals->time;
-	if (!r.slimeJump || !r.gapArmed)
+	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
+	// window for a landing in the middle of the next pad went by between two of them)
+	if (!r.gapArmed || r.tele || !(r.slimeJump || r.hopSpeed > 0.0f))
 		return false;
 	if (!(bot->pev->flags & FL_ONGROUND))
 		return now - r.jumpedAt < 0.25f;	// (the tuck, straight after)
@@ -9610,6 +9612,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				}
 			}
 		}
+		// (Death Race's paced hops: backed off far enough for the run - toronto's runners backed off 40, came at the pad's edge
+		// at 140-150 and were short of the next pad, again and again)
+		if (LsDraceOn() && r.hopSpeed > 0.0f && !r.slimeJump && now >= r.backUntil && now - r.backSetAt < 1.5f && toEdge < 70.0f && toEdge > -24.0f
+			&& DotProduct(bot->pev->velocity.Make2D(), r.gapDir) < -20.0f)
+		{
+			Vector behind(bot->pev->origin.x - r.gapDir.x * 28.0f, bot->pev->origin.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
+			TraceResult tb;
+			UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
+			if (!tb.fStartSolid && tb.flFraction < 1.0f)
+				r.backUntil = now + 0.05f;
+		}
 		if (now < r.backUntil)
 		{
 			wish = -r.gapDir;
@@ -9671,6 +9684,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			// it - a command a frame near the lip, as a person's game sends (LsDrFast) - plus this attempt's misjudgment, if any)
 			if (r.slimeJump && !r.climb)
 				early = Q_max(0.0f, speed) * (LsDrFast(bot) ? Q_max(0.01f, gpGlobals->frametime) * 1.2f : float(g_flBotCommandInterval)) + 0.5f + r.slimeEarly;
+			// (Death Race's paced hops: judged by where they land (DraceHopLands) from anywhere near the edge - a frame at a time)
+			else if (LsDraceOn() && r.hopSpeed > 0.0f && !r.climb && LsDrFast(bot))
+				early = Q_max(early, 10.0f);
 			// (not twice off one takeoff - but down from the last jump, the next goes as soon as it's due: jigsaw2's first pillar
 			// is 58 across, the runner lands on it at a run and is off its far side before 0.8 s from the last jump are up)
 			if (toEdge < early && toEdge > -20.0f && (now - r.jumpedAt > 0.8f || r.landedAt > r.jumpedAt))
