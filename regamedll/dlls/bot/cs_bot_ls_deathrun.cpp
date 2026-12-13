@@ -9720,6 +9720,39 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 			return false;
 		}
 	}
+	// (nor through a death crate on the way down: toronto's start walkway runs 64 over the tops of the death crates in the lane
+	// below it - jumped off for the floor between two of them, the body came down on one's top, two a round)
+	{
+		Vector o3 = bot->pev->origin;
+		float reach = sp * tAir + 64.0f;
+		std::vector<int> near;
+		for (int c = 0; c < LsDraceCrateCount(); c++)
+		{
+			if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+				continue;
+			Vector lo, hi;
+			LsDraceCrateBox(c, &lo, &hi);
+			if (Q_max(Q_max(lo.x - o3.x, o3.x - hi.x), Q_max(lo.y - o3.y, o3.y - hi.y)) < reach)
+				near.push_back(c);
+		}
+		float half = r.duckJump ? 18.0f : HalfHumanHeight;
+		for (float t = 0.04f; t < tAir && !near.empty(); t += 0.04f)
+		{
+			Vector2D p2 = o3.Make2D() + v * t;
+			float pz = o3.z + 268.3f * t - 0.5f * grav * t * t;
+			for (int c : near)
+			{
+				Vector lo, hi;
+				LsDraceCrateBox(c, &lo, &hi);
+				if (p2.x > lo.x - 17.0f && p2.x < hi.x + 17.0f && p2.y > lo.y - 17.0f && p2.y < hi.y + 17.0f && pz - half < hi.z + 1.0f && pz + half > lo.z - 1.0f)
+				{
+					s_hopWhy = "a death crate on the way";
+					s_hopAt = Vector(p2.x, p2.y, pz);
+					return false;
+				}
+			}
+		}
+	}
 	static const float offs[5][2] = { { 0, 0 }, { -10, 0 }, { 10, 0 }, { 0, -12 }, { 0, 12 } };
 	for (const auto &o : offs)
 	{
