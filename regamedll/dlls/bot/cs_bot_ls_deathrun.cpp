@@ -6737,10 +6737,12 @@ int CCSBot::LsDraceRunTick()
 			LsSteer(r.landing);
 			// (eyes level on where it swims: in water the forward key goes the way the eyes point, up and down too - looking up at
 			// the ledge or down the hole, abo's swimmers went sideways into the pool's wall)
-			if (r.sqAt < 3)
+			// (down and across at once: the eyes on a spot over the hole a body's height under the water, then down the hole - at the
+			// surface the swimmers bobbed and slid along the wall)
 			{
-				Vector lk(r.landing.x, r.landing.y, pev->origin.z + pev->view_ofs.z);
+				Vector lk = r.sqAt < 3 ? Vector(q.pts[2].x, q.pts[2].y, Q_max(q.pts[3].z, q.pts[2].z - 80.0f)) : q.pts[3];
 				SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
+				r.landing = lk;
 			}
 			LsWhy(r.sqAt >= 3 ? "drace: dives for the hole" : "drace: swims for the hole");
 			return 1;
