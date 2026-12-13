@@ -9398,6 +9398,31 @@ void CCSBot::LsDrPathTick()
 				LsDrNoArm(this, r, "not on its floor, the line not floor", A, B);
 			break;
 		}
+		// (Death Race: well off the jump's own line - first to a spot on it behind the takeoff, over floor all the way; the floor check
+		// above stops at the edge's plane, and toronto's runner on its top walkway, 11 short of that plane but 247 to the side of the
+		// takeoff of the link 308 -> 99, steered straight at the landing across the big room's pit - M2)
+		if (LsDraceOn() && !climb && !onA)
+		{
+			Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
+			float lat = Q_fabs(rel.x * d.y - rel.y * d.x);
+			if (lat > 24.0f)
+			{
+				Vector2D sp = takeoff.Make2D() - d * 64.0f;
+				Vector spot3(sp.x, sp.y, pev->origin.z);
+				float gz;
+				Vector gn;
+				bool ok = GroundBelow(spot3, 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(sp.x, sp.y, gz)) && LsDrFloorAlong(pev->origin, spot3, d, 1e9f);
+				if (ok && (spot3 - pev->origin).Make2D().IsLengthGreaterThan(12.0f))
+				{
+					LsSteer(spot3);
+					r.goalBy = "in line for the jump"; r.goalByAt = now;
+					LsDrNoArm(this, r, "off its line: in line first", A, B);
+				}
+				else
+					LsDrNoArm(this, r, "off its line, no straight floor to it", A, B);
+				break;
+			}
+		}
 		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
 		// door1: runners jumped into the shut door again and again. Its button or a wait, as for any door on the way)
 		{
