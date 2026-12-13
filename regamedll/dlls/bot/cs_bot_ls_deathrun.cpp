@@ -10638,6 +10638,29 @@ bool LsDrFast(CBasePlayer *bot)
 	return toEdge < 60.0f && toEdge > -24.0f;
 }
 
+// (Death Race) A slime jump pressed this command while the lip is still ahead: the command split in two - up to the lip without the
+// key, then the jump - as a person's game sends commands at its own frame rate, not the server's. At the bench's 30-40 server frames
+// a second a frame carries a runner 8 units, and abo's runners left the ground 5-20 short of the hull's lip and came down 1-6 short
+// of the far floor in the slime (X6). Returns the first part's msec, or 0 for no split
+int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec)
+{
+	using namespace LsDr;
+	if (!(buttons & IN_JUMP) || msec < 2 || !LsDraceOn() || !bot->IsBot() || !bot->IsAlive() || bot->m_iTeam != CT || !(bot->pev->flags & FL_ONGROUND))
+		return 0;
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return 0;
+	const Runner &r = s_run[idx];
+	if (!r.gapArmed || !r.slimeJump || r.climb || r.tele || (bot->pev->oldbuttons & IN_JUMP))
+		return 0;
+	float along = DotProduct(bot->pev->velocity.Make2D(), r.gapDir);
+	float toGo = r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) - r.slimeEarly - 1.0f;
+	if (along < 60.0f || toGo <= 0.5f)
+		return 0;
+	int m = int(toGo / along * 1000.0f);
+	return m >= 1 && m < msec ? m : 0;
+}
+
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	LsDrDriveKeys(bot, forward, strafe, buttons);

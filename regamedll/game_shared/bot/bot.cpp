@@ -277,6 +277,7 @@ void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec);
 
 void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
 
@@ -355,6 +356,13 @@ void CBot::ExecuteCommand()
 		m_flPreviousCommandTime = gpGlobals->time;
 
 	// Run the command
+	// (Loner-Strike: a Death Race slime jump - up to the lip, then the jump, in two commands, as a person's game at its own frame rate)
+	int lsSplit = LsDrJumpSplit(this, botCmd.buttons, adjustedMSec);
+	if (lsSplit > 0)
+	{
+		PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons & ~IN_JUMP, 0, byte(lsSplit));
+		adjustedMSec = byte(adjustedMSec - lsSplit);
+	}
 	PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, 0, adjustedMSec);
 
 	// (Loner-Strike: its light level, as a game reports a player's - the engine sets 0 for a bot's move)
