@@ -252,6 +252,8 @@ bool LsMoverFloor(const TraceResult &result)
 
 static bool LsDrSeparated(const CNavArea *a, const CNavArea *b);
 
+extern cvar_t cv_bot_ls_learn_dbg;	// (cs_bot_learn.cpp: tests)
+
 namespace LsDr
 {
 
@@ -3853,6 +3855,13 @@ static int DraceRideWalls()
 static int DraceWallHurdles(size_t n)
 {
 	int made = 0;
+	// (tests: bot_ls_learn_dbg "wh <from area id> <to area id>" - each check of that pair printed)
+	int dbgA = -1, dbgB = -1;
+	if (!Q_strncmp(cv_bot_ls_learn_dbg.string, "wh ", 3))
+		sscanf(cv_bot_ls_learn_dbg.string + 3, "%d %d", &dbgA, &dbgB);
+	for (size_t i = 0; i < n && dbgA >= 0; i++)
+		if (int(s_areas[i]->GetID()) == dbgA || int(s_areas[i]->GetID()) == dbgB)
+			CONSOLE_ECHO("ls_drace wh dbg area #%d: index %d, deadly %d\n", s_areas[i]->GetID(), int(i), int(s_deadly[i]));
 	LsDraceCratesSolid(false);
 	for (size_t i = 0; i < n && s_crateLinks.size() < 800; i++)
 	{
@@ -3868,6 +3877,9 @@ static int DraceWallHurdles(size_t n)
 			const Extent *eb = B->GetExtent();
 			float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
 			float sep = Q_max(sx, sy);
+			bool dbg = int(A->GetID()) == dbgA && int(B->GetID()) == dbgB;
+			if (dbg)
+				CONSOLE_ECHO("ls_drace wh dbg #%d -> #%d: sep %.0f (%.0f %.0f), connected %d, crate link %d\n", dbgA, dbgB, sep, sx, sy, int(A->IsConnected(B, NUM_DIRECTIONS)), CrateLinkOf(int(i), int(j)));
 			if (sep < 2.0f || sep > 48.0f || Q_min(sx, sy) > -16.0f || A->IsConnected(B, NUM_DIRECTIONS) || CrateLinkOf(int(i), int(j)) >= 0)
 				continue;
 			int ax = sx > sy ? 0 : 1, lat = 1 - ax;
@@ -3910,6 +3922,9 @@ static int DraceWallHurdles(size_t n)
 					TraceResult wt;
 					Vector wtop(mid.x, mid.y, pa.z + 56.0f + 1.0f);
 					UTIL_TraceLine(wtop, Vector(mid.x, mid.y, pa.z - 1.0f), ignore_monsters, nullptr, &wt);
+					if (dbg)
+						CONSOLE_ECHO("ls_drace wh dbg t %.1f: pa %.1f %.1f %.1f pb %.1f %.1f %.1f blocked %d top trace start %d frac %.2f z %.1f nz %.2f\n", t, pa.x, pa.y, pa.z, pb.x, pb.y, pb.z,
+							int(blocked), int(wt.fStartSolid), wt.flFraction, wt.vecEndPos.z, wt.vecPlaneNormal.z);
 					if (blocked && !wt.fStartSolid && wt.flFraction < 1.0f && wt.vecPlaneNormal.z > 0.7f)
 					{
 						top = wt.vecEndPos.z;
@@ -3919,10 +3934,14 @@ static int DraceWallHurdles(size_t n)
 							Vector o1(pa.x, pa.y, top + 18.0f + 1.0f), o2(pb.x + (ax == 0 ? sign * 12.0f : 0.0f), pb.y + (ax == 1 ? sign * 12.0f : 0.0f), top + 18.0f + 1.0f);
 							UTIL_TraceHull(o1, o2, ignore_monsters, head_hull, nullptr, &tr);
 							ok = !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f;
+							if (dbg)
+								CONSOLE_ECHO("ls_drace wh dbg   over: start %d all %d frac %.2f end %.1f %.1f %.1f\n", int(tr.fStartSolid), int(tr.fAllSolid), tr.flFraction, tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z);
 							if (ok)
 							{
 								UTIL_TraceHull(o2, Vector(o2.x, o2.y, pb.z + 18.0f + 1.0f), ignore_monsters, head_hull, nullptr, &tr);
 								ok = !tr.fStartSolid && tr.flFraction >= 1.0f && !DeadlyAt(s_hurts, pb);
+								if (dbg)
+									CONSOLE_ECHO("ls_drace wh dbg   down: start %d frac %.2f deadly %d\n", int(tr.fStartSolid), tr.flFraction, int(DeadlyAt(s_hurts, pb)));
 							}
 							if (ok)
 							{
