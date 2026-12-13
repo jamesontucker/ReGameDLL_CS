@@ -6151,7 +6151,12 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 				{
 					int w = LsDraceWater(Vector(at.x, at.y, gz + 2.0f));
 					burns = w == CONTENTS_SLIME || w == CONTENTS_LAVA;
+					// (nor over a hurting floor, or a drop: toronto's runners on its pads went back for an uzi on the acid's
+					// far side, held at the pad's edge or fell in)
+					burns = burns || DeadlyAt(s_hurts, Vector(at.x, at.y, gz)) || gz < f0.z - 120.0f;
 				}
+				else
+					burns = true;
 			}
 			if (burns)
 				continue;
