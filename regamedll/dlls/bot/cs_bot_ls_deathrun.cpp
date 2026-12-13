@@ -9157,10 +9157,13 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 
 // Death Race: where a hop from here, now, comes down - ballistic (no air strafe to speak of at a hop's pace), the feet tucked if
 // the jump tucks - and whether a standing hull has floor there that holds, a few units either way along the flight
+static const char *s_hopWhy = "";
+static Vector s_hopAt;
 static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 {
 	Vector2D v = bot->pev->velocity.Make2D();
 	float sp = v.Length();
+	s_hopWhy = "slow";
 	if (sp < 40.0f)
 		return false;
 	float feet = bot->pev->origin.z - HalfHumanHeight;
@@ -9175,6 +9178,7 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 	for (const auto &o : offs)
 	{
 		Vector2D p = bot->pev->origin.Make2D() + v * tAir + u * o[0] + side * o[1];
+		s_hopAt = Vector(p.x, p.y, r.landing.z);
 		Vector c(p.x, p.y, r.landing.z + HalfHumanHeight + 24.0f);
 		TraceResult tr;
 		edict_t *ign = bot->edict();
@@ -9187,18 +9191,31 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 			if (ck < 0 || !(tr.fStartSolid || tr.flFraction < 1.0f))
 				break;
 			if (LsDraceCrateKind(ck) == LSC_DEATH)
+			{
+				s_hopWhy = "a death crate";
 				return false;
+			}
 			ign = tr.pHit;
 		}
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+		{
+			s_hopWhy = tr.fStartSolid ? "in something" : tr.flFraction >= 1.0f ? "no floor" : "steep";
 			return false;
+		}
 		Vector at(p.x, p.y, tr.vecEndPos.z - HalfHumanHeight);
 		if (DeadlyAt(s_hurts, at))
+		{
+			s_hopWhy = "a hurt";
 			return false;
+		}
 		int w = LsDraceWater(Vector(at.x, at.y, at.z + 2.0f));
 		if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+		{
+			s_hopWhy = "slime";
 			return false;
+		}
 	}
+	s_hopWhy = "";
 	return true;
 }
 
@@ -9737,7 +9754,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// at the speed and the way it's going: the pace's leeway took toronto's runners short into the acid, and a slant off a
 				// pad's side)
 				if (LsDraceOn() && r.hopSpeed > 0.0f && !flatOut && !r.slimeJump && !r.climb && smallBlock && !goForIt)
+				{
 					paced = DraceHopLands(bot, r);
+					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
+					{
+						r.edgeNoteAt = now;
+						char note[200];
+						Q_snprintf(note, sizeof(note), "drace: hop not taken (%s), %.0f u/s along, %.0f to the edge, would land %.0f %.0f, for %.0f %.0f %.0f", s_hopWhy, speed, toEdge,
+							s_hopAt.x, s_hopAt.y, r.landing.x, r.landing.y, r.landing.z);
+						me->LsTraceNote(note);
+					}
+				}
 				// (not into a shut door: a jump whose way a door stands across - jigsaw2's door1, met by its walkway's first
 				// gap from the start side - waits for the door instead)
 				if (paced)
