@@ -9272,7 +9272,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		*buttons |= IN_DUCK;
 	// (Death Race: a jump key from anything but this code's own jumps - the stock look-ahead, a stuck wiggle - let go of where the
 	// way it goes comes down on a hurting floor or into slime: toronto's runners on a pad's lip took it into the acid)
-	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && !r.gapArmed && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f)
+	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f)
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0);
 		Vector2D dirs[2] = { bot->pev->velocity.Make2D(), Vector2D(cosf(yw), sinf(yw)) };
