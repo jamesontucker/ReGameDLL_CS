@@ -2193,7 +2193,9 @@ static float DraceClimbExtra(const CNavArea *A, const CNavArea *B)
 	for (const Tele &tl : s_teles)
 		if (tl.from == ia && tl.to == ib)
 			return 0.0f;
-	return 150.0f + 4.0f * rise;
+	// (past a plain jump's 40 or so a duck-jump, easily missed: a long way round first - jailbreak_b2's floor up 48 over its
+	// staircase's stringer onto the third step, where the runners crouched against the stringer)
+	return 150.0f + 4.0f * rise + (rise > 40.0f ? 600.0f : 0.0f);
 }
 
 static float CrateLinkExtra(int i, int j)
@@ -4680,6 +4682,41 @@ static void Build()
 	s_duckOnly.assign(n, 0);
 	if (LsDraceOn())
 	{
+		// (a crouch mark the nav put on an area a standing body fits all across the middle of - jailbreak_b2's floor beside its
+		// staircase's stringer, its stairs' bottom steps: the runners crawled the tower's floor ducked, and stuck on every edge -
+		// taken off: ducked where the room is low, standing where it isn't)
+		int unducked = 0;
+		for (size_t i = 0; i < n; i++)
+		{
+			CNavArea *A = s_areas[i];
+			if (!(A->GetAttributes() & NAV_CROUCH) || s_deadly[i])
+				continue;
+			const Extent *e = A->GetExtent();
+			float ix = Q_max(0.0f, (e->hi.x - e->lo.x) * 0.5f - 16.0f), iy = Q_max(0.0f, (e->hi.y - e->lo.y) * 0.5f - 16.0f);
+			Vector c = *A->GetCenter();
+			bool stands = true;
+			for (int k = 0; k < 5 && stands; k++)
+			{
+				Vector p(c.x + (k == 1 ? ix : k == 2 ? -ix : 0.0f), c.y + (k == 3 ? iy : k == 4 ? -iy : 0.0f), 0.0f);
+				p.z = A->GetZ(&p);
+				bool any = false;
+				for (float up : { 36.5f, 40.0f, 46.0f })
+				{
+					TraceResult tr;
+					Vector at(p.x, p.y, p.z + up);
+					UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &tr);
+					any = any || (!tr.fStartSolid && !tr.fAllSolid);
+				}
+				stands = any;
+			}
+			if (stands)
+			{
+				A->SetAttributes(A->GetAttributes() & ~NAV_CROUCH);
+				unducked++;
+			}
+		}
+		if (unducked)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d crouch marks taken off areas with standing room across their middle\n", unducked);
 		int duck = 0;
 		for (size_t i = 0; i < n; i++)
 			if (!s_deadly[i] && AreaNoStand(s_areas[i]))
@@ -5555,6 +5592,30 @@ static bool DraceGapTooFar(const CNavArea *fromArea, const CNavArea *area)
 	return tooFar;
 }
 
+// (Death Race) a linked door standing open across a link, the way the path tick reads it (a hull from one area's middle to the
+// other's): jailbreak_b2's start doors swing into the tower, a leaf across the way to its staircase
+static bool DraceOpenDoorAcross(const CNavArea *fromArea, const CNavArea *area)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || s_doorLinks.empty())
+		return false;
+	Vector a = *fromArea->GetCenter() + Vector(0, 0, HalfHumanHeight + 4.0f), b = *area->GetCenter() + Vector(0, 0, HalfHumanHeight + 4.0f);
+	for (const DoorLink &dl : s_doorLinks)
+	{
+		CBaseEntity *pDoor = dl.door;
+		if (!pDoor || static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_TOP)
+			continue;
+		if (!IsIntersectingBox(a, b, pDoor->pev->absmin - Vector(18, 18, 40), pDoor->pev->absmax + Vector(18, 18, 40)))
+			continue;
+		TraceResult tr;
+		UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.flFraction < 1.0f && tr.pHit && (tr.pHit == pDoor->edict() || (!FStringNull(pDoor->pev->targetname) && !FStringNull(tr.pHit->v.targetname)
+			&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)))))
+			return true;
+	}
+	return false;
+}
+
 float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 {
 	using namespace LsDr;
@@ -5566,31 +5627,12 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 	{
 		// (Death Race: a door swung open across the way and staying open - jailbreak_b2's start doors open into the tower, a leaf
 		// along the way to its staircase: the runners waited at it for "the door between" to open the round long)
-		if (LsDraceOn() && !s_doorLinks.empty())
-		{
-			Vector bc = *area->GetCenter(), pa, pb;
-			fromArea->GetClosestPointOnArea(&bc, &pa);
-			area->GetClosestPointOnArea(&pa, &pb);
-			// (from a little inside one to a little inside the other: the closest points of touching areas are the same point)
-			Vector2D d = (*area->GetCenter() - *fromArea->GetCenter()).Make2D();
-			d = d.IsLengthGreaterThan(1.0f) ? d.Normalize() : Vector2D(1, 0);
-			Vector a(pa.x - d.x * 16.0f, pa.y - d.y * 16.0f, pa.z + HalfHumanHeight), b(pb.x + d.x * 16.0f, pb.y + d.y * 16.0f, pb.z + HalfHumanHeight);
-			for (const DoorLink &dl : s_doorLinks)
-			{
-				CBaseEntity *pDoor = dl.door;
-				if (!pDoor || static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_TOP)
-					continue;
-				if (IsIntersectingBox(a, b, pDoor->pev->absmin - Vector(2, 2, 0), pDoor->pev->absmax + Vector(2, 2, 0)))
-				{
-					TraceResult tr;
-					UTIL_TraceLine(a, b, ignore_monsters, nullptr, &tr);
-					if (tr.flFraction < 1.0f && tr.pHit == pDoor->edict())
-						return -1.0f;
-				}
-			}
-		}
+		if (DraceOpenDoorAcross(fromArea, area))
+			return -1.0f;
 		return DraceClimbExtra(fromArea, area);
 	}
+	if (DraceOpenDoorAcross(fromArea, area))
+		return -1.0f;
 	int ia = Index(fromArea), ib = Index(area);
 	for (const Tele &tl : s_teles)
 		if (tl.from == ia && tl.to == ib)
@@ -5643,11 +5685,6 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 				CBaseEntity *pDoor = CBaseEntity::Instance(tr.pHit);
 				if (pDoor && (FClassnameIs(pDoor->pev, "func_door") || FClassnameIs(pDoor->pev, "func_door_rotating")) && !FStringNull(pDoor->pev->targetname)
 					&& static_cast<CBaseToggle *>(pDoor)->m_toggle_state == TS_AT_BOTTOM)
-					return -1.0f;
-				// (Death Race: a door swung open across the way, staying open - jailbreak_b2's start doors open into the tower,
-				// one leaf along the way to its staircase: the runners waited for "the door between" to open the round long)
-				if (LsDraceOn() && pDoor && (FClassnameIs(pDoor->pev, "func_door") || FClassnameIs(pDoor->pev, "func_door_rotating"))
-					&& static_cast<CBaseToggle *>(pDoor)->m_toggle_state == TS_AT_TOP)
 					return -1.0f;
 			}
 		}
