@@ -3898,8 +3898,8 @@ static int DraceSwimLanes()
 		// (twice: down the gaps' middles first - spots with room to spare - then any spot a hull fits)
 		std::set<std::pair<int, int>> linked;
 		// (only down the middles: a body in water drifts - toronto's swimmers on a lane with 11 of room came 12 off it into a
-		// crate; a gap 64 across has 13 either side of its middle line, and a pool without such a way gets no swim)
-		for (float thr : { clear + 10.0f })
+		// crate; a gap 64 across has 13 either side of its middle line, and a pool without a way with 7 of room gets no swim)
+		for (float thr : { clear + 10.0f, clear + 8.0f, clear + 6.0f, clear + 4.0f })	// (the widest way there is first: the crates' boxes are padded a unit or two)
 		{
 		for (int k = 0; k < nx * ny; k++)
 			freeAt[k] = clr[k] >= thr ? 1 : 0;
