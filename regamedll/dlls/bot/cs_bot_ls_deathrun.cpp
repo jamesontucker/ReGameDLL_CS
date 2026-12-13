@@ -6286,6 +6286,32 @@ int CCSBot::LsDraceRunTick()
 		}
 	}
 
+	// (off every area - on a crate, a ledge the nav left out - and the last area known a long way off: the nearest one is where it
+	// is. Toronto's runner on the random crate past its last pad still had the third pad as its area, armed for the jump back
+	// to it, and stood there backing and stopping the round out)
+	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea && now - r.jumpedAt > 1.0f)
+	{
+		Vector cp;
+		m_lastKnownArea->GetClosestPointOnArea(&pev->origin, &cp);
+		if ((cp - pev->origin).Make2D().IsLengthGreaterThan(80.0f) || Q_fabs(cp.z - GetFeetZ()) > 60.0f)
+		{
+			CNavArea *nearA = TheNavAreaGrid.GetNearestNavArea(&pev->origin, true);
+			if (nearA && nearA != m_lastKnownArea)
+			{
+				Vector np;
+				nearA->GetClosestPointOnArea(&pev->origin, &np);
+				if ((np - pev->origin).Make2D().IsLengthLessThan(64.0f) && Q_fabs(np.z - GetFeetZ()) < 40.0f)
+				{
+					m_lastKnownArea = nearA;
+					here = Index(nearA);
+					myToEnd = here >= 0 ? s_toEnd[here] : -1.0f;
+					DestroyPath();
+					r.gapArmed = false;
+				}
+			}
+		}
+	}
+
 	// (up again once through a low hole)
 	if (r.holeDuckUntil > 0.0f && now > r.holeDuckUntil)
 	{
