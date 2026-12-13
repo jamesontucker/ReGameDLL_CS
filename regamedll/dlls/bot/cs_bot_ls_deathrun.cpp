@@ -4405,12 +4405,22 @@ static int DraceGodLeaps(size_t n)
 		bool deaths = false;
 		for (float z = land.z; z < lo.z && !deaths; z += 24.0f)
 			deaths = LsDraceNearDeath(Vector(mid.x, mid.y, z), 24.0f);
+		bool dbg = cv_bot_ls_trace.value >= 2.0f;
 		if (!deaths)
+		{
+			if (dbg)
+				CONSOLE_ECHO("ls_drace godleap: crate %d - no death crates under it\n", c);
 			continue;
-		CNavArea *B = TheNavAreaGrid.GetNavArea(&land, 60.0f);
+		}
+		Vector landUp(land.x, land.y, land.z + 30.0f);
+		CNavArea *B = TheNavAreaGrid.GetNavArea(&landUp, 60.0f);
 		int ib = B ? Index(B) : -1;
 		if (ib < 0 || s_deadly[ib] || Q_fabs(B->GetZ(&land) - land.z) > 24.0f)
+		{
+			if (dbg)
+				CONSOLE_ECHO("ls_drace godleap: crate %d - no area to land in (%d)\n", c, B ? int(B->GetID()) : -1);
 			continue;
+		}
 		// (the edge: the nearest floor a running jump from reaches it - its feet no higher than over it, its head up to its bottom)
 		int best = -1;
 		float bestD = 1e9f;
@@ -4423,28 +4433,63 @@ static int DraceGodLeaps(size_t n)
 			s_areas[i]->GetClosestPointOnArea(&mid, &t);
 			float gz;
 			Vector gn;
-			if (!GroundBelow(Vector(t.x, t.y, s_areas[i]->GetZ(&t) + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f)
-				continue;
-			if (gz + HumanHeight + 40.0f < lo.z || gz > hi.z + 40.0f || gz < land.z + 40.0f)
-				continue;
 			float cx = Q_max(lo.x, Q_min(t.x, hi.x)), cy = Q_max(lo.y, Q_min(t.y, hi.y));
 			float d = Vector2D(t.x - cx, t.y - cy).Length();
 			if (d > 150.0f || d >= bestD)
 				continue;
+			if (!GroundBelow(Vector(t.x, t.y, s_areas[i]->GetZ(&t) + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f)
+			{
+				if (dbg)
+					CONSOLE_ECHO("ls_drace godleap: crate %d - #%d no floor at %.0f %.0f\n", c, s_areas[i]->GetID(), t.x, t.y);
+				continue;
+			}
+			if (gz + HumanHeight + 40.0f < lo.z || gz > hi.z + 40.0f || gz < land.z + 40.0f)
+			{
+				if (dbg)
+					CONSOLE_ECHO("ls_drace godleap: crate %d - #%d floor %.0f out of reach\n", c, s_areas[i]->GetID(), gz);
+				continue;
+			}
+			// (where a body stands there: the area's edge can run under a curb - calle's plank has one along each side)
+			{
+				Vector ctr = *s_areas[i]->GetCenter();
+				for (int k = 0; k < 12; k++)
+				{
+					TraceResult st;
+					Vector body(t.x, t.y, gz + HalfHumanHeight + 1.0f);
+					UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &st);
+					if (!st.fStartSolid && !st.fAllSolid)
+						break;
+					Vector2D in = (ctr - t).Make2D();
+					if (in.Length() < 4.0f)
+						break;
+					in = in.Normalize() * 4.0f;
+					t.x += in.x;
+					t.y += in.y;
+				}
+			}
 			// (the way to it open: nothing but the crates between)
 			LsDraceCratesSolid(false);
 			TraceResult wt;
-			Vector a(t.x, t.y, gz + HalfHumanHeight + 8.0f), b(mid.x, mid.y, Q_max(a.z, mid.z));
+			Vector a(t.x, t.y, gz + HalfHumanHeight + 40.0f), b(mid.x, mid.y, Q_max(a.z, mid.z));	// (at a jump's height: over a curb)
 			UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &wt);
 			LsDraceCratesSolid(true);
 			if (wt.fStartSolid || wt.flFraction < 1.0f)
+			{
+				if (dbg)
+					CONSOLE_ECHO("ls_drace godleap: crate %d - #%d way blocked (%s %.2f) %.0f %.0f %.0f to %.0f %.0f %.0f, hit %s\n", c, s_areas[i]->GetID(), wt.fStartSolid ? "start solid" : "frac", wt.flFraction,
+						a.x, a.y, a.z, b.x, b.y, b.z, wt.pHit ? STRING(VARS(wt.pHit)->classname) : "-");
 				continue;
+			}
 			best = int(i);
 			bestD = d;
 			bestT = Vector(t.x, t.y, gz);
 		}
 		if (best < 0)
+		{
+			if (dbg)
+				CONSOLE_ECHO("ls_drace godleap: crate %d - no edge in reach\n", c);
 			continue;
+		}
 		GodLeap g;
 		g.from = best;
 		g.to = ib;
