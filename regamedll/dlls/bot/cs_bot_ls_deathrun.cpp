@@ -2164,11 +2164,17 @@ static float DraceClimbExtra(const CNavArea *A, const CNavArea *B)
 		Vector gn;
 		Vector2D d = (pb - pa).Make2D();
 		float dl = d.Length();
+		// (touching areas: their closest points are one point - the way from one's middle to the other's)
+		if (dl <= 1.0f)
+		{
+			d = (cb - *A->GetCenter()).Make2D();
+			dl = d.Length();
+		}
 		d = dl > 1.0f ? d / dl : Vector2D(0, 0);
 		// (a little into each: the edge itself can be the step's lip)
 		if (GroundBelow(Vector(pa.x - d.x * 4.0f, pa.y - d.y * 4.0f, pa.z + 30.0f), 60.0f, &gz, &gn))
 			za = gz;
-		if (GroundBelow(Vector(pb.x + d.x * 4.0f, pb.y + d.y * 4.0f, pb.z + 40.0f), 70.0f, &gz, &gn))
+		if (GroundBelow(Vector(pb.x + d.x * 12.0f, pb.y + d.y * 12.0f, pb.z + 60.0f), 90.0f, &gz, &gn))
 			zb = gz;
 		rise = Q_max(zb - za, pb.z - pa.z);
 		s_rise[key] = rise;
@@ -8656,7 +8662,20 @@ void CCSBot::LsDrPathTick()
 			const Vector *cb = B->GetCenter();
 			A->GetClosestPointOnArea(cb, &pa);
 			B->GetClosestPointOnArea(&pa, &pb);
-			climb = pb.z - pa.z > 20.0f && pb.z - pa.z <= 56.0f;
+			float rise = pb.z - pa.z;
+			// (Death Race: the real floors either side, a little into each - an area's plane can run under a stair's stringer, and
+			// jailbreak_b2's runners "walked" from the floor into the stringer's side, 27 up, the round long)
+			if (LsDraceOn())
+			{
+				Vector2D dd = (*cb - *A->GetCenter()).Make2D();
+				dd = dd.IsLengthGreaterThan(1.0f) ? dd.Normalize() : Vector2D(1, 0);
+				float gza, gzb;
+				Vector gn;
+				if (GroundBelow(Vector(pa.x - dd.x * 4.0f, pa.y - dd.y * 4.0f, pa.z + 30.0f), 60.0f, &gza, &gn)
+					&& GroundBelow(Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, pb.z + 60.0f), 90.0f, &gzb, &gn))
+					rise = Q_max(rise, gzb - Q_min(gza, GetFeetZ() + 2.0f));
+			}
+			climb = rise > 20.0f && rise <= 56.0f;
 			if (!climb)
 				continue;
 		}
