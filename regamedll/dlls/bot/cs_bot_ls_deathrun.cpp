@@ -11293,10 +11293,30 @@ void CCSBot::LsDrPathTick()
 							r.hopSpeed = 40.0f;
 					}
 				}
-				// (eyes level on the lane's next point while swimming it: the forward key in water goes the way the eyes point)
+				// (on the lane's line, not just at its next point: a swimmer drifts, and steering only at the point let it come up to the
+				// crates 14-18 off a 64-wide gap's middle - at toronto's pool the surface is 16 over the crates' tops, so a body at the
+				// surface is already at their height and only its place across the gap keeps it off them; five of nine crate deaths on
+				// b82. Aimed a little ahead of the nearest point of the segment it's on, slower while it's off the line)
+				if (q.swim && pev->waterlevel >= 1 && r.sqAt >= 1 && r.sqAt < int(q.pts.size()) && now >= r.sqMissUntil)	// (not over a misjudge's own cut)
+				{
+					Vector2D a = q.pts[r.sqAt - 1].Make2D(), ab = q.pts[r.sqAt].Make2D() - a;
+					float len = ab.Length();
+					if (len > 1.0f)
+					{
+						Vector2D dir = ab / len;
+						float along = Q_max(0.0f, Q_min(len, DotProduct(pev->origin.Make2D() - a, dir)));
+						Vector2D cp = a + dir * along;
+						float off = (pev->origin.Make2D() - cp).Length();
+						Vector2D aim = a + dir * Q_min(len, along + Q_max(12.0f, 28.0f - off));
+						r.landing = Vector(aim.x, aim.y, r.landing.z);
+						if (off > 4.0f)
+							r.hopSpeed = Q_min(r.hopSpeed, 60.0f);
+					}
+				}
+				// (eyes level on where it swims: the forward key in water goes the way the eyes point)
 				if (q.swim && pev->waterlevel >= 2 && r.sqAt < int(q.pts.size()))
 				{
-					Vector lk(q.pts[r.sqAt].x, q.pts[r.sqAt].y, pev->origin.z + pev->view_ofs.z);
+					Vector lk(r.landing.x, r.landing.y, pev->origin.z + pev->view_ofs.z);
 					SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
 				}
 				r.climb = false;
