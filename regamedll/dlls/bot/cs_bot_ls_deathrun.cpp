@@ -2358,6 +2358,7 @@ static bool DoorPieceOf(CBaseEntity *pDoor, CBaseEntity *p)
 
 struct DoorGapSeen { float at = -1.0f; int side = 0; bool open = false, duck = false; Vector through; };
 static DoorGapSeen s_doorGap[64];
+static float s_doorGapRoom = 64.0f;	// (Death Race) room each side of the last DoorGap's way through (its free run's half width)
 static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 {
 	if (link < 0 || size_t(link) >= s_doorLinks.size())
@@ -2450,6 +2451,7 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 			}
 			if (bestHi >= bestLo)
 			{
+				s_doorGapRoom = (bestHi - bestLo) * 0.5f;
 				best[wx] = (bestLo + bestHi) * 0.5f;
 				best[ax] = mid[ax] - side * (half + 32.0f);
 				best.z = fz + HalfHumanHeight;
@@ -5581,6 +5583,7 @@ struct Runner
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
 	float shiftO = 0.0f, shiftAt = -9.0f;
+	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
 	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
 	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
@@ -6456,6 +6459,11 @@ bool CCSBot::LsDrTick()
 			r.doorThrough = through;
 			r.doorThroughUntil = now + 2.0f;
 			r.doorDuck = duck;
+			if (LsDraceOn() && s_doorGapRoom < 24.0f)
+			{
+				r.doorRoom = s_doorGapRoom;
+				r.doorRoomUntil = now + 2.5f;
+			}
 			if (cv_bot_ls_trace.value > 0.0f)
 			{
 				char note[128];
@@ -6697,6 +6705,67 @@ bool CCSBot::LsDrTick()
 				Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
 				Vector o = pev->origin;
 				Vector near(Q_max(lo.x, Q_min(o.x, hi.x)), Q_max(lo.y, Q_min(o.y, hi.y)), o.z);
+				// (at it across from where there's room past it - jailbreak_b2's second touch door opens onto death crates with a
+				// 48-wide gap between them: runners making for its nearest point were held off it by their margin from the crates,
+				// never touching it - and through that gap with a lane's margin)
+				{
+					Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+					int ax = size.x < size.y ? 0 : 1, wx = 1 - ax;
+					float side = o[ax] < mid[ax] ? -1.0f : 1.0f, half = size[ax] * 0.5f;
+					float fz = GetFeetZ();
+					float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f;
+					bool in = false;
+					for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 4.1f; w += 4.0f)
+					{
+						bool clear = false;
+						if (w <= hi[wx] - 16.0f + 0.1f)
+						{
+							Vector far = mid;
+							far[ax] = mid[ax] - side * (half + 20.0f);
+							far[wx] = w;
+							far.z = fz + HalfHumanHeight + 1.0f;
+							clear = !LsDraceNearDeath(Vector(far.x, far.y, fz), 0.5f);
+							if (clear)
+							{
+								TraceResult ct;
+								UTIL_TraceHull(far, far, ignore_monsters, human_hull, pDoor->edict(), &ct);
+								clear = !ct.fStartSolid && !ct.fAllSolid;
+							}
+						}
+						if (clear && !in)
+						{
+							in = true;
+							runLo = w;
+						}
+						else if (!clear && in)
+						{
+							in = false;
+							if (w - 4.0f - runLo > bestHi - bestLo)
+							{
+								bestLo = runLo;
+								bestHi = w - 4.0f;
+							}
+						}
+					}
+					if (bestHi >= bestLo)
+					{
+						near[wx] = (bestLo + bestHi) * 0.5f;
+						near[ax] = mid[ax] + side * (half + 2.0f);
+						float room = (bestHi - bestLo) * 0.5f;
+						if (room < 24.0f)
+						{
+							r.doorRoom = room;
+							r.doorRoomUntil = gpGlobals->time + 0.5f;
+						}
+						// (lined up across from the room first, then straight at the door)
+						if (Q_fabs(o[wx] - near[wx]) > 6.0f && (o - near).Make2D().IsLengthLessThan(60.0f))
+						{
+							Vector line = near;
+							line[ax] = mid[ax] + side * (half + 40.0f);
+							near = line;
+						}
+					}
+				}
 				MoveTowardsPosition(&near);
 				LsWhy("deathrun: opens the door (touch)");
 				return true;
@@ -8842,7 +8911,11 @@ void CCSBot::LsDrPathTick()
 						LsWhy("drace: up the ladder");
 						return;
 					}
-					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f))
+					// (from its foot's own floor: one still the other side of a wall of death crates from it walked at the foot through them -
+					// calle's ladder stands past the death crates at the deck's way in)
+					const Extent *fe = A->GetExtent();
+					float offA = Q_max(Q_max(fe->lo.x - pev->origin.x, pev->origin.x - fe->hi.x), Q_max(fe->lo.y - pev->origin.y, pev->origin.y - fe->hi.y));
+					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f) && offA < 24.0f && Q_fabs(GetFeetZ() - A->GetZ(&pev->origin)) < 40.0f)
 					{
 						r.landing = ll.foot;
 						r.gapArmed = true;
@@ -11501,6 +11574,8 @@ float LsDrSqueezeRoom(int idx)
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return -1.0f;
 	const Runner &r = s_run[idx];
+	if (gpGlobals->time < r.doorRoomUntil)
+		return Q_max(0.5f, r.doorRoom);
 	if (r.sqLink < 0 || size_t(r.sqLink) >= s_squeezes.size() || gpGlobals->time - r.armedAt > 0.4f || s_navLoads != g_lsNavLoads)
 		return -1.0f;
 	// (on its way to the lane's mouth, not in it yet: the full margin - a runner coming back from an uzi crate cut
