@@ -9629,8 +9629,21 @@ int CCSBot::LsDraceRunTick()
 				const CrateLink &WL = s_crateLinks[link];
 				if (WL.ride < 0 && now >= r.sacrificeUntil && ((pev->origin - WL.a).Make2D().IsLengthGreaterThan(150.0f) || Q_fabs(GetFeetZ() - WL.a.z) > 30.0f))
 				{
-					r.holdUntil = 0.0f;
-					break;
+					// (unless the way there is full of others waiting at it: then here, behind them - simple's runners at its wall stood in
+					// the crowd neither walking on nor waiting, four "stuck" a round)
+					float mineD = (pev->origin - WL.a).Make2D().Length();
+					bool crowd = false;
+					for (int c = 1; c <= gpGlobals->maxClients && !crowd; c++)
+					{
+						CBasePlayer *p = UTIL_PlayerByIndex(c);
+						crowd = p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - pev->origin).IsLengthLessThan(96.0f)
+							&& (p->pev->origin - WL.a).Make2D().Length() < mineD - 8.0f;
+					}
+					if (!crowd)
+					{
+						r.holdUntil = 0.0f;
+						break;
+					}
 				}
 			}
 			// (a ride's wall: waited for where it's boarded, not out on the ride, nor walked at along the ride's link - the path's next
