@@ -6880,6 +6880,15 @@ int CCSBot::LsDraceRunTick()
 			int link = CrateLinkOf(Index(m_path[k - 1].area), Index(m_path[k].area));
 			if (link < 0 || s_crateLinks[link].hurdle)
 				continue;
+			// (a wall it's already through - the path a step behind still has it: toronto's runner through the hole in its
+			// left corridor's wall stood past it "waiting for the crates in the way" for the rest of the round)
+			{
+				const CrateLink &WL = s_crateLinks[link];
+				Vector2D ab = (WL.b - WL.a).Make2D();
+				float abl = ab.Length();
+				if (abl > 1.0f && DotProduct(pev->origin.Make2D() - WL.a.Make2D(), ab / abl) > abl * 0.6f)
+					continue;
+			}
 			int live = -1;
 			for (int c : s_crateLinks[link].crates)
 				if (WallBlocks(s_crateLinks[link], c))
@@ -6922,7 +6931,11 @@ int CCSBot::LsDraceRunTick()
 				Vector to = (mid - (pev->origin + pev->view_ofs)).Normalize();
 				// (from any distance clear of it: one hemmed in at the wall by the runners behind it can't back off to
 				// 100, and stood there a round with an uzi in hand at simple's wall - a shot crate doesn't hurt)
-				if (d >= 56.0f && pGun && pGun->m_iId == gun && DotProduct(to, gpGlobals->v_forward) > 0.99f)
+				// (the shot only at a death crate the line meets first, with a round in the clip: 1458 "shots" a round at
+				// toronto's walls, the uzi's three rounds sprayed into whatever stood in front)
+				int firstHit = (los.pHit && !FNullEnt(los.pHit)) ? LsDraceCrateOf(los.pHit) : -1;
+				bool clearShot = los.flFraction >= 1.0f || (firstHit >= 0 && LsDraceCrateKind(firstHit) == LSC_DEATH);
+				if (d >= 56.0f && clearShot && pGun && pGun->m_iId == gun && pGun->m_iClip > 0 && DotProduct(to, gpGlobals->v_forward) > 0.99f)
 				{
 					PrimaryAttack();
 					LsDraceShotCrate();
