@@ -8491,7 +8491,24 @@ int CCSBot::LsDraceRunTick()
 	// (off every area - on a crate, a ledge the nav left out - and the last area known a long way off: the nearest one is where it
 	// is. Toronto's runner on the random crate past its last pad still had the third pad as its area, armed for the jump back
 	// to it, and stood there backing and stopping the round out)
-	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea && now - r.jumpedAt > 1.0f)
+	// (not part way along a crate link out of it - a hole through a wall of death crates, walked along its own line: simple's hole is
+	// 125 long with no area in it, and its runners, made "in" the area past it 19 short of its edge, steered off the hole's line for
+	// that area and were held against the hole's side, the queue behind them stuck)
+	bool inLink = false;
+	if (here >= 0 && size_t(here) < s_crateLinkOut.size())
+		for (int k : s_crateLinkOut[here])
+		{
+			const CrateLink &L = s_crateLinks[k];
+			Vector2D ab = (L.b - L.a).Make2D();
+			float len = ab.Length();
+			if (len < 1.0f)
+				continue;
+			ab = ab / len;
+			Vector2D rel = pev->origin.Make2D() - L.a.Make2D();
+			float along = DotProduct(rel, ab), side = Q_fabs(rel.x * ab.y - rel.y * ab.x);
+			inLink = inLink || (along > -8.0f && along < len + 8.0f && side < 40.0f);
+		}
+	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea && now - r.jumpedAt > 1.0f && !inLink)
 	{
 		Vector cp;
 		m_lastKnownArea->GetClosestPointOnArea(&pev->origin, &cp);
