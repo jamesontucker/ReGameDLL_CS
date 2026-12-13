@@ -90,6 +90,7 @@ extern bool g_lsBodyFloodSlant;
 bool IsIntersectingBox(const Vector &start, const Vector &end, const Vector &boxMin, const Vector &boxMax);	// (cs_bot.cpp)
 unsigned int LsRideLinkSig();	// (cs_bot_ls_ride.cpp: the ride links as they stand, 0 none)
 bool LsRideLink(const CNavArea *area, const CNavArea *fromArea);
+int LsRideLinkGeom(std::vector<std::pair<CNavArea *, CNavArea *>> *pairs, std::vector<Vector> *geom);
 bool LsRideBusy(CBasePlayer *bot);
 extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
 
@@ -2080,6 +2081,8 @@ struct CrateLink
 	Vector a, b;				// its line, floor to floor (walked straight once the crates are gone)
 	int floorAll = -1;			// (Death Race) floor all along that line (-1 not looked yet): else it's a gap with crates on its far side
 	float top = 0.0f;			// (its crates' top)
+	bool crawl = false;			// (Death Race) under a low lintel: only a ducked body gets through once it's open
+	int ride = -1;				// (Death Race) a ride's wall (s_rideWalls): death crates on the walk onto a mover, or in the shaft it goes down
 };
 struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false, swim = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
@@ -2094,6 +2097,27 @@ static int s_finishPick = -1;
 static std::vector<Gate> s_gates;
 static std::vector<CrateLink> s_crateLinks;
 static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
+// (Death Race) a ride's wall: death crates a rider meets - on the walk from where it's boarded onto the mover (jailbreak_b2's lift
+// has one in its doorway; the strips beside it are a hull's width exactly, and a body only fits there to a hair's breadth, with
+// nothing to slide along into it), and in what it sweeps (thirteen in that lift's shaft, in turns at its four corners: no spot on
+// it clear of them all the way down, a rider standing still or ducked, moving about or not). Opened as any wall is - shot, an HE,
+// someone going in: on the walk, into the crate; in the shaft, riding down at the spot with the fewest under it, the first it
+// meets broken by its death (J11: the one rider down met the first, under the lift's floor). Ridden once a spot on it is clear the
+// whole way, one rider a spot
+struct RideWall
+{
+	int link = -1;					// its crate link (s_crateLinks)
+	const CNavArea *from = nullptr, *to = nullptr;
+	Vector board, lo, hi, delta;	// where it's boarded; the mover's box there (z: the floor stood on); how far it goes from there
+	Vector wait;					// where to wait for it: back from where it's boarded, clear of the walk's crates
+	std::vector<int> walk;			// death crates on the walk onto it (no way round them for a body)
+	std::vector<int> sweep;			// death crates anywhere in what it sweeps
+	std::vector<Vector2D> spots;	// clear spots on it now, all the way (offsets from its middle), a rider each
+	Vector2D sacSpot;				// no clear spot: the one with the fewest under it
+	bool hasSac = false;
+	float spotsAt = -99.0f;
+};
+static std::vector<RideWall> s_rideWalls;
 
 // (a death crate of a wall still standing that blocks the way even crouched - one from 40 over the floor up is ducked
 // under: a sacrifice at simple's four-high wall breaks the bottom row and the hole under the next is crouched through)
@@ -2103,7 +2127,7 @@ static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
 // nobody walks into it)
 static bool DraceGravityHurdle(const CrateLink &l, const CBasePlayer *p)
 {
-	return p && p->pev->gravity > 0.05f && p->pev->gravity < 0.8f && l.top - l.floorZ <= 66.0f && l.hi - l.lo <= 66.0f;
+	return l.ride < 0 && !l.crawl && p && p->pev->gravity > 0.05f && p->pev->gravity < 0.8f && l.top - l.floorZ <= 66.0f && l.hi - l.lo <= 66.0f;
 }
 static float WallBase(const CrateLink &l)
 {
@@ -3356,8 +3380,17 @@ static void DraceCrateLinks(size_t n)
 			LsDraceCratesSolid(false);
 			TraceResult tr;
 			UTIL_TraceHull(from, to, ignore_monsters, human_hull, nullptr, &tr);
-			LsDraceCratesSolid(true);
 			bool clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
+			// (a low hole - room for a ducked body only: badday's two death crates stand in a hole 62 high in a thin wall, the gap
+			// between them a hull's width exactly; once one's gone, crawled through)
+			bool crawl = false;
+			if (!clear && level)
+			{
+				Vector dfrom(a.x, a.y, za + 18.0f + 2.0f), dto(b.x, b.y, zb + 18.0f + 2.0f);
+				UTIL_TraceHull(dfrom, dto, ignore_monsters, head_hull, nullptr, &tr);
+				crawl = clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
+			}
+			LsDraceCratesSolid(true);
 			if (dbg)
 				CONSOLE_ECHO("ls_drace wall: crate %d: trace %s %.2f, %d crates through, death %d\n", c, tr.fStartSolid ? "start solid" : "frac", tr.flFraction, int(through.size()), death ? 1 : 0);
 			if (!clear || through.empty())
@@ -3389,7 +3422,8 @@ static void DraceCrateLinks(size_t n)
 				l.latHi = Q_max(l.latHi, khi[1 - axis]);
 				top = Q_max(top, khi.z);
 			}
-			l.hurdle = top - l.floorZ <= 47.0f && l.hi - l.lo <= 64.0f;
+			l.hurdle = !crawl && top - l.floorZ <= 47.0f && l.hi - l.lo <= 64.0f;
+			l.crawl = crawl;
 			l.top = top;
 			l.a = Vector(a.x, a.y, za);
 			l.b = Vector(b.x, b.y, zb);
@@ -3476,6 +3510,299 @@ static int DraceCellNudged(const std::vector<int> &field, float x, float y, floa
 		}
 	}
 	return -3;
+}
+
+// (Death Race, a ride's wall) a standing body at x y on the mover, carried along with it from feet z: does it meet the box on the
+// way? (its middle moved along the ride, against the box grown by the hull; only touching it isn't meeting it)
+static bool RideSweepHits(float x, float y, float feet, const Vector &delta, const Vector &blo, const Vector &bhi)
+{
+	Vector p0(x, y, feet + HalfHumanHeight);
+	Vector lo = blo - Vector(16.0f, 16.0f, HalfHumanHeight), hi = bhi + Vector(16.0f, 16.0f, HalfHumanHeight);
+	float t0 = 0.0f, t1 = 1.0f;
+	for (int k = 0; k < 3; k++)
+	{
+		if (Q_fabs(delta[k]) < 0.001f)
+		{
+			if (p0[k] <= lo[k] || p0[k] >= hi[k])
+				return false;
+			continue;
+		}
+		float a = (lo[k] - p0[k]) / delta[k], b = (hi[k] - p0[k]) / delta[k];
+		if (a > b)
+			std::swap(a, b);
+		t0 = Q_max(t0, a);
+		t1 = Q_min(t1, b);
+		if (t0 >= t1)
+			return false;
+	}
+	return true;
+}
+
+// The spots on the mover clear of its death crates the whole ride (all of them standing: assumeLive), a rider each, the roomiest
+// first; with none, the one the fewest of them are in the way of (*sac, its crates in *sacCrates, the first met first)
+static void RideWallSpots(const RideWall &W, bool assumeLive, std::vector<Vector2D> *spots, Vector2D *sac, std::vector<int> *sacCrates)
+{
+	spots->clear();
+	if (sacCrates)
+		sacCrates->clear();
+	Vector mid = (W.lo + W.hi) * 0.5f;
+	struct Cand { Vector2D at; float room; int hits; };
+	std::vector<Cand> cands;
+	for (float x = W.lo.x + 16.0f; x <= W.hi.x - 16.0f + 0.01f; x += 4.0f)
+		for (float y = W.lo.y + 16.0f; y <= W.hi.y - 16.0f + 0.01f; y += 4.0f)
+		{
+			// (room: from the mover's edges and the crates it passes by - a rider stands within a few units of its spot)
+			float room = Q_min(Q_min(x - W.lo.x, W.hi.x - x), Q_min(y - W.lo.y, W.hi.y - y)) - 16.0f;
+			int hits = 0;
+			for (int k : W.sweep)
+			{
+				if (!assumeLive && !LsDraceCrateLive(k))
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(k, &clo, &chi);
+				if (RideSweepHits(x, y, W.lo.z, W.delta, clo, chi))
+				{
+					hits++;
+					continue;
+				}
+				float gx = Q_max(clo.x - (x + 16.0f), (x - 16.0f) - chi.x), gy = Q_max(clo.y - (y + 16.0f), (y - 16.0f) - chi.y);
+				room = Q_min(room, Q_max(gx, gy));
+			}
+			cands.push_back({ Vector2D(x - mid.x, y - mid.y), room, hits });
+		}
+	std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.hits != b.hits ? a.hits < b.hits : a.room > b.room; });
+	for (const Cand &c : cands)
+	{
+		if (c.hits > 0 || c.room < 6.0f)
+			continue;
+		bool apart = true;
+		for (const Vector2D &o : *spots)
+			apart = apart && Q_max(Q_fabs(o.x - c.at.x), Q_fabs(o.y - c.at.y)) >= 34.0f;
+		if (apart)
+			spots->push_back(c.at);
+	}
+	if (sac && !cands.empty())
+	{
+		*sac = cands[0].at;
+		if (sacCrates)
+		{
+			std::vector<std::pair<float, int>> met;
+			for (int k : W.sweep)
+			{
+				if (!assumeLive && !LsDraceCrateLive(k))
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(k, &clo, &chi);
+				if (RideSweepHits(mid.x + sac->x, mid.y + sac->y, W.lo.z, W.delta, clo, chi))
+					met.push_back(std::make_pair(-(W.delta.z <= 0.0f ? chi.z : -clo.z), k));	// (down: the highest first)
+			}
+			std::sort(met.begin(), met.end());
+			for (const auto &m : met)
+				sacCrates->push_back(m.second);
+		}
+	}
+}
+
+// (the wall's crates as they stand: the walk's, then - no clear spot on it - the ones under the spot with the fewest)
+static void RideWallRefresh(RideWall &W, bool force = false)
+{
+	float now = gpGlobals->time;
+	if (!force && now - W.spotsAt < 0.25f && W.spotsAt <= now)
+		return;
+	W.spotsAt = now;
+	std::vector<int> col;
+	RideWallSpots(W, false, &W.spots, &W.sacSpot, &col);
+	W.hasSac = W.spots.empty() && !col.empty();
+	if (W.link < 0 || size_t(W.link) >= s_crateLinks.size())
+		return;
+	CrateLink &L = s_crateLinks[W.link];
+	L.crates = W.walk;
+	if (W.spots.empty())
+		L.crates.insert(L.crates.end(), col.begin(), col.end());
+}
+
+static bool RideWalkCrate(int w, int c)
+{
+	return w >= 0 && size_t(w) < s_rideWalls.size() && std::find(s_rideWalls[w].walk.begin(), s_rideWalls[w].walk.end(), c) != s_rideWalls[w].walk.end();
+}
+
+// Death Race: the rides' walls (RideWall), once the rides are read - each a crate link on the ride's own link, so the wall's wait,
+// shots, HE and sacrifices work on it as on any other
+static int DraceRideWalls()
+{
+	s_rideWalls.clear();
+	std::vector<std::pair<CNavArea *, CNavArea *>> pairs;
+	std::vector<Vector> g;
+	int n = LsRideLinkGeom(&pairs, &g);
+	int crates = LsDraceCrateCount();
+	bool dbg = cv_bot_ls_trace.value >= 2.0f;
+	for (int k = 0; k < n && s_crateLinks.size() < 800; k++)
+	{
+		RideWall W;
+		W.from = pairs[k].first;
+		W.to = pairs[k].second;
+		W.board = g[k * 5];
+		W.lo = g[k * 5 + 1];
+		W.hi = g[k * 5 + 2];
+		W.delta = g[k * 5 + 4];
+		int ia = Index(W.from), ib = Index(W.to);
+		if (ia < 0 || ib < 0 || CrateLinkOf(ia, ib) >= 0)
+			continue;
+		// what it sweeps: the mover's top, a body's height over it, along the ride
+		Vector slo = W.lo, shi = W.hi;
+		shi.z = W.lo.z + HumanHeight;
+		for (int a = 0; a < 3; a++)
+		{
+			slo[a] = Q_min(slo[a], slo[a] + W.delta[a]);
+			shi[a] = Q_max(shi[a], shi[a] + W.delta[a]);
+		}
+		for (int c = 0; c < crates; c++)
+		{
+			if (LsDraceCrateKind(c) != LSC_DEATH)
+				continue;
+			Vector clo, chi;
+			LsDraceCrateBox(c, &clo, &chi);
+			if (clo.x < shi.x && chi.x > slo.x && clo.y < shi.y && chi.y > slo.y && clo.z < shi.z && chi.z > slo.z)
+				W.sweep.push_back(c);
+		}
+		// the walk onto it: from where it's boarded to the near side of its top; a way round the crates on it for a body - a line beside
+		// it, clear of them by a careful margin and of the walls (doors aside: they're open when it's boarded) - or they're in the way
+		float feet = W.board.z;
+		Vector tgt(Q_max(W.lo.x + 20.0f, Q_min(W.board.x, W.hi.x - 20.0f)), Q_max(W.lo.y + 20.0f, Q_min(W.board.y, W.hi.y - 20.0f)), W.lo.z);
+		Vector2D dir = (tgt - W.board).Make2D();
+		float len = dir.Length();
+		dir = len > 1.0f ? dir / len : Vector2D(1, 0);
+		Vector2D perp(-dir.y, dir.x);
+		auto clearOf = [&](float x, float y, float z) {
+			float c = 64.0f;
+			for (int kc = 0; kc < crates; kc++)
+			{
+				if (LsDraceCrateKind(kc) != LSC_DEATH)
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(kc, &clo, &chi);
+				if (clo.z >= z + HumanHeight || chi.z <= z + 1.0f)
+					continue;
+				float cx = Q_max(clo.x, Q_min(x, chi.x)), cy = Q_max(clo.y, Q_min(y, chi.y));
+				c = Q_min(c, Q_max(Q_fabs(x - cx), Q_fabs(y - cy)));
+			}
+			return c;
+		};
+		auto hullClear = [&](const Vector &a, const Vector &b) {
+			edict_t *ign = nullptr;
+			Vector from = a;
+			LsDraceCratesSolid(false);
+			bool ok = false;
+			for (int t = 0; t < 6; t++)
+			{
+				TraceResult tr;
+				UTIL_TraceHull(from, b, ignore_monsters, human_hull, ign, &tr);
+				if (tr.fStartSolid && !ign)
+					break;
+				if (tr.flFraction >= 1.0f)
+				{
+					ok = true;
+					break;
+				}
+				// (a door or a breakable on the way: past it)
+				if (!tr.pHit || FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0) || !(FClassnameIs(VARS(tr.pHit), "func_door") || FClassnameIs(VARS(tr.pHit), "func_door_rotating")
+					|| FClassnameIs(VARS(tr.pHit), "func_breakable")))
+					break;
+				ign = tr.pHit;
+				from = tr.vecEndPos;
+			}
+			LsDraceCratesSolid(true);
+			return ok;
+		};
+		bool round = false;
+		for (float o = -56.0f; o <= 56.0f && !round; o += 4.0f)
+		{
+			Vector a(W.board.x + perp.x * o, W.board.y + perp.y * o, feet + HalfHumanHeight + 1.0f), b(tgt.x + perp.x * o, tgt.y + perp.y * o, W.lo.z + HalfHumanHeight + 1.0f);
+			bool clear = true;
+			for (float t = 0.0f; t <= len && clear; t += 4.0f)
+				clear = clearOf(a.x + dir.x * t, a.y + dir.y * t, feet) >= DRACE_CLEAR;
+			round = clear && hullClear(a, b);
+		}
+		if (!round)
+			for (int c = 0; c < crates; c++)
+			{
+				if (LsDraceCrateKind(c) != LSC_DEATH)
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(c, &clo, &chi);
+				if (clo.z >= feet + HumanHeight || chi.z <= feet + 1.0f)
+					continue;
+				bool on = false;
+				for (float t = 0.0f; t <= len && !on; t += 4.0f)
+				{
+					float x = W.board.x + dir.x * t, y = W.board.y + dir.y * t;
+					float cx = Q_max(clo.x, Q_min(x, chi.x)), cy = Q_max(clo.y, Q_min(y, chi.y));
+					on = Q_max(Q_fabs(x - cx), Q_fabs(y - cy)) < 17.0f;
+				}
+				if (on)
+					W.walk.push_back(c);
+			}
+		std::vector<Vector2D> all;
+		RideWallSpots(W, true, &all, nullptr, nullptr);
+		if (dbg)
+			CONSOLE_ECHO("ls_drace ride wall: link %d -> %d, %d on the walk (way round %d), %d in the sweep, %d spots clear with all of them standing\n",
+				W.from->GetID(), W.to->GetID(), int(W.walk.size()), round ? 1 : 0, int(W.sweep.size()), int(all.size()));
+		if (W.walk.empty() && !all.empty())
+			continue;
+		// where to wait: back from where it's boarded, clear of the walk's crates by a body and a little
+		W.wait = W.board;
+		for (float t = 0.0f; t <= 160.0f; t += 4.0f)
+		{
+			Vector q(W.board.x - dir.x * t, W.board.y - dir.y * t, feet);
+			float gz;
+			Vector gn;
+			if (!GroundBelow(Vector(q.x, q.y, feet + 30.0f), 60.0f, &gz, &gn) || gn.z < 0.7f)
+				break;
+			W.wait = Vector(q.x, q.y, gz);
+			if (clearOf(q.x, q.y, gz) >= 16.0f + 12.0f)
+				break;
+		}
+		CrateLink l;
+		l.from = ia;
+		l.to = ib;
+		l.ride = int(s_rideWalls.size());
+		l.a = W.wait;
+		l.b = tgt;
+		l.axis = Q_fabs(dir.x) >= Q_fabs(dir.y) ? 0 : 1;
+		l.floorZ = feet;
+		l.floorAll = 1;
+		l.hurdle = false;
+		l.lo = 1e9f; l.hi = -1e9f; l.latLo = 1e9f; l.latHi = -1e9f;
+		float top = -1e9f;
+		std::vector<int> any = W.walk;
+		any.insert(any.end(), W.sweep.begin(), W.sweep.end());
+		for (int c : any)
+		{
+			Vector clo, chi;
+			LsDraceCrateBox(c, &clo, &chi);
+			l.lo = Q_min(l.lo, clo[l.axis]);
+			l.hi = Q_max(l.hi, chi[l.axis]);
+			l.latLo = Q_min(l.latLo, clo[1 - l.axis]);
+			l.latHi = Q_max(l.latHi, chi[1 - l.axis]);
+			top = Q_max(top, chi.z);
+		}
+		l.top = top;
+		if (!any.empty())
+		{
+			Vector clo, chi;
+			LsDraceCrateBox(any[0], &clo, &chi);
+			l.at = (clo + chi) * 0.5f;
+		}
+		else
+			l.at = tgt;
+		l.crates = any;
+		W.link = int(s_crateLinks.size());
+		s_crateLinkOut[ia].push_back(W.link);
+		s_crateLinks.push_back(l);
+		s_rideWalls.push_back(W);
+		RideWallRefresh(s_rideWalls.back(), true);
+	}
+	return int(s_rideWalls.size());
 }
 
 static int DraceSqueezes()
@@ -5491,6 +5818,7 @@ static void Build()
 	s_finishPick = -1;
 	s_gates.clear();
 	s_crateLinks.clear();
+	s_rideWalls.clear();
 	s_crateLinkOut.clear();
 	s_squeezes.clear();
 	s_sqGen++;
@@ -5967,6 +6295,9 @@ static void Build()
 		if (swims)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d swims along the gaps of a pool with death crates under its surface\n", swims);
 		DraceCrateLinks(n);
+		int rideWalls = DraceRideWalls();
+		if (rideWalls)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d rides with death crates on their way (a wall each)\n", rideWalls);
 		int laddered = DraceLadderLinks(n);
 		if (laddered)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d ladders linked foot to top (the nav had no ladder for them)\n", laddered);
@@ -6348,6 +6679,7 @@ struct Runner
 	bool stairOk = false;
 	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
 	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
+	int rideW = -1, rideSpot = -1;	// (Death Race) the ride's wall it was let onto, and which of its clear spots (RideWall)
 	float wallSince = 0.0f, wallSeenAt = -99.0f;
 	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
 	float godLeapAt = -9.0f;
@@ -8050,6 +8382,60 @@ static bool DraceSlimeHull(const Vector &from, const Vector2D &d, edict_t *ignor
 	return false;
 }
 
+// (cs_bot_ls_ride.cpp, as a ride on the path is begun) Death Race: a ride with death crates on its way (RideWall) - held (-1) while
+// they stand, unless this one's gone to open the way by riding into them; else at a clear spot on it (1, *spot from its middle),
+// one rider a spot; 0 no such wall
+int LsDraceRideSpot(CCSBot *bot, const CNavArea *from, const CNavArea *to, Vector *spot)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || !bot || bot->m_iTeam != CT || !bot->IsBot())
+		return 0;
+	int w = -1;
+	for (size_t k = 0; k < s_rideWalls.size() && w < 0; k++)
+		if (s_rideWalls[k].from == from && s_rideWalls[k].to == to)
+			w = int(k);
+	if (w < 0)
+		return 0;
+	RideWall &W = s_rideWalls[w];
+	RideWallRefresh(W);
+	for (int c : W.walk)
+		if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+			return -1;
+	int me = bot->entindex();
+	Runner &r = s_run[me];
+	float now = gpGlobals->time;
+	if (W.spots.empty())
+	{
+		if (W.hasSac && r.sacLink == W.link && now < r.sacrificeUntil)
+		{
+			*spot = Vector(W.sacSpot.x, W.sacSpot.y, 0.0f);
+			r.rideW = w;
+			r.rideSpot = -1;
+			bot->LsTraceNote(UTIL_VarArgs("drace: rides into the death crates in the way down, at %.0f %.0f on it", W.sacSpot.x, W.sacSpot.y));
+			return 1;
+		}
+		return -1;
+	}
+	std::vector<char> used(W.spots.size(), 0);
+	for (int c = 1; c <= gpGlobals->maxClients; c++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(c);
+		if (c == me || !p || !p->IsAlive() || s_run[c].rideW != w || s_run[c].rideSpot < 0 || size_t(s_run[c].rideSpot) >= used.size() || !LsRideBusy(p))
+			continue;
+		used[s_run[c].rideSpot] = 1;
+	}
+	for (size_t k = 0; k < W.spots.size(); k++)
+		if (!used[k])
+		{
+			*spot = Vector(W.spots[k].x, W.spots[k].y, 0.0f);
+			r.rideW = w;
+			r.rideSpot = int(k);
+			bot->LsTraceNote(UTIL_VarArgs("drace: onto the ride at clear spot %d of %d (%.0f %.0f)", int(k), int(W.spots.size()), W.spots[k].x, W.spots[k].y));
+			return 1;
+		}
+	return -1;
+}
+
 int CCSBot::LsDraceRunTick()
 {
 	int idx = entindex();
@@ -8921,24 +9307,51 @@ int CCSBot::LsDraceRunTick()
 					continue;
 			}
 			int live = -1;
+			if (s_crateLinks[link].ride >= 0)
+				RideWallRefresh(s_rideWalls[s_crateLinks[link].ride]);
 			for (int c : s_crateLinks[link].crates)
 				if (WallBlocks(s_crateLinks[link], c))
 				{
 					live = c;
 					break;
 				}
+			if (live < 0 && s_crateLinks[link].ride >= 0 && !LsRideBusy(this))
+			{
+				// (the ride's way clear, a spot on it for each rider, and none free now: its turn waited for where it's boarded - the ride
+				// code takes it once one is (LsDraceRideSpot); not walked at down the ride's link)
+				const CrateLink &RW = s_crateLinks[link];
+				float dm = (pev->origin - RW.a).Make2D().Length();
+				if (dm > 200.0f || Q_fabs(GetFeetZ() - RW.a.z) > 60.0f)
+					break;
+				r.holdUntil = now + 0.25f;
+				r.holdLook = RW.b;
+				if (dm > 20.0f)
+				{
+					r.stepTo = Vector(RW.a.x, RW.a.y, pev->origin.z);
+					r.stepUntil = now + 0.3f;
+				}
+				r.moveState = -1.0f;
+				LsDraceHeld(idx);
+				LsWhy("drace: waits for its turn on the ride");
+				return 1;
+			}
 			if (live < 0)
 				break;
 			Vector lo, hi;
 			LsDraceCrateBox(live, &lo, &hi);
 			Vector mid = (lo + hi) * 0.5f;
 			float d = (pev->origin - mid).Make2D().Length();
-			if (d > 450.0f)
+			// (a ride's wall: by where it's boarded; a crate in what the ride sweeps - its shaft, under the lift - isn't seen from the
+			// floor, nor shot or blown from there)
+			const CrateLink &RW = s_crateLinks[link];
+			bool rideCol = RW.ride >= 0 && !RideWalkCrate(RW.ride, live);
+			float dMouth = (pev->origin - RW.a).Make2D().Length();
+			if (RW.ride >= 0 ? (dMouth > 600.0f || Q_fabs(GetFeetZ() - RW.a.z) > 120.0f) : d > 450.0f)
 				break;
 			// (seen from here - nothing but crates between: shot from here; not yet: on up to it)
 			TraceResult los;
 			UTIL_TraceLine(pev->origin + pev->view_ofs, mid, ignore_monsters, ENT(pev), &los);
-			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit)));
+			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit))) || (RW.ride >= 0 && dMouth < 300.0f);
 			// (held at it a moment ago: still held, out of sight a moment or not - jailbreak_b2's landings, met from the flight
 			// below: the stair hid the crate as the runner bobbed, and it climbed on toward it and waited by turns)
 			bool held = r.wallLink == link && now - r.wallSeenAt < 2.0f;
@@ -8965,7 +9378,7 @@ int CCSBot::LsDraceRunTick()
 			}
 			Vector2D away = (pev->origin - mid).Make2D();
 			away = away.IsLengthGreaterThan(1.0f) ? away.Normalize() : Vector2D(1, 0);
-			int gun = LsDraceGunReady(this);
+			int gun = rideCol ? 0 : LsDraceGunReady(this);
 			if (gun)
 			{
 				CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -8995,7 +9408,7 @@ int CCSBot::LsDraceRunTick()
 				}
 				LsWhy("drace: shoots the death crate in the way");
 			}
-			else if (HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f)
+			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f)
 			{
 				// (no gun: an HE at them, from back off)
 				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -9011,9 +9424,9 @@ int CCSBot::LsDraceRunTick()
 				// simple's runners stood five minutes at its wall once the guns there were spent)
 				float stalled = now - Q_min(r.clearSince, r.wallSince);
 				// (one crate high and thick: a gravity crate opens it as well as a gun - jumped over)
-				if (s_crateLinks[link].top - s_crateLinks[link].floorZ <= 66.0f && s_crateLinks[link].hi - s_crateLinks[link].lo <= 66.0f)
+				if (RW.ride < 0 && s_crateLinks[link].top - s_crateLinks[link].floorZ <= 66.0f && s_crateLinks[link].hi - s_crateLinks[link].lo <= 66.0f)
 					r.needGravUntil = now + 1.5f;
-				if (stalled > 4.0f && now >= r.crateNextAt)
+				if (!rideCol && stalled > 4.0f && now >= r.crateNextAt)
 				{
 					r.crateNextAt = now + 1.0f;
 					int c = LsDraceCratePick(myToEnd, leader, stalled - 4.0f);
@@ -9113,7 +9526,7 @@ int CCSBot::LsDraceRunTick()
 							continue;
 						// (not one holding a gun or an HE for it: that one's opening it the other way, and never walks in - picked, it left
 						// toronto's left-corridor wall shut the round out with three runners waiting on it)
-						if (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade"))
+						if (!rideCol && (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade")))
 							continue;
 						// (nor one picked before this round that came back alive: it never asks again - picked again and again, toronto's
 						// big room wall stood shut five minutes with two runners waiting at it)
@@ -9151,14 +9564,21 @@ int CCSBot::LsDraceRunTick()
 						s_wallSacs[link]++;
 						r.sacLink = link;
 						r.sacSeed = seed;
-						r.sacrificeUntil = now + 8.0f;
-						LsTraceNote("drace: walks into the wall to open it");
+						r.sacrificeUntil = now + (rideCol ? 40.0f : 8.0f);	// (a ride's: the button, the wait, the way down)
+						LsTraceNote(rideCol ? "drace: rides into the death crates in the ride's way to open it" : "drace: walks into the wall to open it");
 					}
 				}
 				else if (stalled > 40.0f && cv_bot_ls_trace.value > 0.0f && now - r.sacNoteAt > 10.0f)
 				{
 					r.sacNoteAt = now;
 					LsTraceNote(UTIL_VarArgs("drace: no sacrifice yet - stalled %.0f, mine until %.0f (round %.0f), last %.0f ago, rows %d, this wall %d, round %d", stalled, r.sacrificeUntil, RoundStart(), now - s_lastSacrifice, rows, s_wallSacs[link], s_sacrifices));
+				}
+				if (now < r.sacrificeUntil && rideCol)
+				{
+					// (the ride code takes it from here: on at the spot the fewest are under - LsDraceRideSpot)
+					r.holdUntil = 0.0f;
+					LsWhy("drace: onto the ride to open the way down");
+					return 1;
 				}
 				if (now < r.sacrificeUntil)
 				{
@@ -9188,11 +9608,31 @@ int CCSBot::LsDraceRunTick()
 				// (no gun: up to the wall's mouth to wait, on its floor - not wherever it first saw the crates: jailbreak_b2's runners
 				// waited on the flight below the landing, and the one picked to walk in from there never got to the crate)
 				const CrateLink &WL = s_crateLinks[link];
-				if (now >= r.sacrificeUntil && ((pev->origin - WL.a).Make2D().IsLengthGreaterThan(150.0f) || Q_fabs(GetFeetZ() - WL.a.z) > 30.0f))
+				if (WL.ride < 0 && now >= r.sacrificeUntil && ((pev->origin - WL.a).Make2D().IsLengthGreaterThan(150.0f) || Q_fabs(GetFeetZ() - WL.a.z) > 30.0f))
 				{
 					r.holdUntil = 0.0f;
 					break;
 				}
+			}
+			// (a ride's wall: waited for where it's boarded, not out on the ride, nor walked at along the ride's link - the path's next
+			// step; further off, on along the course to there)
+			if (RW.ride >= 0 && (rideCol || !gun))
+			{
+				if (dMouth > 150.0f)
+				{
+					r.holdUntil = 0.0f;
+					return -1;
+				}
+				r.holdUntil = now + 0.25f;
+				r.holdLook = mid;
+				if (dMouth > 20.0f)
+				{
+					r.stepTo = Vector(RW.a.x, RW.a.y, pev->origin.z);
+					r.stepUntil = now + 0.3f;
+				}
+				r.moveState = -1.0f;
+				LsDraceHeld(idx);
+				return 1;
 			}
 			r.holdUntil = now + 0.25f;
 			r.holdLook = mid;
@@ -10541,8 +10981,8 @@ void CCSBot::LsDrPathTick()
 				}
 				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthLessThan(200.0f))
 				{
-					// (a hole under crates still standing: crouched through it)
-					if (WallLow(L))
+					// (a hole under crates still standing, or under a low lintel: crouched through it)
+					if (WallLow(L) || L.crawl)
 					{
 						Crouch();
 						r.holeDuckUntil = now + 0.4f;
