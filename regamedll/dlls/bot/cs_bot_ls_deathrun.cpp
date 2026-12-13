@@ -9542,20 +9542,31 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// (Death Race: past the nav area's edge with floor still under it, the edge is the floor's real lip - toronto's start bank
 		// runs on 22 past its area beside the first pad; runners there were "past the edge", out of the jump's window, and walked
 		// off the lip into the acid)
-		if (LsDraceOn() && !r.slimeJump && !r.climb && !r.tele && toEdge < 4.0f && toEdge > -60.0f)
+		// (and the jump's way is from where it is to the landing - toronto's runners came at its first pad from the floor beside
+		// the link's own takeoff, steered straight for the landing across the way the link points, never in its window, and ran
+		// off the bank: the way, the lip along it and the pace along it all from here)
+		if (LsDraceOn() && !r.slimeJump && !r.climb && !r.tele && !r.hurdle)
 		{
-			float feetZ = bot->pev->origin.z - HalfHumanHeight;
-			float a = 0.0f;
-			for (; a <= 64.0f; a += 4.0f)
+			Vector2D dl = r.landing.Make2D() - o;
+			float dll = dl.Length();
+			if (dll > 24.0f)
 			{
-				float gz;
-				Vector gn;
-				Vector q(o.x + r.gapDir.x * a, o.y + r.gapDir.y * a, bot->pev->origin.z);
-				if (!GroundBelow(q, HalfHumanHeight + StepHeight, &gz, &gn) || gz < feetZ - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
-					break;
+				Vector2D d = dl / dll;
+				float feetZ = bot->pev->origin.z - HalfHumanHeight;
+				float a = 0.0f;
+				for (; a <= 96.0f && a < dll; a += 4.0f)
+				{
+					float gz;
+					Vector gn;
+					Vector q(o.x + d.x * a, o.y + d.y * a, bot->pev->origin.z);
+					if (!GroundBelow(q, HalfHumanHeight + StepHeight, &gz, &gn) || gz < feetZ - StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+						break;
+				}
+				r.gapDir = d;
+				r.edge = DotProduct(o, d) + a;
+				toEdge = a;
+				speed = DotProduct(bot->pev->velocity.Make2D(), d);
 			}
-			r.edge = DotProduct(o, r.gapDir) + a;
-			toEdge = a;
 		}
 		if ((r.slimeJump || (LsDraceOn() && r.hopSpeed > 0.0f && !r.tele)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
 			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : 0.55f * r.hopSpeed)
