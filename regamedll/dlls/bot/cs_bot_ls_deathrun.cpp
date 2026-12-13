@@ -8172,6 +8172,7 @@ void CCSBot::LsDrPathTick()
 							}
 						}
 						r.landing = (along < 0.0f && side.IsLengthGreaterThan(6.0f)) ? L.a : L.b;
+						bool skipHole = false;
 						// (Death Race: straight at it only over floor - toronto's runners went for the far end of the hole at its
 						// left corridor's corner across the corner of its big room's pit: along the hole's own line instead)
 						{
@@ -8193,6 +8194,11 @@ void CCSBot::LsDrPathTick()
 								float onLine = Q_max(0.0f, Q_min(len, along + 24.0f));
 								Vector2D p2 = L.a.Make2D() + dir * onLine;
 								r.landing = Vector(p2.x, p2.y, r.landing.z);
+								// (still short of the hole's mouth, and no floor straight to it: the path's own way there first -
+								// toronto's runners up its left corridor went straight for the top row's hole across the corner of
+								// the pit, past the freeze crate the corner's way goes through)
+								if (along < 0.0f)
+									skipHole = true;
 							}
 						}
 						// (now and then the hole misjudged - a weak or reckless runner's: a corner cut toward a death crate still
@@ -8243,6 +8249,11 @@ void CCSBot::LsDrPathTick()
 									}
 								}
 							}
+						}
+						if (skipHole)
+						{
+							r.gapArmed = false;
+							break;	// (the path walks it)
 						}
 						r.gapArmed = true;
 						r.tele = true;
