@@ -8712,6 +8712,48 @@ void CCSBot::LsDrPathTick()
 				}
 		}
 	}
+	// (Death Race: off the nav, on a lane's line through death crates - the area it last stood in is behind it, the path from there
+	// knows nothing of the lane it's half way along: that lane, on from where it is. jailbreak_b2's top-corridor slalom has no nav
+	// between its columns of death crates; runners half way through it read as still in the area past it and walked at the
+	// touch door 700 off, through the crates)
+	int forceSq = -1;
+	if (LsDraceOn() && !s_squeezes.empty() && (pev->flags & FL_ONGROUND))
+	{
+		const CNavArea *cur = m_lastKnownArea;
+		bool off = true;
+		if (cur)
+		{
+			const Extent *ce = cur->GetExtent();
+			float ox = Q_max(Q_max(ce->lo.x - pev->origin.x, pev->origin.x - ce->hi.x), Q_max(ce->lo.y - pev->origin.y, pev->origin.y - ce->hi.y));
+			off = ox > 8.0f || Q_fabs(cur->GetZ(&pev->origin) - GetFeetZ()) > 24.0f;
+		}
+		if (off)
+		{
+			float bestTo = 1e9f;
+			for (size_t k = 0; k < s_squeezes.size(); k++)
+			{
+				const Squeeze &q = s_squeezes[k];
+				if (q.pts.size() < 2 || q.to < 0 || size_t(q.to) >= s_toEnd.size() || s_toEnd[q.to] < 0.0f || s_toEnd[q.to] >= bestTo)
+					continue;
+				if (q.from >= 0 && size_t(q.from) < s_toEnd.size() && s_toEnd[q.from] >= 0.0f && s_toEnd[q.to] >= s_toEnd[q.from])
+					continue;	// (the way back)
+				float dmin = 1e9f;
+				for (size_t t = 0; t + 1 < q.pts.size(); t++)
+				{
+					Vector2D a2 = q.pts[t].Make2D(), ab = q.pts[t + 1].Make2D() - a2;
+					float len2 = ab.LengthSquared();
+					float u = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(pev->origin.Make2D() - a2, ab) / len2)) : 0.0f;
+					if (Q_fabs(q.pts[t].z - GetFeetZ()) < 30.0f)
+						dmin = Q_min(dmin, (pev->origin.Make2D() - (a2 + ab * u)).Length());
+				}
+				if (dmin <= 20.0f)
+				{
+					bestTo = s_toEnd[q.to];
+					forceSq = int(k);
+				}
+			}
+		}
+	}
 	for (int i = Q_max(1, m_pathIndex - 1); i < m_pathLength && i <= m_pathIndex + 3; i++)
 	{
 		const ConnectInfo &to = m_path[i];
@@ -8803,6 +8845,11 @@ void CCSBot::LsDrPathTick()
 					sq = int(k);
 					break;
 				}
+			if (forceSq >= 0)
+			{
+				sq = forceSq;
+				forceSq = -1;
+			}
 			if (sq >= 0)
 			{
 				const Squeeze &q = s_squeezes[sq];
