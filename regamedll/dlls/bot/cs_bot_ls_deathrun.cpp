@@ -2490,6 +2490,61 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 	return true;
 }
 
+// (Death Race) across a door, the middle of the widest free run of standing room past it, clear of death crates (*room: the room each
+// side); false if none. jailbreak_b2's second touch door opens onto a 48-wide gap between death crates
+static bool DraceDoorRun(CBaseEntity *pDoor, const Vector &from, float fz, float *at, float *room)
+{
+	Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+	if (FClassnameIs(pDoor->pev, "func_door"))
+	{
+		Vector shift = pDoor->pev->origin - static_cast<CBaseToggle *>(pDoor)->m_vecPosition1;
+		lo = lo - shift;
+		hi = hi - shift;
+	}
+	Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+	int ax = size.x < size.y ? 0 : 1, wx = 1 - ax;
+	float side = from[ax] < mid[ax] ? -1.0f : 1.0f, half = size[ax] * 0.5f;
+	float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f;
+	bool in = false;
+	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 4.1f; w += 4.0f)
+	{
+		bool clear = false;
+		if (w <= hi[wx] - 16.0f + 0.1f)
+		{
+			Vector far = mid;
+			far[ax] = mid[ax] - side * (half + 20.0f);
+			far[wx] = w;
+			far.z = fz + HalfHumanHeight + 1.0f;
+			clear = !LsDraceNearDeath(Vector(far.x, far.y, fz), 0.5f);
+			if (clear)
+			{
+				TraceResult ct;
+				UTIL_TraceHull(far, far, ignore_monsters, human_hull, pDoor->edict(), &ct);
+				clear = !ct.fStartSolid && !ct.fAllSolid;
+			}
+		}
+		if (clear && !in)
+		{
+			in = true;
+			runLo = w;
+		}
+		else if (!clear && in)
+		{
+			in = false;
+			if (w - 4.0f - runLo > bestHi - bestLo)
+			{
+				bestLo = runLo;
+				bestHi = w - 4.0f;
+			}
+		}
+	}
+	if (bestHi < bestLo)
+		return false;
+	*at = (bestLo + bestHi) * 0.5f;
+	*room = (bestHi - bestLo) * 0.5f;
+	return true;
+}
+
 // The spot to wait at for a door: right in front of its opening's middle, on this side
 static Vector DoorWaitSpot(int link, const Vector &from)
 {
@@ -2512,6 +2567,10 @@ static Vector DoorWaitSpot(int link, const Vector &from)
 	float fz;
 	Vector fn;
 	spot.z = GroundBelow(Vector(spot.x, spot.y, from.z), 160.0f, &fz, &fn) ? fz + HalfHumanHeight : from.z;
+	// (Death Race: across from the room past it - from the door's middle, the way through went into a death crate beside the gap)
+	float at, room;
+	if (LsDraceOn() && DraceDoorRun(pDoor, from, spot.z - HalfHumanHeight, &at, &room))
+		spot[1 - ax] = at;
 	return spot;
 }
 
