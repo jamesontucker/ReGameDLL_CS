@@ -6944,6 +6944,9 @@ struct Runner
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
 	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
 	Vector2D surfDir = Vector2D(0, 0);	// ...the way it pushes, in the world
+	int surfTest = 0;				// (Death Race, ls_dr surftest) 1: a command a server frame, as a person's game at 100 fps sends; 2: and the
+	float surfSway = 0.0f;			// view held on the slope's level line, the push a strafe key; surfSway: the mouse swayed that many degrees
+	float surfAt = -9.0f;			// either way and back (a person's pattern on a ramp), from surfAt
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
 	float shiftO = 0.0f, shiftAt = -9.0f;
@@ -13153,6 +13156,8 @@ bool LsDrFast(CBasePlayer *bot)
 		return false;
 	const Runner &r = s_run[idx];
 	float now = gpGlobals->time;
+	if (now < r.surfUntil && r.surfTest >= 1)
+		return true;	// (ls_dr surftest: a command a frame, as a person's game sends)
 	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
 	// window for a landing in the middle of the next pad went by between two of them)
 	if (!r.gapArmed || r.tele || !(r.slimeJump || r.hopSpeed > 0.0f))
@@ -13247,8 +13252,22 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	// (Death Race: a surf climb - the push held into the ramp, the world's way, whatever the eyes do; nothing else)
 	if (LsDraceOn() && now < r.surfUntil)
 	{
+		if (r.surfTest >= 2)
+		{
+			// (the test's person: the view along the slope's level line (the push 90 degrees to its left), swayed by the mouse)
+			float sway = r.surfSway * sinf((now - r.surfAt) * 2.0f * float(M_PI));
+			float py = atan2f(r.surfDir.y, r.surfDir.x) * float(180.0 / M_PI);
+			bot->pev->v_angle.y = py - 90.0f + sway;
+			bot->pev->v_angle.x = 0.0f;
+		}
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
 		float wx = r.surfDir.x * 250.0f, wy = r.surfDir.y * 250.0f;
+		if (r.surfTest >= 2)
+		{
+			// (the strafe key alone, the push swaying with the view)
+			wx = -sn * 250.0f;
+			wy = c * 250.0f;
+		}
 		*forward = wx * c + wy * sn;
 		*strafe = wx * sn - wy * c;
 		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
@@ -14100,7 +14119,15 @@ void LsDrCommand()
 		Runner &r = s_run[p->entindex()];
 		r.surfDir = d.IsLengthGreaterThan(0.01f) ? d.Normalize() : Vector2D(1, 0);
 		r.surfUntil = gpGlobals->time + Q_atof(CMD_ARGV(8));
-		CONSOLE_ECHO("ls_dr surftest #%d from %.0f %.0f %.0f pushing %.2f %.2f\n", p->entindex(), at.x, at.y, at.z, r.surfDir.x, r.surfDir.y);
+		// ([off degrees] [mode: 0 the bot's 30 commands a second, 1 a command a frame, 2 that with the view on the level line and a
+		// strafe key] [sway degrees])
+		float off = CMD_ARGC() >= 10 ? Q_atof(CMD_ARGV(9)) * float(M_PI / 180.0) : 0.0f;
+		r.surfDir = Vector2D(r.surfDir.x * cosf(off) - r.surfDir.y * sinf(off), r.surfDir.x * sinf(off) + r.surfDir.y * cosf(off));
+		r.surfTest = CMD_ARGC() >= 11 ? Q_atoi(CMD_ARGV(10)) : 0;
+		r.surfSway = CMD_ARGC() >= 12 ? Q_atof(CMD_ARGV(11)) : 0.0f;
+		r.surfAt = gpGlobals->time;
+		CONSOLE_ECHO("ls_dr surftest #%d from %.0f %.0f %.0f pushing %.2f %.2f, mode %d, sway %.0f\n", p->entindex(), at.x, at.y, at.z, r.surfDir.x, r.surfDir.y,
+			r.surfTest, r.surfSway);
 		return;
 	}
 	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "doors"))
