@@ -6853,6 +6853,8 @@ struct Runner
 	float stepUntil = 0.0f;
 	float leapLookAt = -9.0f, leapNoteAt = -9.0f;	// (Death Race) a godmode crate leap's flight last traced
 	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
+	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
+	Vector2D surfDir = Vector2D(0, 0);	// ...the way it pushes, in the world
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
 	float shiftO = 0.0f, shiftAt = -9.0f;
@@ -12605,6 +12607,8 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		return;
 	if (LsDraceOn() && gpGlobals->time < s_run[bot->entindex()].leapCtlUntil)
 		return;	// (a godmode crate leap: off the edge on purpose)
+	if (LsDraceOn() && gpGlobals->time < s_run[bot->entindex()].surfUntil)
+		return;	// (a surf climb: onto the ramp on purpose)
 	edict_t *gEnt = bot->pev->groundentity;
 	if (gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f))
 		return;	// (a moving floor: the ride's own rules)
@@ -13003,6 +13007,24 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	if (now < r.duckUntil && bot->m_iTeam == CT)
 		*buttons |= IN_DUCK;
+	// (Death Race: a surf climb - the push held into the ramp, the world's way, whatever the eyes do; nothing else)
+	if (LsDraceOn() && now < r.surfUntil)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		float wx = r.surfDir.x * 250.0f, wy = r.surfDir.y * 250.0f;
+		*forward = wx * c + wy * sn;
+		*strafe = wx * sn - wy * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		if (cv_bot_ls_trace.value > 0.0f && now - r.surfNoteAt >= 0.25f)
+		{
+			r.surfNoteAt = now;
+			CONSOLE_ECHO("ls_dr surf #%d: %.2f s left, at %.0f %.0f %.1f vel %.0f %.0f %.0f %s\n", idx, r.surfUntil - now, bot->pev->origin.x, bot->pev->origin.y,
+				bot->pev->origin.z, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z, ground ? "ground" : "air");
+		}
+		return;
+	}
 	// (Death Race: a jump key from anything but this code's own jumps - the stock look-ahead, a stuck wiggle - let go of where the
 	// way it goes comes down on a hurting floor or into slime: toronto's runners on a pad's lip took it into the acid)
 	if (LsDraceOn() && ground && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f && now >= r.leapCtlUntil)
@@ -13808,6 +13830,23 @@ void LsDrCommand()
 		return;
 	}
 	// ls_dr bodylink <from area> <to area>: Death Race's body check of that link, each try along it
+	// ls_dr surftest <bot index> <x> <y> <z> <dir x> <dir y> <secs>: puts a bot there at rest and holds its push that way, the world's
+	// way, logging where it goes (a test of the surf climb on a steep ramp: badday's finish)
+	if (CMD_ARGC() >= 9 && FStrEq(CMD_ARGV(1), "surftest"))
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(Q_atoi(CMD_ARGV(2)));
+		if (!p || !p->IsBot() || !p->IsAlive())
+			return;
+		Vector at(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		Vector2D d(Q_atof(CMD_ARGV(6)), Q_atof(CMD_ARGV(7)));
+		UTIL_SetOrigin(p->pev, at);
+		p->pev->velocity = Vector(0, 0, 0);
+		Runner &r = s_run[p->entindex()];
+		r.surfDir = d.IsLengthGreaterThan(0.01f) ? d.Normalize() : Vector2D(1, 0);
+		r.surfUntil = gpGlobals->time + Q_atof(CMD_ARGV(8));
+		CONSOLE_ECHO("ls_dr surftest #%d from %.0f %.0f %.0f pushing %.2f %.2f\n", p->entindex(), at.x, at.y, at.z, r.surfDir.x, r.surfDir.y);
+		return;
+	}
 	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "doors"))
 	{
 		for (size_t k = 0; k < s_doorLinks.size(); k++)
