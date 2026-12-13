@@ -5277,6 +5277,7 @@ struct Runner
 	float lowClimbAt = -9.0f;		// (last jump onto a low block in the way)
 	Vector2D blockDir = Vector2D(0, 0);	// (Death Race: that jump's way, held through it - the path's next point up there, not along the face)
 	float blockUntil = 0.0f;
+	float climbJumpAt = -9.0f;		// (Death Race: a jump up onto a ledge the path climbs, pressed then)
 	float armedAt = -9.0f;			// (the path armed it then: a jump not re-armed lately is let go)
 	bool duckJump = false;
 	bool tightLine = false;			// (an edge jump: squared onto its line to a few units, not 16)
@@ -8665,6 +8666,8 @@ void CCSBot::LsDrPathTick()
 			float rise = pb.z - pa.z;
 			// (Death Race: the real floors either side, a little into each - an area's plane can run under a stair's stringer, and
 			// jailbreak_b2's runners "walked" from the floor into the stringer's side, 27 up, the round long)
+			Vector upOn;
+			bool realClimb = false;
 			if (LsDraceOn())
 			{
 				Vector2D dd = (*cb - *A->GetCenter()).Make2D();
@@ -8673,11 +8676,57 @@ void CCSBot::LsDrPathTick()
 				Vector gn;
 				if (GroundBelow(Vector(pa.x - dd.x * 4.0f, pa.y - dd.y * 4.0f, pa.z + 30.0f), 60.0f, &gza, &gn)
 					&& GroundBelow(Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, pb.z + 60.0f), 90.0f, &gzb, &gn))
-					rise = Q_max(rise, gzb - Q_min(gza, GetFeetZ() + 2.0f));
+				{
+					float r2 = gzb - Q_min(gza, GetFeetZ() + 2.0f);
+					if (r2 > rise && r2 > 20.0f)
+					{
+						realClimb = true;
+						upOn = Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, gzb);
+					}
+					rise = Q_max(rise, r2);
+				}
 			}
 			climb = rise > 20.0f && rise <= 56.0f;
 			if (!climb)
 				continue;
+			// (Death Race: a ledge only the real floor shows - the nav's own jump search reads the plane, and lands back where it
+			// stood: up to the edge, then a jump straight onto it, the way held, tucked for a high one)
+			if (realClimb && (pev->flags & FL_ONGROUND) && Q_fabs(GetFeetZ() - pa.z) < 30.0f)
+			{
+				Vector2D to = (upOn - pev->origin).Make2D();
+				float tl = to.Length();
+				if (tl > 1.0f && tl < 240.0f)
+				{
+					Vector2D dir = to / tl;
+					// (square to it: from straight back off the edge, not sliding along its face)
+					Vector edgeAt(upOn.x - dir.x * 34.0f, upOn.y - dir.y * 34.0f, pev->origin.z);
+					if ((pev->origin - edgeAt).Make2D().IsLengthGreaterThan(14.0f) && tl > 40.0f)
+					{
+						LsSteer(edgeAt);
+						r.goalBy = "up to the ledge"; r.goalByAt = now;
+						LsWhy("drace: to the ledge it jumps up");
+						return;
+					}
+					if (now - r.climbJumpAt > 1.0f)
+					{
+						r.climbJumpAt = now;
+						r.blockDir = dir;
+						r.blockUntil = now + 0.7f;
+						r.lowClimbAt = now;
+						if (rise > 36.0f)
+							r.duckUntil = now + 0.8f;
+						if (cv_bot_ls_trace.value > 0.0f)
+						{
+							char note[96];
+							Q_snprintf(note, sizeof(note), "drace: jumps up onto a ledge %.0f up at %.0f %.0f", rise, upOn.x, upOn.y);
+							LsTraceNote(note);
+						}
+					}
+					LsSteer(upOn);
+					r.goalBy = "onto the ledge"; r.goalByAt = now;
+					return;
+				}
+			}
 		}
 		// (Death Race: out of a pool - swum up and climbed out, LsSwimDrive - not a jump from the bottom)
 		if (LsDraceOn() && LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)) && LsDraceWaterTop(*A->GetCenter() + Vector(0, 0, 4.0f)) > A->GetCenter()->z + 30.0f)
@@ -9763,6 +9812,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		else
 			r.slowSince = -9.0f;
 	}
+	// (Death Race: a jump up onto a ledge the path climbs - pressed once, on the ground)
+	if (LsDraceOn() && now - r.climbJumpAt < 0.12f && ground && bot->m_iTeam == CT)
+		*buttons |= IN_JUMP;
 	// (Death Race: through a jump onto a block, the way onto it held)
 	if (LsDraceOn() && now < r.blockUntil && bot->m_iTeam == CT)
 	{
@@ -10749,6 +10801,10 @@ void LsDraceCommand()
 		CBaseEntity *pEnt = G.ent;
 		CONSOLE_ECHO("  gate %d: %s '%s' at %.0f %.0f %.0f, %.0f units along, %s, %s\n", int(g), pEnt ? STRING(pEnt->pev->classname) : "?", pEnt ? STRING(pEnt->pev->targetname) : "?",
 			G.mid.x, G.mid.y, G.mid.z, G.prog, G.trap >= 0 ? "opened by a button" : "no button opens it", GateShut(G) ? "shut" : "open");
+		if (pEnt)
+			CONSOLE_ECHO("    now %.0f %.0f %.0f .. %.0f %.0f %.0f, origin %.0f %.0f %.0f, angles %.0f %.0f %.0f\n", pEnt->pev->absmin.x, pEnt->pev->absmin.y, pEnt->pev->absmin.z,
+				pEnt->pev->absmax.x, pEnt->pev->absmax.y, pEnt->pev->absmax.z, pEnt->pev->origin.x, pEnt->pev->origin.y, pEnt->pev->origin.z,
+				pEnt->pev->angles.x, pEnt->pev->angles.y, pEnt->pev->angles.z);
 	}
 	int live = 0;
 	for (const CrateLink &l : s_crateLinks)
