@@ -11428,7 +11428,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// the way to it - refused at 8 from the lip at 160, toronto's runner slid off the first pad's lip into the acid)
 				if (LsDraceOn() && !r.slimeJump && !r.climb && toEdge < stopIn + 8.0f && toEdge > 0.0f && DraceLandingBusy(bot, r, toEdge))
 					onPace = false;
-				if (!onPace && !r.climb && sp2 > 60.0f && toEdge < stopIn && toEdge > -20.0f && speed > 40.0f)
+				// (Death Race: at a creep too - toronto's runner at its start walkway's drop, the hop refused ("slow"), crept over the lip at
+				// 16-50 when its wall wait ended and came down on the death crate below, M7: under 60 nothing braked it)
+				// (only what it takes to stop - a think's travel and a few units - so a hop from a small pad still gets its run)
+				float creepIn = 4.0f + sp2 * sp2 / 1600.0f + speed * 0.034f;
+				bool creep = LsDraceOn() && landRefused && !r.slimeJump && sp2 > 8.0f && speed > 4.0f && toEdge < creepIn;
+				if (!onPace && !r.climb && ((sp2 > 60.0f && speed > 40.0f && toEdge < stopIn) || creep) && toEdge > -20.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 			}
 		}
