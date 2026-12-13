@@ -6735,6 +6735,13 @@ int CCSBot::LsDraceRunTick()
 			r.landing = q.pts[r.sqAt];
 			r.holdLook = q.pts[3];
 			LsSteer(r.landing);
+			// (eyes level on where it swims: in water the forward key goes the way the eyes point, up and down too - looking up at
+			// the ledge or down the hole, abo's swimmers went sideways into the pool's wall)
+			if (r.sqAt < 3)
+			{
+				Vector lk(r.landing.x, r.landing.y, pev->origin.z + pev->view_ofs.z);
+				SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
+			}
 			LsWhy(r.sqAt >= 3 ? "drace: dives for the hole" : "drace: swims for the hole");
 			return 1;
 		}
@@ -8530,6 +8537,12 @@ void CCSBot::LsDrPathTick()
 							&& (pev->origin - q.pts[r.sqAt]).Make2D().IsLengthLessThan(48.0f))
 							r.hopSpeed = 40.0f;
 					}
+				}
+				// (eyes level on the lane's next point while swimming it: the forward key in water goes the way the eyes point)
+				if (q.swim && pev->waterlevel >= 2 && r.sqAt < int(q.pts.size()))
+				{
+					Vector lk(q.pts[r.sqAt].x, q.pts[r.sqAt].y, pev->origin.z + pev->view_ofs.z);
+					SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
 				}
 				r.climb = false;
 				r.armedAt = now;
