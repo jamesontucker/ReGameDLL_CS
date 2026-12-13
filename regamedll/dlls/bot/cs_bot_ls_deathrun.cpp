@@ -8491,7 +8491,9 @@ void CCSBot::LsDrPathTick()
 	// goes round a hole: the nearest floor of the next area, by a spot both legs to it are floor)
 	if (LsDraceOn() && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength && m_pathIndex >= 1 && !m_path[m_pathIndex].ladder && m_path[m_pathIndex].how <= GO_WEST
 		&& m_path[m_pathIndex - 1].area && m_path[m_pathIndex].area && !LsDrSeparated(m_path[m_pathIndex - 1].area, m_path[m_pathIndex].area)
-		&& !LsDrLaneLink(m_path[m_pathIndex - 1].area, m_path[m_pathIndex].area) && CrateLinkOf(Index(m_path[m_pathIndex - 1].area), Index(m_path[m_pathIndex].area)) < 0)
+		&& !LsDrLaneLink(m_path[m_pathIndex - 1].area, m_path[m_pathIndex].area)
+		&& (CrateLinkOf(Index(m_path[m_pathIndex - 1].area), Index(m_path[m_pathIndex].area)) < 0
+			|| CrateLinkExtra(Index(m_path[m_pathIndex - 1].area), Index(m_path[m_pathIndex].area)) < DRACE_WALL_COST))
 	{
 		const CNavArea *B = m_path[m_pathIndex].area;
 		Vector P = m_path[m_pathIndex].pos;
