@@ -8070,6 +8070,14 @@ void CCSBot::LsDrPathTick()
 					r.jumpedAt = -9.0f;
 					LsSteer(L.a);
 					LsWhy("drace: along the wall to the hole");
+					if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 2.0f)
+					{
+						r.noArmNoteAt = now;
+						char note[160];
+						Q_snprintf(note, sizeof(note), "drace: along the wall to hole %d at %.0f %.0f %.0f (%.0f off), link %d -> %d", k, L.a.x, L.a.y, L.a.z,
+							(pev->origin - L.a).Make2D().Length(), s_areas[L.from]->GetID(), s_areas[L.to]->GetID());
+						LsTraceNote(note);
+					}
 					return;
 				}
 				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthLessThan(200.0f))
