@@ -8841,7 +8841,9 @@ void CCSBot::LsDrPathTick()
 						if (clear)
 							break;
 					}
-					if (resume > 0)
+					// (only one on the lane's line already: one coming at it from the side starts at its start, in the queue - simple's
+					// runners joining mid-lane cut in ahead of the ones in it, and the lane held itself up)
+					if (resume > 0 && resumeD <= 20.0f)
 					{
 						r.sqAt = resume;
 						goto sqResumed;
