@@ -8475,7 +8475,18 @@ void CCSBot::LsDrPathTick()
 				// (swimming a pool's gaps among death crates: slow, as a careful swimmer - toronto's runners at a swim's pace drifted
 				// past its turns into the crates, two a run)
 				if (q.swim && pev->waterlevel >= 1)
+				{
 					r.hopSpeed = 100.0f;
+					// (and slower still coming up to a turn: a body in water carries on past it - toronto's swimmers turning from one of
+					// its pool's gaps into the next went 16 past the corner into the crates, three a round)
+					if (r.sqAt >= 1 && r.sqAt + 1 < int(q.pts.size()))
+					{
+						Vector2D in = (q.pts[r.sqAt] - q.pts[r.sqAt - 1]).Make2D(), out = (q.pts[r.sqAt + 1] - q.pts[r.sqAt]).Make2D();
+						if (in.IsLengthGreaterThan(1.0f) && out.IsLengthGreaterThan(1.0f) && DotProduct(in.Normalize(), out.Normalize()) < 0.85f
+							&& (pev->origin - q.pts[r.sqAt]).Make2D().IsLengthLessThan(48.0f))
+							r.hopSpeed = 40.0f;
+					}
+				}
 				r.climb = false;
 				r.armedAt = now;
 				r.jumpedAt = -9.0f;
