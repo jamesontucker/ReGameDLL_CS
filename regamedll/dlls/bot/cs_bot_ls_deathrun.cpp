@@ -9203,7 +9203,7 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 			return false;
 		}
 	}
-	static const float offs[5][2] = { { 0, 0 }, { -10, 0 }, { 10, 0 }, { 0, -8 }, { 0, 8 } };
+	static const float offs[5][2] = { { 0, 0 }, { -10, 0 }, { 10, 0 }, { 0, -12 }, { 0, 12 } };
 	for (const auto &o : offs)
 	{
 		Vector2D p = bot->pev->origin.Make2D() + v * tAir + u * o[0] + side * o[1];
@@ -9846,7 +9846,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// (Death Race: a paced hop onto a small landing over a hole or a hurt, judged by where it comes down - from where it is,
 				// at the speed and the way it's going: the pace's leeway took toronto's runners short into the acid, and a slant off a
 				// pad's side)
-				if (LsDraceOn() && r.hopSpeed > 0.0f && !flatOut && !r.slimeJump && !r.climb && smallBlock && !goForIt)
+				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f) && !goForIt)
 				{
 					paced = DraceHopLands(bot, r);
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
