@@ -8738,6 +8738,38 @@ void CCSBot::LsDrPathTick()
 		}
 		if (onB)
 			continue;
+		// (Death Race: a ladder link - walked into at its foot, then up it looking at its top. First: calle's plank is over its deck,
+		// the two areas touching, and the climb and gap code took the link for a ledge to jump)
+		{
+			int la = Index(A), lb = Index(B);
+			for (const LadderLink &ll : s_ladders)
+				if (ll.from == la && ll.to == lb)
+				{
+					if (pev->movetype == MOVETYPE_FLY)
+					{
+						r.gapArmed = false;
+						Vector top = ll.top;
+						LsSteer(top);
+						SetLookAt("Loner-Strike: up the ladder", &top, PRIORITY_HIGH, 0.3f);
+						LsWhy("drace: up the ladder");
+						return;
+					}
+					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f))
+					{
+						r.landing = ll.foot;
+						r.gapArmed = true;
+						r.tele = true;
+						r.hopSpeed = 0.0f;
+						r.climb = false;
+						r.armedAt = now;
+						r.jumpedAt = -9.0f;
+						LsSteer(ll.foot);
+						LsWhy("drace: to the ladder");
+						return;
+					}
+					break;
+				}
+		}
 		// (Death Race: a floor to break and drop through - calle's hatch in its bridge deck: onto it, ducked, looking down, shot or
 		// knifed till it goes)
 		if (!s_breakFloors.empty() && B->GetCenter()->z < A->GetCenter()->z - 40.0f)
@@ -9249,37 +9281,6 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: out of a pool - swum up and climbed out, LsSwimDrive - not a jump from the bottom)
 		if (LsDraceOn() && LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)) && LsDraceWaterTop(*A->GetCenter() + Vector(0, 0, 4.0f)) > A->GetCenter()->z + 30.0f)
 			continue;
-		// (Death Race: a ladder link - walked into at its foot, then up it looking at its top)
-		{
-			int la = Index(A), lb = Index(B);
-			for (const LadderLink &ll : s_ladders)
-				if (ll.from == la && ll.to == lb)
-				{
-					if (pev->movetype == MOVETYPE_FLY)
-					{
-						r.gapArmed = false;
-						Vector top = ll.top;
-						LsSteer(top);
-						SetLookAt("Loner-Strike: up the ladder", &top, PRIORITY_HIGH, 0.3f);
-						LsWhy("drace: up the ladder");
-						return;
-					}
-					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f))
-					{
-						r.landing = ll.foot;
-						r.gapArmed = true;
-						r.tele = true;
-						r.hopSpeed = 0.0f;
-						r.climb = false;
-						r.armedAt = now;
-						r.jumpedAt = -9.0f;
-						LsSteer(ll.foot);
-						LsWhy("drace: to the ladder");
-						return;
-					}
-					break;
-				}
-		}
 		// (Death Race: a push link - walked into at its middle, straight; in the air on it, the push's own flight)
 		{
 			int pa = Index(A), pb = Index(B);
