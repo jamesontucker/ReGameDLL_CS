@@ -499,6 +499,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	bool LsDrSacrificing(int idx);
 	if (LsDrSacrificing(bot->entindex()))
 		return;	// (walking into one on purpose, to open a wall nobody else can)
+	bool LsDrMisjudging(int idx);
+	if (LsDrMisjudging(bot->entindex()))
+		return;	// (a lane's corner cut toward one, misjudged)
 	LsCratesRead();
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	float margin = LsDraceMargin(me);

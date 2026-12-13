@@ -2370,6 +2370,7 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
 int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+bool LsDrFast(CBasePlayer *bot);	// (Death Race: a command a frame near a slime jump's lip)
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
 bool LsSjOn();
 bool LsSjHasBall(CBasePlayer *pPlayer);	// that one has the ball now (cs_bot_ls_soccer.cpp)
