@@ -2039,6 +2039,8 @@ static std::vector<float> s_progT;			// ...from the T start
 static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
+struct BreakFloor { EntityHandle<CBaseEntity> ent; Vector lo, hi; };	// (Death Race) a floor that breaks under damage, over a lower floor
+static std::vector<BreakFloor> s_breakFloors;
 static std::vector<char> s_duckOnly;		// (Death Race) index -> no standing room anywhere in it (AreaNoStand)
 // (lava or slime that rises on a timer - a named func_water door: the floors it can reach, and how deep it gets over each)
 struct Rising { EntityHandle<CBaseEntity> ent; Vector lo, hi; };
@@ -4480,6 +4482,7 @@ static void Build()
 	s_squeezes.clear();
 	s_pushes.clear();
 	s_ladders.clear();
+	s_breakFloors.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
 	s_course = 0.0f;
 
@@ -4950,12 +4953,27 @@ static void Build()
 		// walkway with a touch-glass pane in it - the step-offs are judged as if it's gone)
 		std::vector<CBaseEntity *> touchGlass;
 		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
-			if (pB->pev->solid == SOLID_BSP && pB->pev->takedamage != DAMAGE_NO && (pB->pev->spawnflags & (SF_BREAK_TOUCH | SF_BREAK_PRESSURE))
-				&& !LsDraceCrateEnt(pB->pev))
+		{
+			if (pB->pev->solid != SOLID_BSP || pB->pev->takedamage == DAMAGE_NO || LsDraceCrateEnt(pB->pev) || (pB->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+				continue;
+			Vector bsz = pB->pev->absmax - pB->pev->absmin;
+			bool touch = (pB->pev->spawnflags & (SF_BREAK_TOUCH | SF_BREAK_PRESSURE)) != 0;
+			// (and a flat one that breaks under damage, set in a floor - calle's hatch in its bridge deck, health 100: shot or knifed
+			// open, then dropped through - judged gone, and remembered for the runners to break)
+			bool hatch = !touch && bsz.z <= 24.0f && bsz.x >= 40.0f && bsz.y >= 40.0f && pB->pev->health > 0.0f;
+			if (!touch && !hatch)
+				continue;
+			pB->pev->solid = SOLID_NOT;
+			touchGlass.push_back(pB);
+			if (hatch)
 			{
-				pB->pev->solid = SOLID_NOT;
-				touchGlass.push_back(pB);
+				BreakFloor bf;
+				bf.ent = pB;
+				bf.lo = pB->pev->absmin;
+				bf.hi = pB->pev->absmax;
+				s_breakFloors.push_back(bf);
 			}
+		}
 		int stepped = DraceStepLinks(n, &wet, &up, &down);
 		for (CBaseEntity *pB : touchGlass)
 			pB->pev->solid = SOLID_BSP;
@@ -5251,6 +5269,8 @@ struct Runner
 	float jumpedAt = -9.0f;
 	float slowSince = -9.0f;		// (pushing on but hardly moving since then)
 	float lowClimbAt = -9.0f;		// (last jump onto a low block in the way)
+	Vector2D blockDir = Vector2D(0, 0);	// (Death Race: that jump's way, held through it - the path's next point up there, not along the face)
+	float blockUntil = 0.0f;
 	float armedAt = -9.0f;			// (the path armed it then: a jump not re-armed lately is let go)
 	bool duckJump = false;
 	bool tightLine = false;			// (an edge jump: squared onto its line to a few units, not 16)
@@ -8219,6 +8239,62 @@ void CCSBot::LsDrPathTick()
 		}
 		if (onB)
 			continue;
+		// (Death Race: a floor to break and drop through - calle's hatch in its bridge deck: onto it, ducked, looking down, shot or
+		// knifed till it goes)
+		if (!s_breakFloors.empty() && B->GetCenter()->z < A->GetCenter()->z - 40.0f)
+		{
+			bool broke = false;
+			for (const BreakFloor &bf : s_breakFloors)
+			{
+				CBaseEntity *pF = bf.ent;
+				if (!pF || pF->pev->solid == SOLID_NOT || pF->pev->health <= 0.0f)
+					continue;
+				const Vector *ac = A->GetCenter();
+				if (ac->x < bf.lo.x - 24.0f || ac->x > bf.hi.x + 24.0f || ac->y < bf.lo.y - 24.0f || ac->y > bf.hi.y + 24.0f || Q_fabs(ac->z - bf.hi.z) > 24.0f)
+					continue;
+				Vector c((bf.lo.x + bf.hi.x) * 0.5f, (bf.lo.y + bf.hi.y) * 0.5f, bf.hi.z);
+				if ((pev->origin - c).Make2D().IsLengthGreaterThan(220.0f) || Q_fabs(GetFeetZ() - c.z) > 40.0f)
+					continue;
+				broke = true;
+				float off = (pev->origin - c).Make2D().Length();
+				if (off > 14.0f)
+				{
+					LsSteer(c);
+					r.goalBy = "onto the floor it breaks"; r.goalByAt = now;
+					LsWhy("drace: to the floor it breaks");
+					return;
+				}
+				r.duckUntil = now + 0.3f;
+				Vector aim(c.x, c.y, bf.lo.z);
+				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
+				r.holdLook = aim;
+				SetLookAt("Loner-Strike: drace floor", &aim, PRIORITY_HIGH, 0.4f, false, 3.0f);
+				int gun = LsDraceGunReady(this);
+				if (gun)
+				{
+					CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
+					if (!pGun || pGun->m_iId != gun)
+						for (CBasePlayerItem *item : m_rgpPlayerItems)
+							for (; item; item = item->m_pNext)
+								if (item->m_iId == gun)
+									SelectItem(STRING(item->pev->classname));
+				}
+				else if (!IsUsingKnife())
+					EquipKnife();
+				UTIL_MakeVectors(pev->v_angle + pev->punchangle);
+				Vector to = (aim - (pev->origin + pev->view_ofs)).Normalize();
+				if (DotProduct(to, gpGlobals->v_forward) > 0.95f && now - r.shotAt > (IsUsingKnife() ? 0.45f : 0.3f))
+				{
+					PrimaryAttack();
+					r.shotAt = now;
+				}
+				LsHoldStill();
+				LsWhy("drace: breaks the floor to drop through");
+				return;
+			}
+			if (broke)
+				return;
+		}
 		// (Death Race: a way through death crates - point by point, straight at each)
 		if (!s_squeezes.empty())
 		{
@@ -9566,9 +9642,29 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				r.slowSince = now;
 			if (now - r.slowSince > 0.3f)
 			{
-				Vector2D u = wish / wl;
 				Vector o = bot->pev->origin;
 				float feet = o.z - HalfHumanHeight;
+				// (the way it's pushing, and - Death Race - the way to the path's next point up a step or more: a runner slides
+				// along a face toward the path's look-ahead with the point it must climb to straight across the face - jailbreak_b2's
+				// staircase stringer, pushed along the round long)
+				Vector2D dirs[4];
+				int nd = 0;
+				dirs[nd++] = wish / wl;
+				if (LsDraceOn())
+				{
+					CCSBot *cb = static_cast<CCSBot *>(bot);
+					for (int k = cb->LsPathIndex(); k < cb->LsPathLength() && k <= cb->LsPathIndex() + 2 && nd < 4; k++)
+					{
+						Vector pp = cb->LsPathPos(k);
+						Vector2D dd = (pp - o).Make2D();
+						float dl = dd.Length();
+						if (dl > 4.0f && dl < 140.0f && pp.z - feet > StepHeight && pp.z - feet <= 60.0f)
+							dirs[nd++] = dd / dl;
+					}
+				}
+				for (int di = 0; di < nd; di++)
+				{
+				Vector2D u = dirs[di];
 				TraceResult tb;
 				UTIL_TraceHull(o, Vector(o.x + u.x * 20.0f, o.y + u.y * 20.0f, o.z), ignore_monsters, human_hull, bot->edict(), &tb);
 				if (cv_bot_ls_trace.value > 1.0f && LsDraceOn())
@@ -9626,6 +9722,11 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 							r.duckUntil = now + 0.7f;
 						r.lowClimbAt = now;
 						r.slowSince = -9.0f;
+						if (LsDraceOn())
+						{
+							r.blockDir = u;
+							r.blockUntil = now + 0.6f;
+						}
 						if (cv_bot_ls_trace.value > 0.0f)
 						{
 							char note[128];
@@ -9635,10 +9736,24 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						break;
 					}
 				}
+				if (now - r.lowClimbAt < 0.01f)
+					break;	// (jumped)
+				}
 			}
 		}
 		else
 			r.slowSince = -9.0f;
+	}
+	// (Death Race: through a jump onto a block, the way onto it held)
+	if (LsDraceOn() && now < r.blockUntil && bot->m_iTeam == CT)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		float wx = r.blockDir.x * 250.0f, wy = r.blockDir.y * 250.0f;
+		*forward = wx * c + wy * sn;
+		*strafe = wx * sn - wy * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
 	}
 	edict_t *gEnt = bot->pev->groundentity;
 	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
