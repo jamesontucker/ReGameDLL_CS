@@ -5120,6 +5120,7 @@ struct Runner
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
+	float laneHeldSince = 0.0f, laneHeldAt = -9.0f;	// (Death Race) held at a lane for another, since; last held
 	float needGravUntil = 0.0f;	// (Death Race) at a wall a gravity crate jumps: one wanted, till
 	float needSpeedUntil = 0.0f;	// (Death Race) at a slime jump too far without a speed crate: one wanted, till
 	bool sacrificeIn = false;
@@ -7446,7 +7447,9 @@ int CCSBot::LsDraceRunTick()
 			r.holdUntil = now + 0.25f;
 			r.holdLook = mid;
 			// (too close to shoot it safely, or to wait: back off a little)
-			if (d < (gun ? 100.0f : 150.0f))
+			// (an HE in hand: back to where it's thrown from - it's thrown from 200 out; held at 150 it was never thrown, and toronto's
+			// start wall stood shut the round out, its HE holders never picked to walk in either)
+			if (d < (gun ? 100.0f : HasNamedPlayerItem("weapon_hegrenade") ? 215.0f : 150.0f))
 			{
 				r.stepTo = pev->origin + Vector(away.x, away.y, 0.0f) * 64.0f;
 				r.stepUntil = now + 0.25f;
@@ -8281,11 +8284,27 @@ void CCSBot::LsDrPathTick()
 				// (who's further along: the way left to the lane's end, from where each one is - not the point each one's
 				// steering for, which runs ahead of one pushed back behind another: two at simple's 64-unit gap waited on
 				// each other, the one in front for the one behind it)
-				auto left = [&q](const Vector &at, int k) {
-					float d = (at - q.pts[k]).Make2D().Length();
-					for (size_t t = k; t + 1 < q.pts.size(); t++)
-						d += (q.pts[t + 1] - q.pts[t]).Make2D().Length();
-					return d;
+				// (and from where each one really is on the lane - its nearest point on the lane's line - not the point it steers for:
+				// one pushed back off the line with its point well on read "ahead" of the one really in front, and toronto's two at its
+				// maze's top lane each let the other go first for minutes)
+				auto left = [&q](const Vector &at, int) {
+					float best = 1e18f, rest = 0.0f;
+					for (size_t t = 0; t + 1 < q.pts.size(); t++)
+					{
+						Vector2D a = q.pts[t].Make2D(), ab = q.pts[t + 1].Make2D() - a;
+						float l2 = ab.x * ab.x + ab.y * ab.y;
+						float f = l2 > 0.01f ? Q_max(0.0f, Q_min(1.0f, DotProduct(at.Make2D() - a, ab) / l2)) : 0.0f;
+						Vector2D pr = a + ab * f;
+						float d2 = (at.Make2D() - pr).LengthSquared();
+						if (d2 < best)
+						{
+							best = d2;
+							rest = (q.pts[t + 1].Make2D() - pr).Length();
+							for (size_t u = t + 1; u + 1 < q.pts.size(); u++)
+								rest += (q.pts[u + 1] - q.pts[u]).Make2D().Length();
+						}
+					}
+					return rest;
 				};
 				float mineLeft = left(pev->origin, r.sqAt);
 				bool queue = false;
@@ -8297,7 +8316,8 @@ void CCSBot::LsDrPathTick()
 					const Runner &o = s_run[c];
 					if (o.sqLink != sq || now - o.armedAt > 0.4f || o.sqAt < 0 || o.sqAt >= int(q.pts.size()))
 						continue;
-					if (left(p->pev->origin, o.sqAt) < mineLeft)
+					float theirLeft = left(p->pev->origin, o.sqAt);
+					if (theirLeft < mineLeft - 2.0f || (Q_fabs(theirLeft - mineLeft) <= 2.0f && c < idx))
 						queue = true;
 				}
 				// (tight going - a few units of room - and someone close ahead, on this lane or another through the same
@@ -8331,6 +8351,19 @@ void CCSBot::LsDrPathTick()
 								continue;
 							queue = true;
 						}
+					}
+				}
+				// (held long at a lane - a knot of bodies the rules above can't untie: on, a moment, as a person would shoulder through)
+				if (queue && q.room < 24.0f)
+				{
+					if (r.laneHeldSince <= 0.0f || now - r.laneHeldAt > 0.6f)
+						r.laneHeldSince = now;
+					r.laneHeldAt = now;
+					if (now - r.laneHeldSince > 4.0f + 3.0f * float(idx % 3))
+					{
+						queue = false;
+						if (now - r.laneHeldSince > 6.0f + 3.0f * float(idx % 3))
+							r.laneHeldSince = now;
 					}
 				}
 				if (queue && q.room < 24.0f)
