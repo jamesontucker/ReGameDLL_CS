@@ -2411,7 +2411,53 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 		return false;
 	Vector best;
 	int found = 0;	// (2 standing, 1 ducked)
-	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f && found < 2; w += 8.0f)
+	// (Death Race: the middle of the widest free run across it, not its first free spot - jailbreak_b2's second touch door opens onto
+	// a 48-wide gap between death crates: the first free spot had the hull touching the crate on one side)
+	if (LsDraceOn())
+	{
+		for (int ducked = 0; ducked <= 1 && !found; ducked++)
+		{
+			float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f;
+			bool in = false;
+			for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f + 4.0f; w += 4.0f)
+			{
+				bool clear = false;
+				if (w <= hi[wx] - 16.0f + 0.1f)
+				{
+					Vector a, b;
+					a[ax] = mid[ax] + side * (half + 20.0f);
+					b[ax] = mid[ax] - side * (half + 20.0f);
+					a[wx] = b[wx] = w;
+					a.z = b.z = fz + (ducked ? 19.0f : 37.0f);
+					TraceResult tr;
+					UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tr);
+					clear = !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f;
+				}
+				if (clear && !in)
+				{
+					in = true;
+					runLo = w;
+				}
+				else if (!clear && in)
+				{
+					in = false;
+					if (w - 4.0f - runLo > bestHi - bestLo)
+					{
+						bestLo = runLo;
+						bestHi = w - 4.0f;
+					}
+				}
+			}
+			if (bestHi >= bestLo)
+			{
+				best[wx] = (bestLo + bestHi) * 0.5f;
+				best[ax] = mid[ax] - side * (half + 32.0f);
+				best.z = fz + HalfHumanHeight;
+				found = ducked ? 1 : 2;
+			}
+		}
+	}
+	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f && found < 2 && !LsDraceOn(); w += 8.0f)
 	{
 		for (int ducked = 0; ducked <= 1 && found < 2; ducked++)
 		{
