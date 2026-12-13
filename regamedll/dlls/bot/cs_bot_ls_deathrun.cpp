@@ -13891,7 +13891,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				{
 					paced = DraceHopLands(bot, r);
 					landRefused = !paced;
-					if (!paced && s_hopWhy && !Q_strcmp(s_hopWhy, "a death crate on the way"))
+					if (!paced && s_hopWhy && Q_strstr(s_hopWhy, "death crate"))
 						r.crateWayAt = now;
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
 					{
@@ -13998,6 +13998,13 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 				// (a drop with death crates on the way down, refused a moment ago: stopped from well back, not slid off the lip at a run -
 				// toronto's start walkway ends over a lane of them, six of nine crate deaths on b98)
+				// (and judged from that far out the first time too, not only in the takeoff window: refused at 20 from the lip at 250, the
+				// runner can't stop - toronto's walkway, b100)
+				if (LsDraceOn() && !r.slimeJump && !r.climb && !r.hurdle && r.landing.z < bot->pev->origin.z - HalfHumanHeight - 40.0f && toEdge < stopIn + 40.0f && toEdge > 0.0f && speed > 30.0f && now - r.crateWayAt >= 0.2f)	// (a drop: down among them)
+				{
+					if (!DraceHopLands(bot, r) && s_hopWhy && Q_strstr(s_hopWhy, "death crate"))
+						r.crateWayAt = now;
+				}
 				if (LsDraceOn() && now - r.crateWayAt < 3.0f && toEdge < stopIn + 32.0f && toEdge > -20.0f && speed > 30.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 			}
