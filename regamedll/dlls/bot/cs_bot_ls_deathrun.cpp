@@ -8531,14 +8531,20 @@ void CCSBot::LsDrPathTick()
 			if (len < 1.0f)
 				return true;
 			Vector2D u = ab / len, sd(-u.y, u.x);
-			float feet = a.z - HalfHumanHeight;
+			float feet = a.z - HalfHumanHeight, prevZ = feet;
 			// (the hull's sides from 16 out: where it stands is floor already - a runner by the floor's very edge read its own spot as no
 			// floor on the way, and round-the-hole picked the same spot 7 off it again and again: toronto's column, M6, a minute)
 			for (float t = 8.0f; t <= len; t += 8.0f)
 			{
 				Vector2D q = a.Make2D() + u * t;
-				if (!floorOk(q, feet, nullptr) || (t >= 16.0f && (!floorOk(q + sd * 14.0f, feet, nullptr) || !floorOk(q - sd * 14.0f, feet, nullptr))))
+				float gzq;
+				if (!floorOk(q, feet, &gzq) || (t >= 16.0f && (!floorOk(q + sd * 14.0f, feet, nullptr) || !floorOk(q - sd * 14.0f, feet, nullptr))))
 					return false;
+				// (no climbing on the way: a rise of more than a step in 8 isn't walked - toronto's start ramp, its side 36 over the floor
+				// beside it, read as "floor on the way" to a spot up on it, and runners stood in its corner, M6)
+				if (gzq > prevZ + StepHeight + 2.0f)
+					return false;
+				prevZ = gzq;
 			}
 			return true;
 		};
@@ -8562,7 +8568,7 @@ void CCSBot::LsDrPathTick()
 				return;
 			}
 		}
-		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, r.holeLeg2 = false, r.holeWhy = "its line is floor", !lineOk(pev->origin, P)))
+		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && P.z < GetFeetZ() + StepHeight + 2.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, r.holeLeg2 = false, r.holeWhy = "its line is floor", !lineOk(pev->origin, P)))
 		{
 			// (the next area's floor nearest its point)
 			const Extent *eb = B->GetExtent();
