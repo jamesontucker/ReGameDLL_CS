@@ -6376,6 +6376,21 @@ float LsDraceToEndOf(CBasePlayer *p) { return DraceToEnd(p); }
 
 // A button pressed as a player does it: walked up to (its face), looked at, use. False while it's still on its
 // way (a path to spot), true while it's at it (LsDrPostUpdate steps, looks and uses)
+// (Death Race) Another runner within r of a spot: an HE at a wall waits for it - toronto's runners waiting at its maze top were killed
+// by a mate's HE at the crate beside them, read as death crate deaths (M14, M15)
+static bool DraceMateNear(CBasePlayer *me, const Vector &at, float r)
+{
+	for (int c = 1; c <= gpGlobals->maxClients; c++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(c);
+		if (!p || p == me || !p->IsAlive() || p->m_iTeam != me->m_iTeam)
+			continue;
+		if ((p->pev->origin - at).IsLengthLessThan(r))
+			return true;
+	}
+	return false;
+}
+
 bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
 {
 	Runner &r = s_run[entindex()];
@@ -7576,7 +7591,7 @@ int CCSBot::LsDraceRunTick()
 				}
 				LsWhy("drace: shoots the death crate in the way");
 			}
-			else if (HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f)
+			else if (HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f && !DraceMateNear(this, mid, 110.0f))
 			{
 				// (no gun: an HE at them, from back off)
 				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
