@@ -9880,6 +9880,23 @@ void CCSBot::LsDrPathTick()
 			r.paceCached = 0.0f;
 			Vector l2, n2;
 			s_learnHurts = s_hurts;
+			// (Death Race, off a small block - floor behind the takeoff for less than a run-up: of the paces that land, the hop nearest 180,
+			// not a full run first. Toronto's last pad, 207, had the jump to the far bank as a full run; nobody makes 250 on a pad between the
+			// landing and the lip, runners came to it at 80, were refused, and slid off into the acid, 2-3 a round, N4)
+			bool smallTake = false;
+			if (LsDraceOn() && !climb)
+			{
+				float tz0 = A->GetZ(&takeoff);
+				for (float a2 = 24.0f; a2 <= 96.0f && !smallTake; a2 += 8.0f)
+				{
+					float gz;
+					Vector gn;
+					Vector q(takeoff.x - d.x * a2, takeoff.y - d.y * a2, tz0 + 24.0f);
+					if (!GroundBelow(q, 60.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+						smallTake = true;
+				}
+			}
+			float smallBest = -1.0f, smallScore = 1e9f;
 			for (float sp : s_jumpPaces)
 			{
 				s_jumpSpeed = sp;
@@ -9896,12 +9913,24 @@ void CCSBot::LsDrPathTick()
 						if (LsDraceNearDeath(q, 20.0f))
 							ok = false;
 					}
+				if (ok && smallTake)
+				{
+					float score = sp <= 0.0f ? 1000.0f : Q_fabs(sp - 180.0f);
+					if (score < smallScore)
+					{
+						smallScore = score;
+						smallBest = sp;
+					}
+					continue;
+				}
 				if (ok)
 				{
 					r.paceCached = sp;
 					break;
 				}
 			}
+			if (smallTake && smallBest >= 0.0f)
+				r.paceCached = smallBest;
 			// (a lintel over the jump - jigsaw2's last jump goes through puerta2's doorway, 96 high: standing, the head meets it on
 			// the way up; with the feet tucked the body clears it, as people jump through a low doorway)
 			if (lj)
@@ -10619,7 +10648,13 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 		// from the middle of toronto's bank "landed" on the bank's own edge - level with the pad - and the stock jump took it on into the
 		// acid, N3)
 		Vector2D down = o2 + u * (sp * tAir);
-		if ((lipA >= 0.0f && sp * tAir < lipA + 8.0f) || (down - r.landing.Make2D()).IsLengthGreaterThan(64.0f))
+		// (the landing's floor: within 64 of the landing where that's a small block - a big far floor takes a long jump anywhere on it: refused
+		// for coming down 95 past its point on toronto's far bank, runners slid off pad 207 into the acid, N4)
+		float sbz;
+		Vector sbn;
+		Vector sbPast(r.landing.x + r.gapDir.x * 40.0f, r.landing.y + r.gapDir.y * 40.0f, r.landing.z + 24.0f);
+		bool smallLanding = !GroundBelow(sbPast, 80.0f, &sbz, &sbn) || DeadlyAt(s_hurts, Vector(sbPast.x, sbPast.y, sbz));
+		if ((lipA >= 0.0f && sp * tAir < lipA + 8.0f) || (smallLanding && (down - r.landing.Make2D()).IsLengthGreaterThan(64.0f)))
 		{
 			s_hopWhy = "not onto its landing";
 			s_hopAt = Vector(down.x, down.y, r.landing.z);
@@ -11218,6 +11253,59 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
 			if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
 			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		}
+	}
+	// (Death Race: at a run along a drop's edge - no floor a body's width to one side, floor to the other - a little off it, as a person
+	// keeps off an edge at speed: toronto's path up its start ramp runs along the ramp's side over the pocket below, and runners turning
+	// onto it at 250 cut the corner and fell in, 1-3 a round stuck there, M15-N3. Not in a lane, a jump, round a hole: their own lines)
+	if (LsDraceOn() && ground && bot->m_iTeam == CT && !r.gapArmed && r.sqLink < 0 && !(r.holeFound && now - r.holeAt < 0.5f) && now >= r.brakeUntil
+		&& bot->pev->waterlevel < 2 && now - r.jumpedAt > 0.5f)
+	{
+		Vector2D v = bot->pev->velocity.Make2D();
+		float sp = v.Length();
+		if (sp > 150.0f)
+		{
+			Vector2D u = v / sp, side(-u.y, u.x);
+			Vector2D base = bot->pev->origin.Make2D() + u * (sp * 0.12f);
+			auto dropAt = [&](const Vector2D &p) -> bool {
+				float z;
+				Vector n;
+				Vector q(p.x, p.y, bot->pev->origin.z);
+				if (UTIL_PointContents(q) == CONTENTS_SOLID)
+					return false;	// (a wall, not a drop)
+				return !GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &z, &n);
+			};
+			bool dl = dropAt(base + side * 28.0f), dr = dropAt(base - side * 28.0f);
+			if (dl != dr)
+			{
+				Vector2D push = dl ? -side : side;
+				if (!dropAt(base + push * 48.0f))
+				{
+					float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+					float c = cosf(yaw), sn = sinf(yaw);
+					float wx = *forward * c + *strafe * sn, wy = *forward * sn - *strafe * c;
+					// (the part of the keys toward the edge goes, and a nudge away)
+					float toward = -(wx * push.x + wy * push.y);
+					if (toward > 0.0f)
+					{
+						wx += toward * push.x;
+						wy += toward * push.y;
+					}
+					wx += 110.0f * push.x;
+					wy += 110.0f * push.y;
+					float wl = sqrtf(wx * wx + wy * wy);
+					if (wl > 250.0f)
+					{
+						wx *= 250.0f / wl;
+						wy *= 250.0f / wl;
+					}
+					*forward = wx * c + wy * sn;
+					*strafe = wx * sn - wy * c;
+					*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+					if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+					if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+				}
+			}
 		}
 	}
 	if (!r.gapArmed || (!LsDrJumps() && !s_drTest))
