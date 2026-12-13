@@ -10423,6 +10423,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		bool below = LsDraceOn() ? DraceFloorPast(q, 800.0f, &z2, &deathBelow) : GroundBelow(q, 800.0f, &z2, &n);
 		// (Death Race: a death crate on the way down is no drop - toronto's start walkway runs over the tops of the crates in the
 		// lane below it, and runners walked off it onto them, one a round)
+		// (but a runner picked to open a wall with its life goes down onto it - the start walkway's wall crate is below its lip: M9's
+		// pick stood "held at an edge" the round out once the guard stopped deferring off the jump's line)
+		if (deathBelow && gpGlobals->time < s_run[bot->entindex()].sacrificeUntil)
+			continue;
 		if (deathBelow)
 			below = false;
 		// (Death Race: slime or lava down there is no floor that holds - held at the lip unless at a run for the jump)
