@@ -11078,6 +11078,11 @@ void CCSBot::LsDrPathTick()
 					}
 					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f) && !((q.dive || q.swim) && pev->waterlevel >= 1))
 						continue;	// (further on: not a jump)
+					// (nor from a ledge over its start: a lane through death crates is walked from its own floor, not dropped into - calle's
+					// runners on the ledge over its crate field walked off it for the lane's start below and came down on the crates, three
+					// of them skill 0.75 and up, b98)
+					if (!q.swim && !q.dive && (pev->flags & FL_ONGROUND) && GetFeetZ() - q.pts[0].z > StepHeight + 8.0f)
+						continue;
 					// (and its start in reach in a straight line - not through a wall: jailbreak_b2's runners in their cells
 					// took the lane past the post in the corridor, 120 off through the cell's bars, and walked into the bars)
 					TraceResult st;
