@@ -9951,25 +9951,6 @@ void CCSBot::LsDrPathTick()
 		}
 		r.gapArmed = true;
 		r.hopSpeed = climb ? 150.0f : r.paceCached;
-		// (Death Race: no listed pace for it and the landing a small block over a hole or a hurt - toronto's acid pads: the pace that
-		// comes down on the landing, not a full run; at 234 a runner on a pad was refused "no floor" 24 from the lip, the landing
-		// 55 behind it, and went off into the acid, M7)
-		// (and any gap no listed pace lands on - each came down by a death crate: toronto's walkway drop, 164 down to a landing 49 out
-		// between crates, was taken at a full run's 250, M8 - the pace that comes down on its landing, unless that's a full jump anyway)
-		if (LsDraceOn() && !climb && r.hopSpeed <= 0.0f && !wetEntry)
-		{
-			{
-				float dz = land.z - A->GetZ(&takeoff) - 18.0f;
-				float disc = 268.3f * 268.3f - 1600.0f * dz;
-				float dist = DotProduct((land - takeoff).Make2D(), d);
-				if (disc > 0.0f && dist > 0.0f)
-				{
-					float pace = dist / ((268.3f + sqrtf(disc)) / 800.0f) + 8.0f;
-					if (pace < 240.0f)
-						r.hopSpeed = Q_max(60.0f, pace);
-				}
-			}
-		}
 		r.climb = climb;
 		r.armedAt = now;
 		r.takeoff = takeoff;
