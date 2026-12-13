@@ -10103,6 +10103,39 @@ static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r)
 
 // Death Race: near a slime jump's lip, a command every server frame (CBot::Think), as a person's game sends - at the bots'
 // 30 a second a knife's run covers 8 units a command, and abo's runners left the lip between two of them unjumped
+// (Death Race) A runner that gave up on getting into an area for a reason that isn't the way there: frozen by a crate, held by
+// its own waits (a lane's queue, a wall of death crates, a gate), or a runner's body in front of it. That's no bad area: the
+// stock mark (x20 for 30 s) priced toronto's maze top lane - the only way through it on freeze crates - above a 6000 death wall,
+// and runners queued at its mouth took the wall and stood there in the lane's mouth (K28)
+bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || !bot || bot->m_iTeam != CT)
+		return false;
+	int idx = bot->entindex();
+	const Runner &r = s_run[idx];
+	float now = gpGlobals->time;
+	if (bot->pev->maxspeed < 100.0f || now - LsDraceHeldAt(idx) < 3.0f || now - r.laneHeldAt < 3.0f || now - r.clearLastAt < 3.0f || now < r.holdUntil + 2.0f)
+		return true;
+	Vector2D fwd = (goal - bot->pev->origin).Make2D();
+	if (!fwd.IsLengthGreaterThan(1.0f))
+		return false;
+	fwd = fwd.Normalize();
+	for (int c = 1; c <= gpGlobals->maxClients; c++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(c);
+		if (!p || p == bot || !p->IsAlive())
+			continue;
+		Vector2D rel = (p->pev->origin - bot->pev->origin).Make2D();
+		float d = rel.Length();
+		if (d < 1.0f || d > 60.0f || Q_fabs(p->pev->origin.z - bot->pev->origin.z) > 48.0f)
+			continue;
+		if (DotProduct(rel / d, fwd) > 0.3f)
+			return true;
+	}
+	return false;
+}
+
 bool LsDrFast(CBasePlayer *bot)
 {
 	using namespace LsDr;
@@ -11162,8 +11195,13 @@ void LsDrCommand()
 						sq = int(q);
 				float step = dist * ac * dc + lc;
 				total += step;
-				CONSOLE_ECHO("  %d: #%u -> #%u dist %.0f area %.2f x %.2f link %.0f = %.0f (sum %.0f)%s%s toEnd %.0f\n", k, A->GetID(), B->GetID(), dist, ac, dc, lc, step, total,
-					cl >= 0 ? (CrateLinkExtra(ia, ib) >= DRACE_WALL_COST ? " DEATH WALL" : " crate link") : "", sq >= 0 ? " lane" : "", ib >= 0 ? s_toEnd[ib] : -1.0f);
+				if (b->LsBadArea(B))
+				{
+					total += step * 19.0f;	// (the path cost's x20 on a bad area's walk, roughly)
+					step *= 20.0f;
+				}
+				CONSOLE_ECHO("  %d: #%u -> #%u dist %.0f area %.2f x %.2f link %.0f = %.0f (sum %.0f)%s%s%s toEnd %.0f\n", k, A->GetID(), B->GetID(), dist, ac, dc, lc, step, total,
+					cl >= 0 ? (CrateLinkExtra(ia, ib) >= DRACE_WALL_COST ? " DEATH WALL" : " crate link") : "", sq >= 0 ? " lane" : "", b->LsBadArea(B) ? " BAD x20" : "", ib >= 0 ? s_toEnd[ib] : -1.0f);
 			}
 		}
 		return;
@@ -11257,9 +11295,19 @@ void CCSBot::LsDrDumpPath()
 	CONSOLE_ECHO("   t %.2f armedAgo %.2f jumpedAgo %.2f hold %.2f airJump %d pathIndex %d/%d goalBy '%s' %.2f ago jumping %d\n", gpGlobals->time,
 		gpGlobals->time - r.armedAt, gpGlobals->time - r.jumpedAt, Q_max(0.0f, r.holdUntil - gpGlobals->time), LsAirJumping(idx) ? 1 : 0,
 		m_pathIndex, m_pathLength, r.goalBy, gpGlobals->time - r.goalByAt, IsJumping() ? 1 : 0);
+	if (LsDraceOn())
+	{
+		char bad[96] = "";
+		for (int i = 0; i < 4; i++)
+			if (m_lsBadAreas[i] && gpGlobals->time < m_lsBadAreaUntil[i])
+				Q_snprintf(bad + Q_strlen(bad), sizeof(bad) - Q_strlen(bad), " #%d(%.0f)", m_lsBadAreas[i]->GetID(), m_lsBadAreaUntil[i] - gpGlobals->time);
+		CONSOLE_ECHO("   dr sqLink %d sqAt %d laneHeld %.1f (last %.1f ago) clear %.1f (last %.1f ago) maxspeed %.0f sac %.1f wallLink? hurdle %d bad:%s\n", r.sqLink, r.sqAt,
+			r.laneHeldSince > 0.0f ? gpGlobals->time - r.laneHeldSince : 0.0f, gpGlobals->time - r.laneHeldAt, r.clearSince > 0.0f ? gpGlobals->time - r.clearSince : 0.0f,
+			gpGlobals->time - r.clearLastAt, pev->maxspeed, Q_max(0.0f, r.sacrificeUntil - gpGlobals->time), r.hurdle ? 1 : 0, bad);
+	}
 	for (int k = Q_max(0, m_pathIndex - 2); k < m_pathLength && k <= m_pathIndex + 5; k++)
-		CONSOLE_ECHO("   %s%d: #%d how %d pos %.0f %.0f %.0f%s\n", k == m_pathIndex ? ">" : " ", k, m_path[k].area ? m_path[k].area->GetID() : -1, int(m_path[k].how),
-			m_path[k].pos.x, m_path[k].pos.y, m_path[k].pos.z, m_path[k].ladder ? " ladder" : "");
+		CONSOLE_ECHO("   %s%d: #%d how %d pos %.0f %.0f %.0f%s%s\n", k == m_pathIndex ? ">" : " ", k, m_path[k].area ? m_path[k].area->GetID() : -1, int(m_path[k].how),
+			m_path[k].pos.x, m_path[k].pos.y, m_path[k].pos.z, m_path[k].ladder ? " ladder" : "", LsBadArea(m_path[k].area) ? " BAD" : "");
 }
 
 // ---- ls_drace -----------------------------------------------------------------------------------

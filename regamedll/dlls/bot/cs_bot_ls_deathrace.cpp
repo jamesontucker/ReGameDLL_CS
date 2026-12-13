@@ -713,6 +713,11 @@ void LsDraceHeld(int idx)
 		s_lsLife[idx].heldAt = gpGlobals->time;
 }
 
+float LsDraceHeldAt(int idx)
+{
+	return (idx >= 1 && idx <= MAX_CLIENTS) ? s_lsLife[idx].heldAt : -99.0f;
+}
+
 int LsDraceUses(int idx, int kind)
 {
 	return (idx >= 1 && idx <= MAX_CLIENTS && kind >= 0 && kind < LSC_KINDS) ? s_lsLife[idx].uses[kind] : 0;

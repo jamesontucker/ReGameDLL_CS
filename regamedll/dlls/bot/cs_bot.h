@@ -2370,6 +2370,8 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
 int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal);	// (Death Race: frozen, held, or a body in the way - no bad area)
+float LsDraceHeldAt(int idx);
 bool LsDrFast(CBasePlayer *bot);	// (Death Race: a command a frame near a slime jump's lip)
 bool LsDrDeadlySpot(const Vector &floor);	// (deathrun: a floor spot that kills - a hurt, or by a death crate)
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
