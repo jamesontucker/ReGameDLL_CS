@@ -10435,7 +10435,26 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			int w = LsDraceWater(Vector(q.x, q.y, z2 + 2.0f));
 			burns = w == CONTENTS_SLIME || w == CONTENTS_LAVA;
 		}
-		if (below && !burns && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
+		// (Death Race: a drop of more than a few steps that the path doesn't take is a fall off the way - toronto's runners went off its
+		// start ramp's side at a run, 60 down into the corner under it, and stood there jumping at its wall, M6-M10. A drop onto floor
+		// the path goes on along, or with no path, is as before)
+		bool offPath = false;
+		if (below && LsDraceOn() && bot->pev->origin.z - HalfHumanHeight - z2 > 40.0f)
+		{
+			CCSBot *cb = static_cast<CCSBot *>(bot);
+			if (cb->LsPathLength() > 0)
+			{
+				Vector at(q.x, q.y, z2 + 1.0f);
+				const CNavArea *la = TheNavAreaGrid.GetNavArea(&at, 40.0f);
+				offPath = true;
+				for (int k = Q_max(0, cb->LsPathIndex() - 1); k < cb->LsPathLength() && k <= cb->LsPathIndex() + 6; k++)
+					if (la && cb->LsPathArea(k) == la)
+						offPath = false;
+				if (!la)
+					offPath = false;
+			}
+		}
+		if (below && !burns && !offPath && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
 			continue;	// (a drop onto floor that holds: as before)
 		// (Death Race: a drop into deep water hurts nothing - abo's ledge over its pool held every runner at its edge)
 		if (below && !burns && LsDraceOn())
