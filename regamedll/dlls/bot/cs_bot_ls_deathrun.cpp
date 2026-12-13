@@ -8859,6 +8859,12 @@ int CCSBot::LsDraceRunTick()
 					// (in the air: at the crate till the godmode's on, then down onto where it lands)
 					Vector aim = god ? Vector(G.land.x, G.land.y, pev->origin.z) : G.aim;
 					LsSteer(aim);
+					// (the push the world's way in the air too, and the eyes kept on where it goes: steered by keys set at a think and
+					// turned with a view swinging to a peek, calle's leapers pushed back against their own run and fell short, b106)
+					Vector2D to = (aim - pev->origin).Make2D();
+					r.leapDir = to.IsLengthGreaterThan(1.0f) ? to.Normalize() : (G.aim - G.takeoff).Make2D().Normalize();
+					r.leapDirUntil = now + 0.2f;
+					SetLookAt("Loner-Strike: the godmode crate", god ? &G.land : &G.aim, PRIORITY_HIGH, 0.3f);
 					LsWhy(god ? "drace: down through the death crates, godmode on" : "drace: leaps at the godmode crate");
 					return 1;
 				}
@@ -13239,7 +13245,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	if (bot->pev->movetype == MOVETYPE_FLY)
 		r.ladderOffAt = now;
 	// (Death Race: a godmode leap's run - the push the world's way, the eyes on the crate; its own jump and duck kept)
-	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && ground)
+	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && (ground || r.godLeap >= 0))
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
 		float wx = r.leapDir.x * 250.0f, wy = r.leapDir.y * 250.0f;
@@ -14696,6 +14702,27 @@ bool LsDrDiving(int idx)
 }
 
 // (Death Race: a runner cutting a lane's corner toward a death crate it misjudged - LsDraceDrive gives it no berth)
+// (tests, trace 2: a Death Race runner's keys as sent, while a godmode leap or a surf climb has them - CBot::ExecuteCommand)
+void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short buttons, int msec)
+{
+	if (cv_bot_ls_trace.value <= 1.0f || !LsDraceOn() || !bot->IsBot() || bot->m_iTeam != CT)
+		return;
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	LsDr::Runner &r = LsDr::s_run[idx];
+	float now = gpGlobals->time;
+	if (now >= r.leapCtlUntil && now >= r.surfUntil)
+		return;
+	static float s_noteAt[MAX_CLIENTS + 1];
+	if (now - s_noteAt[idx] < 0.25f)
+		return;
+	s_noteAt[idx] = now;
+	static_cast<CCSBot *>(bot)->LsTraceNote(UTIL_VarArgs("drace: keys fwd %.0f side %.0f btn %d msec %d yaw %.0f vel %.0f %.0f %.0f maxspeed %.0f flags %d ground %d leapDir %.2f %.2f (%.2f s)",
+		forward, strafe, int(buttons), msec, bot->pev->v_angle.y, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z, bot->pev->maxspeed,
+		bot->pev->flags & (FL_FROZEN | FL_DUCKING), int((bot->pev->flags & FL_ONGROUND) != 0), r.leapDir.x, r.leapDir.y, r.leapDirUntil - now));
+}
+
 bool LsDrMisjudging(int idx)
 {
 	return idx >= 1 && idx <= MAX_CLIENTS && gpGlobals->time < LsDr::s_run[idx].sqMissUntil;

@@ -64,6 +64,7 @@ Vector CBot::GetAutoaimVector(float flDelta)
 
 bool LsAirFast(CBasePlayer *bot);
 bool LsDrFast(CBasePlayer *bot);	// (bot/cs_bot_ls_deathrun.cpp)
+void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short buttons, int msec);
 void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
 
 void CBot::BotThink()
@@ -353,6 +354,9 @@ void CBot::ExecuteCommand()
 		m_flPreviousCommandTime += adjustedMSec * 0.001f;
 	else
 		m_flPreviousCommandTime = gpGlobals->time;
+
+	// (Loner-Strike: tests, trace 2 - a Death Race runner's keys on a leap or a climb, bot/cs_bot_ls_deathrun.cpp)
+	LsDrKeysNote(this, botCmd.forwardmove, botCmd.sidemove, botCmd.buttons, adjustedMSec);
 
 	// Run the command
 	PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, 0, adjustedMSec);
