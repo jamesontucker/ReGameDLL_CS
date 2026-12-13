@@ -5122,6 +5122,7 @@ struct Runner
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
 	float sacrificeUntil = 0.0f;	// (Death Race) walking into a death crate of a wall nobody can open, to open it, till
+	float sacNoteAt = -9.0f;	// (trace) the last sacrifice note
 	float poolDiveAt = -9.0f;	// (Death Race) swimming for a hole in a pool's floor, last
 	float laneHeldSince = 0.0f, laneHeldAt = -9.0f;	// (Death Race) held at a lane for another, since; last held
 	float needGravUntil = 0.0f;	// (Death Race) at a wall a gravity crate jumps: one wanted, till
@@ -7481,6 +7482,11 @@ int CCSBot::LsDraceRunTick()
 							pick = c;
 						}
 					}
+					if (cv_bot_ls_trace.value > 0.0f && now - r.sacNoteAt > 5.0f)
+					{
+						r.sacNoteAt = now;
+						LsTraceNote(UTIL_VarArgs("drace: sacrifice pick %d (me %d), link %d rows %d, this wall %d, round %d", pick, idx, link, rows, s_wallSacs[link], s_sacrifices));
+					}
 					if (pick == idx)
 					{
 						s_lastSacrifice = now;
@@ -7489,6 +7495,11 @@ int CCSBot::LsDraceRunTick()
 						r.sacrificeUntil = now + 8.0f;
 						LsTraceNote("drace: walks into the wall to open it");
 					}
+				}
+				else if (stalled > 40.0f && cv_bot_ls_trace.value > 0.0f && now - r.sacNoteAt > 10.0f)
+				{
+					r.sacNoteAt = now;
+					LsTraceNote(UTIL_VarArgs("drace: no sacrifice yet - stalled %.0f, mine until %.0f (round %.0f), last %.0f ago, rows %d, this wall %d, round %d", stalled, r.sacrificeUntil, RoundStart(), now - s_lastSacrifice, rows, s_wallSacs[link], s_sacrifices));
 				}
 				if (now < r.sacrificeUntil)
 				{
