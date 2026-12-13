@@ -6939,6 +6939,8 @@ struct Runner
 	float stepUntil = 0.0f;
 	float leapLookAt = -9.0f, leapNoteAt = -9.0f;	// (Death Race) a godmode crate leap's flight last traced
 	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
+	Vector2D leapDir = Vector2D(0, 0);	// (Death Race) ...and its push, the world's way, eyes on the crate (back-pedalled for a run, then straight in)
+	float leapDirUntil = -9.0f;
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
 	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
 	Vector2D surfDir = Vector2D(0, 0);	// ...the way it pushes, in the world
@@ -8834,6 +8836,7 @@ int CCSBot::LsDraceRunTick()
 			// off on purpose, no filter letting go of its jump over the crates - calle's leaps came down where they left from, b83)
 			auto leapKeys = [&]() {
 				r.leapCtlUntil = now + 0.3f;
+				r.brakeUntil = 0.0f;
 				r.gapArmed = false;
 				r.hopSpeed = 0.0f;
 				r.slimeJump = false;
@@ -8960,10 +8963,23 @@ int CCSBot::LsDraceRunTick()
 					// (short of the takeoff: on to it; past it with neither a jump nor a run off the edge making it: back for
 					// another run at it)
 					bool atEdge = along > -6.0f;
+					// (eyes on the crate the whole time, the push the world's way: back-pedalled for the run, then straight in - turning
+					// round twice on calle's plank, runners came to its end at 200 at most, and the flight never reached the crate, b98)
+					SetLookAt("Loner-Strike: the godmode crate", &G.aim, PRIORITY_HIGH, 0.3f);
 					if (tl > 24.0f && along < -6.0f && now >= r.stepUntil)
+					{
 						LsSteer(Vector(G.takeoff.x + dir.x * 12.0f, G.takeoff.y + dir.y * 12.0f, pev->origin.z));
+						Vector2D in = (Vector2D(G.takeoff.x + dir.x * 12.0f, G.takeoff.y + dir.y * 12.0f) - pev->origin.Make2D());
+						r.leapDir = in.IsLengthGreaterThan(1.0f) ? in.Normalize() : dir;
+						r.leapDirUntil = now + 0.2f;
+					}
 					else if (now < r.stepUntil)
+					{
 						LsSteer(r.stepTo);
+						Vector2D back = (r.stepTo - pev->origin).Make2D();
+						r.leapDir = back.IsLengthGreaterThan(1.0f) ? back.Normalize() : -dir;
+						r.leapDirUntil = now + 0.2f;
+					}
 					else if (atEdge && !(going && r.leapWalkOk))
 					{
 						r.stepTo = Vector(G.takeoff.x - dir.x * 110.0f, G.takeoff.y - dir.y * 110.0f, pev->origin.z);
@@ -8976,7 +8992,11 @@ int CCSBot::LsDraceRunTick()
 						}
 					}
 					else
+					{
 						LsSteer(G.aim);
+						r.leapDir = dir;
+						r.leapDirUntil = now + 0.2f;
+					}
 					LsWhy("drace: to the edge for the godmode crate");
 					return 1;
 				}
@@ -13194,6 +13214,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	if (now < r.duckUntil && bot->m_iTeam == CT)
 		*buttons |= IN_DUCK;
+	// (Death Race: a godmode leap's run - the push the world's way, the eyes on the crate; its own jump and duck kept)
+	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && ground)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		float wx = r.leapDir.x * 250.0f, wy = r.leapDir.y * 250.0f;
+		*forward = wx * c + wy * sn;
+		*strafe = wx * sn - wy * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+	}
 	// (Death Race: a surf climb - the push held into the ramp, the world's way, whatever the eyes do; nothing else)
 	if (LsDraceOn() && now < r.surfUntil)
 	{
