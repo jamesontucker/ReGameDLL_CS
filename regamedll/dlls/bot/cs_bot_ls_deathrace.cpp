@@ -568,8 +568,21 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 				continue;
 			}
 		}
-		if (Q_min(now, soon) >= margin)
+		// (a wall, or another crate, close the other way: the berth is half the gap - kept centred between them, not held off the crate
+		// into the wall. calle's channel under the hatch passes its first slalom crate in a gap 13 wider than a body: with the full margin
+		// every runner stood north of it for the round, C152b/C156, b157)
+		float mk = margin;
+		if (now < margin)
+		{
+			TraceResult tw;
+			float look = margin - now + 2.0f;
+			UTIL_TraceHull(o, o + Vector(away.x, away.y, 0.0f) * look, ignore_monsters, human_hull, bot->edict(), &tw);
+			if (!tw.fStartSolid && tw.flFraction < 1.0f)
+				mk = Q_max(0.5f, Q_min(margin, 0.5f * (now + look * tw.flFraction)));
+		}
+		if (Q_min(now, soon) >= mk)
 			continue;
+		float margin = mk;
 		// (the part of the move toward it goes; right at it, a step away as well)
 		float toward = -(wx * away.x + wy * away.y);
 		if (toward > 0.0f)
