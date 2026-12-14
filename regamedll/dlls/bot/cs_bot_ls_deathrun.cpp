@@ -6648,6 +6648,96 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 // Death Race: leaps through godmode crates (GodLeap). A godmode crate with death crates under or round it, a floor's edge in a
 // running jump's reach of it, and floor under it a body lands on (through the death crates - the godmode's on by then - and
 // a floor that breaks): the edge's area linked to the landing's
+// Death Race: a running jump between two floors with a hurting floor (or none) between them, at any angle - the gap links above try
+// only the four sides of an area, straight out. seaside's dock shore and the slope west of it are 125 apart across a strip of shallow
+// 1000-damage sea, corner to corner (south-west), and nothing linked them: the course stopped at the shore, every runner held at its
+// edge (the scout's screens). From the near area's floor nearest the far one (backed onto dry floor), the learner's jump check along
+// that line, at its paces; a landing on the far area links it one way
+static int DraceHurtHops(size_t n)
+{
+	int made = 0;
+	s_learnHurts = s_hurts;
+	auto dryNear = [](const CNavArea *A, const Vector &toward, Vector *out) -> bool {
+		Vector p;
+		A->GetClosestPointOnArea(&toward, &p);
+		Vector c = *A->GetCenter();
+		Vector2D back = (c - p).Make2D();
+		float bl = back.Length();
+		for (float t = 0.0f; t <= Q_min(96.0f, bl) + 0.1f; t += 4.0f)
+		{
+			Vector q = bl > 1.0f ? p + Vector(back.x / bl * t, back.y / bl * t, 0.0f) : p;
+			float gz;
+			Vector gn;
+			if (!GroundBelow(Vector(q.x, q.y, A->GetZ(&q) + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+				continue;
+			*out = Vector(q.x, q.y, gz);
+			return true;
+		}
+		return false;
+	};
+	for (size_t i = 0; i < n && made < 200; i++)
+	{
+		CNavArea *A = s_areas[i];
+		const Extent *ea = A->GetExtent();
+		for (size_t j = 0; j < n; j++)
+		{
+			if (i == j)
+				continue;
+			CNavArea *B = s_areas[j];
+			const Extent *eb = B->GetExtent();
+			float dx = Q_max(0.0f, Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x)), dy = Q_max(0.0f, Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
+			if (dx * dx + dy * dy > 230.0f * 230.0f || (dx < 8.0f && dy < 8.0f) || A->IsConnected(B, NUM_DIRECTIONS))
+				continue;
+			if (Q_fabs(B->GetCenter()->z - A->GetCenter()->z) > 120.0f)
+				continue;
+			Vector pa, pb;
+			if (!dryNear(A, *B->GetCenter(), &pa) || !dryNear(B, pa, &pb) || pb.z > pa.z + 20.0f || pb.z < pa.z - 60.0f)
+				continue;
+			Vector2D d = (pb - pa).Make2D();
+			float dl = d.Length();
+			if (dl < 48.0f || dl > 230.0f)
+				continue;
+			d = d / dl;
+			// (only across a hurting floor or none: a walk is the nav's own)
+			bool over = false;
+			for (float t = 8.0f; t < dl - 8.0f && !over; t += 8.0f)
+			{
+				float gz;
+				Vector gn;
+				Vector q(pa.x + d.x * t, pa.y + d.y * t, pa.z + 40.0f);
+				over = !GroundBelow(q, 200.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+			}
+			if (!over)
+				continue;
+			Vector land, nrm;
+			bool jumped = false;
+			s_takeoffExact = true;
+			for (float sp : s_jumpPaces)
+			{
+				s_jumpSpeed = sp;
+				jumped = GapJumpVec(pa, d, true, &land, &nrm, false);
+				if (jumped)
+					break;
+			}
+			s_jumpSpeed = 0.0f;
+			s_takeoffExact = false;
+			if (!jumped)
+				continue;
+			Vector at(land.x, land.y, land.z + 8.0f);
+			CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+			if (dest != B || DeadlyAt(s_hurts, land))
+				continue;
+			A->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
+			s_out[i].push_back(int(j));
+			s_runJumps.insert(std::make_pair(A->GetID(), B->GetID()));
+			made++;
+			if (cv_bot_ls_trace.value >= 2.0f)
+				CONSOLE_ECHO("ls_drace hop: area %d -> %d over a hurting floor, %.0f from %.0f %.0f %.0f to %.0f %.0f %.0f\n", A->GetID(), B->GetID(), dl, pa.x, pa.y, pa.z, land.x, land.y, land.z);
+		}
+	}
+	return made;
+}
+
 static int DraceGodLeaps(size_t n)
 {
 	int made = 0;
@@ -7777,6 +7867,9 @@ static void Build()
 			}
 		}
 		int stepped = DraceStepLinks(n, &wet, &up, &down);
+		int hops = DraceHurtHops(n);
+		if (hops)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d jumps over a hurting floor linked (any angle)\n", hops);
 		for (CBaseEntity *pB : touchGlass)
 			pB->pev->solid = SOLID_BSP;
 		if (stepped)
