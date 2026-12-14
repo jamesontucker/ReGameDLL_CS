@@ -7225,6 +7225,8 @@ struct Runner
 	float hopTaken = 0.0f;			// the pace of the jump it's on (0: a full one)
 	float capPace = 0.0f, capUntil = 0.0f;	// (Death Race) a hop slowed to land short of death crates past its landing, for that landing
 	float hurdleRunAt = -9.0f, hurdleRunUntil = 0.0f;	// (Death Race) backing off for a run at a duck-jump, till
+	float hurBackUntil = 0.0f, hurInUntil = 0.0f;	// (Death Race, b160) backing off for a run-up at a duck-jump, then the run in, till
+	float hurHeldSince = -9.0f, hurHeldSeen = -9.0f, hurNoYieldUntil = 0.0f;	// (Death Race, b160) held behind one at a duck-jump since then
 	Vector capLand;
 	bool wasAir = false;
 	float landedAt = -9.0f;			// (down on the ground again after being in the air)
@@ -7348,6 +7350,7 @@ static void ResetBots()
 		r.sqAt = 0;
 		r.armedAt = -9.0f;
 		r.hurdle = false; r.wallHop = false;
+		r.hurBackUntil = r.hurInUntil = r.hurNoYieldUntil = 0.0f;
 		r.gateWait = -1;
 		r.goAt = 0.0f;
 		r.crateGoal = -1;
@@ -11752,6 +11755,38 @@ void CCSBot::LsDrPathTick()
 					}
 					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f) && (onWalk || (offA < 24.0f && Q_fabs(GetFeetZ() - A->GetZ(&pev->origin)) < 40.0f)))
 					{
+						// (one at a time at a ladder: one on it, or nearer its foot, goes first; the rest wait back from the foot, out of the way.
+						// Seven of calle's runners crowded the plank ladder's foot, each pushing into the others, for minutes, P160d, b160)
+						{
+							float mine = (pev->origin - ll.foot).Make2D().Length();
+							bool wait = false;
+							for (int c = 1; c <= gpGlobals->maxClients && !wait; c++)
+							{
+								CBasePlayer *p = UTIL_PlayerByIndex(c);
+								if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT)
+									continue;
+								bool onIt = p->pev->movetype == MOVETYPE_FLY && p->pev->origin.x > ll.lo.x - 40.0f && p->pev->origin.x < ll.hi.x + 40.0f
+									&& p->pev->origin.y > ll.lo.y - 40.0f && p->pev->origin.y < ll.hi.y + 40.0f && p->pev->origin.z < ll.hi.z + 40.0f;
+								float theirs = (p->pev->origin - ll.foot).Make2D().Length();
+								bool nearer = Q_fabs(p->pev->origin.z - pev->origin.z) < 40.0f && theirs < 64.0f && (theirs < mine - 2.0f || (Q_fabs(theirs - mine) <= 2.0f && c < idx));
+								wait = (onIt && pev->movetype != MOVETYPE_FLY) || nearer;
+							}
+							if (wait && mine < 160.0f)
+							{
+								r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
+								r.holdLook = ll.foot;
+								if (mine < 72.0f)
+								{
+									Vector2D aw = (pev->origin - ll.foot).Make2D();
+									aw = aw.IsLengthGreaterThan(1.0f) ? aw.Normalize() : Vector2D(1, 0);
+									r.stepTo = Vector(ll.foot.x + aw.x * 90.0f, ll.foot.y + aw.y * 90.0f, pev->origin.z);
+									r.stepUntil = now + 0.3f;
+								}
+								LsDraceHeld(idx);
+								LsWhy("drace: waits for the ladder");
+								return;
+							}
+						}
 						r.landing = ll.foot;
 						r.gapArmed = true;
 						r.tele = true;
@@ -12520,6 +12555,50 @@ void CCSBot::LsDrPathTick()
 								return;
 							}
 							r.hurdleRunUntil = 0.0f;
+						}
+					}
+					// (Death Race: one at a time at a duck-jump - another runner ahead on the same line, nearer its takeoff and not yet over the
+					// crates: held a run-up and a body back, its berth on, as a person waits a turn. calle's deck column #90: the field packed
+					// in behind the one at the takeoff, it had no room to back up for a run, crept on at 0-50 u/s and walked into #90 - about
+					// a death a screen at every skill, the rest queued 30 s. Not for long behind one that doesn't go: after 6-9 s, not for 5 s.
+					// drtest2 524288 off, b160)
+					if (LsDraceOn() && !L.wall && !Dr2Off(524288) && now >= r.hurNoYieldUntil)
+					{
+						float mine = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), dir);
+						float nearest = -1e9f;
+						if (mine > 6.0f && mine < 180.0f)
+							for (int c = 1; c <= gpGlobals->maxClients; c++)
+							{
+								CBasePlayer *p = UTIL_PlayerByIndex(c);
+								if (!p || p == this || !p->IsAlive() || p->m_iTeam != CT)
+									continue;
+								float theirs = DotProduct(takeoff.Make2D() - p->pev->origin.Make2D(), dir);
+								Vector2D rel = (p->pev->origin - pev->origin).Make2D();
+								float side = Q_fabs(rel.x * dir.y - rel.y * dir.x);
+								if (theirs < mine - 8.0f && theirs > -60.0f && side < 40.0f && Q_fabs(p->pev->origin.z - pev->origin.z) < 48.0f)
+									nearest = Q_max(nearest, theirs);
+							}
+						if (nearest > -1e8f && (mine - nearest < 110.0f || mine < 130.0f))
+						{
+							if (now - r.hurHeldSeen > 1.0f)
+								r.hurHeldSince = now;
+							r.hurHeldSeen = now;
+							if (now - r.hurHeldSince > 6.0f + 3.0f * float(entindex() % 2))
+								r.hurNoYieldUntil = now + 5.0f;
+							r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
+							r.holdLook = land;
+							r.gapArmed = false;
+							r.hurdle = false;
+							LsDraceHeld(entindex());
+							// (a step back if it's come too close: room for the one ahead to back off for its run)
+							float gz;
+							Vector gn;
+							Vector back(pev->origin.x - dir.x * 48.0f, pev->origin.y - dir.y * 48.0f, pev->origin.z);
+							if ((mine - nearest < 80.0f || mine < 100.0f) && GroundBelow(back, HalfHumanHeight + StepHeight + 4.0f, &gz, &gn) && Q_fabs(gz - L.floorZ) < 20.0f
+								&& !LsDraceNearDeath(Vector(back.x, back.y, gz), 20.0f))
+								LsSteer(back);
+							LsWhy("drace: lets one take the duck-jump first");
+							return;
 						}
 					}
 					r.gapArmed = true;
@@ -14811,6 +14890,68 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			*forward = *strafe = 0.0f;
 			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
 			return;
+		}
+		// (Death Race: a duck-jump over death crates approached as a person does, b160 - too slow near the takeoff for a flight that clears
+		// them: back off the way it came to a run-up 72 behind the takeoff (till floor or a mate behind stops it), then a straight run in at
+		// full pace with no brake before the takeoff, the flight judged from there a command at a time. calle's deck: runners stood at the
+		// takeoff at 0 u/s, the back-off of 0.45 s got them nowhere against the queue, and they crept on into crate #90; drtest2 524288 off)
+		bool hurRun = false;
+		if (LsDraceOn() && r.hurdle && !r.wallHop && !r.tele && !r.climb && !Dr2Off(524288) && now - r.jumpedAt > 0.8f)
+		{
+			if (now < r.hurBackUntil)
+			{
+				bool stop = toEdge >= 72.0f;
+				Vector behind(o.x - r.gapDir.x * 28.0f, o.y - r.gapDir.y * 28.0f, bot->pev->origin.z);
+				TraceResult tb;
+				UTIL_TraceHull(behind, behind - Vector(0, 0, 60.0f), ignore_monsters, human_hull, bot->edict(), &tb);
+				if (tb.fStartSolid || tb.flFraction >= 1.0f)
+					stop = true;
+				for (int c = 1; c <= gpGlobals->maxClients && !stop; c++)
+				{
+					CBasePlayer *p = UTIL_PlayerByIndex(c);
+					if (!p || p == bot || !p->IsAlive() || p->m_iTeam != bot->m_iTeam)
+						continue;
+					Vector2D rel = p->pev->origin.Make2D() - o;
+					float al = DotProduct(rel, r.gapDir);
+					if (al < 0.0f && al > -44.0f && Q_fabs(rel.x * r.gapDir.y - rel.y * r.gapDir.x) < 34.0f && Q_fabs(p->pev->origin.z - bot->pev->origin.z) < 48.0f)
+						stop = true;
+				}
+				if (stop)
+				{
+					r.hurBackUntil = 0.0f;
+					r.hurInUntil = now + 1.5f;
+				}
+				else
+				{
+					wish = -r.gapDir;
+					r.backUntil = r.brakeUntil = 0.0f;
+					hurRun = true;
+				}
+			}
+			else if (now >= r.hurInUntil && toEdge < 40.0f && toEdge > -30.0f && speed < 150.0f && !DraceHurdleFlies(bot, r))
+			{
+				r.hurBackUntil = now + 1.6f;
+				r.backUntil = r.brakeUntil = 0.0f;
+				wish = -r.gapDir;
+				hurRun = true;
+				if (cv_bot_ls_trace.value > 0.0f)
+					me->LsTraceNote(UTIL_VarArgs("drace: backs off for a run at the duck-jump, %.0f u/s along, %.0f to the takeoff", speed, toEdge));
+			}
+			// (the run in: straight at the takeoff, no brake for want of pace before it)
+			if (!hurRun && now < r.hurInUntil && toEdge > 4.0f)
+				r.brakeUntil = 0.0f;
+			if (hurRun)
+			{
+				float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+				float c = cosf(yaw), sn = sinf(yaw);
+				float wx = wish.x * 250.0f, wy = wish.y * 250.0f;
+				*forward = wx * c + wy * sn;
+				*strafe = wx * sn - wy * c;
+				*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+				if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+				if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+				return;
+			}
 		}
 		if ((r.slimeJump || (LsDraceOn() && !r.tele && !r.hurdle)) && !r.climb && toEdge < 14.0f && toEdge > -2.0f
 			&& speed < (r.slimeJump ? (r.hopSpeed > 249.5f ? r.hopSpeed * 0.96f : 244.0f) - 30.0f : r.hopSpeed > 0.0f ? 0.55f * r.hopSpeed : 140.0f)
