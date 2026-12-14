@@ -170,6 +170,9 @@ static EntityHandle<CBaseEntity> s_lsEnt[LS_MODE_ENTS];
 static float s_lsEntThreat[LS_MODE_ENTS];
 static int s_lsEntCount = 0;
 // the mode enemies alive now, looked up a few times a second for every bot at once
+// Last Stand: the way in each defender watches (ls_mode lane: gm_laststand gives a holder its gate), till then (0 none)
+static Vector s_lsLstLane[MAX_CLIENTS + 1];
+static float s_lsLstLaneUntil[MAX_CLIENTS + 1];
 static EntityHandle<CBaseEntity> s_lsTarget[LS_MODE_TARGETS];
 static float s_lsTargetThreat[LS_MODE_TARGETS];
 static int s_lsTargetCount = 0;
@@ -357,6 +360,8 @@ static void LsModeReset(bool all, bool bots = true)
 	s_lsNoBuy = false;
 	if (bots)
 		LsModeClearBotGoals(0, 0);
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_lsLstLaneUntil[i] = 0.0f;
 	if (all)
 	{
 		s_lsModeId[0] = '\0';
@@ -391,9 +396,29 @@ bool LsLastStand()
 	return !Q_stricmp(s_lsModeId, "laststand");
 }
 
-// Last Stand reloads, as a line of defenders does it: never everyone at once. Dry: a reload (or
-// the pistol, one right on it); low with the nearest a way off and no one near by already
-// reloading: topped up now, in the gap; otherwise the gun stays up while a neighbour reloads
+// Last Stand defenders as a ZP holdout plays them (bot_ls_lst_defend, bits): 1 a creature pushing in is kept off -
+// backing away as it's shot (a step clear behind: no wall, no drop, no other creature; inside its post), a step
+// to the side when the back is blocked; 2 lanes - a holder keeps its eyes on its own gate (ls_mode lane), and in a
+// fight others are already in, glances back at it now and then; 4 the line's reloads - staggered (a reload in
+// a gap, or while the one beside it is firing; dry with one close or with the one beside it reloading too, the
+// pistol), and the ones beside a reloading defender take the creatures coming at it first. Each scales with skill
+// and personality: the newer ones back off late and clumsily, get tunnel vision and reload when the gun's dry.
+// 0: as before (a short step back, a reload in a gap)
+cvar_t cv_bot_ls_lst_defend = { "bot_ls_lst_defend", "7", FCVAR_SERVER, 7.0f, nullptr };
+
+static bool LsLstDefend(int bit)
+{
+	return (int(cv_bot_ls_lst_defend.value) & bit) && LsLastStand();
+}
+
+// (tests: how often each of it happened this map - ls_mode lststats)
+enum { LLS_BACK, LLS_SIDE, LLS_GLANCE, LLS_LANE_TAKE, LLS_RELOAD_GAP, LLS_RELOAD_COVERED, LLS_RELOAD_DRY, LLS_PISTOL, LLS_COVER_PICK,
+	LLS_G_TRAIT, LLS_G_NEAR, LLS_G_ONLANE, LLS_G_ALONE, LLS_COUNT };
+static int s_lsLstStat[LLS_COUNT];
+static const char *s_lsLstStatName[LLS_COUNT] = { "back steps", "side steps", "glances at its gate", "taken off its gate", "reloads in a gap",
+	"reloads covered", "reloads dry", "pistol instead", "picks covering a reload", "no glance: tunnel vision", "no glance: close",
+	"no glance: on its way", "no glance: nobody else on it" };
+
 static float s_lsLstReloadUntil[MAX_CLIENTS + 1];
 
 static bool LsLstMateReloading(CCSBot *me, float within)
@@ -413,10 +438,95 @@ static bool LsLstMateReloading(CCSBot *me, float within)
 	return false;
 }
 
+// shooting a mode enemy (a creature) now, with a clear line to it
+bool CCSBot::LsModeFiringAt() const
+{
+	return const_cast<EntityHandle<CBaseEntity> &>(m_lsModeTarget).IsValid() && gpGlobals->time - m_lsModeSawAt < 0.6f && !m_lsModeShotBlocked;
+}
+
+// Someone on its side near by keeping the creatures busy: firing at one and not reloading (people by their
+// trigger). *mateReloading: one near by reloading (or just started)
+static bool LsLstCovered(CCSBot *me, bool *mateReloading)
+{
+	float now = gpGlobals->time;
+	bool covered = false;
+	*mateReloading = false;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (!pPlayer || pPlayer == me || !pPlayer->IsAlive() || pPlayer->m_iTeam != me->m_iTeam
+			|| (pPlayer->pev->origin - me->pev->origin).IsLengthGreaterThan(600.0f))
+			continue;
+		CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(pPlayer->m_pActiveItem);
+		bool reloading = (pGun && pGun->m_fInReload) || now < s_lsLstReloadUntil[i];
+		if (reloading)
+			*mateReloading = true;
+		bool firing = pPlayer->IsBot() ? static_cast<CCSBot *>(pPlayer)->LsModeFiringAt() : (pPlayer->pev->button & IN_ATTACK) != 0;
+		if (firing && !reloading)
+			covered = true;
+	}
+	return covered;
+}
+
+static bool LsModeTargetOk(CBaseEntity *pEntity);
+
+// the nearest live creature to a spot (any of the mode's enemies)
+static float LsLstNearest(const Vector &at)
+{
+	float best = 99999.0f;
+	for (int k = 0; k < s_lsTargetCount; k++)
+	{
+		CBaseEntity *pEntity = s_lsTarget[k];
+		if (LsModeTargetOk(pEntity))
+			best = Q_min(best, float((pEntity->pev->origin - at).Length()));
+	}
+	return best;
+}
+
+// a live mode enemy (a creature) within that of it
+bool CCSBot::LsModeEnemyWithin(float range) const
+{
+	return LsLstNearest(pev->origin) < range;
+}
+
+// Last Stand reloads, as a line of defenders does it: never everyone at once. Dry: a reload (or the pistol, one
+// right on it - or the one beside it reloading already with nobody firing); low, with the creatures a way off or
+// the one beside it firing: topped up now, in the gap; otherwise the gun stays up while a neighbour reloads.
+// (bot_ls_lst_defend 4; the newer ones - unless their nature says otherwise - just reload when it's dry or low)
 bool CCSBot::LsLstReload()
 {
 	float now = gpGlobals->time;
-	if (IsActiveWeaponReloading() || IsUsingGrenade() || IsUsingKnife() || !GetActiveWeapon())
+	if (IsActiveWeaponReloading() || IsUsingGrenade() || !GetActiveWeapon())
+		return false;
+	bool line = LsLstDefend(4) && (LsSkill() >= 0.3f || LsTrait(314) > 0.6f);
+	// (on the pistol while the main gun still has rounds: back to it - straight away with its clip loaded and none right
+	// on it; with the clip dry, to reload it once none is close or the one beside it is firing, or the pistol's dry too.
+	// The pistol kept was a quarter to a third of the defenders' wave time, nine in ten with the main gun still loaded)
+	CBasePlayerWeapon *pMain = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]);
+	CBasePlayerWeapon *pSide = static_cast<CBasePlayerWeapon *>(m_rgpPlayerItems[PISTOL_SLOT]);
+	// (a swap takes a moment to draw: none again straight after one - a dry pistol and a dry main gun swapped back and
+	// forth a few thousand times a stand, neither fired nor reloaded)
+	bool swapped = now - m_lsLstSwapAt < 1.6f;
+	// (everyone goes back to the main gun in the end: the newer ones later, once the creatures are further off)
+	bool newer = !line;
+	if (LsLstDefend(4) && IsUsingPistol() && pMain && !IsPrimaryWeaponEmpty() && !swapped && !(newer && now - m_lsLstSwapAt < 3.5f))
+	{
+		float nearest = LsLstNearest(pev->origin);
+		bool back = pMain->m_iClip > 0 ? nearest > (newer ? 420.0f : 260.0f) : (nearest > (newer ? 650.0f : 500.0f) || IsActiveWeaponClipEmpty());
+		if (!back && !newer && pMain->m_iClip <= 0 && nearest > 340.0f)
+		{
+			bool mateReloading;
+			back = LsLstCovered(this, &mateReloading) && !mateReloading;
+		}
+		if (back)
+		{
+			EquipBestWeapon(MUST_EQUIP);
+			m_lsLstSwapAt = now;
+			LsWhy("last stand: the main gun again");
+			return true;
+		}
+	}
+	if (IsUsingKnife())
 		return false;
 	// (only in a fight with creatures: a quiet moment is the stock habit's)
 	if (now - m_lsModeSawAt > 4.0f)
@@ -425,32 +535,296 @@ bool CCSBot::LsLstReload()
 	float near = pNear ? (pNear->pev->origin - pev->origin).Length() : 1500.0f;
 	bool empty = IsActiveWeaponClipEmpty();
 	float ratio = GetActiveWeaponAmmoRatio();
+	float skill = LsSkill();
+	if (!line)
+	{
+		if (empty)
+		{
+			if (near < 220.0f && !IsUsingPistol() && !IsPistolEmpty() && skill > 0.3f
+				&& !(LsLstDefend(4) && (swapped || !pSide || pSide->m_iClip <= 0)))
+			{
+				EquipPistol();
+				m_lsLstSwapAt = now;
+				LsWhy("last stand: dry with one close: the pistol");
+				return true;
+			}
+			Reload();
+			s_lsLstReloadUntil[entindex()] = now + 2.5f;
+			LsWhy("last stand: reloading");
+			return true;
+		}
+		if (ratio < 0.4f && near > 450.0f && !LsLstMateReloading(this, 800.0f))
+		{
+			Reload();
+			s_lsLstReloadUntil[entindex()] = now + 2.5f;
+			LsWhy("last stand: reloading in a gap");
+			return true;
+		}
+		return true;
+	}
+	float nearest = Q_min(near, LsLstNearest(pev->origin));
+	bool mateReloading;
+	bool covered = LsLstCovered(this, &mateReloading);
+	// (the pistol only with rounds in it, ready: not a dry one to swap to, nor straight after a swap)
+	bool pistol = !IsUsingPistol() && pSide && pSide->m_iClip > 0 && !swapped;
+	CBasePlayerWeapon *pGun = GetActiveWeapon();
+	float reloadSecs = (pGun && pGun->m_iId == WEAPON_M249) ? 4.7f : 3.0f;
 	if (empty)
 	{
-		if (near < 220.0f && !IsUsingPistol() && !IsPistolEmpty() && LsSkill() > 0.3f)
+		// (never a reload with one on top of it; with the one beside it already reloading and nobody firing, the
+		// line isn't left without a gun up either)
+		if (pistol && (nearest < 220.0f + 100.0f * skill || (mateReloading && !covered && nearest < 400.0f)))
 		{
 			EquipPistol();
-			LsWhy("last stand: dry with one close: the pistol");
+			m_lsLstSwapAt = now;
+			LsWhy(mateReloading ? "last stand: dry, the one beside me reloading: the pistol" : "last stand: dry with one close: the pistol");
+			s_lsLstStat[LLS_PISTOL]++;
 			return true;
 		}
 		Reload();
-		s_lsLstReloadUntil[entindex()] = now + 2.5f;
-		LsWhy("last stand: reloading");
+		s_lsLstReloadUntil[entindex()] = now + reloadSecs;
+		LsWhy(covered ? "last stand: reloading, covered" : "last stand: reloading");
+		s_lsLstStat[LLS_RELOAD_DRY]++;
 		return true;
 	}
-	if (ratio < 0.4f && near > 450.0f && !LsLstMateReloading(this, 800.0f))
+	// (a reload in a gap while the one beside it keeps them busy, or with the nearest further off than it comes in
+	// the time a reload takes - topped up before the next one comes, not run dry with it on top)
+	if ((covered && !mateReloading && ratio < 0.5f && nearest > 450.0f)
+		|| (ratio < 0.4f && nearest > Q_min(reloadSecs * 160.0f + 150.0f, 800.0f) && !mateReloading))
 	{
 		Reload();
-		s_lsLstReloadUntil[entindex()] = now + 2.5f;
-		LsWhy("last stand: reloading in a gap");
+		s_lsLstReloadUntil[entindex()] = now + reloadSecs;
+		LsWhy(covered ? "last stand: reloading while covered" : "last stand: reloading in a gap");
+		s_lsLstStat[covered ? LLS_RELOAD_COVERED : LLS_RELOAD_GAP]++;
 		return true;
 	}
 	return true;
 }
 
+// ---- lanes (bot_ls_lst_defend 2) ----
+
+// on the way in it watches: by its lane's spot (a gate), or within 40 degrees of the line out to it
+static bool LsLstOnLane(int bot, const Vector &from, const Vector &pos)
+{
+	const Vector &lane = s_lsLstLane[bot];
+	if ((pos - lane).Make2D().IsLengthLessThan(350.0f))
+		return true;
+	Vector a = lane - from, b = pos - from;
+	a.z = b.z = 0.0f;
+	float la = a.Length(), lb = b.Length();
+	if (la < 1.0f || lb < 1.0f || lb > la + 900.0f)
+		return false;
+	return DotProduct(a, b) / (la * lb) > 0.77f;
+}
+
+static bool LsLstHasLane(int bot)
+{
+	return s_lsLstLaneUntil[bot] > 0.0f && gpGlobals->time < s_lsLstLaneUntil[bot];
+}
+
+// Nothing in sight: a holder's eyes on its own gate, with a look round now and then (the newer ones longer)
+void CCSBot::LsLstLaneIdle()
+{
+	int me = entindex();
+	if (!LsLstDefend(2) || !LsLstHasLane(me) || IsBlind() || IsEnemyVisible() || m_isWaitingToTossGrenade || LsNadeBusy())
+		return;
+	int g = LsModeGoalNow();
+	if (g != LS_GOAL_DEFEND && g != LS_GOAL_CAPTURE)
+		return;
+	float now = gpGlobals->time;
+	if (now - m_lsModeSawAt < 1.0f)
+		return;
+	float skill = LsSkill();
+	if (now >= m_lsLstWanderAt)
+	{
+		m_lsLstWanderAt = now + RANDOM_FLOAT(5.0f, 10.0f);
+		m_lsLstWanderUntil = now + RANDOM_FLOAT(0.8f, 2.0f) * (1.5f - skill);
+	}
+	if (now < m_lsLstWanderUntil)
+		return;
+	Vector eye = s_lsLstLane[me] + Vector(0, 0, 40.0f);
+	SetLookAt("last stand: my gate", &eye, PRIORITY_MEDIUM, 0.8f, false, 10.0f);
+}
+
+// In a fight: others already on its creature, and that one not on its way nor close - a look back at its own gate
+// now and then (the one walking in unwatched while everyone shoots the same creature is what breaks a line). While
+// it glances (true) the view is the glance's; at its end a creature coming in its way is the one it takes
+bool CCSBot::LsLstGlance(CBaseEntity *pTarget)
+{
+	int me = entindex();
+	if (!LsLstDefend(2) || !LsLstHasLane(me) || IsBlind())
+		return false;
+	float now = gpGlobals->time;
+	if (now < m_lsLstGlanceUntil)
+	{
+		if (now < m_lsLstGlanceUntil - 0.15f)
+			return true;
+		// (the glance's end: one coming in this way, in view now?)
+		m_lsLstGlanceUntil = 0.0f;
+		CBaseEntity *pBest = nullptr;
+		float best = 1500.0f;
+		int traces = 0;
+		for (int k = 0; k < s_lsTargetCount && traces < 6; k++)
+		{
+			CBaseEntity *pEntity = s_lsTarget[k];
+			if (!LsModeTargetOk(pEntity) || pEntity == pTarget)
+				continue;
+			float d = (pEntity->pev->origin - pev->origin).Length();
+			Vector seen;
+			if (d < best && LsLstOnLane(me, pev->origin, pEntity->pev->origin) && LsModeSees(pEntity, true, &seen, &traces))
+			{
+				best = d;
+				pBest = pEntity;
+			}
+		}
+		if (pBest)
+		{
+			m_lsModeTarget = pBest;
+			m_lsModeScanAt = now + 0.5f;
+			LsWhy("last stand: one coming in my way");
+			s_lsLstStat[LLS_LANE_TAKE]++;
+		}
+		return false;
+	}
+	if (now < m_lsLstGlanceAt)
+		return false;
+	float skill = LsSkill();
+	m_lsLstGlanceAt = now + RANDOM_FLOAT(0.7f, 1.4f) * (1.8f - 1.2f * skill) + 0.6f;
+	// (tunnel vision: the newer ones rarely look away from what they're shooting)
+	if (LsTrait(315) > 0.25f + 0.7f * skill)
+	{
+		s_lsLstStat[LLS_G_TRAIT]++;
+		return false;
+	}
+	if ((pTarget->pev->origin - pev->origin).IsLengthLessThan(320.0f))
+	{
+		s_lsLstStat[LLS_G_NEAR]++;
+		return false;
+	}
+	if (LsLstOnLane(me, pev->origin, pTarget->pev->origin))
+	{
+		s_lsLstStat[LLS_G_ONLANE]++;
+		return false;
+	}
+	int on = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (!pPlayer || pPlayer == this || !pPlayer->IsAlive() || !pPlayer->IsBot() || pPlayer->m_iTeam != m_iTeam)
+			continue;
+		CCSBot *pMate = static_cast<CCSBot *>(pPlayer);
+		if (pMate->m_lsModeTarget == pTarget && pMate->LsModeFiringAt())
+			on++;
+	}
+	if (on < 1)
+	{
+		s_lsLstStat[LLS_G_ALONE]++;
+		return false;
+	}
+	Vector eye = s_lsLstLane[me] + Vector(0, 0, 40.0f);
+	LsUrgentTurn(eye, RANDOM_FLOAT(0.3f, 0.5f), nullptr);
+	m_lsLstGlanceUntil = now + 0.55f;
+	LsWhy("last stand: a look back at my gate");
+	s_lsLstStat[LLS_GLANCE]++;
+	return true;
+}
+
+// ---- keeping them off (bot_ls_lst_defend 1) ----
+
+// a step that way is open floor: no wall, no drop, no creature where it lands
+static bool LsLstStepClear(CCSBot *me, const Vector &dir, CBaseEntity *pFrom)
+{
+	Vector to = me->pev->origin + dir * 64.0f;
+	TraceResult tr;
+	UTIL_TraceHull(me->pev->origin, to, ignore_monsters, head_hull, ENT(me->pev), &tr);
+	if (tr.flFraction < 1.0f)
+		return false;
+	for (int k = 0; k < s_lsTargetCount; k++)
+	{
+		CBaseEntity *pEntity = s_lsTarget[k];
+		if (pEntity != pFrom && LsModeTargetOk(pEntity) && (pEntity->pev->origin - to).IsLengthLessThan(150.0f))
+			return false;
+	}
+	CNavArea *area = TheNavAreaGrid.GetNavArea(&to);
+	return area && area->GetZ(&to) > me->GetFeetZ() - 36.0f;
+}
+
+// Backing off as it shoots (still facing it: keys back and to the side, never a turn of its back): a clear step
+// back; now and then a side step with it; the back blocked, a side; a post it holds is kept (at its edge the
+// step bends in toward it). The newer ones just back away, wall or no wall
+void CCSBot::LsLstBackStep()
+{
+	CBaseEntity *pFrom = m_lsModeTarget;
+	Vector from = pFrom ? pFrom->pev->origin : m_lsModeBackFrom;
+	if (LsSkill() < 0.25f && LsTrait(316) < 0.5f)
+	{
+		MoveAwayFromPosition(&from);
+		return;
+	}
+	float now = gpGlobals->time;
+	Vector away = pev->origin - from;
+	away.z = 0.0f;
+	if (away.IsLengthLessThan(1.0f))
+		return;
+	away = away.Normalize();
+	Vector left(-away.y, away.x, 0.0f);
+	if (now >= m_lsLstSideUntil)
+	{
+		m_lsLstSideUntil = now + RANDOM_FLOAT(0.6f, 1.2f);
+		m_lsLstSideLeft = RANDOM_FLOAT(0.0f, 1.0f) < 0.5f;
+	}
+	// (a post: near its edge, back bends in toward the middle)
+	Vector want = away;
+	if (m_lsModeGoalOn >= 0)
+	{
+		const LsModeGoal &g = m_lsModeGoal[m_lsModeGoalOn];
+		if ((g.kind == LS_GOAL_DEFEND || g.kind == LS_GOAL_CAPTURE) && g.radius > 0.0f)
+		{
+			float mine = (pev->origin - g.at).Make2D().Length(), edge = Q_max(g.radius, 64.0f);
+			if (mine > 0.6f * edge)
+			{
+				Vector in = g.at - pev->origin;
+				in.z = 0.0f;
+				in = in.IsLengthLessThan(1.0f) ? away : in.Normalize();
+				float pull = Q_min(1.0f, (mine - 0.6f * edge) / (0.6f * edge));
+				want = (away * (1.0f - pull) + in * (pull + 0.01f)).Normalize();
+			}
+		}
+	}
+	float back = DotProduct(want, away), side = DotProduct(want, left);
+	bool moved = false;
+	if (back > 0.3f && LsLstStepClear(this, away, pFrom))
+	{
+		MoveBackward();
+		moved = true;
+		s_lsLstStat[LLS_BACK]++;
+	}
+	bool stepSide = side > 0.3f || side < -0.3f || (moved && RANDOM_FLOAT(0.0f, 1.0f) < 0.35f);
+	bool goLeft = side > 0.3f ? true : side < -0.3f ? false : m_lsLstSideLeft;
+	if (stepSide || !moved)
+	{
+		s_lsLstStat[LLS_SIDE]++;
+		if (LsLstStepClear(this, goLeft ? left : -left, pFrom))
+		{
+			if (goLeft)
+				StrafeLeft();
+			else
+				StrafeRight();
+		}
+		else if (!moved && LsLstStepClear(this, goLeft ? -left : left, pFrom))
+		{
+			if (goLeft)
+				StrafeRight();
+			else
+				StrafeLeft();
+		}
+	}
+}
+
 void LsModeMapStart()
 {
 	LsModeReset(true, false);
+	Q_memset(s_lsLstStat, 0, sizeof(s_lsLstStat));
 	s_lsTargetsAt = 0.0f;
 }
 
@@ -1185,7 +1559,33 @@ static bool LsLstKeepOff(CCSBot *me, CBaseEntity *pTarget, float gap, bool reach
 		return gap < t->blastRadius * 0.8f && Q_fabs(pTarget->pev->origin.z - me->pev->origin.z) < t->blastRadius * 0.4f;
 	if (t->attack != LSA_MELEE || !reachable)
 		return false;
-	return gap < 190.0f + 130.0f * me->LsSkill() + 60.0f * (1.0f - me->LsAggro()) && me->LsAggro() < 0.95f;
+	float keep = 190.0f + 130.0f * me->LsSkill() + 60.0f * (1.0f - me->LsAggro());
+	if (LsLstDefend(1))
+	{
+		// (pushing in: more room with the clip low or a reload on, and with a crowd of them coming - the better ones
+		// read that sooner; one standing off, or going the other way, isn't backed from at range)
+		float clip = me->GetActiveWeaponAmmoRatio();
+		float lean = 0.5f + 0.5f * me->LsSkill();
+		if (me->IsActiveWeaponReloading())
+			keep *= 1.0f + 0.4f * lean;
+		else if (clip < 0.25f)
+			keep *= 1.0f + 0.3f * lean;
+		int coming = 0;
+		for (int k = 0; k < s_lsTargetCount; k++)
+		{
+			CBaseEntity *pEntity = s_lsTarget[k];
+			if (LsModeTargetOk(pEntity) && (pEntity->pev->origin - me->pev->origin).IsLengthLessThan(700.0f))
+				coming++;
+		}
+		if (coming >= 3)
+			keep += 60.0f * lean;
+		Vector toMe = me->pev->origin - pTarget->pev->origin;
+		toMe.z = 0.0f;
+		float closing = toMe.IsLengthLessThan(1.0f) ? 0.0f : DotProduct(Vector(pTarget->pev->velocity.x, pTarget->pev->velocity.y, 0.0f), toMe.Normalize());
+		if (closing < 40.0f && gap > 130.0f)
+			keep = Q_min(keep, 160.0f);
+	}
+	return gap < keep && me->LsAggro() < 0.95f;
 }
 
 // No player enemy in sight, but a creature (an entity of a class the mode named) is: it gets
@@ -1234,6 +1634,21 @@ bool CCSBot::LsModeShootTick()
 		CBaseEntity *pBest = nullptr;
 		float bestScore = 0.0f;
 		int traces = 0;
+		// (Last Stand: the ones beside it reloading - a creature coming at one of them is taken first; and its own gate)
+		Vector reloaders[4];
+		int nReload = 0;
+		bool bestForMate = false;
+		bool cover = LsLstDefend(4) && LsSkill() >= 0.25f, lane = LsLstDefend(2) && LsLstHasLane(entindex());
+		if (cover)
+			for (int i = 1; i <= gpGlobals->maxClients && nReload < 4; i++)
+			{
+				CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+				if (!pPlayer || pPlayer == this || !pPlayer->IsAlive() || pPlayer->m_iTeam != m_iTeam || (pPlayer->pev->origin - pev->origin).IsLengthGreaterThan(700.0f))
+					continue;
+				CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(pPlayer->m_pActiveItem);
+				if ((pGun && pGun->m_fInReload) || now < s_lsLstReloadUntil[i])
+					reloaders[nReload++] = pPlayer->pev->origin;
+			}
 		for (int n = 0; n < count && traces < 4; n++)
 		{
 			int k = order[n];
@@ -1247,19 +1662,37 @@ bool CCSBot::LsModeShootTick()
 			if (!LsModeSees(pEntity, !sensed, &seen, &traces))
 				continue;
 			float score = s_lsTargetThreat[k] / Q_max(ranges[n], 100.0f);
+			bool forMate = false;
+			for (int r = 0; r < nReload; r++)
+				if ((pEntity->pev->origin - reloaders[r]).IsLengthLessThan(450.0f))
+				{
+					score *= 1.4f + 0.8f * LsSkill();
+					forMate = true;
+					break;
+				}
+			if (lane && LsLstOnLane(entindex(), pev->origin, pEntity->pev->origin))
+				score *= 1.2f + 0.5f * LsSkill();
 			if (score > bestScore)
 			{
 				bestScore = score;
 				pBest = pEntity;
+				bestForMate = forMate;
 			}
 		}
 		if (pBest && pBest != pTarget)
+		{
 			LsWhy("mode enemy");
+			if (bestForMate)
+				s_lsLstStat[LLS_COVER_PICK]++;
+		}
 		m_lsModeTarget = pBest;
 		pTarget = pBest;
 	}
 	if (!pTarget)
+	{
+		LsLstLaneIdle();
 		return false;
+	}
 
 	Vector pos;
 	int traces = 0;
@@ -1274,6 +1707,23 @@ bool CCSBot::LsModeShootTick()
 	// a gun up (not the knife or a grenade, if it has one)
 	if ((IsUsingKnife() || IsUsingGrenade()) && !LsKnifeOnly())
 		EquipBestWeapon(true);
+
+	// (a look back at its gate this moment: the view is the glance's, the trigger off; at its end it may have
+	// taken one coming in that way)
+	if (LsLastStand())
+	{
+		CBaseEntity *pBefore = pTarget;
+		if (LsLstGlance(pTarget))
+			return true;
+		pTarget = m_lsModeTarget;
+		if (!pTarget)
+			return false;
+		if (pTarget != pBefore && !LsModeSees(pTarget, false, &pos, &traces))
+		{
+			m_lsModeTarget = nullptr;
+			return false;
+		}
+	}
 
 	SetLookAt("Loner-Strike: mode enemy", &pos, PRIORITY_HIGH, 0.5f, false, 3.0f);
 
@@ -3453,7 +3903,12 @@ void CCSBot::LsModePostUpdate()
 	else if (!still && step)
 		MoveTowardsPosition(&m_lsModeStepTo);
 	else if (!still && back)
-		MoveAwayFromPosition(&m_lsModeBackFrom);
+	{
+		if (LsLstDefend(1))
+			LsLstBackStep();
+		else
+			MoveAwayFromPosition(&m_lsModeBackFrom);
+	}
 	if (m_lsModePressed & 1)
 		PrimaryAttack();
 	if (m_lsModePressed & 2)
@@ -3505,6 +3960,9 @@ static void LsModeStatus()
 		if (!pPlayer->IsBot())
 			continue;
 		CCSBot *pBot = static_cast<CCSBot *>(pPlayer);
+		if (LsLstHasLane(i))
+			CONSOLE_ECHO("  %d %s: lane %.0f %.0f %.0f, %.0fs left\n", i, STRING(pPlayer->pev->netname), s_lsLstLane[i].x, s_lsLstLane[i].y, s_lsLstLane[i].z,
+				s_lsLstLaneUntil[i] - now);
 		for (int g = 0; g < CCSBot::LS_MODE_GOALS; g++)
 		{
 			const CCSBot::LsModeGoal &goal = pBot->LsModeGoalAt(g);
@@ -3745,6 +4203,45 @@ void Bot_LsModeCommand()
 		return;
 	}
 	// goal_clear <who> [kind | ent]
+	// lane <who> <x> <y> <z> [secs]: the way in a defender watches (Last Stand: its gate) - its eyes there while
+	// nothing's in sight, a look back at it mid-fight, the creatures coming in by it first; lane <who> -: none
+	if (FStrEq(what, "lane"))
+	{
+		int n = LsModeWho(CMD_ARGV(2), who, true);
+		if (FStrEq(CMD_ARGV(3), "-"))
+		{
+			for (int i = 0; i < n; i++)
+				s_lsLstLaneUntil[who[i]] = 0.0f;
+			return;
+		}
+		if (CMD_ARGC() < 6)
+		{
+			CONSOLE_ECHO("ls_mode lane <who> <x> <y> <z> [secs] | lane <who> -\n");
+			return;
+		}
+		Vector at(LsModeArg(3), LsModeArg(4), LsModeArg(5));
+		float secs = LsModeArg(6, 60.0f);
+		if (LsModeBadArgs())
+			return;
+		for (int i = 0; i < n; i++)
+		{
+			s_lsLstLane[who[i]] = at;
+			s_lsLstLaneUntil[who[i]] = gpGlobals->time + Q_min(Q_max(secs, 1.0f), 600.0f);
+		}
+		return;
+	}
+	// lststats: what the Last Stand defenders did this map (bot_ls_lst_defend; tests)
+	if (FStrEq(what, "lststats"))
+	{
+		int lanes = 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+			lanes += LsLstHasLane(i) ? 1 : 0;
+		CONSOLE_ECHO("ls_mode lststats (bot_ls_lst_defend %d, %d with a lane now):", int(cv_bot_ls_lst_defend.value), lanes);
+		for (int i = 0; i < LLS_COUNT; i++)
+			CONSOLE_ECHO(" %s %d;", s_lsLstStatName[i], s_lsLstStat[i]);
+		CONSOLE_ECHO("\n");
+		return;
+	}
 	if (FStrEq(what, "goal_clear"))
 	{
 		int kind = LsModeGoalKind(CMD_ARGV(3));

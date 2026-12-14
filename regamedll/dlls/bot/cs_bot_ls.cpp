@@ -224,6 +224,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_fence);
 	CVAR_REGISTER(&cv_bot_ls_soccer);	// (cs_bot_ls_soccer.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hack_test);	// (cs_bot_ls_hack.cpp)
+	CVAR_REGISTER(&cv_bot_ls_lst_defend);	// (cs_bot_ls_modes.cpp)
 	LsHintsRegister();	// (cs_bot_ls_hints.cpp: bot_ls_hints)
 	LsDoctrineRegister();	// (cs_bot_ls_doctrine.cpp: bot_ls_doctrine)
 	LsHumanRegister();	// (cs_bot_ls_human.cpp: bot_ls_human)

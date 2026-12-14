@@ -2084,6 +2084,11 @@ private:
 	float m_lsModeCoverAt = 0.0f;					// next "hurt: to cover" allowed
 	Vector m_lsModeBackFrom;						// backing off from a creature close up...
 	float m_lsModeBackUntil = 0.0f;					// ...till then
+	float m_lsLstWanderAt = 0.0f, m_lsLstWanderUntil = 0.0f;	// Last Stand lanes: a look round from its gate
+	float m_lsLstGlanceAt = 0.0f, m_lsLstGlanceUntil = 0.0f;	// ...a look back at it mid-fight
+	float m_lsLstSideUntil = 0.0f;					// backing off: the side step's way kept till then
+	float m_lsLstSwapAt = -100.0f;					// Last Stand: its last swap between the pistol and the main gun
+	bool m_lsLstSideLeft = false;
 	float m_lsModePushUntil = 0.0f;					// out pushing (or tagging along) till then: the station waits
 	float m_lsModePushAt = 0.0f;					// next push roll
 	bool LsModeShootTick();							// a mode enemy (a creature) in sight: shoot it (true: it is)
@@ -2155,6 +2160,11 @@ public:
 	bool LsZpFacing(CBasePlayer *pEnemy);			// a human with that zombie close: it never turns its back on it
 	bool LsZpReload();								// ReloadCheck, a human: staggered with its partners (true: decided here)
 	bool LsLstReload();								// ReloadCheck, Last Stand: staggered with the defenders near by (true: decided here)
+	bool LsModeFiringAt() const;					// shooting a mode enemy (a creature) now, a clear line to it
+	bool LsModeEnemyWithin(float range) const;		// a live mode enemy (a creature) that close
+	void LsLstLaneIdle();							// Last Stand: nothing in sight, eyes on its own gate (bot_ls_lst_defend 2)
+	bool LsLstGlance(CBaseEntity *pTarget);			// ...mid-fight, a look back at it now and then (true: glancing now)
+	void LsLstBackStep();							// ...backing off a creature as it shoots: a clear step, inside its post (bot_ls_lst_defend 1)
 	void LsLstNades();								// Last Stand: an HE into a pack of creatures (cs_bot_ls_nades.cpp)
 	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
 	// Loner-Strike Zombie Escape (cs_bot_ls_ze.cpp, ls_mode ze): the humans' run for the escape
@@ -2567,6 +2577,7 @@ int LsMapLean();						// +1 a long map (rifles, AWPs), -1 a close one (SMGs, sho
 void LsExposurePoint(const CNavArea *area, int point, Vector *out);	// one of 9 across it (the outer ones by its edges), on the floor
 bool LsMatch();
 bool LsSolo();
+extern cvar_t cv_bot_ls_lst_defend;					// Last Stand defenders: 1 keep off, 2 lanes, 4 reloads (cs_bot_ls_modes.cpp)
 bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): its defenders' extras
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
