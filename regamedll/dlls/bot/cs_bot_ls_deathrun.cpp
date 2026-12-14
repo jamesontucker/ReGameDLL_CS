@@ -8974,8 +8974,13 @@ int CCSBot::LsDraceRunTick()
 					{
 						Vector2D dir = (G.aim - G.takeoff).Make2D();
 						dir = dir.IsLengthGreaterThan(1.0f) ? dir.Normalize() : Vector2D(1, 0);
-						r.holdUntil = 0.0f;
-						LsSteer(Vector(pev->origin.x - dir.x * 60.0f, pev->origin.y - dir.y * 60.0f, pev->origin.z));
+						// (well back from the edge, out of the run-up: the leaper needs 30 to get to a run)
+						float back = DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), dir);
+						if (back > -150.0f)
+						{
+							r.holdUntil = 0.0f;
+							LsSteer(Vector(pev->origin.x - dir.x * 60.0f, pev->origin.y - dir.y * 60.0f, pev->origin.z));
+						}
 					}
 					LsDraceHeld(idx);
 					LsWhy("drace: waits for the godmode crate's leap ahead");
@@ -9172,7 +9177,19 @@ int CCSBot::LsDraceRunTick()
 					}
 					// (short of the takeoff: on to it; past it with neither a jump nor a run off the edge making it: back for
 					// another run at it)
-					bool atEdge = along > -6.0f;
+					// (at the edge: the floor ahead the crate's way runs out within a stride - the takeoff point is only the nearest edge to the
+					// crate; calle's plank runs on 50 past it, and a runner stopped there with others behind backed off into them all round, b116)
+					float floorAhead = 0.0f;
+					for (float t = 8.0f; t <= 96.0f; t += 8.0f)
+					{
+						Vector q(pev->origin.x + dir.x * t, pev->origin.y + dir.y * t, pev->origin.z);
+						float gz;
+						Vector gn;
+						if (!GroundBelow(q, HalfHumanHeight + StepHeight, &gz, &gn) || gz < feet - StepHeight)
+							break;
+						floorAhead = t;
+					}
+					bool atEdge = along > -6.0f && floorAhead < 24.0f;
 					// (eyes on the crate the whole time, the push the world's way: back-pedalled for the run, then straight in - turning
 					// round twice on calle's plank, runners came to its end at 200 at most, and the flight never reached the crate, b98)
 					SetLookAt("Loner-Strike: the godmode crate", &G.aim, PRIORITY_HIGH, 0.3f);
