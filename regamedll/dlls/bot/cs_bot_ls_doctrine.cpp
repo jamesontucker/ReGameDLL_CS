@@ -76,11 +76,12 @@
 
 // (default: every switch that passed its own A/B and the combined one - dust2, no plans, $800, 120 rounds an arm,
 // T win: combined 12221 68% vs 72% off; left out: 2 T post-plant (T -6), 64 early wallbang (CT -6), 4096 retake
-// split (CT -12). 2026-12-13, the demos' retakes (vs 12221, same protocol, controls pooled: dust2 239 r, inferno 358,
-// nuke 119, train 120; CT side, round wins): in 16384 exit-kill spots (dust2 +0.5, nuke 0; inferno -5.4 so inferno has
-// no spots in the table and keeps 512's), 32768 retake vs eco (dust2 +3.9, inferno +0.7, nuke -0.8), 131072 timed
-// split (dust2 -0.4 over 240 r, inferno -1.9, nuke 0, train +3.3); left out: 65536 fake-defuse gate (inferno -10.7 over
-// 240 r - noise, it touched 4 rounds - but over the line), 262144 dust2 B call (dust2 -5.3 over 240 r))
+// split (CT -12). 2026-12-13/14, the demos' retakes (vs 12221, same protocol, controls pooled: dust2 2 arms, inferno 3,
+// nuke 3, train 1; CT side, round wins): in 16384 exit-kill spots (dust2 +0.5, nuke +1.6; inferno -5.4 over 240 r so
+// inferno has no spots in the table and keeps 512's), 32768 retake vs eco (dust2 +3.9, inferno +0.7, nuke +0.7), 131072
+// timed split (dust2 -0.4 over 240 r, inferno -1.9, nuke +1.6, train +3.3); all three together (192445): dust2 +4.8,
+// inferno +6.2, nuke -2.6 over 240 r. Left out: 65536 fake-defuse gate (inferno -10.7 over 240 r - noise, it touched 4
+// rounds - but over the line), 262144 dust2 B call (dust2 -5.3 over 240 r))
 cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "192445", FCVAR_SERVER, 0.0f, nullptr };
 
 void LsDoctrineRegister()
