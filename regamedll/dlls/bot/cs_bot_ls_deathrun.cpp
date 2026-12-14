@@ -283,6 +283,8 @@ static bool DeadlyAt(const std::vector<Box> &boxes, const Vector &floor)
 	return false;
 }
 
+static bool DraceBlastByDrop(const Vector &mid);
+
 static bool InBoxes(const std::vector<Box> &boxes, const Vector &p, float pad = 0.0f)
 {
 	for (const Box &b : boxes)
@@ -7597,7 +7599,7 @@ int CCSBot::LsDraceRunTick()
 				}
 				LsWhy("drace: shoots the death crate in the way");
 			}
-			else if (HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f && !DraceMateNear(this, mid, 110.0f))
+			else if (HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f && !DraceMateNear(this, mid, 110.0f) && !DraceBlastByDrop(mid))
 			{
 				// (no gun: an HE at them, from back off)
 				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -8488,6 +8490,30 @@ static bool DraceStandOk(const Vector2D &q, float feetRef, float *gzOut)
 	if (gzOut)
 		*gzOut = gz;
 	return true;
+}
+
+// (Death Race: anyone the blast of an HE at mid would reach stands by a deep drop - the blast throws bodies: toronto's big room wall is beside
+// its pit, and an HE at it threw two runners into the pit, N6)
+static bool DraceBlastByDrop(const Vector &mid)
+{
+	for (int c = 1; c <= gpGlobals->maxClients; c++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(c);
+		if (!p || !p->IsAlive() || p->m_iTeam != CT || (p->pev->origin - mid).IsLengthGreaterThan(300.0f))
+			continue;
+		for (int k = 0; k < 8; k++)
+		{
+			float a = float(k) * float(M_PI) / 4.0f;
+			Vector q(p->pev->origin.x + cosf(a) * 40.0f, p->pev->origin.y + sinf(a) * 40.0f, p->pev->origin.z);
+			if (UTIL_PointContents(q) == CONTENTS_SOLID)
+				continue;
+			float z;
+			Vector n;
+			if (!GroundBelow(q, 200.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
+				return true;
+		}
+	}
+	return false;
 }
 
 void CCSBot::LsDrPathTick()
