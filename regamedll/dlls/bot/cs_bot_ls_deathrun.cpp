@@ -12051,7 +12051,21 @@ void CCSBot::LsDrPathTick()
 				// (straight along only over floor all the way - toronto's runners went "along the wall" to an opened hole across the
 				// pit in the middle of its big room, fell 500 and died: else the path's own way there)
 				bool alongFloor = true;
-				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f))
+				// (not one already in the hole, past its mouth along its line: calle's -472 field is 176 deep, and runners half way through
+				// it, 200 from the mouth, were sent back "along the wall" to it and in again, by turns, for minutes - jailbreak_b2's top floor
+				// the same, J124, b130)
+				{
+					Vector2D ab = (L.b - L.a).Make2D();
+					float abl = ab.Length();
+					if (abl > 1.0f)
+					{
+						float al = DotProduct(pev->origin.Make2D() - L.a.Make2D(), ab / abl);
+						Vector2D off = pev->origin.Make2D() - (L.a.Make2D() + ab / abl * al);
+						if (al > -8.0f && al < abl + 16.0f && off.IsLengthLessThan(48.0f))
+							alongFloor = false;
+					}
+				}
+				if (alongFloor && !live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthGreaterThan(200.0f) && (pev->origin - L.a).Make2D().IsLengthLessThan(900.0f))
 				{
 					Vector2D dl = (L.a - pev->origin).Make2D();
 					float dlen = dl.Length();
@@ -12088,7 +12102,18 @@ void CCSBot::LsDrPathTick()
 					}
 					return;
 				}
-				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthLessThan(200.0f))
+				bool inHole = false;
+				{
+					Vector2D ab = (L.b - L.a).Make2D();
+					float abl = ab.Length();
+					if (abl > 1.0f)
+					{
+						float al = DotProduct(pev->origin.Make2D() - L.a.Make2D(), ab / abl);
+						Vector2D off = pev->origin.Make2D() - (L.a.Make2D() + ab / abl * al);
+						inHole = al > -8.0f && al < abl - 8.0f && off.IsLengthLessThan(48.0f);
+					}
+				}
+				if (!live && !L.hurdle && ((pev->origin - L.a).Make2D().IsLengthLessThan(200.0f) || inHole))
 				{
 					// (a hole under crates still standing, or under a low lintel: crouched through it)
 					if (WallLow(L) || L.crawl)
