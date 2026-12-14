@@ -552,18 +552,12 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		Vector2D away;
 		float now = LsBoxDist2D(o, k.lo, k.hi, &away) - 16.0f;
 		float soon = LsBoxDist2D(ahead, k.lo, k.hi) - 16.0f;
-		// (now and then one misjudged - a weak runner's, a reckless one's, almost never a top player's: no berth from it,
-		// a drift its way, and it may be the one that kills him. The user's call, 2026-12-12: some break a death crate)
+		// (now and then one misjudged - this runner's one slip a round near death crates, LsDrSlipDue: no berth from it, a drift its way, and
+		// it may be the one that kills him. The user's call, 2026-12-12: some break a death crate)
 		{
 			int ci = int(&k - &s_lsCrates[0]);
-			int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
-			unsigned int h = unsigned(bot->entindex() * 2654435761u) ^ unsigned(ci * 40503u) ^ unsigned(seed * 9973u);
-			h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-			float roll = float(h % 100000u) / 100000.0f;
-			float sk = me->LsSkill(), ag = me->LsAggro();
-			// (tuned on simple: at a third of this, 0 in 1170 passes - the lane's own line held them off it)
-			float p = 0.012f * (1.0f - sk) * (1.0f - sk) + 0.0045f * ag * (1.0f - sk) + 0.0006f;
-			if (roll < p)
+			int LsDrSlipCrate(int idx, CCSBot *me, int near, float dist);
+			if (LsDrSlipCrate(bot->entindex(), me, ci, now) == ci)
 			{
 				if (now < 30.0f)
 				{

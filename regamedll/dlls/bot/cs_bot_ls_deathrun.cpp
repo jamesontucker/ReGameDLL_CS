@@ -277,6 +277,8 @@ static bool LsDrSeparated(const CNavArea *a, const CNavArea *b);
 
 extern cvar_t cv_bot_ls_learn_dbg;	// (cs_bot_learn.cpp: tests)
 
+bool LsDrSlipDue(int idx, CCSBot *me);
+
 namespace LsDr
 {
 
@@ -7260,6 +7262,10 @@ struct Runner
 	int sqMissLink = -1;			// (Death Race) the lane this pass's misjudge roll was for
 	float sqMissAt = -1.0f;			// (Death Race) misjudged: how far along that lane (0-1) it cuts toward a crate (-1 not this pass)
 	float sqMissUntil = 0.0f;		// (Death Race) cutting toward it now, till (LsDraceDrive gives no berth)
+	int slipRound = -1;				// (Death Race) the round its slip was rolled for
+	float slipAt = -1.0f;			// (Death Race) this round's one misjudge near death crates: where along the course (0-1), -1 none
+	int slipCrate = -1;				// (Death Race) the crate it drifts toward, once the slip has started (LsDraceDrive)
+	bool slipDone = false;			// (Death Race) spent for this round
 	bool useDown = false;			// use pressed last think (let go this one)
 	int sqLink = -1, sqAt = 0;		// a way through death crates it's on, and the point it's making for
 	bool hurdle = false;			// the armed jump is over death crates (LsDraceDrive keeps out of it)
@@ -11859,13 +11865,13 @@ void CCSBot::LsDrPathTick()
 					if (r.sqMissLink != sq)
 					{
 						r.sqMissLink = sq;
-						int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
-						unsigned int h = unsigned(idx * 2654435761u) ^ unsigned((sq + 1) * 40503u) ^ unsigned(seed * 9973u) ^ 0x7f4a7c15u;
+						// (this round's one slip, if it's due by now and not spent: a corner of this lane cut, somewhere along it)
+						bool due = LsDrSlipDue(idx, this);
+						unsigned int h = unsigned(idx * 2654435761u) ^ unsigned((sq + 1) * 40503u) ^ 0x7f4a7c15u;
 						h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-						float roll = float(h % 100000u) / 100000.0f;
-						float sk = LsSkill(), ag = LsAggro();
-						float p = 0.016f * (1.0f - sk) * (1.0f - sk) + 0.006f * ag * (1.0f - sk) + 0.0006f;	// (simple, 6 rounds of mid bots at twice this: 5 deaths - a few per 10 wanted)
-						r.sqMissAt = roll < p ? 0.25f + 0.5f * float((h >> 7) % 1000u) / 1000.0f : -1.0f;
+						r.sqMissAt = due ? 0.25f + 0.5f * float((h >> 7) % 1000u) / 1000.0f : -1.0f;
+						if (due)
+							r.slipDone = true;
 					}
 					float along = q.pts.size() > 1 ? float(r.sqAt) / float(q.pts.size() - 1) : 0.0f;
 					if (r.sqMissAt >= 0.0f && Q_fabs(along - r.sqMissAt) < 0.12f)
@@ -15613,6 +15619,64 @@ void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short 
 	static_cast<CCSBot *>(bot)->LsTraceNote(UTIL_VarArgs("drace: keys fwd %.0f side %.0f btn %d msec %d yaw %.0f vel %.0f %.0f %.0f maxspeed %.0f flags %d ground %d leapDir %.2f %.2f (%.2f s)",
 		forward, strafe, int(buttons), msec, bot->pev->v_angle.y, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z, bot->pev->maxspeed,
 		bot->pev->flags & (FL_FROZEN | FL_DUCKING), int((bot->pev->flags & FL_ONGROUND) != 0), r.leapDir.x, r.leapDir.y, r.leapDirUntil - now));
+}
+
+// Death Race: each runner's one misjudge a round near death crates - a weak runner's often, a reckless one's more, almost never a top
+// player's - at a point along the course rolled at the round's start; LsDraceDrive drifts it toward the next crate it passes close to, a
+// lane cuts a corner. The user's call, 2026-12-12: some break a death crate. It was a roll for every crate passed and every lane, tuned on
+// simple (76 death crates, 9 lanes): on calle (234 crates, 161 lanes) a weak runner met one nearly every round and crate deaths were
+// most of the deaths there, b130
+bool LsDrSlipDue(int idx, CCSBot *me)
+{
+	using namespace LsDr;
+	if (idx < 1 || idx > MAX_CLIENTS || !me || s_course <= 0.0f)
+		return false;
+	Runner &r = s_run[idx];
+	int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
+	if (r.slipRound != seed)
+	{
+		r.slipRound = seed;
+		r.slipDone = false;
+		r.slipCrate = -1;
+		unsigned int h = unsigned(idx * 2654435761u) ^ unsigned(seed * 9973u) ^ 0x2545f491u;
+		h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+		float roll = float(h % 100000u) / 100000.0f;
+		float sk = me->LsSkill(), ag = me->LsAggro();
+		float pr = 0.10f * (1.0f - sk) * (1.0f - sk) + 0.04f * ag * (1.0f - sk) + 0.003f;
+		r.slipAt = roll < pr ? 0.05f + 0.9f * float((h >> 7) % 1000u) / 1000.0f : -1.0f;
+		if (r.slipAt >= 0.0f && cv_bot_ls_trace.value > 0.0f)
+			me->LsTraceNote(UTIL_VarArgs("drace: this round's misjudge near death crates at %.0f%% of the course (skill %.2f, aggro %.2f)", r.slipAt * 100.0f, sk, ag));
+	}
+	if (r.slipDone || r.slipAt < 0.0f)
+		return false;
+	float te = DraceToEnd(me);
+	return te >= 0.0f && 1.0f - te / s_course >= r.slipAt;
+}
+
+// (LsDraceDrive: the crate this runner's slip drifts it toward - picked once, the first close to it when the slip is due; spent once
+// it's past it)
+int LsDrSlipCrate(int idx, CCSBot *me, int near, float dist)
+{
+	using namespace LsDr;
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return -1;
+	Runner &r = s_run[idx];
+	if (r.slipCrate >= 0)
+	{
+		if (r.slipCrate == near && dist > 60.0f)
+		{
+			r.slipCrate = -1;
+			r.slipDone = true;
+		}
+		return r.slipCrate;
+	}
+	if (dist < 30.0f && LsDrSlipDue(idx, me))
+	{
+		r.slipCrate = near;
+		if (cv_bot_ls_trace.value > 0.0f)
+			me->LsTraceNote(UTIL_VarArgs("drace: misjudges death crate #%d", near));
+	}
+	return r.slipCrate;
 }
 
 bool LsDrMisjudging(int idx)
