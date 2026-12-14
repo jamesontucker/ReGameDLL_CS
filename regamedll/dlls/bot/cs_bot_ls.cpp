@@ -5552,7 +5552,8 @@ void CCSBot::LsCrouchWalk()
 		}
 	};
 	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || LsOpeningOn() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
-		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE))
+		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE)
+		|| (LsDraceOn() && m_iTeam == CT))	// (Loner-Strike, Death Race: a runner on the course hides from nobody - crouched up to calle's duck-jump at 83 u/s, it walked into the crate, b126)
 	{
 		stop();
 		return;

@@ -9956,6 +9956,73 @@ int CCSBot::LsDraceRunTick()
 	if (!DraceWallAhead(myToEnd))
 		LsDraceFight(behind, myToEnd, &DraceToEnd);
 
+	// (a duck-jump's death crates with a crate gun in hand: shot first, as a person with an uzi would - calle's channel end has its
+	// uzi crate a step before the crate the course jumps, under a low ceiling, and the jump killed runners there, b126)
+	if (HasPath() && LsDraceGodLeft(this) <= 3.0f && LsDraceGunReady(this))
+	{
+		for (int k = Q_max(1, m_pathIndex - 1); k < m_pathLength && k <= m_pathIndex + 4; k++)
+		{
+			int link = CrateLinkOf(Index(m_path[k - 1].area), Index(m_path[k].area));
+			if (link < 0 || !s_crateLinks[link].hurdle || s_crateLinks[link].wall)
+				continue;
+			const CrateLink &HL = s_crateLinks[link];
+			Vector2D ab = (HL.b - HL.a).Make2D();
+			float abl = ab.Length();
+			if (abl > 1.0f && DotProduct(pev->origin.Make2D() - HL.a.Make2D(), ab / abl) > abl * 0.6f)
+				continue;	// (over it already)
+			int live = -1;
+			float bestD = 1e9f;
+			Vector mid;
+			for (int c : HL.crates)
+			{
+				if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+					continue;
+				Vector lo, hi;
+				LsDraceCrateBox(c, &lo, &hi);
+				Vector m = (lo + hi) * 0.5f;
+				float dc = (pev->origin - m).Make2D().Length();
+				if (dc < bestD)
+				{
+					bestD = dc;
+					live = c;
+					mid = m;
+				}
+			}
+			if (live < 0)
+				continue;
+			if (bestD > 450.0f || bestD < 56.0f)
+				break;	// (too far yet, or too close to shoot it: the jump)
+			TraceResult los;
+			UTIL_TraceLine(pev->origin + pev->view_ofs, mid, ignore_monsters, ENT(pev), &los);
+			int firstHit = (los.pHit && !FNullEnt(los.pHit)) ? LsDraceCrateOf(los.pHit) : -1;
+			if (los.flFraction < 1.0f && firstHit < 0)
+				break;	// (not seen from here: on up to it)
+			int gun = LsDraceGunReady(this);
+			CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
+			if (!pGun || pGun->m_iId != gun)
+			{
+				for (CBasePlayerItem *item : m_rgpPlayerItems)
+					for (; item; item = item->m_pNext)
+						if (item->m_iId == gun)
+							SelectItem(STRING(item->pev->classname));
+			}
+			SetLookAt("Loner-Strike: drace crate", &mid, PRIORITY_HIGH, 0.4f, false, 3.0f);
+			UTIL_MakeVectors(pev->v_angle + pev->punchangle);
+			Vector to = (mid - (pev->origin + pev->view_ofs)).Normalize();
+			if (pGun && pGun->m_iId == gun && pGun->m_iClip > 0 && DotProduct(to, gpGlobals->v_forward) > 0.99f)
+			{
+				PrimaryAttack();
+				LsDraceShotCrate();
+			}
+			r.holdUntil = now + 0.25f;
+			r.holdLook = mid;
+			r.moveState = -1.0f;
+			LsDraceHeld(idx);
+			LsWhy("drace: shoots the death crate it would jump");
+			return 1;
+		}
+	}
+
 	// death crates in the way (a wall of them, the only way): shot from back off, or a wait for someone to
 	if (HasPath() && LsDraceGodLeft(this) <= 3.0f)
 	{
@@ -11633,6 +11700,30 @@ void CCSBot::LsDrPathTick()
 				r.tele = true;
 				// (slower between them - the narrower, the slower: a run's momentum carries a hull into one)
 				r.hopSpeed = q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
+				// (Death Race: a sharp turn coming up in a tight lane, slowed into - at 110 a runner's momentum carried it 10 past the turn
+				// of calle's maze, the gaps a crate wide, into crate #139; looked for along the lane's next 48, b126)
+				if (LsDraceOn() && !q.swim && q.room < 16.0f && r.sqAt >= 1 && r.sqAt < int(q.pts.size()))
+				{
+					Vector2D in = (q.pts[r.sqAt] - q.pts[r.sqAt - 1]).Make2D();
+					if (in.IsLengthGreaterThan(1.0f))
+					{
+						in = in.Normalize();
+						float ahead = (q.pts[r.sqAt] - pev->origin).Make2D().Length();
+						for (size_t u = size_t(r.sqAt); u + 1 < q.pts.size() && ahead < 48.0f; u++)
+						{
+							Vector2D seg = (q.pts[u + 1] - q.pts[u]).Make2D();
+							float sl = seg.Length();
+							if (sl < 1.0f)
+								continue;
+							if (DotProduct(seg / sl, in) < 0.8f)
+							{
+								r.hopSpeed = Q_min(r.hopSpeed, 50.0f + ahead);
+								break;
+							}
+							ahead += sl;
+						}
+					}
+				}
 				// (swimming a pool's gaps among death crates: slow, as a careful swimmer - toronto's runners at a swim's pace drifted
 				// past its turns into the crates, two a run)
 				if (q.swim && pev->waterlevel >= 1)
@@ -14488,6 +14579,48 @@ void LsDrCommand()
 		r.surfAt = gpGlobals->time;
 		CONSOLE_ECHO("ls_dr surftest #%d from %.0f %.0f %.0f pushing %.2f %.2f, mode %d, sway %.0f\n", p->entindex(), at.x, at.y, at.z, r.surfDir.x, r.surfDir.y,
 			r.surfTest, r.surfSway);
+		return;
+	}
+	// ls_dr put <x> <y> <z> [count] [first index]: tests - live CT bots put down round that floor spot (a grid 40 apart, only where a body
+	// fits), at rest and with nothing armed: a stretch of a long course tried on its own (calle's channel, its -472 level)
+	if (CMD_ARGC() >= 5 && FStrEq(CMD_ARGV(1), "put"))
+	{
+		Vector at(Q_atof(CMD_ARGV(2)), Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)) + HalfHumanHeight + 1.0f);
+		int count = CMD_ARGC() >= 6 ? Q_atoi(CMD_ARGV(5)) : 32, first = CMD_ARGC() >= 7 ? Q_atoi(CMD_ARGV(6)) : 1, put = 0, slot = 0;
+		for (int c = first; c <= gpGlobals->maxClients && put < count; c++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(c);
+			if (!p || !p->IsBot() || !p->IsAlive() || p->m_iTeam != CT)
+				continue;
+			for (; slot < 49; slot++)
+			{
+				int gx = (slot % 7) - 3, gy = (slot / 7) - 3;
+				Vector q = at + Vector(float(gx) * 40.0f, float(gy) * 40.0f, 0.0f);
+				TraceResult tr;
+				UTIL_TraceHull(q, q, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.fAllSolid)
+					continue;
+				UTIL_TraceHull(q, q - Vector(0, 0, 40.0f), ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.flFraction >= 1.0f || LsDraceNearDeath(tr.vecEndPos - Vector(0, 0, HalfHumanHeight), 20.0f))
+					continue;
+				UTIL_SetOrigin(p->pev, q);
+				p->pev->velocity = Vector(0, 0, 0);
+				Runner &r = s_run[c];
+				r.gapArmed = false;
+				r.tele = false;
+				r.sqLink = -1;
+				r.sqAt = 0;
+				r.crateGoal = -1;
+				r.waypoint = -1;
+				r.moveState = -1.0f;
+				r.holdUntil = r.stepUntil = 0.0f;
+				static_cast<CCSBot *>(p)->DestroyPath();
+				CONSOLE_ECHO("ls_dr put #%d at %.0f %.0f %.0f\n", c, q.x, q.y, q.z - HalfHumanHeight);
+				put++;
+				slot++;
+				break;
+			}
+		}
 		return;
 	}
 	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "doors"))
