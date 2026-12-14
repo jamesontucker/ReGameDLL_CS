@@ -16477,6 +16477,51 @@ bool LsDrSacrificing(int idx)
 // the death crates by a margin, so the crates round the far area aren't its cost - LsDraceAreaCost (toronto's maze:
 // its freeze-crate lane priced at up to 30 times its length for the death crates either side, and the runners took
 // a wall of death crates instead)
+// (Death Race) A path point through an opening between two areas where a standing body has no floor - an area's edge laid over a hole
+// the world doesn't floor (toronto's big room: area 99 reaches 11 past the floor at its corner with the column, and the point into it
+// from the column, at x -1325, was over the pit; runners rounded "the hole" from the column's foot and the edge guard held them there,
+// three real stuck a round, P9/P10): moved along the opening, a little past its ends too, to the nearest spot a body stands on
+void CCSBot::LsDrFloorPortalPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, Vector *pos)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || m_iTeam != CT || !from || !to || dir >= NUM_DIRECTIONS)
+		return;
+	auto stands = [&](float x, float y, float z) -> bool {
+		TraceResult tr;
+		Vector top(x, y, z + HalfHumanHeight + 18.0f), bot(x, y, z + HalfHumanHeight - StepHeight - 2.0f);
+		UTIL_TraceHull(top, bot, ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			return false;
+		return !DeadlyAt(s_hurts, Vector(x, y, tr.vecEndPos.z - HalfHumanHeight));
+	};
+	const Extent *ea = from->GetExtent(), *eb = to->GetExtent();
+	// (only between areas side by side at one height - a gap's or a drop's point is over nothing on purpose)
+	float sep = Q_max(Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
+	if (sep > 2.0f || Q_fabs(to->GetZ(pos) - from->GetZ(pos)) > StepHeight)
+		return;
+	if (stands(pos->x, pos->y, pos->z))
+		return;
+	bool alongX = (dir == NORTH || dir == SOUTH);
+	float lo = alongX ? Q_max(ea->lo.x, eb->lo.x) : Q_max(ea->lo.y, eb->lo.y), hi = alongX ? Q_min(ea->hi.x, eb->hi.x) : Q_min(ea->hi.y, eb->hi.y);
+	float at = alongX ? pos->x : pos->y;
+	for (float o = 4.0f; o <= 64.0f; o += 4.0f)
+		for (int sgn = -1; sgn <= 1; sgn += 2)
+		{
+			float v = at + sgn * o;
+			if (v < lo - 12.0f || v > hi + 12.0f)
+				continue;
+			float x = alongX ? v : pos->x, y = alongX ? pos->y : v;
+			float z = from->GetZ(x, y);
+			if (stands(x, y, z))
+			{
+				pos->x = x;
+				pos->y = y;
+				pos->z = z;
+				return;
+			}
+		}
+}
+
 // (Death Race) the least room of the beam walks (over slime or lava, or up to a finish) from area index ia to ib; -1 none
 float LsDrBeamRoom(int ia, int ib)
 {

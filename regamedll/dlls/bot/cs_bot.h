@@ -1376,6 +1376,7 @@ public:
 	bool LsRouteTaste(RouteType route, struct LsRoute *out);	// false: no taste in routes now
 	int LsCrowdAreas(CNavArea **out, int max, float *cost);	// Loner-Strike: where teammates are (for paths)
 	void LsShiftPortalPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, Vector *pos);
+	void LsDrFloorPortalPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, Vector *pos);	// (Death Race: a path point where a body has no floor moved along its portal to where it has)
 	bool LsUpdatePause();
 	void LsPuppetCommand(const char *what, float now);	// ls_bot (a plugin's short say over this bot)
 	void LsPuppetUpdate();
