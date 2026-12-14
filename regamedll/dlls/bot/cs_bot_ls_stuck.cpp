@@ -330,6 +330,22 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 			return false;
 		}
 	}
+	// (a body in the way - a creature at the gate, a teammate in the doorway - is a crowd, not a bad link: the clock starts
+	// again. Last Stand's defenders stood behind creatures and each other at the gates and inside the base, and the
+	// link they waited at went out for two minutes; a quarter of those cuts were crossed again as soon as the crowd moved.
+	// Last Stand only: the other modes' cuts are as their sims set them)
+	if (LsModeKind() == LSK_LST && still >= Q_min(r.clipSecs, 3.0f) && dist > 1.0f)
+	{
+		Vector dir = d * (1.0f / dist);
+		TraceResult tb;
+		Vector a = me->pev->origin, b = a + dir * Q_min(dist + 16.0f, 96.0f);
+		UTIL_TraceHull(a, b, dont_ignore_monsters, (me->pev->flags & FL_DUCKING) ? head_hull : human_hull, me->edict(), &tb);
+		if (!tb.fStartSolid && tb.flFraction < 1.0f && tb.pHit && tb.pHit != ENT(0) && (tb.pHit->v.flags & (FL_MONSTER | FL_CLIENT)))
+		{
+			s_stillSince[mi] = now;
+			return false;
+		}
+	}
 	auto cut = [&](const char *note) {
 		s_stillSince[mi] = now;
 		s_cutWhy = note;
