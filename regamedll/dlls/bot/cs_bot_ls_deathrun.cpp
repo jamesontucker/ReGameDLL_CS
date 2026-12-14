@@ -9050,11 +9050,13 @@ int CCSBot::LsDraceRunTick()
 			else if (!ground && !god && GodLeapLive(G) && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(120.0f) && feet > G.land.z + 40.0f
 				&& pev->movetype != MOVETYPE_FLY && now - r.ladderOffAt > 1.0f
 				&& DotProduct(pev->velocity.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > 100.0f
-				&& DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > -16.0f)
+				&& DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > -16.0f
+				&& r.leapWalkOk && now - r.leapLookAt < 0.3f)
 			{
 				// (only off the edge itself, going the crate's way - not hopping off the ladder's top 100 short of it: calle's runners came up
 				// its ladder, were read as leaping, came down on the plank and the leap was over, b105)
-				// (off the edge at a run, on the way to the crate: in the air for it)
+				// (off the edge at a run, on the way to the crate: in the air for it - only where the run off the edge was read as making it:
+				// slid off the plank's end at a run, calle's followers were steered as leapers into the crates under it, b118)
 				leapKeys();
 				r.godLeap = gl;
 				r.godLeapAt = now;
@@ -9078,6 +9080,8 @@ int CCSBot::LsDraceRunTick()
 					// (where a jump from here goes, at this pace the crate's way, and where running on off the edge goes: a body's
 					// flight traced - into the godmode crate, not onto a death crate, not down on the floor short of it)
 					const float airAcc = CVAR_GET_FLOAT("sv_airaccelerate");
+					int arcWhy = 0;
+					Vector arcEnd;
 					auto arc = [&](bool jump) {
 						float sp = Q_max(v.Length(), 150.0f);
 						Vector pos = pev->origin, vel(dir.x * sp, dir.y * sp, jump ? 268.0f : 0.0f);
@@ -9116,16 +9120,16 @@ int CCSBot::LsDraceRunTick()
 							TraceResult tr;
 							UTIL_TraceHull(pos, next, ignore_monsters, human_hull, ENT(pev), &tr);
 							if (tr.fStartSolid)
-								return false;
+								{ arcWhy = 1; arcEnd = pos; return false; }
 							if (tr.flFraction < 1.0f)
 							{
 								int hit = tr.pHit ? LsDraceCrateOf(tr.pHit) : -1;
 								if (!G.drop && hit == G.crate)
 									return true;
 								if (air && vel.z < 0.0f && tr.vecPlaneNormal.z > 0.7f && hit < 0)
-									return false;	// (down on a floor short of it)
+									{ arcWhy = 2; arcEnd = pos; return false; }	// (down on a floor short of it)
 								if (hit >= 0 && LsDraceCrateKind(hit) == LSC_DEATH)
-									return false;
+									{ arcWhy = 3; arcEnd = pos; return false; }
 								// (a wall or a curb: slid along, as the move does - calle's plank has a rail along its side, and a jump
 								// beside it slides along it till the feet are over it; read as a stop, no jump was ever good from the plank)
 								if (hit < 0 && Q_fabs(tr.vecPlaneNormal.z) < 0.7f && k < 63)
@@ -9135,7 +9139,7 @@ int CCSBot::LsDraceRunTick()
 									if (into < 0.0f)
 										vel = vel - tr.vecPlaneNormal * into;
 									if (vel.Make2D().IsLengthLessThan(30.0f))
-										return false;
+										{ arcWhy = 4; arcEnd = pos; return false; }
 									continue;
 								}
 								if (air && tr.vecPlaneNormal.z < -0.7f && vel.z > 0.0f)
@@ -9149,7 +9153,7 @@ int CCSBot::LsDraceRunTick()
 									pos = tr.vecEndPos;
 									continue;
 								}
-								return false;
+								{ arcWhy = 5; arcEnd = pos; return false; }
 							}
 							pos = next;
 							// (a drop: down past the broken floor's underside inside its hole, touching nothing on the way - through)
@@ -9157,7 +9161,7 @@ int CCSBot::LsDraceRunTick()
 								&& pos.y > bf->lo.y + 15.0f && pos.y < bf->hi.y - 15.0f)
 								return true;
 						}
-						return false;
+						{ arcWhy = 6; arcEnd = pos; return false; }
 					};
 					bool going = v.IsLengthGreaterThan(150.0f) && DotProduct(v.Normalize(), dir) > 0.8f;
 					if (going && now >= r.leapLookAt && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(140.0f))
@@ -9172,6 +9176,11 @@ int CCSBot::LsDraceRunTick()
 							LsTraceNote(UTIL_VarArgs("drace: leaps at the godmode crate from %.0f %.0f %.0f, %.0f u/s", pev->origin.x, pev->origin.y, feet, v.Length()));
 							LsWhy("drace: leaps at the godmode crate");
 							return 1;
+						}
+						if (cv_bot_ls_trace.value > 1.0f && now - r.leapNoteAt > 0.5f)
+						{
+							r.leapNoteAt = now;
+							LsTraceNote(UTIL_VarArgs("drace: no leap from %.0f %.0f at %.0f u/s - flight stops (%d) at %.0f %.0f %.0f", pev->origin.x, pev->origin.y, v.Length(), arcWhy, arcEnd.x, arcEnd.y, arcEnd.z));
 						}
 						r.leapWalkOk = arc(false);
 					}
@@ -9189,7 +9198,9 @@ int CCSBot::LsDraceRunTick()
 							break;
 						floorAhead = t;
 					}
-					bool atEdge = along > -6.0f && floorAhead < 24.0f;
+					// (with room to stop: a think's run and the stop itself - at 250 calle's runners read the edge 3 short of it and slid off)
+					float vsp = v.Length();
+					bool atEdge = along > -6.0f && floorAhead < 24.0f + vsp * 0.15f + vsp * vsp / 4000.0f;
 					// (eyes on the crate the whole time, the push the world's way: back-pedalled for the run, then straight in - turning
 					// round twice on calle's plank, runners came to its end at 200 at most, and the flight never reached the crate, b98)
 					SetLookAt("Loner-Strike: the godmode crate", &G.aim, PRIORITY_HIGH, 0.3f);
