@@ -5731,7 +5731,7 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 				// (a running jump carries about 250 out for every 0.4 s of fall past the first 45 up: far enough, and a fall
 				// that doesn't hurt much - into water any height, else 200 at most)
 				float tFall = (268.3f + sqrtf(268.3f * 268.3f + 1600.0f * drop)) / 800.0f;
-				if (gap > 20.0f && gap < 240.0f * tFall && (wetLanding || drop <= 200.0f) && !s_deadly[j] && !DeadlyAt(s_hurts, pb))
+				if (gap > 20.0f && gap < 240.0f * tFall && (wetLanding || drop <= 210.0f) && !s_deadly[j] && !DeadlyAt(s_hurts, pb))
 				{
 					Vector2D d2 = (pb - pa).Make2D() / gap;
 					TraceResult tr;
@@ -13950,7 +13950,9 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 			int w = LsDraceWater(Vector(q.x, q.y, z2 + 2.0f));
 			burns = w == CONTENTS_SLIME || w == CONTENTS_LAVA;
 		}
-		if (below && !burns && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < 200.0f)
+		// (Death Race: up to 210 - no fall damage under 580 u/s at landing; calle's drop from #99 to its -472 level is 204, and the course's way
+		// there: six runners a round held at its lip, b163)
+		if (below && !burns && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < (LsDraceOn() ? 210.0f : 200.0f))
 			continue;	// (a drop onto floor that holds: as before)
 		// (Death Race: a drop into deep water hurts nothing - abo's ledge over its pool held every runner at its edge)
 		if (below && !burns && LsDraceOn())
