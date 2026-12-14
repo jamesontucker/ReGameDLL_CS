@@ -328,7 +328,7 @@ bool LsDrSlipDue(int idx, CCSBot *me);
 namespace LsDr
 {
 
-struct Box { Vector lo, hi; };
+struct Box { Vector lo, hi; int ent = 0; };	// (ent: a trigger_hurt's edict, for Death Race's exact test of its brush)
 
 // A trigger_hurt that's always on and kills (or near enough): a pit's floor, a laser grid that
 // never stops. Switched ones (a name, or starting off) are traps, not the map
@@ -344,6 +344,7 @@ static void DeadlyHurts(std::vector<Box> &out)
 		Box b;
 		b.lo = pEnt->pev->origin + pEnt->pev->mins;
 		b.hi = pEnt->pev->origin + pEnt->pev->maxs;
+		b.ent = pEnt->entindex();
 		out.push_back(b);
 	}
 	// (and lava or slime that's always there: the engine burns a player in it every frame - jigsaw2's pit under its walkway
@@ -384,7 +385,24 @@ static bool DeadlyAt(const std::vector<Box> &boxes, const Vector &floor)
 		float top = LsDraceOn() ? b.hi.z - 0.5f : b.hi.z + 2.0f;
 		if (floor.x >= b.lo.x - pad && floor.x <= b.hi.x + pad && floor.y >= b.lo.y - pad && floor.y <= b.hi.y + pad && floor.z <= top
 			&& floor.z + HumanHeight >= b.lo.z - 2.0f)
+		{
+			// (Death Race: inside the hurt's box is not inside its brush - the body's hull tested against the trigger's own model, as the
+			// engine touches it. seaside's 1000-damage sea is one trigger whose box spans the whole bay; a bot stood 1.8 under its top at
+			// -40 2184 unhurt (S5): the shallows by the dock are no hurt at all, only the deep water is)
+			if (LsDraceOn() && b.ent > 0)
+			{
+				edict_t *e = INDEXENT(b.ent);
+				if (e && !e->free && e->v.modelindex)
+				{
+					TraceResult tr;
+					Vector at(floor.x, floor.y, floor.z + HalfHumanHeight + 0.5f);
+					TRACE_MODEL(at, at, human_hull, e, &tr);
+					if (!tr.fStartSolid && !tr.fAllSolid)
+						continue;
+				}
+			}
 			return true;
+		}
 	}
 	return false;
 }
