@@ -4295,6 +4295,213 @@ static int DraceSqueezes()
 	return made;
 }
 
+// Death Race: narrow walks up to a finish the nav has no areas on - abo's finish room is reached from the room under it by two
+// 16-wide beams rising 180 at 32 degrees, and the nav's 25-unit grid made no areas on them: the course ended in the room below,
+// the finish room cut off. Round each finish button, a fine grid (8 units) of spots where a standing hull has floor (the highest
+// floor between the low room and the button); from the areas well below the button, a flood over those spots to the areas by the
+// button that no nav link reaches: linked as a lane (s_squeezes, a beam), walked point by point down the middle of the walk
+int LsDraceWinButtons();
+CBaseEntity *LsDraceWinButton(int i);
+static int DraceFinishWalks()
+{
+	int made = 0;
+	int nb = LsDraceWinButtons();
+	for (int b = 0; b < nb && s_squeezes.size() < 600; b++)
+	{
+		CBaseEntity *pBtn = LsDraceWinButton(b);
+		if (!pBtn)
+			continue;
+		Vector bc = (pBtn->pev->absmin + pBtn->pev->absmax) * 0.5f;
+		// (by the button: areas within 400 and up to 240 under it; well below: areas within 800 and 60 or more under the lowest of those)
+		std::vector<int> nearB, lowA;
+		float nearLo = 1e9f;
+		for (size_t i = 0; i < s_areas.size(); i++)
+		{
+			const CNavArea *A = s_areas[i];
+			Vector c = *A->GetCenter();
+			if ((c - bc).Make2D().IsLengthLessThan(400.0f) && c.z < bc.z && c.z > bc.z - 240.0f && !s_deadly[i])
+			{
+				nearB.push_back(int(i));
+				nearLo = Q_min(nearLo, c.z);
+			}
+		}
+		if (nearB.empty())
+			continue;
+		for (size_t i = 0; i < s_areas.size(); i++)
+		{
+			Vector c = *s_areas[i]->GetCenter();
+			if ((c - bc).Make2D().IsLengthLessThan(800.0f) && c.z < nearLo - 60.0f && c.z > nearLo - 400.0f && !s_deadly[i])
+				lowA.push_back(int(i));
+		}
+		if (lowA.empty())
+			continue;
+		// (already joined by the nav, a few links round: nothing to do)
+		{
+			std::vector<char> seen(s_areas.size(), 0);
+			std::vector<int> q(lowA.begin(), lowA.end());
+			for (int v : q)
+				seen[v] = 1;
+			bool joined = false;
+			for (size_t h = 0; h < q.size() && !joined && q.size() < 4000; h++)
+				for (int w : s_out[q[h]])
+				{
+					if (w < 0 || size_t(w) >= seen.size() || seen[w])
+						continue;
+					if ((s_areas[w]->GetCenter()->Make2D() - bc.Make2D()).IsLengthGreaterThan(1200.0f))
+						continue;
+					seen[w] = 1;
+					if (std::find(nearB.begin(), nearB.end(), w) != nearB.end())
+					{
+						joined = true;
+						break;
+					}
+					q.push_back(w);
+				}
+			if (joined)
+				continue;
+		}
+		Vector lo(bc.x - 800.0f, bc.y - 800.0f, nearLo - 400.0f), hi(bc.x + 800.0f, bc.y + 800.0f, bc.z);
+		int nx = int((hi.x - lo.x) / DRACE_CELL) + 1, ny = int((hi.y - lo.y) / DRACE_CELL) + 1;
+		LsDraceCratesSolid(false);
+		// (a spot: a standing hull's highest floor there between the low areas and the button, tried from a few heights - a ceiling
+		// over the low room starts a trace from the button's height in solid)
+		auto stand = [&](float x, float y, float *feet) -> bool {
+			for (float top = bc.z + 40.0f; top > lo.z + 40.0f; top -= 64.0f)
+			{
+				Vector c(x, y, top + HalfHumanHeight);
+				TraceResult tr;
+				UTIL_TraceHull(c, Vector(x, y, lo.z + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.fStartSolid || tr.fAllSolid)
+					continue;
+				if (tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+					return false;
+				if (tr.pHit && !FNullEnt(tr.pHit) && VARS(tr.pHit)->solid == SOLID_BSP && !FClassnameIs(VARS(tr.pHit), "worldspawn")
+					&& !FClassnameIs(VARS(tr.pHit), "func_wall") && !FClassnameIs(VARS(tr.pHit), "func_illusionary"))
+					return false;	// (a door, a mover: not a walk)
+				*feet = tr.vecEndPos.z - HalfHumanHeight;
+				int w = LsDraceWater(Vector(x, y, *feet + 2.0f));
+				return w != CONTENTS_SLIME && w != CONTENTS_LAVA && !DeadlyAt(s_hurts, Vector(x, y, *feet));
+			}
+			return false;
+		};
+		std::vector<float> gz(nx * ny, 0.0f);
+		std::vector<int> area(nx * ny, -2);
+		std::vector<char> role(nx * ny, 0);	// (1 a low area's spot, 2 a spot by the button)
+		for (int y = 0; y < ny; y++)
+			for (int x = 0; x < nx; x++)
+			{
+				int k = y * nx + x;
+				float px = lo.x + x * DRACE_CELL, py = lo.y + y * DRACE_CELL;
+				if (!stand(px, py, &gz[k]))
+					continue;
+				Vector body(px, py, gz[k] + HalfHumanHeight + 1.0f);
+				CNavArea *A = TheNavAreaGrid.GetNavArea(&body, 60.0f);
+				int ia = A ? Index(A) : -1;
+				if (A && Q_fabs(A->GetZ(&body) - gz[k]) > 18.0f)
+					ia = -1;
+				area[k] = ia >= 0 ? ia : -1;
+				if (ia >= 0 && std::find(lowA.begin(), lowA.end(), ia) != lowA.end())
+					role[k] = 1;
+				else if (ia >= 0 && std::find(nearB.begin(), nearB.end(), ia) != nearB.end())
+					role[k] = 2;
+			}
+		LsDraceCratesSolid(true);
+		std::vector<int> from(nx * ny, -2), queue;
+		for (int k = 0; k < nx * ny; k++)
+			if (role[k] == 1)
+			{
+				from[k] = -1;
+				queue.push_back(k);
+			}
+		int hit = -1;
+		for (size_t q = 0; q < queue.size() && hit < 0; q++)
+		{
+			int k = queue[q], x = k % nx, y = k / nx;
+			static const int dx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, dy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+			for (int d = 0; d < 8 && hit < 0; d++)
+			{
+				int x2 = x + dx[d], y2 = y + dy[d];
+				if (x2 < 0 || y2 < 0 || x2 >= nx || y2 >= ny)
+					continue;
+				int k2 = y2 * nx + x2;
+				if (area[k2] < -1 || from[k2] != -2 || Q_fabs(gz[k2] - gz[k]) > StepHeight)
+					continue;
+				if (d >= 4 && (area[y * nx + x2] < -1 || area[y2 * nx + x] < -1))
+					continue;
+				from[k2] = k;
+				if (role[k2] == 2)
+					hit = k2;
+				else
+					queue.push_back(k2);
+			}
+		}
+		if (hit < 0)
+		{
+			if (cv_bot_ls_trace.value >= 2.0f)
+				CONSOLE_ECHO("ls_drace finish walk: button %d - no walk up from %d low areas to %d by it\n", b, int(lowA.size()), int(nearB.size()));
+			continue;
+		}
+		std::vector<Vector> way;
+		int ia = -1, ib = area[hit];
+		for (int c = hit; c >= 0; c = from[c])
+		{
+			way.push_back(Vector(lo.x + (c % nx) * DRACE_CELL, lo.y + (c / nx) * DRACE_CELL, gz[c]));
+			if (from[c] == -1)
+				ia = area[c];
+		}
+		std::reverse(way.begin(), way.end());
+		if (ia < 0 || ib < 0 || ia == ib || way.size() < 3)
+			continue;
+		// (every 16 units along it, each point moved across to the middle of the room a standing hull has there)
+		Squeeze sq;
+		sq.from = ia;
+		sq.to = ib;
+		std::vector<Vector> fine;
+		for (size_t t = 0; t < way.size(); t += 2)
+			fine.push_back(way[t]);
+		if ((fine.back() - way.back()).Length() > 1.0f)
+			fine.push_back(way.back());
+		sq.room = 64.0f;
+		LsDraceCratesSolid(false);
+		for (size_t t = 1; t + 1 < fine.size(); t++)
+		{
+			Vector2D dd = (fine[t + 1] - fine[t - 1]).Make2D();
+			if (dd.Length() < 1.0f)
+				continue;
+			dd = dd.Normalize();
+			Vector2D perp(-dd.y, dd.x);
+			float f0 = fine[t].z, lo2 = 0.0f, hi2 = 0.0f, ff;
+			for (float o = -2.0f; o >= -64.0f; o -= 2.0f)
+			{
+				if (!stand(fine[t].x + perp.x * o, fine[t].y + perp.y * o, &ff) || Q_fabs(ff - f0) > StepHeight)
+					break;
+				lo2 = o;
+			}
+			for (float o = 2.0f; o <= 64.0f; o += 2.0f)
+			{
+				if (!stand(fine[t].x + perp.x * o, fine[t].y + perp.y * o, &ff) || Q_fabs(ff - f0) > StepHeight)
+					break;
+				hi2 = o;
+			}
+			float mid = (lo2 + hi2) * 0.5f;
+			if (stand(fine[t].x + perp.x * mid, fine[t].y + perp.y * mid, &ff))
+				fine[t] = Vector(fine[t].x + perp.x * mid, fine[t].y + perp.y * mid, ff);
+			sq.room = Q_min(sq.room, (hi2 - lo2) * 0.5f);
+		}
+		LsDraceCratesSolid(true);
+		sq.pts = fine;
+		sq.beam = true;
+		NavDirType dir = Q_fabs(sq.pts.back().x - sq.pts[0].x) > Q_fabs(sq.pts.back().y - sq.pts[0].y) ? (sq.pts.back().x > sq.pts[0].x ? EAST : WEST) : (sq.pts.back().y > sq.pts[0].y ? SOUTH : NORTH);
+		s_areas[ia]->ConnectTo(s_areas[ib], dir);
+		s_out[ia].push_back(ib);
+		s_squeezes.push_back(sq);
+		made++;
+		CONSOLE_ECHO("Loner-Strike Death Race: a walk up to finish button %d - area %d -> %d, %d points, %.0f up, room %.0f\n", b, s_areas[ia]->GetID(), s_areas[ib]->GetID(),
+			int(sq.pts.size()), sq.pts.back().z - sq.pts[0].z, sq.room);
+	}
+	return made;
+}
+
 // Death Race: beams and narrow walks across slime or lava the nav has no areas on - abo's second pool is crossed by two
 // diagonal beams, and the nav's square areas only covered the pool's floor under the slime: the course ran into the slime
 // and runners tried to jump 288 across it. Each pool gets a fine grid (8 units) of spots where a standing hull has dry
@@ -6623,6 +6830,8 @@ static void Build()
 		int beams = DraceSlimeBeams();
 		if (beams)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d walks over slime or lava linked across (the nav had no areas on them)\n", beams);
+		int finishWalks = DraceFinishWalks();
+		(void)finishWalks;
 		int dives = DraceWaterDives();
 		if (dives)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d ways down through deep water to a hole in its floor\n", dives);
