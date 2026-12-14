@@ -6081,13 +6081,24 @@ static bool GodLeapLive(const GodLeap &G)
 
 // (a leap's push in the air, the world's way: at the crate; for a drop, at the hole, and held back over it to come down straight -
 // the move's air acceleration stops a run in a few commands. Zero: no push)
-static Vector2D GodLeapAirWish(const GodLeap &G, const Vector &pos, const Vector &vel)
+static Vector2D GodLeapAirWish(const GodLeap &G, const Vector &pos, const Vector &vel, float grav = 800.0f)
 {
 	Vector2D to = (G.aim - pos).Make2D();
 	float d = to.Length();
 	float sp = vel.Make2D().Length();
-	if (G.drop && d <= 6.0f + sp * sp / 4000.0f)
-		return sp > 15.0f ? -vel.Make2D() / sp : Vector2D(0, 0);
+	// (a drop: the pace across that brings it over the hole's middle as the feet come down to it - from the time left to fall that far,
+	// the push against what's off: calle's droppers turned their run toward the hole at the same speed, braked their way short and came
+	// down 7-20 short on the ring of crates round it, two a round, b129)
+	if (G.drop)
+	{
+		float h = pos.z - (G.aim.z + HalfHumanHeight);
+		float disc = vel.z * vel.z + 2.0f * grav * h;
+		if (disc < 0.0f || h < -24.0f)
+			return sp > 15.0f ? -vel.Make2D() / sp : Vector2D(0, 0);
+		float t = Q_max(0.05f, (vel.z + sqrtf(disc)) / grav);
+		Vector2D dv = to / t - vel.Make2D();
+		return dv.IsLengthGreaterThan(6.0f) ? dv.Normalize() : Vector2D(0, 0);
+	}
 	if (d < 1.0f)
 		return Vector2D(0, 0);
 	// (the way it moves turned toward the aim, as a person strafes in the air: a push straight at it adds nothing past the move's
@@ -7182,6 +7193,8 @@ struct Runner
 	float lastNavAt = 0.0f;
 	float brakeUntil = 0.0f;		// down from a hop onto a small block: stopping on it
 	float hopTaken = 0.0f;			// the pace of the jump it's on (0: a full one)
+	float capPace = 0.0f, capUntil = 0.0f;	// (Death Race) a hop slowed to land short of death crates past its landing, for that landing
+	Vector capLand;
 	bool wasAir = false;
 	float landedAt = -9.0f;			// (down on the ground again after being in the air)
 	const char *goalBy = "";		// (ls_dr path: what last set its steering, and when)
@@ -9195,7 +9208,7 @@ int CCSBot::LsDraceRunTick()
 					Vector2D to = (aim - pev->origin).Make2D();
 					r.leapDir = to.IsLengthGreaterThan(1.0f) ? to.Normalize() : (G.aim - G.takeoff).Make2D().Normalize();
 					if (G.drop || !god)
-						r.leapDir = GodLeapAirWish(G, pev->origin, pev->velocity);
+						r.leapDir = GodLeapAirWish(G, pev->origin, pev->velocity, (pev->gravity > 0.0f ? pev->gravity : 1.0f) * (g_psv_gravity ? g_psv_gravity->value : 800.0f));
 					r.leapDirUntil = now + 0.2f;
 					SetLookAt("Loner-Strike: the godmode crate", god || G.drop ? &G.land : &G.aim, PRIORITY_HIGH, 0.3f);
 					LsWhy(G.drop ? "drace: drops through the hole" : god ? "drace: down through the death crates, godmode on" : "drace: leaps at the godmode crate");
@@ -9287,7 +9300,7 @@ int CCSBot::LsDraceRunTick()
 							// command cap - turns a run along the plank's rail out to the crate once the feet clear the rail)
 							if (air)
 							{
-								Vector2D wd = GodLeapAirWish(G, pos, vel);
+								Vector2D wd = GodLeapAirWish(G, pos, vel, g);
 								if (wd.IsLengthGreaterThan(0.5f))
 								{
 									float aa = airAcc;
@@ -14015,7 +14028,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		const GodLeap &G = s_godLeaps[r.godLeap];
 		if (G.drop || LsDraceGodLeft(bot) <= 0.5f)
 		{
-			r.leapDir = GodLeapAirWish(G, bot->pev->origin, bot->pev->velocity);
+			r.leapDir = GodLeapAirWish(G, bot->pev->origin, bot->pev->velocity, (bot->pev->gravity > 0.0f ? bot->pev->gravity : 1.0f) * (g_psv_gravity ? g_psv_gravity->value : 800.0f));
 			r.leapDirUntil = now + 0.1f;
 		}
 	}
@@ -14406,6 +14419,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	{
 		float toEdge = r.edge - DotProduct(o, r.gapDir);
 		float speed = DotProduct(bot->pev->velocity.Make2D(), r.gapDir);
+		// (Death Race: a jump whose run carried it past its landing onto death crates - slowed to the pace that lands it there, b129)
+		if (LsDraceOn() && now < r.capUntil && !r.slimeJump && !r.climb && !r.hurdle && (r.landing - r.capLand).Make2D().IsLengthLessThan(24.0f))
+			r.hopSpeed = r.hopSpeed > 0.0f ? Q_min(r.hopSpeed, r.capPace) : r.capPace;
 		if (cv_bot_ls_trace.value >= 2.0f && LsDraceOn() && r.hopSpeed > 0.0f && !r.slimeJump && !r.tele && toEdge < 80.0f)
 			CONSOLE_ECHO("ls_drace hop %d: t %.2f edge %.1f along %.0f pace %.0f back %.2f brake %.2f hold %.2f fresh %.2f landed %.2f\n", idx, now, toEdge, speed, r.hopSpeed,
 				Q_max(0.0f, r.backUntil - now), Q_max(0.0f, r.brakeUntil - now), Q_max(0.0f, r.holdUntil - now), now - r.armedAt, now - r.landedAt);
@@ -14711,12 +14727,29 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// pad's side)
 				// (going for it too - in Death Race a blind go at a gap is a fall into its acid or pit: toronto's runners stalled at
 				// a jump across its big room's pit corner "went for it" at 50 and fell 500)
-				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f))
+				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f || now < r.capUntil))
 				{
 					paced = DraceHopLands(bot, r);
 					landRefused = !paced;
 					if (!paced && s_hopWhy && Q_strstr(s_hopWhy, "death crate"))
 						r.crateWayAt = now;
+					// (the crate it would meet past the landing - run on too far, not short: the pace that comes down on the landing, a little
+					// over - calle's maze is entered over a step 20 up, its first crates 50 past the landing; at a run every jump read "onto a death
+					// crate", runners stood at the step for minutes, b129)
+					if (!paced && s_hopWhy && Q_strstr(s_hopWhy, "death crate") && speed > 60.0f)
+					{
+						float toLand = DotProduct(r.landing.Make2D() - o, r.gapDir), toHit = DotProduct(s_hopAt.Make2D() - o, r.gapDir);
+						float feet0 = bot->pev->origin.z - HalfHumanHeight;
+						float dzl = r.landing.z - feet0;
+						float disc0 = 268.3f * 268.3f - 1600.0f * dzl;
+						if (toHit > toLand + 8.0f && toLand > 24.0f && disc0 > 0.0f)
+						{
+							float tAir0 = (268.3f + sqrtf(disc0)) / 800.0f;
+							r.capPace = Q_max(70.0f, Q_min(240.0f, (toLand + 8.0f) / tAir0));
+							r.capUntil = now + 2.5f;
+							r.capLand = r.landing;
+						}
+					}
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
 					{
 						r.edgeNoteAt = now;
