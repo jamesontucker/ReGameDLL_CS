@@ -5163,6 +5163,8 @@ struct Runner
 	bool holeFound = false;
 	Vector holeT;					// ...the next area's floor it goes on to from there
 	bool holeLeg2 = false;			// ...on the second leg, to holeT
+	Vector lineSpot;				// (Death Race) on a small takeoff block: the spot in line behind its takeoff it walks to (LsDrDriveKeys), set then
+	float lineSpotAt = -9.0f;
 	const char *holeWhy = "";		// ...what the last look found (ls_dr path)
 	float cmdYaw = 0.0f, cmdFwd = 0.0f, cmdSide = 0.0f, cmdAt = -9.0f;	// (ls_dr path: the command as the engine got it, after every drive)
 	unsigned short cmdBtn = 0;
@@ -9729,7 +9731,7 @@ void CCSBot::LsDrPathTick()
 		{
 			Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
 			float lat = Q_fabs(rel.x * d.y - rel.y * d.x);
-			if (lat > (onA ? 16.0f : 24.0f))
+			if (lat > 24.0f)
 			{
 				// (64 behind the takeoff, or nearer it where that's off the floor: toronto's start walkway is narrower than 64 behind its
 				// drop's takeoffs, and runners off the line stood at its lip with no way in line, M12)
@@ -9758,6 +9760,11 @@ void CCSBot::LsDrPathTick()
 				{
 					LsSteer(spot3);
 					r.goalBy = "in line for the jump"; r.goalByAt = now;
+					if (onA)
+					{
+						r.lineSpot = spot3;
+						r.lineSpotAt = now;
+					}
 					LsDrNoArm(this, r, onA ? "off its line on its floor: in line first" : "off its line: in line first", A, B);
 					break;
 				}
@@ -10507,6 +10514,14 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		if (LsDraceOn() && !lane)
 		{
 			const Runner &rr = s_run[bot->entindex()];
+			// (and the walk to the spot in line on a small takeoff block, the same way: the spot and the way there are floor)
+			if (gpGlobals->time - rr.lineSpotAt < 0.3f)
+			{
+				float toSpot = (rr.lineSpot - bot->pev->origin).Make2D().Length();
+				Vector qh = toSpot < ahead ? Vector(bot->pev->origin.x + d.x * toSpot, bot->pev->origin.y + d.y * toSpot, q.z) : q;
+				if (DraceStandOk(qh.Make2D(), feetZ, nullptr))
+					continue;
+			}
 			if (rr.holeFound && gpGlobals->time - rr.holeAt < 0.5f)
 			{
 				// (looked at no further than the spot it's making for: past it the look left the leg that was found floor, N2)
@@ -11045,6 +11060,25 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		{
 			// (a walk's pace by the hole, slower the last bit: it turns at the spot onto the next leg)
 			float pace = Q_min(200.0f, 90.0f + dist * 2.0f);
+			Vector2D wish = to / dist * pace;
+			float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+			float c = cosf(yaw), sn = sinf(yaw);
+			*forward = wish.x * c + wish.y * sn;
+			*strafe = wish.x * sn - wish.y * c;
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+			if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		}
+	}
+	// (Death Race: on a small takeoff block, walking to the spot in line behind the takeoff - the keys straight there, as round a hole: the
+	// stock walk's steering on toronto's pad 213 went at the pad's edge and was held there, four runners on the pad for good, N6)
+	if (LsDraceOn() && ground && bot->m_iTeam == CT && !r.gapArmed && now - r.lineSpotAt < 0.3f && bot->pev->waterlevel < 2 && now >= r.holdUntil && now >= r.brakeUntil)
+	{
+		Vector2D to = (r.lineSpot - bot->pev->origin).Make2D();
+		float dist = to.Length();
+		if (dist > 2.0f)
+		{
+			float pace = Q_min(150.0f, 50.0f + dist * 3.0f);
 			Vector2D wish = to / dist * pace;
 			float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
 			float c = cosf(yaw), sn = sinf(yaw);
