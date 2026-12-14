@@ -12352,8 +12352,39 @@ void CCSBot::LsDrPathTick()
 						if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 2.0f)
 						{
 							r.noArmNoteAt = now;
-							char note[200];
+							char note[400];
 							Q_snprintf(note, sizeof(note), "drace: through hole %d, %.0f %.0f -> %.0f %.0f, steering for %.0f %.0f", k, L.a.x, L.a.y, L.b.x, L.b.y, r.landing.x, r.landing.y);
+							// (not moving in it: what's in front - tests)
+							if (pev->velocity.Make2D().IsLengthLessThan(10.0f))
+							{
+								Vector2D fd = (r.landing - pev->origin).Make2D();
+								if (fd.IsLengthGreaterThan(1.0f))
+								{
+									fd = fd.Normalize();
+									TraceResult tf;
+									UTIL_TraceHull(pev->origin, pev->origin + Vector(fd.x, fd.y, 0.0f) * 40.0f, dont_ignore_monsters, human_hull, ENT(pev), &tf);
+									int nc = -1;
+									float nd = 1e9f;
+									for (int c2 = 0; c2 < LsDraceCrateCount(); c2++)
+									{
+										if (LsDraceCrateKind(c2) != LSC_DEATH || !LsDraceCrateLive(c2))
+											continue;
+										Vector klo, khi;
+										LsDraceCrateBox(c2, &klo, &khi);
+										float cx = Q_max(klo.x, Q_min(pev->origin.x, khi.x)), cy = Q_max(klo.y, Q_min(pev->origin.y, khi.y));
+										float dd2 = Q_max(Q_fabs(cx - pev->origin.x), Q_fabs(cy - pev->origin.y));
+										if (dd2 < nd && klo.z < pev->origin.z + 36.0f && khi.z > pev->origin.z - 36.0f)
+										{
+											nd = dd2;
+											nc = c2;
+										}
+									}
+									int len2 = int(Q_strlen(note));
+									Q_snprintf(note + len2, sizeof(note) - len2, " - still: ahead %.2f %s '%s', nearest death crate #%d at %.0f, in the link %d", tf.flFraction,
+										tf.pHit && !FNullEnt(tf.pHit) ? STRING(VARS(tf.pHit)->classname) : "-", tf.pHit && !FNullEnt(tf.pHit) ? STRING(VARS(tf.pHit)->netname) : "",
+										nc, nd, nc >= 0 && std::find(L.crates.begin(), L.crates.end(), nc) != L.crates.end() ? 1 : 0);
+								}
+							}
 							LsTraceNote(note);
 						}
 						return;
