@@ -14348,6 +14348,21 @@ const char *LsDrWaitWhy(CCSBot *bot)
 	return nullptr;
 }
 
+// (Death Race) a drop armed and where it comes down - the waits line: a runner held at a drop's lip with the runners it would land
+// among waiting below is in their queue
+bool LsDrArmedDrop(int idx, Vector *land)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || idx < 1 || idx > MAX_CLIENTS)
+		return false;
+	const Runner &r = s_run[idx];
+	CBasePlayer *p = UTIL_PlayerByIndex(idx);
+	if (!r.gapArmed || r.climb || !p || r.landing.z > p->pev->origin.z - HalfHumanHeight - 40.0f)
+		return false;
+	*land = r.landing;
+	return true;
+}
+
 bool LsDrSwimming(int idx)
 {
 	using namespace LsDr;

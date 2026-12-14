@@ -1039,6 +1039,26 @@ void LsDraceStep()
 			if (wy[i] || !p || !p->IsAlive() || p->m_iTeam != CT || !p->IsBot())
 				continue;
 			CCSBot *b = static_cast<CCSBot *>(p);
+			// (held at a drop's lip with runners waiting where it comes down - toronto's start walkway over the wall below: the drop
+			// refused for the crowd and the death crates by it, the runner up top read as real stuck 2 s after each hold lapsed, P7)
+			bool LsDrArmedDrop(int idx, Vector *land);
+			Vector land;
+			if (LsDrArmedDrop(i, &land))
+			{
+				for (int c = 1; c <= gpGlobals->maxClients && !wy[i]; c++)
+				{
+					CBasePlayer *o = UTIL_PlayerByIndex(c);
+					if (c == i || !wy[c] || !o || !o->IsAlive())
+						continue;
+					if ((o->pev->origin - land).Make2D().IsLengthLessThan(120.0f) && Q_fabs(o->pev->origin.z - (land.z + HalfHumanHeight)) < 48.0f)
+						wy[i] = "queue";
+				}
+				if (wy[i])
+				{
+					more = true;
+					continue;
+				}
+			}
 			if (!b->HasPath() || b->LsPathIndex() < 0 || b->LsPathIndex() >= b->LsPathLength())
 				continue;
 			Vector2D fwd = (b->GetPathPosition(b->LsPathIndex()) - p->pev->origin).Make2D();
