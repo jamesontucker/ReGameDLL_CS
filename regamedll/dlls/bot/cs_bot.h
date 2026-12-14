@@ -1285,6 +1285,7 @@ public:
 	float LsHumanBurstDelay(float range);			// bot_ls_human 1: the wait after this shot (0 = the burst goes on)
 	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
 	bool LsHearsStep(CBaseEntity *pEntity) const;	// bot_ls_human 1024/2048: this footstep is one it hears
+	bool LsHearsGuess() const;						// bot_ls_human 1024: its "running at it" guesses go by played steps
 	float LsHumanPro() const;						// bot_ls_human: how far toward the pro end (0 up to skill 70, 1 at 95+)
 	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
 	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality

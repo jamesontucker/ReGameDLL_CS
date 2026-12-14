@@ -74,6 +74,7 @@
 cvar_t cv_bot_ls_human = { "bot_ls_human", "3071", FCVAR_SERVER, 3071.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
+cvar_t cv_bot_ls_human_htest = { "bot_ls_human_htest", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 the 1024 "running" guesses as before (velocity), 2 the 1024 footstep gate off
 cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log), 2 also step counts (LS_STEPS)
 
 void LsHumanRegister()
@@ -82,6 +83,7 @@ void LsHumanRegister()
 	CVAR_REGISTER(&cv_bot_ls_human_side);
 	CVAR_REGISTER(&cv_bot_ls_human_sidebits);
 	CVAR_REGISTER(&cv_bot_ls_human_log);
+	CVAR_REGISTER(&cv_bot_ls_human_htest);
 }
 
 // The demo habits are for competitive play: classic rounds (bomb or hostages, a de_/cs_/as_/es_ map, teams, the usual
@@ -254,7 +256,13 @@ bool LsStepHeard(CBasePlayer *pPlayer, float secs)
 // bot_ls_human 1024 for the team-wide reads (no one bot's side): the switch and the mode
 bool LsHearingFair()
 {
-	return (int(cv_bot_ls_human.value) & LSH_HEARING) && LsFight() && LsHumanMode();
+	return (int(cv_bot_ls_human.value) & LSH_HEARING) && !(int(cv_bot_ls_human_htest.value) & 1) && LsFight() && LsHumanMode();
+}
+
+// bot_ls_human 1024 for this bot's "running at it" guesses (tests: bot_ls_human_htest 1 keeps them on velocity)
+bool CCSBot::LsHearsGuess() const
+{
+	return LsHuman(LSH_HEARING) && !(int(cv_bot_ls_human_htest.value) & 1);
 }
 
 // Does this bot take that footstep: with 1024 a stock one only when the game played a step for them just now, with
@@ -263,7 +271,7 @@ bool CCSBot::LsHearsStep(CBaseEntity *pEntity) const
 {
 	if (LsStepDispatchVolume() > 0.0f)
 		return LsHuman(LSH_HEARMORE);
-	if (!LsHuman(LSH_HEARING))
+	if (!LsHuman(LSH_HEARING) || (int(cv_bot_ls_human_htest.value) & 2))
 		return true;
 	CBasePlayer *pPlayer = (pEntity && pEntity->IsPlayer()) ? static_cast<CBasePlayer *>(pEntity) : nullptr;
 	return pPlayer && LsStepHeard(pPlayer, 0.45f);
