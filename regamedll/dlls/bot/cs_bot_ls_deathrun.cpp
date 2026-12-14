@@ -9189,6 +9189,16 @@ int CCSBot::LsDraceRunTick()
 		if (gl < 0 && HasPath())
 			for (int k = Q_max(1, m_pathIndex - 1); k < m_pathLength && k <= m_pathIndex + 2 && gl < 0; k++)
 				gl = GodLeapOf(Index(m_path[k - 1].area), Index(m_path[k].area));
+		// (Death Race: a leap anywhere on the path whose takeoff it stands by - a runner out on calle's plank past the takeoff has its path
+		// index past the leap's step: the path tick steered it "on to the leap" and nothing here took it, eight runners a round stood on the
+		// plank for minutes, b151)
+		if (gl < 0 && HasPath() && LsDraceOn())
+			for (int k = 1; k < m_pathLength && gl < 0; k++)
+			{
+				int g2 = GodLeapOf(Index(m_path[k - 1].area), Index(m_path[k].area));
+				if (g2 >= 0 && (s_godLeaps[g2].takeoff - pev->origin).Make2D().IsLengthLessThan(300.0f) && Q_fabs(GetFeetZ() - s_godLeaps[g2].takeoff.z) < 40.0f)
+					gl = g2;
+			}
 		if (gl >= 0)
 		{
 			const GodLeap &G = s_godLeaps[gl];
