@@ -6657,24 +6657,23 @@ static int DraceHurtHops(size_t n)
 {
 	int made = 0;
 	s_learnHurts = s_hurts;
-	auto dryNear = [](const CNavArea *A, const Vector &toward, Vector *out) -> bool {
-		Vector p;
-		A->GetClosestPointOnArea(&toward, &p);
-		Vector c = *A->GetCenter();
-		Vector2D back = (c - p).Make2D();
-		float bl = back.Length();
-		for (float t = 0.0f; t <= Q_min(96.0f, bl) + 0.1f; t += 4.0f)
-		{
-			Vector q = bl > 1.0f ? p + Vector(back.x / bl * t, back.y / bl * t, 0.0f) : p;
-			float gz;
-			Vector gn;
-			if (!GroundBelow(Vector(q.x, q.y, A->GetZ(&q) + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
-				continue;
-			*out = Vector(q.x, q.y, gz);
-			return true;
-		}
-		return false;
+	// (an area's dry standing spots on a 16 grid: the shore's areas lie half in the shallows)
+	auto drySpots = [](const CNavArea *A, std::vector<Vector> *out) {
+		const Extent *e = A->GetExtent();
+		for (float y = e->lo.y + 8.0f; y < e->hi.y; y += 16.0f)
+			for (float x = e->lo.x + 8.0f; x < e->hi.x; x += 16.0f)
+			{
+				Vector q(x, y, 0.0f);
+				q.z = A->GetZ(&q);
+				float gz;
+				Vector gn;
+				if (!GroundBelow(Vector(x, y, q.z + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f || Q_fabs(gz - q.z) > StepHeight || DeadlyAt(s_hurts, Vector(x, y, gz)))
+					continue;
+				out->push_back(Vector(x, y, gz));
+			}
 	};
+	std::vector<std::vector<Vector>> dry(n);
+	std::vector<signed char> dryDone(n, 0);
 	for (size_t i = 0; i < n && made < 200; i++)
 	{
 		CNavArea *A = s_areas[i];
@@ -6690,49 +6689,71 @@ static int DraceHurtHops(size_t n)
 				continue;
 			if (Q_fabs(B->GetCenter()->z - A->GetCenter()->z) > 120.0f)
 				continue;
-			Vector pa, pb;
-			if (!dryNear(A, *B->GetCenter(), &pa) || !dryNear(B, pa, &pb) || pb.z > pa.z + 20.0f || pb.z < pa.z - 60.0f)
+			for (size_t k : { i, j })
+				if (!dryDone[k])
+				{
+					dryDone[k] = 1;
+					drySpots(s_areas[k], &dry[k]);
+				}
+			if (dry[i].empty() || dry[j].empty())
 				continue;
-			Vector2D d = (pb - pa).Make2D();
-			float dl = d.Length();
-			if (dl < 48.0f || dl > 230.0f)
-				continue;
-			d = d / dl;
-			// (only across a hurting floor or none: a walk is the nav's own)
-			bool over = false;
-			for (float t = 8.0f; t < dl - 8.0f && !over; t += 8.0f)
+			// (the pairs of spots nearest first, a dozen tries)
+			std::vector<std::pair<float, std::pair<int, int>>> pairs;
+			for (size_t a = 0; a < dry[i].size(); a++)
+				for (size_t b = 0; b < dry[j].size(); b++)
+				{
+					float dl = (dry[j][b] - dry[i][a]).Make2D().Length();
+					float dz = dry[j][b].z - dry[i][a].z;
+					if (dl >= 48.0f && dl <= 230.0f && dz <= 20.0f && dz >= -60.0f)
+						pairs.push_back(std::make_pair(dl, std::make_pair(int(a), int(b))));
+				}
+			std::sort(pairs.begin(), pairs.end());
+			bool linked = false;
+			for (size_t t = 0; t < pairs.size() && t < 12 && !linked; t++)
 			{
-				float gz;
-				Vector gn;
-				Vector q(pa.x + d.x * t, pa.y + d.y * t, pa.z + 40.0f);
-				over = !GroundBelow(q, 200.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+				const Vector &pa = dry[i][pairs[t].second.first], &pb = dry[j][pairs[t].second.second];
+				Vector2D d = (pb - pa).Make2D();
+				float dl = pairs[t].first;
+				d = d / dl;
+				// (only across a hurting floor or none: a walk is the nav's own)
+				bool over = false;
+				for (float u = 8.0f; u < dl - 8.0f && !over; u += 8.0f)
+				{
+					float gz;
+					Vector gn;
+					Vector q(pa.x + d.x * u, pa.y + d.y * u, pa.z + 40.0f);
+					over = !GroundBelow(q, 200.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+				}
+				if (!over)
+					break;	// (the nearest pair walks it: not a jump)
+				Vector land, nrm;
+				bool jumped = false;
+				s_takeoffExact = true;
+				s_lipReach = true;
+				for (float sp : s_jumpPaces)
+				{
+					s_jumpSpeed = sp;
+					jumped = GapJumpVec(pa, d, true, &land, &nrm, false);
+					if (jumped)
+						break;
+				}
+				s_jumpSpeed = 0.0f;
+				s_takeoffExact = false;
+				s_lipReach = false;
+				if (!jumped)
+					continue;
+				Vector at(land.x, land.y, land.z + 8.0f);
+				CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
+				if (dest != B || DeadlyAt(s_hurts, land))
+					continue;
+				A->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
+				s_out[i].push_back(int(j));
+				s_runJumps.insert(std::make_pair(A->GetID(), B->GetID()));
+				made++;
+				linked = true;
+				if (cv_bot_ls_trace.value >= 2.0f)
+					CONSOLE_ECHO("ls_drace hop: area %d -> %d over a hurting floor, %.0f from %.0f %.0f %.0f to %.0f %.0f %.0f\n", A->GetID(), B->GetID(), dl, pa.x, pa.y, pa.z, land.x, land.y, land.z);
 			}
-			if (!over)
-				continue;
-			Vector land, nrm;
-			bool jumped = false;
-			s_takeoffExact = true;
-			for (float sp : s_jumpPaces)
-			{
-				s_jumpSpeed = sp;
-				jumped = GapJumpVec(pa, d, true, &land, &nrm, false);
-				if (jumped)
-					break;
-			}
-			s_jumpSpeed = 0.0f;
-			s_takeoffExact = false;
-			if (!jumped)
-				continue;
-			Vector at(land.x, land.y, land.z + 8.0f);
-			CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
-			if (dest != B || DeadlyAt(s_hurts, land))
-				continue;
-			A->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
-			s_out[i].push_back(int(j));
-			s_runJumps.insert(std::make_pair(A->GetID(), B->GetID()));
-			made++;
-			if (cv_bot_ls_trace.value >= 2.0f)
-				CONSOLE_ECHO("ls_drace hop: area %d -> %d over a hurting floor, %.0f from %.0f %.0f %.0f to %.0f %.0f %.0f\n", A->GetID(), B->GetID(), dl, pa.x, pa.y, pa.z, land.x, land.y, land.z);
 		}
 	}
 	return made;
