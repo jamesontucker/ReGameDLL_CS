@@ -14514,7 +14514,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	// (stopped by a block in the way a jump gets onto - starwars' channel has rocks 20-48 high across it past the laser, the nav reads
 	// their sides as slopes, and runners pressed into them till the slime came up: jumped, feet tucked for the high ones, as people
 	// do; drtest 2048 off)
-	if (!DrOff(2048) && ground && bot->m_iTeam == CT && !r.gapArmed && now - r.lowClimbAt > 0.8f && now - r.jumpedAt > 0.8f)
+	// (Death Race: a hop armed across a hump it stands at the foot of - not moving, the hop "slow" at its face: the block jump up onto the hump
+	// first. calle's -472 corridor has two 44 steps up and two down in a body-wide passage, its link a hop from the first step to the far
+	// floor: runners stood at the second step's face the round long, P165n, b165)
+	bool hopAtFace = LsDraceOn() && r.gapArmed && !r.tele && !r.slimeJump && !r.hurdle && !r.climb && r.godLeap < 0
+		&& bot->pev->velocity.Make2D().IsLengthLessThan(20.0f) && r.landing.z < bot->pev->origin.z - HalfHumanHeight + StepHeight;
+	if (!DrOff(2048) && ground && bot->m_iTeam == CT && (!r.gapArmed || hopAtFace) && now - r.lowClimbAt > 0.8f && now - r.jumpedAt > 0.8f)
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
 		Vector2D wish(*forward * c + *strafe * sn, *forward * sn - *strafe * c);
