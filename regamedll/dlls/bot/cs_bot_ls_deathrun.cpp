@@ -2051,6 +2051,7 @@ static std::vector<BreakFloor> s_breakFloors;
 struct GodLeap { int from, to, crate, floor; Vector takeoff, aim, land; };
 static std::vector<GodLeap> s_godLeaps;
 static std::vector<char> s_duckOnly;		// (Death Race) index -> no standing room anywhere in it (AreaNoStand)
+static std::vector<char> s_slimeFloor;	// (Death Race) index -> its floor lies under slime or lava
 // (lava or slime that rises on a timer - a named func_water door: the floors it can reach, and how deep it gets over each)
 struct Rising { EntityHandle<CBaseEntity> ent; Vector lo, hi; };
 static std::vector<Rising> s_floods;
@@ -2731,7 +2732,11 @@ static void Flood(int from, bool backwards, std::vector<float> &dist, std::vecto
 				continue;
 			// (Death Race: through a wall of death crates only when there's no other way)
 			int into = backwards ? i : j;
-			float nd = top.first + Dist(i, j) * (size_t(into) < s_duckOnly.size() && s_duckOnly[into] ? 4.0f : 1.0f) + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
+			// (Death Race: and over a floor under slime or lava only when there's no other way - the runners' own path cost has it
+			// 21 times dearer (LsDraceAreaCost), and the course didn't: abo's second pool's course ran through the slime on its floor
+			// beside the two beams over it, and its long trench before the finish beams along the bottom past the bank, X9)
+			float mul = (size_t(into) < s_duckOnly.size() && s_duckOnly[into] ? 4.0f : 1.0f) * (size_t(into) < s_slimeFloor.size() && s_slimeFloor[into] ? 21.0f : 1.0f);
+			float nd = top.first + Dist(i, j) * mul + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
 			if (dist[j] < 0.0f || nd < dist[j])
 			{
 				dist[j] = nd;
@@ -6667,6 +6672,22 @@ static void Build()
 	}
 	if (noBody)
 		CONSOLE_ECHO("Loner-Strike deathrun: %d areas no body fits in, kept off\n", noBody);
+	s_slimeFloor.assign(n, 0);
+	if (LsDraceOn())
+	{
+		int slimed = 0;
+		for (size_t i = 0; i < n; i++)
+		{
+			int w = LsDraceWater(*s_areas[i]->GetCenter() + Vector(0, 0, 4.0f));
+			if (!s_deadly[i] && (w == CONTENTS_SLIME || w == CONTENTS_LAVA))
+			{
+				s_slimeFloor[i] = 1;
+				slimed++;
+			}
+		}
+		if (slimed)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d areas under slime or lava, the course over them only for want of another way\n", slimed);
+	}
 	s_duckOnly.assign(n, 0);
 	if (LsDraceOn())
 	{
@@ -7500,6 +7521,7 @@ void LsZeNavRepair()
 		return;
 	DeadlyHurts(s_hurts);
 	RepairLinks(n, "zombie escape");
+	s_slimeFloor.assign(n, 0);
 	s_deadly.assign(n, 0);
 	for (size_t i = 0; i < n; i++)
 		s_deadly[i] = DeadlyAt(s_hurts, *s_areas[i]->GetCenter()) ? 1 : 0;
