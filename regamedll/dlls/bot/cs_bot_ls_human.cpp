@@ -160,7 +160,7 @@ static float s_lsStepVol[MAX_CLIENTS + 1];
 static float s_lsStockAt[MAX_CLIENTS + 1];
 static float s_lsStepPending[MAX_CLIENTS + 1];
 static float s_lsStepDispatchVol = 0.0f;	// > 0 while a played step (2048) goes out to the bots
-static int s_lsStepCount[2][MAX_CLIENTS + 1];	// tests (bot_ls_human_log 2): played steps / stock footsteps per player
+static int s_lsStepCount[3][MAX_CLIENTS + 1];	// tests (bot_ls_human_log 2): played steps / stock footsteps per player
 static float s_lsStepLogAt = 0.0f;
 
 // A step sound the game plays for that player (server side, after mp_footsteps; a plugin that mutes steps stops it
@@ -188,6 +188,8 @@ void LsStockStep(CBaseEntity *pEntity)
 	{
 		s_lsStockAt[i] = gpGlobals->time;
 		s_lsStepCount[1][i]++;
+		if (!pEntity->IsPlayer() || !LsStepHeard(static_cast<CBasePlayer *>(pEntity), 0.45f))
+			s_lsStepCount[2][i]++;
 	}
 }
 
@@ -204,8 +206,8 @@ void LsStepDispatch()
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
 			if (p && (s_lsStepCount[0][i] || s_lsStepCount[1][i]))
-				UTIL_LogPrintf("LS_STEPS \"%s\" bot %d played %d stock %d\n", STRING(p->pev->netname), p->IsBot() ? 1 : 0, s_lsStepCount[0][i], s_lsStepCount[1][i]);
-			s_lsStepCount[0][i] = s_lsStepCount[1][i] = 0;
+				UTIL_LogPrintf("LS_STEPS \"%s\" bot %d team %d played %d stock %d silent %d\n", STRING(p->pev->netname), p->IsBot() ? 1 : 0, p->m_iTeam, s_lsStepCount[0][i], s_lsStepCount[1][i], s_lsStepCount[2][i]);
+			s_lsStepCount[0][i] = s_lsStepCount[1][i] = s_lsStepCount[2][i] = 0;
 		}
 	}
 	for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
