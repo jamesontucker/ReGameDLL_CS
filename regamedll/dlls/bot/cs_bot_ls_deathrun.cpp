@@ -5473,6 +5473,142 @@ static int DraceLadderLinks(size_t n)
 				topAt = q;
 			}
 		}
+		// (Death Race: a foot with no floor area near it - in a pocket walled by death crates: calle's ladder up from its -472 level stands
+		// at the end of a corridor packed with them, 170 from the nearest area. The nearest floor area at the foot's height with a straight
+		// floor to it, the crates aside; the crates on that walk are a wall of their own on the ladder's link, opened as any is, b128)
+		std::vector<int> footWall;
+		Vector wallMouth;
+		if (foot < 0 && top >= 0)
+		{
+			Vector fp(c.x, c.y, lo.z);
+			{
+				float gz;
+				Vector gn;
+				LsDraceCratesSolid(false);
+				if (GroundBelow(Vector(c.x, c.y, lo.z + 40.0f), 80.0f, &gz, &gn))
+					fp.z = gz;
+				LsDraceCratesSolid(true);
+			}
+			// (out from the ladder's wall face: the foot a body stands at)
+			for (float push = 0.0f; push <= 40.0f; push += 4.0f)
+			{
+				bool fits = false;
+				for (int dd = 0; dd < 4 && !fits; dd++)
+				{
+					Vector2D dv = dd == 0 ? Vector2D(1, 0) : dd == 1 ? Vector2D(-1, 0) : dd == 2 ? Vector2D(0, 1) : Vector2D(0, -1);
+					Vector q(c.x + dv.x * push, c.y + dv.y * push, fp.z + HalfHumanHeight + 1.0f);
+					TraceResult tq;
+					LsDraceCratesSolid(false);
+					UTIL_TraceHull(q, q, ignore_monsters, human_hull, nullptr, &tq);
+					LsDraceCratesSolid(true);
+					if (!tq.fStartSolid)
+					{
+						fits = true;
+						fp = Vector(q.x, q.y, fp.z);
+					}
+				}
+				if (fits)
+					break;
+			}
+			float bestD = 400.0f;
+			for (size_t i = 0; i < n; i++)
+			{
+				if (s_deadly[i] || int(i) == top)
+					continue;
+				Vector q;
+				s_areas[i]->GetClosestPointOnArea(&fp, &q);
+				float d = (q - fp).Make2D().Length();
+				if (d >= bestD || Q_fabs(q.z - fp.z) > 24.0f)
+					continue;
+				// (a straight walk at the foot's height, the crates aside: no wall, floor all along)
+				Vector a(q.x, q.y, q.z + HalfHumanHeight + StepHeight), b(fp.x, fp.y, fp.z + HalfHumanHeight + StepHeight);
+				TraceResult tw;
+				LsDraceCratesSolid(false);
+				UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &tw);
+				bool ok = !tw.fStartSolid && tw.flFraction >= 1.0f;
+				for (float t = 0.0f; ok && t <= d; t += 16.0f)
+				{
+					Vector s2 = q + (fp - q) * (d > 1.0f ? t / d : 0.0f);
+					float gz;
+					Vector gn;
+					ok = GroundBelow(Vector(s2.x, s2.y, fp.z + 30.0f), 60.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(s2.x, s2.y, gz));
+				}
+				LsDraceCratesSolid(true);
+				if (!ok)
+					continue;
+				bestD = d;
+				foot = int(i);
+				footD = 0.0f;
+				footAt = q;
+			}
+			if (foot >= 0)
+			{
+				// (the crates on that walk, a body's width each side of its line: the side with the fewest)
+				Vector2D dir = (fp - footAt).Make2D();
+				float len = dir.Length();
+				dir = len > 1.0f ? dir / len : Vector2D(1, 0);
+				Vector2D perp(-dir.y, dir.x);
+				int crates = LsDraceCrateCount();
+				std::vector<int> best;
+				bool any = false;
+				for (float o = -40.0f; o <= 40.0f; o += 8.0f)
+				{
+					std::vector<int> on;
+					for (int k = 0; k < crates; k++)
+					{
+						if (LsDraceCrateKind(k) != LSC_DEATH)
+							continue;
+						Vector clo, chi;
+						LsDraceCrateBox(k, &clo, &chi);
+						if (clo.z >= fp.z + HumanHeight || chi.z <= fp.z + 1.0f)
+							continue;
+						bool hit = false;
+						for (float t = 0.0f; t <= len && !hit; t += 4.0f)
+						{
+							float x = footAt.x + dir.x * t + perp.x * o, y = footAt.y + dir.y * t + perp.y * o;
+							float cx = Q_max(clo.x, Q_min(x, chi.x)), cy = Q_max(clo.y, Q_min(y, chi.y));
+							hit = Q_max(Q_fabs(x - cx), Q_fabs(y - cy)) < 17.0f;
+						}
+						if (hit)
+							on.push_back(k);
+					}
+					// (only lines a body walks: the end at the foot clear of the world)
+					Vector e(fp.x + perp.x * o, fp.y + perp.y * o, fp.z + HalfHumanHeight + 1.0f), s0(footAt.x + perp.x * o, footAt.y + perp.y * o, footAt.z + HalfHumanHeight + StepHeight);
+					TraceResult te;
+					LsDraceCratesSolid(false);
+					UTIL_TraceHull(s0, e, ignore_monsters, human_hull, nullptr, &te);
+					LsDraceCratesSolid(true);
+					if (te.fStartSolid || te.flFraction < 1.0f)
+						continue;
+					if (!any || on.size() < best.size())
+					{
+						best = on;
+						any = true;
+					}
+				}
+				footWall = best;
+				// (the mouth: back from the first crate on the walk, clear of them)
+				wallMouth = footAt;
+				for (float t = 0.0f; t <= len; t += 4.0f)
+				{
+					Vector q(footAt.x + dir.x * t, footAt.y + dir.y * t, footAt.z);
+					bool near = false;
+					for (int k : best)
+					{
+						Vector clo, chi;
+						LsDraceCrateBox(k, &clo, &chi);
+						float cx = Q_max(clo.x, Q_min(q.x, chi.x)), cy = Q_max(clo.y, Q_min(q.y, chi.y));
+						near = near || Q_max(Q_fabs(q.x - cx), Q_fabs(q.y - cy)) < 16.0f + 28.0f;
+					}
+					if (near)
+						break;
+					wallMouth = q;
+				}
+				footAt = fp;	// (walked to the foot itself)
+				CONSOLE_ECHO("Loner-Strike Death Race: ladder at %.0f %.0f %.0f reached from #%u over %.0f units, %d death crates on the walk\n", c.x, c.y, lo.z,
+					s_areas[foot]->GetID(), len, int(best.size()));
+			}
+		}
 		if (foot < 0 || top < 0 || foot == top)
 			continue;
 		// (joined already by a nav link no one walks or jumps - calle's deck to the plank above it, 92 up: the runners stood at the
@@ -5495,6 +5631,40 @@ static int DraceLadderLinks(size_t n)
 		}
 		s_ladders.push_back(ll);
 		made++;
+		if (!footWall.empty() && CrateLinkOf(foot, top) < 0 && size_t(foot) < s_crateLinkOut.size())
+		{
+			CrateLink l;
+			l.from = foot;
+			l.to = top;
+			l.a = wallMouth;
+			l.b = ll.foot;
+			Vector2D dv = (l.b - l.a).Make2D();
+			l.axis = Q_fabs(dv.x) >= Q_fabs(dv.y) ? 0 : 1;
+			l.floorZ = wallMouth.z;
+			l.floorAll = 1;
+			l.hurdle = false;
+			l.lo = 1e9f; l.hi = -1e9f; l.latLo = 1e9f; l.latHi = -1e9f;
+			float topZ = -1e9f;
+			for (int k : footWall)
+			{
+				Vector clo, chi;
+				LsDraceCrateBox(k, &clo, &chi);
+				l.lo = Q_min(l.lo, clo[l.axis]);
+				l.hi = Q_max(l.hi, chi[l.axis]);
+				l.latLo = Q_min(l.latLo, clo[1 - l.axis]);
+				l.latHi = Q_max(l.latHi, chi[1 - l.axis]);
+				topZ = Q_max(topZ, chi.z);
+			}
+			l.top = topZ;
+			{
+				Vector clo, chi;
+				LsDraceCrateBox(footWall[0], &clo, &chi);
+				l.at = (clo + chi) * 0.5f;
+			}
+			l.crates = footWall;
+			s_crateLinkOut[foot].push_back(int(s_crateLinks.size()));
+			s_crateLinks.push_back(l);
+		}
 	}
 	return made;
 }
@@ -7652,7 +7822,15 @@ static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 			return 0.0f;
 	for (const LadderLink &ll : s_ladders)
 		if (ll.from == ia && ll.to == ib)
+		{
+			// (its foot behind death crates: a wall's cost while they stand, b128)
+			int wk = CrateLinkOf(ia, ib);
+			if (wk >= 0)
+				for (int c : s_crateLinks[wk].crates)
+					if (WallBlocks(s_crateLinks[wk], c))
+						return DRACE_WALL_COST;
 			return 0.0f;
+		}
 	// (a jump whose line goes through a hurt standing up off the floor - starwars' 100-damage laser across the channel: the nav's
 	// gap link #150 -> #125 jumps straight through it, and with the slime dip crossed 61 runners died on it; drtest 1073741824 off)
 	if (!DrOff(1073741824))
@@ -11365,9 +11543,55 @@ void CCSBot::LsDrPathTick()
 					}
 					// (from its foot's own floor: one still the other side of a wall of death crates from it walked at the foot through them -
 					// calle's ladder stands past the death crates at the deck's way in)
+					// (its foot behind death crates still standing: the wall's wait, shots, HE or sacrifice - LsDraceRunTick - not walked into, b128)
+					{
+						int wk = CrateLinkOf(la, lb);
+						bool standing = false;
+						if (wk >= 0)
+							for (int c : s_crateLinks[wk].crates)
+								standing = standing || WallBlocks(s_crateLinks[wk], c);
+						if (standing)
+						{
+							if ((pev->origin - s_crateLinks[wk].a).Make2D().IsLengthLessThan(40.0f))
+							{
+								r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
+								r.holdLook = s_crateLinks[wk].at;
+								LsDraceHeld(idx);
+							}
+							else
+							{
+								r.landing = s_crateLinks[wk].a;
+								r.gapArmed = true;
+								r.tele = true;
+								r.hopSpeed = 0.0f;
+								r.climb = false;
+								r.armedAt = now;
+								r.jumpedAt = -9.0f;
+								LsSteer(r.landing);
+							}
+							LsWhy("drace: waits for the death crates before the ladder");
+							return;
+						}
+					}
 					const Extent *fe = A->GetExtent();
 					float offA = Q_max(Q_max(fe->lo.x - pev->origin.x, pev->origin.x - fe->hi.x), Q_max(fe->lo.y - pev->origin.y, pev->origin.y - fe->hi.y));
-					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f) && offA < 24.0f && Q_fabs(GetFeetZ() - A->GetZ(&pev->origin)) < 40.0f)
+					// (or on the walk from it to a foot behind an opened wall - off the area, on its line)
+					bool onWalk = false;
+					{
+						int wk = CrateLinkOf(la, lb);
+						if (wk >= 0)
+						{
+							const CrateLink &WL = s_crateLinks[wk];
+							Vector2D ab = (WL.b - WL.a).Make2D();
+							float abl = ab.Length();
+							if (abl > 1.0f)
+							{
+								float t = Q_max(0.0f, Q_min(abl, DotProduct(pev->origin.Make2D() - WL.a.Make2D(), ab / abl)));
+								onWalk = (pev->origin.Make2D() - (WL.a.Make2D() + ab / abl * t)).IsLengthLessThan(24.0f) && Q_fabs(GetFeetZ() - WL.floorZ) < 30.0f;
+							}
+						}
+					}
+					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f) && (onWalk || (offA < 24.0f && Q_fabs(GetFeetZ() - A->GetZ(&pev->origin)) < 40.0f)))
 					{
 						r.landing = ll.foot;
 						r.gapArmed = true;
