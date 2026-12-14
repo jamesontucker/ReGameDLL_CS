@@ -9174,7 +9174,11 @@ int CCSBot::LsDraceRunTick()
 			{
 				bool onFloor = Q_fabs(GetFeetZ() - G.takeoff.z) < 40.0f && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(300.0f) && pev->movetype != MOVETYPE_FLY;
 				int holder = -1;
-				float myD = (G.takeoff - pev->origin).Make2D().Length();
+				// (nearest the edge: furthest along toward it, not nearest the takeoff point - on calle's plank, a body wide, one past the
+				// takeoff stood in front of the holder at it, each waiting on the other for minutes, b140)
+				Vector2D ldir = (G.aim - G.takeoff).Make2D();
+				ldir = ldir.IsLengthGreaterThan(1.0f) ? ldir.Normalize() : Vector2D(1, 0);
+				float myD = -DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), ldir);
 				for (int c = 1; c <= gpGlobals->maxClients; c++)
 				{
 					if (c == idx)
@@ -9187,7 +9191,7 @@ int CCSBot::LsDraceRunTick()
 					{
 						// (a holder further from the edge than me on its floor, with me on it too, gives way: it may be stuck behind)
 						// (one in the air on its leap holds it, however far out it is - calle's second runner leapt as the first flew, b115)
-						float od = (G.takeoff - p->pev->origin).Make2D().Length();
+						float od = -DotProduct(p->pev->origin.Make2D() - G.takeoff.Make2D(), ldir);
 						bool flying = o.godLeap == gl && now - o.godLeapAt < 3.0f;
 						if (flying || !(onFloor && myD + 40.0f < od))
 							holder = c;
