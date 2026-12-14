@@ -2070,7 +2070,7 @@ static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pair
 // Death Race (bot_ls_deathrace): the finish buttons (the course ends at the one it reaches first), the gates
 // across the course (a door, a wall the map breaks or switches away: the start's countdown), and the walls
 // of death crates the nav goes up to on both sides (a way through once they're shot)
-struct Finish { EntityHandle<CBaseEntity> btn; Vector spot; int idx = -1; bool reached = false; bool surf = false; Vector2D uphill = Vector2D(0, 0); };	// (surf: pressed from the top of a steep ramp, climbed from its foot at spot, uphill that way)
+struct Finish { EntityHandle<CBaseEntity> btn; Vector spot; int idx = -1; bool reached = false; bool surf = false; Vector2D uphill = Vector2D(0, 0); bool leap = false; Vector2D leapDir = Vector2D(0, 0); float leapRun = 0.0f; };	// (leap: pressed in the air from a running jump off spot, along leapDir, with leapRun of run-up behind it)	// (surf: pressed from the top of a steep ramp, climbed from its foot at spot, uphill that way)
 struct Gate { EntityHandle<CBaseEntity> ent; Vector a, b, mid; int from = -1; float prog = -1.0f, toEnd = -1.0f; int trap = -1; };
 struct CrateLink
 {
@@ -6125,6 +6125,102 @@ static int GodLeapOf(int ia, int ib)
 
 // (Death Race) a steep ramp under a button no floor is near, down to a floor: its foot (*foot) and the way up it (*uphill). badday's two
 // winbuts are at the tops of 63-degree ramps rising from its end room's floor - no floor within reach, the nav never got to one
+// (Death Race) a finish button no floor has in reach, but a running jump at it does - abo's winbut is 144 over the foot of the 37-degree
+// slope under it and 68 out of a standing jump's reach from its lowest spot; people run down the slope and jump at the wall, the use
+// pressed in the air at its top. From a spot, along dir at run pace: the flight, the body stopped by the wall and sliding up it,
+// and how near the body's middle comes to the button's box (the game's use reach is 64 from it, in front of the eyes)
+static float DraceLeapNear(CBaseEntity *pBtn, const Vector &feet, const Vector2D &dir, float pace)
+{
+	Vector lo = pBtn->pev->absmin, hi = pBtn->pev->absmax;
+	Vector o(feet.x, feet.y, feet.z + HalfHumanHeight + 1.0f), prev = o;
+	bool wall = false;
+	float best = 1e9f;
+	for (float t = 0.02f; t <= 1.0f; t += 0.02f)
+	{
+		Vector next(wall ? prev.x : o.x + dir.x * pace * t, wall ? prev.y : o.y + dir.y * pace * t, o.z + 268.3f * t - 400.0f * t * t);
+		TraceResult tr;
+		UTIL_TraceHull(prev, next, ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.fAllSolid)
+			break;
+		if (tr.flFraction < 1.0f)
+		{
+			if (tr.vecPlaneNormal.z > 0.7f && t > 0.2f)
+				break;	// (down again on a floor)
+			wall = true;
+			next = Vector(tr.vecEndPos.x, tr.vecEndPos.y, next.z);
+			UTIL_TraceHull(tr.vecEndPos, next, ignore_monsters, human_hull, nullptr, &tr);
+			if (tr.flFraction < 1.0f)
+				break;
+		}
+		Vector q(Q_max(lo.x, Q_min(next.x, hi.x)), Q_max(lo.y, Q_min(next.y, hi.y)), Q_max(lo.z, Q_min(next.z, hi.z)));
+		best = Q_min(best, (q - next).Length());
+		prev = next;
+		if (t > 0.3f && next.z < o.z - 80.0f)
+			break;
+	}
+	return best;
+}
+
+static bool DraceLeapTakeoff(CBaseEntity *pBtn, Vector *spot, Vector2D *dir, float *run)
+{
+	Vector c = pBtn->Center();
+	float bestScore = 1e9f;
+	bool found = false;
+	for (size_t i = 0; i < s_areas.size(); i++)
+	{
+		if (s_prog[i] < 0.0f || s_deadly[i])
+			continue;
+		const Extent *e = s_areas[i]->GetExtent();
+		if (Q_max(Q_max(e->lo.x - c.x, c.x - e->hi.x), Q_max(e->lo.y - c.y, c.y - e->hi.y)) > 260.0f)
+			continue;
+		for (float x = e->lo.x + 4.0f; x <= e->hi.x - 4.0f; x += 8.0f)
+			for (float y = e->lo.y + 4.0f; y <= e->hi.y - 4.0f; y += 8.0f)
+			{
+				Vector2D d(c.x - x, c.y - y);
+				float dl = d.Length();
+				if (dl < 24.0f || dl > 260.0f)
+					continue;
+				d = d / dl;
+				float gz;
+				Vector gn;
+				if (!GroundBelow(Vector(x, y, s_areas[i]->GetZ(x, y) + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f)
+					continue;
+				Vector feet(x, y, gz);
+				if (c.z - gz > 260.0f || c.z < gz)
+					continue;
+				// (a run-up behind it on the floor: 96 at least)
+				float runUp = 0.0f;
+				for (float b = 16.0f; b <= 160.0f; b += 16.0f)
+				{
+					float bz;
+					Vector bn;
+					Vector bp(x - d.x * b, y - d.y * b, gz + 60.0f + b);
+					TraceResult bt;
+					UTIL_TraceHull(Vector(x, y, gz + HalfHumanHeight + 2.0f), Vector(bp.x, bp.y, gz + HalfHumanHeight + 2.0f + b * 0.8f), ignore_monsters, human_hull, nullptr, &bt);
+					if (bt.flFraction < 1.0f || !GroundBelow(bp, 140.0f + 2.0f * b, &bz, &bn) || bn.z < 0.7f || DeadlyAt(s_hurts, Vector(bp.x, bp.y, bz)))
+						break;
+					runUp = b;
+				}
+				if (runUp < 96.0f)
+					continue;
+				float near = DraceLeapNear(pBtn, feet, d, 240.0f);
+				if (near > 52.0f)
+					continue;
+				// (the nearest the flight comes, then the shortest jump: less to go wrong)
+				float score = near + dl * 0.1f;
+				if (score < bestScore)
+				{
+					bestScore = score;
+					*spot = feet;
+					*dir = d;
+					*run = runUp;
+					found = true;
+				}
+			}
+	}
+	return found;
+}
+
 static bool DraceSurfFoot(const Vector &c, Vector *foot, Vector2D *uphill)
 {
 	static const float rr[4] = { 16.0f, 32.0f, 48.0f, 72.0f };
@@ -6228,6 +6324,28 @@ static void DraceFinish()
 			}
 			else
 				CONSOLE_ECHO("Loner-Strike Death Race: finish button %d over a steep ramp from %.0f %.0f %.0f, its foot not on the course yet\n", b, foot.x, foot.y, foot.z);
+		}
+		// (no floor in reach, no ramp: a running jump at it, pressed in the air)
+		if (!f.reached && LsDraceOn())
+		{
+			Vector ls;
+			Vector2D ld;
+			float lr;
+			if (DraceLeapTakeoff(pBtn, &ls, &ld, &lr))
+			{
+				CNavArea *LA = TheNavAreaGrid.GetNavArea(&ls, 60.0f);
+				int li = LA ? Index(LA) : -1;
+				if (li >= 0 && s_prog[li] >= 0.0f && !s_deadly[li])
+				{
+					f.idx = li;
+					f.spot = ls;
+					f.leap = true;
+					f.leapDir = ld;
+					f.leapRun = lr;
+					f.reached = true;
+					CONSOLE_ECHO("Loner-Strike Death Race: finish button %d pressed in the air from a running jump off %.0f %.0f %.0f toward %.2f %.2f, %.0f of run-up\n", b, ls.x, ls.y, ls.z, ld.x, ld.y, lr);
+				}
+			}
 		}
 		if (f.reached && s_prog[f.idx] < bestProg)
 		{
@@ -7240,6 +7358,7 @@ struct Runner
 	Vector2D leapDir = Vector2D(0, 0);	// (Death Race) ...and its push, the world's way, eyes on the crate (back-pedalled for a run, then straight in)
 	float leapDirUntil = -9.0f;
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
+	float finLeapAt = -9.0f, finRunAt = -9.0f, finLeapOff = 0.0f;	// (Death Race) the running jump at a finish button pressed in the air: when it left the ground, when its run began, this try's takeoff error
 	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
 	Vector2D surfDir = Vector2D(0, 0);	// ...the way it pushes, in the world
 	bool leapWalkOk = false;
@@ -10139,7 +10258,67 @@ int CCSBot::LsDraceRunTick()
 			LsWhy("drace: climbs the ramp to the finish");
 			return 1;
 		}
-		if (f.surf)
+		// (a running jump at it, the use pressed in the air at the wall: back up the run-up on the jump's line, run at it, jump at the
+		// spot - the spot missed by a little by skill, a weak runner's try falling short and going again - and press it at the top)
+		if (f.leap && (pev->origin - f.spot).Make2D().IsLengthLessThan(320.0f) && Q_fabs(GetFeetZ() - f.spot.z) < 140.0f)
+		{
+			Vector c = pBtn->Center();
+			Vector eye = pev->origin + pev->view_ofs;
+			bool ground = (pev->flags & FL_ONGROUND) != 0;
+			SetLookAt("Loner-Strike: drace finish", &c, PRIORITY_HIGH, 0.4f, false, 3.0f);
+			if (!ground && now - r.finLeapAt < 1.4f)
+			{
+				Vector lo = pBtn->pev->absmin, hi = pBtn->pev->absmax, o = pev->origin;
+				Vector q(Q_max(lo.x, Q_min(o.x, hi.x)), Q_max(lo.y, Q_min(o.y, hi.y)), Q_max(lo.z, Q_min(o.z, hi.z)));
+				LsSteer(Vector(c.x, c.y, o.z));
+				r.holdUntil = 0.0f;
+				UTIL_MakeVectors(pev->v_angle);
+				if ((q - o).Length() < 62.0f && DotProduct((c - eye).Normalize(), gpGlobals->v_forward) > 0.72f)
+					UseEnvironment();
+				LsWhy("drace: presses the finish in the air");
+				return 1;
+			}
+			if (ground)
+			{
+				Vector2D rel = (pev->origin - f.spot).Make2D();
+				float along = DotProduct(rel, f.leapDir), side = Q_fabs(rel.x * f.leapDir.y - rel.y * f.leapDir.x);
+				float back = Q_min(f.leapRun, 128.0f);
+				Vector from(f.spot.x - f.leapDir.x * back, f.spot.y - f.leapDir.y * back, f.spot.z);
+				bool running = now - r.finRunAt < 3.0f;
+				if (running && (along > 24.0f || side > 28.0f))
+					running = false, r.finRunAt = -9.0f;	// (off the line or past the spot unjumped: again from the run-up)
+				if (!running && (pev->origin - from).Make2D().IsLengthLessThan(20.0f))
+				{
+					running = true;
+					r.finRunAt = now;
+					r.finLeapOff = RANDOM_FLOAT(-1.0f, 1.0f) * (4.0f + 20.0f * (1.0f - LsSkill()));
+					LsTraceNote(UTIL_VarArgs("drace: a run at the finish, takeoff %.0f off", r.finLeapOff));
+				}
+				if (!running)
+				{
+					LsSteer(Vector(from.x, from.y, pev->origin.z));
+					r.holdUntil = 0.0f;
+					LsWhy("drace: back up for a run at the finish");
+					return 1;
+				}
+				float sp = pev->velocity.Make2D().Length();
+				if (along >= -6.0f + r.finLeapOff && sp > 170.0f)
+				{
+					Jump(MUST_JUMP);
+					r.finLeapAt = now;
+					r.finRunAt = -9.0f;
+					LsTraceNote(UTIL_VarArgs("drace: jumps at the finish at %.0f along, %.0f u/s", along, sp));
+				}
+				else if (along > 8.0f)
+					r.finRunAt = -9.0f;	// (too slow at the spot: back for another run)
+				LsSteer(Vector(f.spot.x + f.leapDir.x * 96.0f, f.spot.y + f.leapDir.y * 96.0f, pev->origin.z));
+				r.holdUntil = 0.0f;
+				Run();
+				LsWhy("drace: runs at the finish");
+				return 1;
+			}
+		}
+		if (f.surf || f.leap)
 			continue;
 		if ((pev->origin - f.spot).Make2D().IsLengthLessThan(int(b) == s_finishPick ? 300.0f : 160.0f) && Q_fabs(pev->origin.z - HalfHumanHeight - f.spot.z) < 90.0f)
 		{
