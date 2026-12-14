@@ -11841,7 +11841,11 @@ void CCSBot::LsDrPathTick()
 						float len2 = ab.LengthSquared();
 						float u = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(pev->origin.Make2D() - a2, ab) / len2)) : 1.0f;
 						float d = (pev->origin.Make2D() - (a2 + ab * u)).Length();
-						if (d < resumeD - 0.5f && Q_fabs(q.pts[t + 1].z - GetFeetZ()) < 40.0f)
+						// (Death Race: out of the water already, not back down into a swim's points under the bank - toronto's swimmers out
+						// on its pool's west lip took the swim up again from its last points, stepped back in, and stood on the lip over the
+						// next one's water jump out: P4's real stucks there)
+						float zTol = (LsDraceOn() && (q.swim || q.dive) && pev->waterlevel == 0) ? 16.0f : 40.0f;
+						if (d < resumeD - 0.5f && Q_fabs(q.pts[t + 1].z - GetFeetZ()) < zTol)
 						{
 							resumeD = d;
 							resume = int(t) + 1;
