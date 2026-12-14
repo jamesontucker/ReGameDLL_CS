@@ -59,7 +59,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
 // 65536 (OPT-IN) Death Race tight lanes steered every frame on their line, 131072 (OPT-IN) and slowed to 85 under 4 of room - lane jams
 // in a body-wide lane with them on (C141, C152b), b154), 262144 (OPT-IN) a duck-jump too slow at its takeoff backs off 90 for a run-up
-// first (stalled calle's deck crossing, C152/C153, b155)
+// first (stalled calle's deck crossing, C152/C153, b155), 524288 no duck-jump queue nor run-up/run-in (b160), 1048576 (OPT-IN) a thin
+// wall's hop judged by its traced flight with the run-up, not any pace at its lip (b166)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -14944,7 +14945,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// full pace with no brake before the takeoff, the flight judged from there a command at a time. calle's deck: runners stood at the
 		// takeoff at 0 u/s, the back-off of 0.45 s got them nowhere against the queue, and they crept on into crate #90; drtest2 524288 off)
 		bool hurRun = false;
-		if (LsDraceOn() && r.hurdle && !r.wallHop && !r.tele && !r.climb && !Dr2Off(524288) && now - r.jumpedAt > 0.8f)
+		if (LsDraceOn() && r.hurdle && (!r.wallHop || Dr2Off(1048576)) && !r.tele && !r.climb && !Dr2Off(524288) && now - r.jumpedAt > 0.8f)
 		{
 			if (now < r.hurBackUntil)
 			{
@@ -15241,7 +15242,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					paced = true;
 				// (Death Race: a thin wall's hop - straight up and over from its lip, at whatever pace: pressed against calle's channel-end wall at
 				// 0 u/s, the runner waited for a run-up it had no room for, b123)
-				if (LsDraceOn() && r.hurdle && r.wallHop && toEdge < 12.0f)
+				if (LsDraceOn() && r.hurdle && r.wallHop && toEdge < 12.0f && !Dr2Off(1048576))
 					paced = true;
 				// (a flat-out jump from the lip - the edge search's 250, its landing just over the far lip - wants the full run: taken at 180-210
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
@@ -15296,7 +15297,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// (Death Race: a duck-jump over death crates judged by its flight from where it is, at the pace and the way it runs - calle's deck
 				// column has gravity crates in its run-up and its channel end a ceiling 84 over the crate: by the pace rule runners jumped into the
 				// gravity crate, or crept up to the death crate and into it, b127)
-				if (LsDraceOn() && r.hurdle && !r.wallHop)
+				// (a thin wall's hop too, opt-in drtest2 1048576: at calle's channel end the wall's top is 24 over the block before it under a
+				// ceiling 44 over that - "any pace at the lip" hopped in place into the ceiling, six runners a screen, P166e, b166)
+				if (LsDraceOn() && r.hurdle && (!r.wallHop || Dr2Off(1048576)))
 				{
 					paced = DraceHurdleFlies(bot, r);
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
