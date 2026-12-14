@@ -3014,7 +3014,9 @@ inline void CCSBot::ResetWaitForHostagePatience()
 
 inline float CCSBot::GetFeetZ() const
 {
-	if (IsCrouching())
+	// (Loner-Strike, Death Race: ducked by its keys too - a runner ducked by the Death Race code isn't "crouching" to the bot, and its
+	// feet read 18 low: calle's runner on a block under a low ceiling read the next block 44 up, not 28)
+	if (IsCrouching() || (LsDraceOn() && (pev->flags & FL_DUCKING)))
 	{
 		const Vector crouch(0, 0, -StepHeight);
 		return (pev->origin + crouch).z;
