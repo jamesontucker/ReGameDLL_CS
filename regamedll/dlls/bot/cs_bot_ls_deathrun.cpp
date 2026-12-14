@@ -59,7 +59,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
 // 65536 (OPT-IN) Death Race tight lanes steered every frame on their line, 131072 (OPT-IN) and slowed to 85 under 4 of room - lane jams
 // in a body-wide lane with them on (C141, C152b), b154), 262144 (OPT-IN) a duck-jump too slow at its takeoff backs off 90 for a run-up
-// first (stalled calle's deck crossing, C152/C153, b155), 524288 no duck-jump queue nor run-up/run-in (b160), 1048576 (OPT-IN) a thin
+// first (stalled calle's deck crossing, C152/C153, b155), 524288 (OPT-IN) the duck-jump queue and run-up/run-in (b160; it deadlocked calle's deck in one of two staged runs, DA1, b167), 1048576 (OPT-IN) a thin
 // wall's hop judged by its traced flight with the run-up, not any pace at its lip (b166)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
@@ -12570,7 +12570,7 @@ void CCSBot::LsDrPathTick()
 					// in behind the one at the takeoff, it had no room to back up for a run, crept on at 0-50 u/s and walked into #90 - about
 					// a death a screen at every skill, the rest queued 30 s. Not for long behind one that doesn't go: after 6-9 s, not for 5 s.
 					// drtest2 524288 off, b160)
-					if (LsDraceOn() && !L.wall && !Dr2Off(524288) && now >= r.hurNoYieldUntil)
+					if (LsDraceOn() && !L.wall && Dr2Off(524288) && now >= r.hurNoYieldUntil)
 					{
 						float mine = DotProduct(takeoff.Make2D() - pev->origin.Make2D(), dir);
 						float nearest = -1e9f;
@@ -14945,7 +14945,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		// full pace with no brake before the takeoff, the flight judged from there a command at a time. calle's deck: runners stood at the
 		// takeoff at 0 u/s, the back-off of 0.45 s got them nowhere against the queue, and they crept on into crate #90; drtest2 524288 off)
 		bool hurRun = false;
-		if (LsDraceOn() && r.hurdle && (!r.wallHop || Dr2Off(1048576)) && !r.tele && !r.climb && !Dr2Off(524288) && now - r.jumpedAt > 0.8f)
+		if (LsDraceOn() && r.hurdle && (!r.wallHop || Dr2Off(1048576)) && !r.tele && !r.climb && Dr2Off(524288) && now - r.jumpedAt > 0.8f)
 		{
 			if (now < r.hurBackUntil)
 			{
