@@ -12265,6 +12265,14 @@ void CCSBot::LsDrPathTick()
 							}
 						}
 						r.landing = (along < 0.0f && side.IsLengthGreaterThan(6.0f)) ? L.a : L.b;
+						// (Death Race: in the hole off its line - back onto the line first, nearly square to it, not straight at the far end: calle's
+						// start field, a runner 8 off a hole's line steered at its end, the crate beside the line took the move toward it away, and
+						// it stood there for the round, b145)
+						if (LsDraceOn() && along >= -8.0f && along < len && side.IsLengthGreaterThan(3.0f))
+						{
+							Vector2D p3 = L.a.Make2D() + dir * Q_min(len, along + 4.0f + side.Length() * 0.5f);
+							r.landing = Vector(p3.x, p3.y, r.landing.z);
+						}
 						bool skipHole = false;
 						// (Death Race: straight at it only over floor - toronto's runners went for the far end of the hole at its
 						// left corridor's corner across the corner of its big room's pit: along the hole's own line instead)
@@ -12301,13 +12309,11 @@ void CCSBot::LsDrPathTick()
 							if (r.sqMissLink != key)
 							{
 								r.sqMissLink = key;
-								int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
-								unsigned int h = unsigned(idx * 2654435761u) ^ unsigned((k + 7) * 69069u) ^ unsigned(seed * 9973u) ^ 0x2545f491u;
-								h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-								float roll = float(h % 100000u) / 100000.0f;
-								float sk = LsSkill(), ag = LsAggro();
-								float p = 0.016f * (1.0f - sk) * (1.0f - sk) + 0.006f * ag * (1.0f - sk) + 0.0006f;
-								r.sqMissAt = roll < p ? 1.0f : -1.0f;
+								// (this round's one slip near death crates, if it's due and not spent - LsDrSlipDue, b145; it was a roll for every hole)
+								bool due = LsDrSlipDue(idx, this);
+								r.sqMissAt = due ? 1.0f : -1.0f;
+								if (due)
+									r.slipDone = true;
 							}
 							if (r.sqMissAt > 0.0f && along > -48.0f && along < len + 8.0f)
 							{
