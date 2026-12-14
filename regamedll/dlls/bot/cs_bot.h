@@ -2044,6 +2044,7 @@ public:
 	bool LsDrTick();								// each think (cs_bot_update.cpp): true while it's standing still on purpose
 	void LsDrPostUpdate();							// after the state machine: waiting, stepping up to a button, pressing it
 	void LsDrDumpPath();							// ls_dr path: its path, the jump armed, where it's steering
+	void LsDrCmdWatch(float yaw, float forward, float side, unsigned short buttons, int msec);	// bot_ls_drcmd: each command inside a box
 	void LsDrPathTick();							// in path movement: a gap to jump, a teleport, a floor not there yet
 	bool LsDrJumpArmed() const;						// the deathrun brain has a gap jump armed (stock early jumps wait)
 	bool LsDrRunner() const;						// a runner (deathrun players pass through each other: no queueing)

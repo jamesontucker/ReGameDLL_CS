@@ -61,6 +61,9 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
 cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
+// (bot_ls_drcmd "x0 y0 x1 y1": Death Race tests - every command a runner inside that box sends, as a "drc" line: where, how fast, water,
+// the keys after each drive, its lane and look - to see a swimmer's drift a command at a time)
+cvar_t cv_bot_ls_drcmd = { "bot_ls_drcmd", "", FCVAR_SERVER, 0.0f, nullptr };
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 static inline bool Dr2Off(int bit) { return (int(cv_bot_ls_drtest2.value) & bit) != 0; }
@@ -14699,6 +14702,8 @@ void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigne
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
 	LsDr::Runner &r = LsDr::s_run[idx];
+	if (cv_bot_ls_drcmd.string[0] && bot->IsBot() && bot->m_iTeam == CT && bot->IsAlive())
+		static_cast<CCSBot *>(bot)->LsDrCmdWatch(yaw, forward, side, buttons, msec);
 	r.cmdYaw = yaw;
 	r.cmdFwd = forward;
 	r.cmdSide = side;
@@ -16269,6 +16274,26 @@ void LsDrCommand()
 	}
 	for (const Death &d : s_deaths)
 		CONSOLE_ECHO("  death x%d at %.0f %.0f %.0f (%s)\n", d.count, d.at.x, d.at.y, d.at.z, d.trap ? "trap" : "fall/hazard");
+}
+
+void CCSBot::LsDrCmdWatch(float yaw, float forward, float side, unsigned short buttons, int msec)
+{
+	float x0, y0, x1, y1;
+	if (sscanf(cv_bot_ls_drcmd.string, "%f %f %f %f", &x0, &y0, &x1, &y1) != 4)
+		return;
+	const Vector &o = pev->origin;
+	if (o.x < Q_min(x0, x1) || o.x > Q_max(x0, x1) || o.y < Q_min(y0, y1) || o.y > Q_max(y0, y1))
+		return;
+	int idx = entindex();
+	const Runner &r = s_run[idx];
+	float cy = yaw * float(M_PI / 180.0), cc = cosf(cy), cs = sinf(cy);
+	Vector2D w(forward * cc + side * cs, forward * cs - side * cc);
+	Vector2D w6(r.stF[6] * cc + r.stS[6] * cs, r.stF[6] * cs - r.stS[6] * cc), w5(r.stF[5] * cc + r.stS[5] * cs, r.stF[5] * cs - r.stS[5] * cc);
+	CONSOLE_ECHO("drc %.3f %d %.1f %.1f %.1f v %.0f %.0f %.0f wl %d %s%s%s p %.0f y %.0f w %.0f %.0f (in %.0f %.0f cr %.0f %.0f) b %x ms %d sq %d/%d sw %d aim %.0f %.0f hop %.0f area %d '%s' '%s'\n",
+		gpGlobals->time, idx, o.x, o.y, o.z, pev->velocity.x, pev->velocity.y, pev->velocity.z, int(pev->waterlevel),
+		(pev->flags & FL_ONGROUND) ? "g" : "-", (pev->flags & FL_DUCKING) ? "d" : "-", (pev->flags & FL_WATERJUMP) ? "J" : "-",
+		pev->v_angle.x, yaw, w.x, w.y, w5.x, w5.y, w6.x, w6.y, unsigned(buttons), msec, r.sqLink, r.sqAt, gpGlobals->time - r.swimAimAt < 0.3f ? 1 : 0,
+		r.swimAim.x, r.swimAim.y, r.hopSpeed, m_lastKnownArea ? m_lastKnownArea->GetID() : -1, m_lookAtDesc ? m_lookAtDesc : "-", m_lsWhy ? m_lsWhy : "");
 }
 
 void CCSBot::LsDrDumpPath()
