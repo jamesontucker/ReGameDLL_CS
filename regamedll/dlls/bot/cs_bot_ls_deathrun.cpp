@@ -9612,6 +9612,8 @@ bool CCSBot::LsDrTick()
 					}
 					if (r.pressSince <= 0.0f)
 						r.pressSince = now;
+					if (LsDraceOn())
+						LsDraceHeld(entindex(), "press");	// (the waits line: at a door's button through its countdown - seaside's start, S10)
 					LsWhy("deathrun: to the door's button");
 					return false;
 				}
@@ -9654,7 +9656,9 @@ bool CCSBot::LsDrTick()
 							MoveTo(&t.spot, FASTEST_ROUTE);
 							r.moveState = m_stateTimestamp;
 						}
-						LsWhy("deathrun: to the door's button");
+						if (LsDraceOn())
+						LsDraceHeld(entindex(), "press");	// (the waits line: at a door's button through its countdown - seaside's start, S10)
+					LsWhy("deathrun: to the door's button");
 						return false;
 					}
 					SetLookAt("Loner-Strike: door button", &t.btn, PRIORITY_HIGH, 0.5f, false, 3.0f);
