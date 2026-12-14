@@ -11769,6 +11769,9 @@ void CCSBot::LsDrPathTick()
 									&& p->pev->origin.y > ll.lo.y - 40.0f && p->pev->origin.y < ll.hi.y + 40.0f && p->pev->origin.z < ll.hi.z + 40.0f;
 								float theirs = (p->pev->origin - ll.foot).Make2D().Length();
 								bool nearer = Q_fabs(p->pev->origin.z - pev->origin.z) < 40.0f && theirs < 64.0f && (theirs < mine - 2.0f || (Q_fabs(theirs - mine) <= 2.0f && c < idx));
+								// (nearer counts only while it's going for the ladder itself - one stood still by its foot for other reasons held
+								// everyone behind it on P161d, b161)
+								nearer = nearer && p->pev->velocity.Make2D().IsLengthGreaterThan(20.0f);
 								wait = (onIt && pev->movetype != MOVETYPE_FLY) || nearer;
 							}
 							if (wait && mine < 160.0f)
