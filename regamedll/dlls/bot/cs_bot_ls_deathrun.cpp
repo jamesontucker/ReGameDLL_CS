@@ -6675,6 +6675,7 @@ static int DraceHurtHops(size_t n)
 {
 	int made = 0;
 	s_learnHurts = s_hurts;
+	LinkCacheFresh();
 	// (an area's dry standing spots on a 16 grid: the shore's areas lie half in the shallows)
 	auto drySpots = [](const CNavArea *A, std::vector<Vector> *out) {
 		const Extent *e = A->GetExtent();
@@ -6748,10 +6749,12 @@ static int DraceHurtHops(size_t n)
 				bool jumped = false;
 				s_takeoffExact = true;
 				s_lipReach = true;
+				float s_jumpSpeedUsed = 0.0f;
 				for (float sp : s_jumpPaces)
 				{
 					s_jumpSpeed = sp;
 					jumped = GapJumpVec(pa, d, true, &land, &nrm, false);
+					s_jumpSpeedUsed = sp;
 					if (jumped)
 						break;
 				}
@@ -6760,6 +6763,7 @@ static int DraceHurtHops(size_t n)
 				s_lipReach = false;
 				if (!jumped)
 					continue;
+				float paceUsed = s_jumpSpeedUsed;
 				Vector at(land.x, land.y, land.z + 8.0f);
 				CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
 				if (dest != B || DeadlyAt(s_hurts, land))
@@ -6767,6 +6771,22 @@ static int DraceHurtHops(size_t n)
 				A->ConnectTo(B, Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH));
 				s_out[i].push_back(int(j));
 				s_runJumps.insert(std::make_pair(A->GetID(), B->GetID()));
+				// (the runtime's jump for this link is this one - its takeoff on the dry spot it was found from: left to the edge search, it
+				// took off from wherever A's edge was nearest B - seaside's dock end, 224 short of the finish platform - and ran off into the
+				// 100-damage water, V1_seaside's 23 deaths)
+				if (!FindLink(s_linkJumps, A->GetID(), B->GetID()))
+				{
+					LinkJump lj;
+					lj.from = A->GetID();
+					lj.to = B->GetID();
+					lj.has = true;
+					lj.takeoff = pa;
+					lj.land = land;
+					lj.d = d;
+					lj.pace = paceUsed;
+					lj.tuck = true;
+					s_linkJumps.push_back(lj);
+				}
 				made++;
 				linked = true;
 				if (cv_bot_ls_trace.value >= 2.0f)
