@@ -13375,6 +13375,10 @@ void CCSBot::LsDrPathTick()
 				// beside it, read as "floor on the way" to a spot up on it, and runners stood in its corner, M6)
 				if (gzq > prevZ + StepHeight + 2.0f)
 					return false;
+				// (nor through a death crate: the floor check looks past crates for the floor under them, and seaside's spot round a "hole"
+				// lay past a mine on the sand, its leg over the mine - the berth held the runner short of it for minutes, S8)
+				if (LsDraceNearDeath(Vector(q.x, q.y, gzq), 4.0f))
+					return false;
 				prevZ = gzq;
 			}
 			return true;
