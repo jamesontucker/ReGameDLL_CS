@@ -56,7 +56,7 @@
 *        bots' long duels, not noticing). Hit or shot at from out of view: the clock to find the shooter starts at the
 *        first bullet (LsHumanBlindHit)
 *  1024  hearing, nothing that's silent: a footstep is heard only when the game played a step sound for that player
-*        in the last 0.45 s (LsStepSound, from PM_PlayStepSound). Walking (shift), crouching and slow ladders were
+*        in the last 0.45 s (bot_ls_human_hwin; LsStepSound, from PM_PlayStepSound). Walking (shift), crouching and slow ladders were
 *        already silent to the bots (the stock "running" signal needs 150+ u/s); what this takes away is the rest of
 *        the stock signal's cheats: "steps" while in the air (running off a ledge, a jump), with mp_footsteps 0, or
 *        with steps a plugin muted. The "running at it" guesses (a CT counting a rush on him, a T picking a grenade
@@ -74,7 +74,7 @@
 cvar_t cv_bot_ls_human = { "bot_ls_human", "3071", FCVAR_SERVER, 3071.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
-cvar_t cv_bot_ls_human_hwin = { "bot_ls_human_hwin", "0.8", FCVAR_SERVER, 0.8f, nullptr };	// 1024: how long after a played step the stock footsteps still count (s)
+cvar_t cv_bot_ls_human_hwin = { "bot_ls_human_hwin", "0.45", FCVAR_SERVER, 0.45f, nullptr };	// 1024: how long after a played step the stock footsteps still count (s; 0.8 swung dust2 to T +15 at 120 rounds)
 cvar_t cv_bot_ls_human_htest = { "bot_ls_human_htest", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 the 1024 "running" guesses as before (velocity), 2 the 1024 footstep gate off
 cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log), 2 also step counts (LS_STEPS)
 
