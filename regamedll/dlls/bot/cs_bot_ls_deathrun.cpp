@@ -9198,7 +9198,13 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// (on the way: not behind it on the course)
 		Vector floor(mid.x, mid.y, lo.z + 2.0f);
 		int ai = Index(AreaAt(floor + Vector(0, 0, 20.0f), 120.0f));
-		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + (opener ? openerBack : (none ? 220.0f : 60.0f))))
+		// (a speed crate wanted for a slime jump too far without one: as far back as its boost lasts to the lip - 3 s at the 320 cap less
+		// the way back. abo's last trench before the finish beams is 213 for the hull, its speed crate 600 back along the course on the
+		// floor above: four runners waited at the lip the round long, Y2)
+		float backOk = opener ? openerBack : (none ? 220.0f : 60.0f);
+		if (kind == LSC_SPEED && gpGlobals->time < s_run[idx].needSpeedUntil)
+			backOk = Q_max(backOk, 1100.0f);
+		if (ai < 0 || s_toEnd[ai] < 0.0f || (myToEnd >= 0.0f && s_toEnd[ai] > myToEnd + backOk))
 			continue;
 		if (opener)
 		{
@@ -10218,6 +10224,12 @@ int CCSBot::LsDraceRunTick()
 								LsTraceNote(ck == LSC_GOD ? "drace: back for a godmode crate to wade the slime" : ck == LSC_GRAVITY ? "drace: back for a gravity crate to jump the slime" : "drace: back for a speed crate to jump the slime");
 								return 0;
 							}
+						}
+						if (cv_bot_ls_trace.value > 0.0f && now - r.slimeNoteAt > 5.0f)
+						{
+							r.slimeNoteAt = now;
+							int c2 = LsDraceCratePick(myToEnd, false);
+							LsTraceNote(UTIL_VarArgs("drace: slime wait - spare %.0f want %.0f travel %.0f, crate pick #%d kind %d", spare, want, travel, c2, c2 >= 0 ? LsDraceCrateKind(c2) : -1));
 						}
 						LsDraceHeld(idx, "slime crate");
 						LsWhy("drace: waits at the slime - too far to jump without a speed crate");
