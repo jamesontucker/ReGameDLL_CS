@@ -1284,6 +1284,7 @@ public:
 	bool LsSavingGun() const { return m_lsSaving; }
 	float LsHumanBurstDelay(float range);			// bot_ls_human 1: the wait after this shot (0 = the burst goes on)
 	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
+	bool LsHearsStep(CBaseEntity *pEntity) const;	// bot_ls_human 1024/2048: this footstep is one it hears
 	float LsHumanPro() const;						// bot_ls_human: how far toward the pro end (0 up to skill 70, 1 at 95+)
 	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
 	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality
@@ -2349,9 +2350,10 @@ void LsDoctrineRegister();
 void LsHumanRegister();
 // bot_ls_human switches (cs_bot_ls_human.cpp): small polish from real 1.6 demos, each its own bit, default 0
 enum { LSH_BURST = 1, LSH_NADES = 2, LSH_POSTURE = 4, LSH_CALMVIEW = 8, LSH_TRADE = 16, LSH_QUIRKS = 32, LSH_STOP = 64, LSH_AIM = 128, LSH_ECON = 256,
-	LSH_PEEK = 512, LSH_HEARING = 1024 };
+	LSH_PEEK = 512, LSH_HEARING = 1024, LSH_HEARMORE = 2048 };
 void LsStepSound(int index, float fvol);	// bot_ls_human 1024: a step sound the game played (pm_shared PM_PlayStepSound)
-void LsStepDispatch();						// ...handed to the bots, each frame (CCSBotManager::StartFrame)
+void LsStockStep(CBaseEntity *pEntity);	// ...the stock footstep went out for that player
+void LsStepDispatch();						// bot_ls_human 2048: played steps with no stock one, to the bots (each frame)
 float LsStepDispatchVolume();				// ...the volume of the one going out now (0: a stock footstep)
 float LsStepRange(float fvol);				// ...how far that carries, against the stock footstep range
 bool LsStepHeard(CBasePlayer *pPlayer, float secs);	// ...a step of theirs played in the last secs

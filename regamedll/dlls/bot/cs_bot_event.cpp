@@ -31,9 +31,8 @@
 void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther)
 {
 	LS_PROF("OnEvent");
-	// Loner-Strike: footsteps from one source only - with bot_ls_human 1024 the step sounds the game played
-	// (LsStepSound), else the stock "running" one from the animation
-	if (event == EVENT_PLAYER_FOOTSTEP && LsHuman(LSH_HEARING) != (LsStepDispatchVolume() > 0.0f))
+	// Loner-Strike: only footsteps the game played a sound for (bot_ls_human 1024 / 2048)
+	if (event == EVENT_PLAYER_FOOTSTEP && !LsHearsStep(pEntity))
 		return;
 	GetGameState()->OnEvent(event, pEntity, pOther);
 	GetChatter()->OnEvent(event, pEntity, pOther);
