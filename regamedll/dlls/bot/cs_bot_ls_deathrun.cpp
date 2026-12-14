@@ -12526,6 +12526,10 @@ void CCSBot::LsDrPathTick()
 					takeoff.z = land.z = L.floorZ;
 					if ((pev->origin - takeoff).Make2D().IsLengthGreaterThan(320.0f))
 						continue;
+					// (over it already - at or past the landing, on its far floor: done, not armed again back the other way. calle's runner over
+					// the end's crate column stood at its landing for minutes, the jump re-armed and let go each time, C161, b162)
+					if (LsDraceOn() && pev->origin[ax] * sign > (back + sign * 16.0f) * sign && Q_fabs(GetFeetZ() - L.floorZ) < 40.0f && (pev->flags & FL_ONGROUND))
+						continue;
 					// (Death Race: near the takeoff too slow for the jump to clear them - back off for a run-up first, 90 out the way it came,
 					// then at them: calle's deck runner stood at its crate column's takeoff at 0 u/s, crept on into crate #90, b149)
 					if (LsDraceOn() && !L.wall && Dr2Off(262144))
