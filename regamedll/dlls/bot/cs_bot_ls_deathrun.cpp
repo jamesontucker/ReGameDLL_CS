@@ -58,7 +58,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
 // 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
 // 65536 (OPT-IN) Death Race tight lanes steered every frame on their line, 131072 (OPT-IN) and slowed to 85 under 4 of room - lane jams
-// in a body-wide lane with them on (C141, C152b), b154)
+// in a body-wide lane with them on (C141, C152b), b154), 262144 (OPT-IN) a duck-jump too slow at its takeoff backs off 90 for a run-up
+// first (stalled calle's deck crossing, C152/C153, b155)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -12231,9 +12232,7 @@ void CCSBot::LsDrPathTick()
 						inHole = al > -8.0f && al < abl - 8.0f && off.IsLengthLessThan(48.0f);
 					}
 				}
-				// (a duck-jump's crates gone too - shot or broken by deaths: walked through on its line like an opened hole; calle's deck column, three
-				// of its crates broken, left runners in the strip where it stood - no nav there, the path still on the jump - for the round, b153)
-				if (!live && (!L.hurdle || LsDraceOn()) && ((pev->origin - L.a).Make2D().IsLengthLessThan(200.0f) || inHole))
+				if (!live && !L.hurdle && ((pev->origin - L.a).Make2D().IsLengthLessThan(200.0f) || inHole))
 				{
 					// (a hole under crates still standing, or under a low lintel: crouched through it)
 					if (WallLow(L) || L.crawl)
@@ -12470,7 +12469,7 @@ void CCSBot::LsDrPathTick()
 						continue;
 					// (Death Race: near the takeoff too slow for the jump to clear them - back off for a run-up first, 90 out the way it came,
 					// then at them: calle's deck runner stood at its crate column's takeoff at 0 u/s, crept on into crate #90, b149)
-					if (LsDraceOn() && !L.wall)
+					if (LsDraceOn() && !L.wall && Dr2Off(262144))
 					{
 						Vector runUp(takeoff.x - dir.x * 90.0f, takeoff.y - dir.y * 90.0f, takeoff.z);
 						float alongT = DotProduct(pev->origin.Make2D() - takeoff.Make2D(), dir);
