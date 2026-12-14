@@ -508,8 +508,9 @@ bool CCSBot::LearnStep()
 							const CNavNode *t = n->GetConnectedNode((NavDirType)d);
 							Q_snprintf(links + Q_strlen(links), sizeof(links) - Q_strlen(links), " %s%s", dn[d], !t ? "-" : (n->IsBiLinked((NavDirType)d) ? "=" : ">"));
 						}
-						CONSOLE_ECHO("learn dbg node: %.0f %.0f %.0f attr %d closed %d n.z %.2f%s\n", p->x, p->y, p->z, int(n->GetAttributes()), n->IsClosedCell() ? 1 : 0,
-							n->GetNormal()->z, links);
+						const CNavNode *te = n->GetConnectedNode(EAST), *tw = n->GetConnectedNode(WEST);
+						CONSOLE_ECHO("learn dbg node: %.0f %.0f %.0f attr %d closed %d n.z %.2f%s id %u E->%u (%.0f %.0f %.0f) W->%u\n", p->x, p->y, p->z, int(n->GetAttributes()), n->IsClosedCell() ? 1 : 0,
+							n->GetNormal()->z, links, n->GetID(), te ? te->GetID() : 0u, te ? te->GetPosition()->x : 0.0f, te ? te->GetPosition()->y : 0.0f, te ? te->GetPosition()->z : 0.0f, tw ? tw->GetID() : 0u);
 					}
 				}
 				GenerateNavigationAreaMesh();
