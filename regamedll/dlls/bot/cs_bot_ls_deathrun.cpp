@@ -12015,7 +12015,7 @@ void CCSBot::LsDrPathTick()
 				r.gapArmed = true;
 				r.tele = true;
 				// (slower between them - the narrower, the slower: a run's momentum carries a hull into one)
-				r.hopSpeed = q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
+				r.hopSpeed = q.room < 4.0f ? 85.0f : q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
 				// (Death Race: a sharp turn coming up in a tight lane, slowed into - at 110 a runner's momentum carried it 10 past the turn
 				// of calle's maze, the gaps a crate wide, into crate #139; looked for along the lane's next 48, b126)
 				if (LsDraceOn() && !q.swim && q.room < 16.0f && r.sqAt >= 1 && r.sqAt < int(q.pts.size()))
@@ -14034,6 +14034,10 @@ bool LsDrFast(CBasePlayer *bot)
 		return true;	// (ls_dr surftest, and a surf climb: a command a frame, as a person's game sends)
 	if (r.godLeap >= 0 && !(bot->pev->flags & FL_ONGROUND) && now - r.godLeapAt < 3.0f)
 		return true;	// (a leap's flight: steered each frame, as a person's game sends)
+	// (a tight lane between death crates - a few units of room: steered each frame - at 30 commands a second a runner drifted 4 off calle's
+	// start-field lane and touched crate #10 there, a death in nearly every run, b137)
+	if (r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && now - r.armedAt < 0.4f && s_squeezes[r.sqLink].room < 8.0f && !s_squeezes[r.sqLink].swim)
+		return true;
 	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
 	// window for a landing in the middle of the next pad went by between two of them)
 	if (!r.gapArmed || r.tele || !(r.slimeJump || r.hopSpeed > 0.0f))
@@ -14534,6 +14538,30 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	Vector2D wish;
 	if (r.tele)
 	{
+		// (Death Race, a tight lane: back onto its line a little ahead of where it is on it, worked out each command - not at the point the
+		// last think set, a tenth of a second stale; b137)
+		if (LsDraceOn() && r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && !s_squeezes[r.sqLink].swim && s_squeezes[r.sqLink].room < 8.0f
+			&& r.sqAt > 0 && r.sqAt < int(s_squeezes[r.sqLink].pts.size()) && now >= r.sqMissUntil && now - r.armedAt < 0.4f)
+		{
+			const Squeeze &q = s_squeezes[r.sqLink];
+			Vector2D a2 = q.pts[r.sqAt - 1].Make2D(), ab = q.pts[r.sqAt].Make2D() - a2;
+			float len = ab.Length();
+			if (len > 1.0f)
+			{
+				Vector2D dir = ab / len;
+				float proj = DotProduct(o - a2, dir);
+				Vector2D t = a2 + dir * Q_min(len, Q_max(0.0f, proj) + 10.0f);
+				// (at the segment's end already: along the next one)
+				if (proj >= len - 2.0f && r.sqAt + 1 < int(q.pts.size()))
+				{
+					Vector2D b2 = q.pts[r.sqAt].Make2D(), bc = q.pts[r.sqAt + 1].Make2D() - b2;
+					float l2 = bc.Length();
+					if (l2 > 1.0f)
+						t = b2 + bc / l2 * Q_min(l2, Q_max(0.0f, DotProduct(o - b2, bc / l2)) + 10.0f);
+				}
+				r.landing = Vector(t.x, t.y, r.landing.z);
+			}
+		}
 		// (into the teleport: straight at its middle, no jump)
 		wish = r.landing.Make2D() - o;
 		float len = wish.Length();
