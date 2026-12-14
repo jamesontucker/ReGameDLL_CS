@@ -13712,6 +13712,29 @@ void CCSBot::LsDrPathTick()
 					if (tr.fStartSolid || (tr.flFraction < 1.0f && !(tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateOf(tr.pHit) >= 0)))
 						return false;
 				}
+				// (Death Race: and the way clear of the death crates by a runner's berth, from the run-up to the landing - abo's slope drop by
+				// the crate row: its takeoff 5 past a crate's touch, inside every runner's berth, and the queue there stood the round long, X12/X13)
+				if (LsDraceOn())
+				{
+					float zlo = Q_min(zT, zL) - 4.0f, zhi = Q_max(zT, zL) + HumanHeight;
+					for (int ci = 0, crates = LsDraceCrateCount(); ci < crates; ci++)
+					{
+						if (LsDraceCrateKind(ci) != LSC_DEATH || !LsDraceCrateLive(ci))
+							continue;
+						Vector clo, chi;
+						LsDraceCrateBox(ci, &clo, &chi);
+						if (clo.z > zhi || chi.z < zlo)
+							continue;
+						float len = (l - back).Make2D().Length();
+						for (float u = 0.0f; u <= len; u += 8.0f)
+						{
+							Vector p = back + (l - back) * (len > 0.0f ? u / len : 0.0f);
+							float dx = Q_max(0.0f, Q_max(clo.x - p.x, p.x - chi.x)), dy = Q_max(0.0f, Q_max(clo.y - p.y, p.y - chi.y));
+							if (Q_max(dx, dy) < 16.0f + 12.0f)
+								return false;
+						}
+					}
+				}
 				return true;
 			};
 			// (worked out once a second for the link it's on)
@@ -14517,7 +14540,11 @@ static bool DraceLandingBusy(CBasePlayer *bot, const Runner &r, float toEdge = 0
 			if ((rel - seg / segLen * t).IsLengthLessThan(44.0f))
 				return true;
 		}
-		if (!(p->pev->flags & FL_ONGROUND) && p->pev->waterlevel < 2 && rel.IsLengthLessThan(170.0f) && (p->pev->origin - bot->pev->origin).Make2D().Length() > 24.0f)
+		// (in the air on its way there - ahead of this one's takeoff, not a mate hopping beside or behind it: abo's runners queued at the
+		// slope's drop by the crate row, each one's stuck hops read as "one in the air before it" for the others, and none went the
+		// round long, X12/X13)
+		if (!(p->pev->flags & FL_ONGROUND) && p->pev->waterlevel < 2 && rel.IsLengthLessThan(170.0f) && (p->pev->origin - bot->pev->origin).Make2D().Length() > 24.0f
+			&& DotProduct((p->pev->origin - bot->pev->origin).Make2D(), r.gapDir) > 16.0f)
 			return true;
 	}
 	return false;
