@@ -70,6 +70,14 @@ bool LsDraceCrateEnt(entvars_t *pev)
 static int LsCrateKindOf(entvars_t *pev)
 {
 	const char *name = STRING(pev->targetname);
+	// (a crate whose break fires an explosion is a mine whatever its name: seaside's field of "shakecrate"s, each a small plate on the
+	// sand with an env_explosion as its target - runners walked the field and three a round died to them, S6/S7)
+	if (!FStringNull(pev->target))
+	{
+		CBaseEntity *pT = UTIL_FindEntityByTargetname(nullptr, STRING(pev->target));
+		if (pT && FClassnameIs(pT->pev, "env_explosion"))
+			return LSC_DEATH;
+	}
 	for (int k = 0; k < LSC_OTHER; k++)
 		if (!Q_strcmp(name, s_lsCrateName[k]))
 			return k;
