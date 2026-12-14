@@ -16536,6 +16536,19 @@ void CCSBot::LsDrFloorPortalPoint(const CNavArea *from, const CNavArea *to, NavD
 	float sep = Q_max(Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
 	if (sep > 2.0f || Q_fabs(to->GetZ(pos) - from->GetZ(pos)) > StepHeight)
 		return;
+	// (nor on a slope: an area's plane there is only roughly the floor, which can stand a step or more over it - abo's 27-degree slope west
+	// of its second pool had its points moved along its edges, and the runners came down it into the corner by the crate row's drop, X12-X14)
+	auto steep = [](const CNavArea *A) {
+		const Extent *e = A->GetExtent();
+		float span = Q_min(e->hi.x - e->lo.x, e->hi.y - e->lo.y);
+		if (span < 40.0f)
+			return false;	// (a small area's tilt is the nav's rounding, not a slope)
+		float z[4] = { A->GetZ(e->lo.x, e->lo.y), A->GetZ(e->hi.x, e->lo.y), A->GetZ(e->lo.x, e->hi.y), A->GetZ(e->hi.x, e->hi.y) };
+		float zlo = Q_min(Q_min(z[0], z[1]), Q_min(z[2], z[3])), zhi = Q_max(Q_max(z[0], z[1]), Q_max(z[2], z[3]));
+		return zhi - zlo > 0.4f * span;
+	};
+	if (steep(from) || steep(to))
+		return;
 	if (stands(pos->x, pos->y, pos->z))
 		return;
 	bool alongX = (dir == NORTH || dir == SOUTH);
