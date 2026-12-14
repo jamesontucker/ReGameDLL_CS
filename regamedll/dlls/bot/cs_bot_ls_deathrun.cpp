@@ -14177,7 +14177,8 @@ bool LsDrFast(CBasePlayer *bot)
 		return true;	// (a leap's flight: steered each frame, as a person's game sends)
 	// (a tight lane between death crates - a few units of room: steered each frame - at 30 commands a second a runner drifted 4 off calle's
 	// start-field lane and touched crate #10 there, a death in nearly every run, b137)
-	if (r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && now - r.armedAt < 0.4f && s_squeezes[r.sqLink].room < 8.0f && !s_squeezes[r.sqLink].swim && !Dr2Off(65536))
+	if (r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && now - r.armedAt < 0.4f && s_squeezes[r.sqLink].room < 8.0f && !s_squeezes[r.sqLink].swim && !Dr2Off(65536)
+		&& now >= r.holdUntil)
 		return true;
 	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
 	// window for a landing in the middle of the next pad went by between two of them)
@@ -14700,6 +14701,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	Vector2D wish;
 	if (r.tele)
 	{
+		// (Death Race: held - waiting its turn in a lane, at a hole - nothing of the lane's: the hold's still keys stand. A command a frame
+		// (b137) ran this between thinks and walked held runners on into the one ahead: simple's and calle's lanes jammed whole rounds, b152)
+		if (LsDraceOn() && now < r.holdUntil && ground)
+			return;
 		// (Death Race, a tight lane: back onto its line a little ahead of where it is on it, worked out each command - not at the point the
 		// last think set, a tenth of a second stale; b137)
 		if (LsDraceOn() && !Dr2Off(65536) && r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && !s_squeezes[r.sqLink].swim && s_squeezes[r.sqLink].room < 8.0f
