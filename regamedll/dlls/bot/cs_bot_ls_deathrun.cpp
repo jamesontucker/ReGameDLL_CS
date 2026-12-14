@@ -11828,6 +11828,15 @@ void CCSBot::LsDrPathTick()
 				const Squeeze &q = s_squeezes[sq];
 				if (q.pts.empty())
 					continue;
+				// (Death Race: out of the water by a swim's far end already - its way out done, not taken up again from its last points under
+				// the bank: toronto's swimmers out on its pool's west lip stepped back in and stood over the next one's water jump, P4/P7)
+				if (LsDraceOn() && q.swim && pev->waterlevel == 0 && (pev->flags & FL_ONGROUND) && q.pts.size() >= 2
+					&& (pev->origin - q.pts.back()).Make2D().IsLengthLessThan(72.0f) && GetFeetZ() > q.pts[q.pts.size() - 2].z + 12.0f
+					&& (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(120.0f))
+				{
+					r.sqAt = int(q.pts.size());
+					continue;
+				}
 				if (sqWas != sq || r.sqAt < 0 || r.sqAt >= int(q.pts.size()))
 				{
 					// (back on a lane it was part way along - a door's wait or a crate's detour took a tick: on from where it is on
