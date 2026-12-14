@@ -11346,6 +11346,17 @@ void CCSBot::LsDrPathTick()
 			}
 			return true;
 		};
+		// (the point pulled a little into its area: a path point at an area's edge against a wall or a clip has no room for the body there,
+		// and that's no hole - toronto's pool bank has a player clip along its east side 11 past its areas' edge; every point there read as
+		// "no floor on the way", and runners rounding "holes" on the open bank met head on in it, a real stuck or two a round, N5-N9)
+		auto pulledIn = [&](const Vector &p) -> Vector {
+			Vector2D toC = (B->GetCenter()->Make2D() - p.Make2D());
+			float lc = toC.Length();
+			if (lc < 1.0f)
+				return p;
+			Vector2D q = p.Make2D() + toC / lc * Q_min(lc, 16.0f);
+			return Vector(q.x, q.y, p.z);
+		};
 		bool fresh = B && r.holeFor == B->GetID() && now - r.holeAt < 0.4f;
 		// (at the spot between: on to the next area's floor from it - the leg from there was floor - not worked out again from the spot)
 		if (fresh && r.holeFound && !r.holeLeg2 && (r.holeSteer - pev->origin).Make2D().IsLengthLessThan(16.0f))
@@ -11366,7 +11377,8 @@ void CCSBot::LsDrPathTick()
 				return;
 			}
 		}
-		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && P.z < GetFeetZ() + StepHeight + 2.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, r.holeLeg2 = false, r.holeWhy = "its line is floor", !lineOk(pev->origin, P)))
+		else if (B && Q_fabs(P.z - GetFeetZ()) < 40.0f && P.z < GetFeetZ() + StepHeight + 2.0f && (P - pev->origin).Make2D().IsLengthLessThan(400.0f) && (r.holeAt = now, r.holeFor = B->GetID(), r.holeFound = false, r.holeLeg2 = false, r.holeWhy = "its line is floor", !lineOk(pev->origin, P))
+			&& !lineOk(pev->origin, pulledIn(P)))
 		{
 			// (the next area's floor nearest its point)
 			const Extent *eb = B->GetExtent();

@@ -493,7 +493,36 @@ bool CCSBot::LearnStep()
 			if (!m_currentNode)
 			{
 				// all seeds exhausted, sampling complete
+				// (Loner-Strike: bot_ls_learn_dbg - the nodes in the box as the areas are made from them, then the areas made there)
+				if (cv_bot_ls_learn_dbg.string && cv_bot_ls_learn_dbg.string[0])
+				{
+					for (CNavNode *n = CNavNode::GetFirst(); n; n = n->GetNext())
+					{
+						const Vector *p = n->GetPosition();
+						if (!LsLearnDbg(*p))
+							continue;
+						char links[64] = "";
+						static const char *dn[4] = { "N", "E", "S", "W" };
+						for (int d = 0; d < 4; d++)
+						{
+							const CNavNode *t = n->GetConnectedNode((NavDirType)d);
+							Q_snprintf(links + Q_strlen(links), sizeof(links) - Q_strlen(links), " %s%s", dn[d], !t ? "-" : (n->IsBiLinked((NavDirType)d) ? "=" : ">"));
+						}
+						CONSOLE_ECHO("learn dbg node: %.0f %.0f %.0f attr %d closed %d n.z %.2f%s\n", p->x, p->y, p->z, int(n->GetAttributes()), n->IsClosedCell() ? 1 : 0,
+							n->GetNormal()->z, links);
+					}
+				}
 				GenerateNavigationAreaMesh();
+				if (cv_bot_ls_learn_dbg.string && cv_bot_ls_learn_dbg.string[0])
+				{
+					for (auto area : TheNavAreaList)
+					{
+						const Extent *e = area->GetExtent();
+						Vector c = *area->GetCenter();
+						if (LsLearnDbg(c) || LsLearnDbg(e->lo) || LsLearnDbg(e->hi))
+							CONSOLE_ECHO("learn dbg area: #%d %.0f %.0f %.0f .. %.0f %.0f %.0f\n", area->GetID(), e->lo.x, e->lo.y, e->lo.z, e->hi.x, e->hi.y, e->hi.z);
+					}
+				}
 				return false;
 			}
 		}
