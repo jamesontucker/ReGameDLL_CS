@@ -7222,6 +7222,7 @@ struct Runner
 	float brakeUntil = 0.0f;		// down from a hop onto a small block: stopping on it
 	float hopTaken = 0.0f;			// the pace of the jump it's on (0: a full one)
 	float capPace = 0.0f, capUntil = 0.0f;	// (Death Race) a hop slowed to land short of death crates past its landing, for that landing
+	float hurdleRunAt = -9.0f, hurdleRunUntil = 0.0f;	// (Death Race) backing off for a run at a duck-jump, till
 	Vector capLand;
 	bool wasAir = false;
 	float landedAt = -9.0f;			// (down on the ground again after being in the air)
@@ -12454,6 +12455,40 @@ void CCSBot::LsDrPathTick()
 					takeoff.z = land.z = L.floorZ;
 					if ((pev->origin - takeoff).Make2D().IsLengthGreaterThan(320.0f))
 						continue;
+					// (Death Race: near the takeoff too slow for the jump to clear them - back off for a run-up first, 90 out the way it came,
+					// then at them: calle's deck runner stood at its crate column's takeoff at 0 u/s, crept on into crate #90, b149)
+					if (LsDraceOn() && !L.wall)
+					{
+						Vector runUp(takeoff.x - dir.x * 90.0f, takeoff.y - dir.y * 90.0f, takeoff.z);
+						float alongT = DotProduct(pev->origin.Make2D() - takeoff.Make2D(), dir);
+						float sp = DotProduct(pev->velocity.Make2D(), dir);
+						if (now < r.hurdleRunUntil || (alongT > -40.0f && sp < 120.0f && now - r.hurdleRunAt > 2.0f))
+						{
+							if (now >= r.hurdleRunUntil)
+							{
+								r.hurdleRunAt = now;
+								r.hurdleRunUntil = now + 1.2f;
+							}
+							float gz;
+							Vector gn;
+							bool floorBack = GroundBelow(Vector(runUp.x, runUp.y, takeoff.z + 30.0f), 60.0f, &gz, &gn) && Q_fabs(gz - takeoff.z) < 20.0f;
+							if (floorBack && (pev->origin - runUp).Make2D().IsLengthGreaterThan(16.0f) && alongT > -86.0f)
+							{
+								r.gapArmed = true;
+								r.tele = true;
+								r.hopSpeed = 0.0f;
+								r.hurdle = false;
+								r.climb = false;
+								r.armedAt = now;
+								r.jumpedAt = -9.0f;
+								r.landing = runUp;
+								LsSteer(runUp);
+								LsWhy("drace: back for a run at the duck-jump");
+								return;
+							}
+							r.hurdleRunUntil = 0.0f;
+						}
+					}
 					r.gapArmed = true;
 					r.tele = false;
 					r.hurdle = true;
@@ -14744,7 +14779,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				r.stallAt = o;
 				r.stallLand = r.landing;
 			}
-			else if (now - r.stallSince > r.stallPatience && !(LsDraceOn() && now - r.crateWayAt < 3.0f))	// (not onto death crates)
+			else if (now - r.stallSince > r.stallPatience && !(LsDraceOn() && (now - r.crateWayAt < 3.0f || r.hurdle)))	// (not onto death crates; a duck-jump's never gone for blind, b149)
 			{
 				r.goForItUntil = now + 2.5f;
 				r.stallSince = now;
