@@ -7026,6 +7026,7 @@ struct Runner
 	float leapLookAt = -9.0f, leapNoteAt = -9.0f;	// (Death Race) a godmode crate leap's flight last traced
 	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
 	Vector2D leapDir = Vector2D(0, 0);	// (Death Race) ...and its push, the world's way, eyes on the crate (back-pedalled for a run, then straight in)
+	bool leapHold = false;			// (Death Race) ...a zero push is a hold: no jump (breaking the floor under it)
 	float leapDirUntil = -9.0f;
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
 	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
@@ -8977,6 +8978,7 @@ int CCSBot::LsDraceRunTick()
 			// off on purpose, no filter letting go of its jump over the crates - calle's leaps came down where they left from, b83)
 			auto leapKeys = [&]() {
 				r.leapCtlUntil = now + 0.3f;
+				r.leapHold = false;
 				r.brakeUntil = 0.0f;
 				r.gapArmed = false;
 				r.hopSpeed = 0.0f;
@@ -9013,6 +9015,12 @@ int CCSBot::LsDraceRunTick()
 				if (!G.drop && floorLive && feet > bf->hi.z - 12.0f && feet < bf->hi.z + 20.0f && (pev->origin - bc).Make2D().IsLengthLessThan(150.0f))
 				{
 					r.godLeapAt = Q_max(r.godLeapAt, now - 10.0f);	// (as long as the floor takes, up to a few seconds past the godmode)
+					// (held on it by the world's keys: onto its middle, then still - the stock wiggle and view-turned keys walked calle's
+					// runner off the hatch and out through the crates while it knifed, b114)
+					Vector2D toC = (bc - pev->origin).Make2D();
+					r.leapDir = toC.IsLengthGreaterThan(14.0f) ? toC.Normalize() : Vector2D(0, 0);
+					r.leapDirUntil = now + 0.2f;
+					r.leapHold = true;
 					LsDraceBreakFloor(bf->lo, bf->hi);
 					return 1;
 				}
@@ -13445,6 +13453,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	// (Death Race: a godmode leap's run - the push the world's way, the eyes on the crate; its own jump and duck kept)
 	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && (ground || r.godLeap >= 0))
 	{
+		if (r.leapHold && r.leapDir.IsLengthLessThan(0.1f))
+			*buttons &= ~IN_JUMP;
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
 		float wx = r.leapDir.x * 250.0f, wy = r.leapDir.y * 250.0f;
 		*forward = wx * c + wy * sn;
