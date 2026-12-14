@@ -14250,6 +14250,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
 		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
 		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		// (a closed-loop try starts with a hop onto the ramp: from standing at its foot the push only slid the runner sideways along the
+		// floor, never onto the slope - a third of the tries on badday's ramps, b142)
+		if (r.surfLoop && r.surfTest != 1 && r.surfTest != 2 && ground && now - r.surfAt < 0.6f)
+			*buttons |= IN_JUMP;
 		if (cv_bot_ls_trace.value > 0.0f && now - r.surfNoteAt >= 0.25f)
 		{
 			r.surfNoteAt = now;
