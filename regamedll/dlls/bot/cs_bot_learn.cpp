@@ -647,6 +647,20 @@ void CCSBot::UpdateLearnProcess()
 	}
 }
 
+// Loner-Strike: a line of the nav analysis's progress in the server console and on every player's screen (the
+// "saved" hint's place; the 10% steps keep their own console lines), so a long analysis never looks hung - the command comes from the server, not a player
+static void LsAnalyzeNote(bool console, const char *fmt, ...)
+{
+	char msg[256];
+	va_list ap;
+	va_start(ap, fmt);
+	Q_vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	if (console)
+		CONSOLE_ECHO("%s\n", msg);
+	HintMessageToAllPlayers(msg);
+}
+
 void CCSBot::StartAnalyzeAlphaProcess()
 {
 	m_processMode    = PROCESS_ANALYZE_ALPHA;
@@ -657,6 +671,9 @@ void CCSBot::StartAnalyzeAlphaProcess()
 
 	startProgressMeter("#CZero_AnalyzingHidingSpots");
 	drawProgressMeter(0, "#CZero_AnalyzingHidingSpots");
+
+	// Loner-Strike: say it started - nothing else shows until the first 10%, minutes in on a big nav (br_port: ~9 min)
+	LsAnalyzeNote(true, "Analyzing the nav: %d areas, in 2 steps. This can take several minutes on big maps; progress shows every 10%%.", int(TheNavAreaList.size()));
 }
 
 bool CCSBot::AnalyzeAlphaStep()
@@ -677,7 +694,10 @@ bool CCSBot::AnalyzeAlphaStep()
 	// Loner-Strike: progress in the console (this step can take long on big navs)
 	const int n = int(TheNavAreaList.size());
 	if (n >= 20 && _generationIndex % (n / 10) == 0)
+	{
 		CONSOLE_ECHO("  Analyzing approach areas and hiding spots: %d of %d areas\n", _generationIndex, n);
+		LsAnalyzeNote(false, "Analyzing the nav, step 1 of 2 (hiding spots): %d%%", _generationIndex * 100 / n);
+	}
 
 	return true;
 }
@@ -720,6 +740,14 @@ bool CCSBot::AnalyzeBetaStep()
 	CNavArea *area = (*iter);
 	area->ComputeSpotEncounters();
 	area->ComputeSniperSpots();
+
+	// Loner-Strike: progress, as the first step
+	const int n = int(TheNavAreaList.size());
+	if (n >= 20 && _generationIndex % (n / 10) == 0)
+	{
+		CONSOLE_ECHO("  Analyzing encounter and sniper spots: %d of %d areas\n", _generationIndex, n);
+		LsAnalyzeNote(false, "Analyzing the nav, step 2 of 2 (encounter spots): %d%%", _generationIndex * 100 / n);
+	}
 
 	return true;
 }
