@@ -9084,7 +9084,14 @@ int CCSBot::LsDraceRunTick()
 					Vector arcEnd;
 					auto arc = [&](bool jump) {
 						float sp = Q_max(v.Length(), 150.0f);
-						Vector pos = pev->origin, vel(dir.x * sp, dir.y * sp, jump ? 268.0f : 0.0f);
+						// (from the way it really runs - along calle's rail, not already at the aim - and a command on, when the jump goes)
+						Vector2D vd = v.IsLengthGreaterThan(50.0f) ? v.Normalize() : dir;
+						Vector pos = pev->origin + Vector(vd.x * sp, vd.y * sp, 0.0f) * 0.034f, vel(vd.x * sp, vd.y * sp, jump ? 268.0f : 0.0f);
+						{
+							TraceResult t0;
+							UTIL_TraceHull(pev->origin, pos, ignore_monsters, human_hull, ENT(pev), &t0);
+							pos = t0.vecEndPos;
+						}
 						float g = (pev->gravity > 0.0f ? pev->gravity : 1.0f) * (g_psv_gravity ? g_psv_gravity->value : 800.0f);
 						bool air = jump;
 						for (int k = 0; k < 64; k++)
