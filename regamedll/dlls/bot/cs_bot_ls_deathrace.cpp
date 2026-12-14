@@ -460,9 +460,6 @@ float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromAre
 		return 1.0f;
 	// (slime and lava hurt the longer you're in them: round them when there's a way)
 	float cost = 1.0f + (s_lsAreaHurtWet[id] == 1 ? 20.0f : (s_lsAreaHurtWet[id] == 2 ? 40.0f : 0.0f));	// (only with no other way)
-	// (over a floor that breaks at a touch: round it - toronto's slab in its big room's corner, LsDrTouchFloorShare)
-	float LsDrTouchFloorShare(const CNavArea *A);
-	cost += 12.0f * LsDrTouchFloorShare(area);
 	if (s_lsAreaCrates[id].empty())
 		return cost;
 	const Extent *e = area->GetExtent();
