@@ -290,7 +290,9 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 			}
 		}
 
-		if (!jumped)
+		// (Loner-Strike: Death Race - not with the gap code's jump armed: it backs off for the pace it needs, and the edge guard holds it
+		// at the lip; the last-moment hop at a walk fell short into badday's burning floor, b86)
+		if (!jumped && !(drRunner && LsDraceOn()))
 		{
 			// about to fall gap-jumping
 			const float lookAheadRange = 10.0f;

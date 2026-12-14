@@ -88,6 +88,10 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to, Vector *out, bool *cr
 extern bool (*g_lsBodyFloodStop)(const Vector &feet);
 extern bool g_lsBodyFloodSlant;
 bool IsIntersectingBox(const Vector &start, const Vector &end, const Vector &boxMin, const Vector &boxMax);	// (cs_bot.cpp)
+unsigned int LsRideLinkSig();	// (cs_bot_ls_ride.cpp: the ride links as they stand, 0 none)
+bool LsRideLink(const CNavArea *area, const CNavArea *fromArea);
+int LsRideLinkGeom(std::vector<std::pair<CNavArea *, CNavArea *>> *pairs, std::vector<Vector> *geom);
+bool LsRideBusy(CBasePlayer *bot);
 extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations, bot_ls_mapio)
 
 // A deathrun map by its name (the plugins' own test: "deathrun" anywhere, or a dr_ prefix)
@@ -95,6 +99,7 @@ extern cvar_t cv_bot_ls_nav_drop;	// (cs_bot_ls_mapio.cpp: teleport destinations
 // has areas generated up the sides of rocks (their floors read as slopes into solid rock); the course and paths went through them and
 // runners pressed into the rock till the slime came up. Opt-in (drtest 256): with it starwars has no way west past the rock at all
 // (func_wall rock floor to above head height across the channel, x -112..-72) - the real way on there is unknown
+static bool AreaNoStand(const CNavArea *area);
 static bool AreaNoBody(const CNavArea *area)
 {
 	const Extent *e = area->GetExtent();
@@ -112,6 +117,30 @@ static bool AreaNoBody(const CNavArea *area)
 				if (!tr.fStartSolid && !tr.fAllSolid)
 					return false;
 				// (a door, train or anything that moves isn't the rock: room there some time)
+				if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall"))
+					return false;
+			}
+		}
+	return true;
+}
+
+// (Death Race) a nav area a standing body fits nowhere in - only ducked: the floor under jailbreak_b2's floating staircase, under
+// the cells' bunks. A way only for want of another: the course and the paths go round by standing room where there is some
+static bool AreaNoStand(const CNavArea *area)
+{
+	const Extent *e = area->GetExtent();
+	for (float x = e->lo.x + 1.0f; x <= e->hi.x - 1.0f + 0.01f; x += Q_max(1.0f, Q_min(8.0f, e->hi.x - e->lo.x - 2.0f)))
+		for (float y = e->lo.y + 1.0f; y <= e->hi.y - 1.0f + 0.01f; y += Q_max(1.0f, Q_min(8.0f, e->hi.y - e->lo.y - 2.0f)))
+		{
+			Vector p(x, y, 0.0f);
+			float z = area->GetZ(&p);
+			for (float up : { 36.5f, 40.0f, 44.0f })
+			{
+				TraceResult tr;
+				Vector at(p.x, p.y, z + up);
+				UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &tr);
+				if (!tr.fStartSolid && !tr.fAllSolid)
+					return false;
 				if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall"))
 					return false;
 			}
@@ -1350,18 +1379,20 @@ CNavNode *LsCourseSeedSearch()
 				continue;
 			s_pushSeeded.push_back(idx);
 			Vector lo = pL->pev->absmin, hi = pL->pev->absmax, c = (lo + hi) * 0.5f;
-			// (off its top every way - calle's ladder ends below the end of the plank, not in front of it)
+			// (off its top every way - calle's ladder ends below the end of the plank, not in front of it; and off its foot: calle's
+			// plank ladder goes down onto a bridge the walk never got along, its hatch to the channel with no floor learned round it)
 			for (float o = 16.0f; o <= 48.0f; o += 8.0f)
 			{
 				CNavNode *made = nullptr;
-				for (int way = 0; way < 4 && !made; way++)
+				for (int way = 0; way < 8 && !made; way++)
 				{
+					bool foot = way >= 4;
 					Vector q = c;
-					(way < 2 ? q.x : q.y) += (way % 2 ? -1.0f : 1.0f) * (o + 0.5f * (way < 2 ? hi.x - lo.x : hi.y - lo.y));
-					q.z = hi.z + 40.0f;
+					(way % 4 < 2 ? q.x : q.y) += (way % 2 ? -1.0f : 1.0f) * (o + 0.5f * (way % 4 < 2 ? hi.x - lo.x : hi.y - lo.y));
+					q.z = (foot ? lo.z : hi.z) + 40.0f;
 					float gz;
 					Vector n;
-					if (!GroundBelow(q, 100.0f, &gz, &n) || n.z < 0.7f || gz < hi.z - 40.0f)
+					if (!GroundBelow(q, 100.0f, &gz, &n) || n.z < 0.7f || gz < (foot ? lo.z : hi.z) - 40.0f)
 						continue;
 					Vector pos(floorf(q.x / GenerationStepSize + 0.5f) * GenerationStepSize, floorf(q.y / GenerationStepSize + 0.5f) * GenerationStepSize, gz);
 					if (!GroundBelow(pos + Vector(0, 0, 30.0f), 60.0f, &gz, &n) || n.z < 0.7f)
@@ -1382,6 +1413,56 @@ CNavNode *LsCourseSeedSearch()
 				}
 			}
 		}
+	}
+
+	// (Death Race: the floor beside each place a lift stops - jailbreak_b2's elevator, a func_door, takes the runners 424 down
+	// to the walkway over the finish channel; the walk was never down there, and the nav had no floor round the channel's way
+	// in - once each)
+	if (LsDraceMap())
+	{
+		const char *liftClasses[] = { "func_door", "func_plat" };
+		for (const char *cls : liftClasses)
+			for (CBaseEntity *pE = nullptr; (pE = UTIL_FindEntityByClassname(pE, cls)) != nullptr;)
+			{
+				int idx = 300000 + pE->entindex();
+				if (std::find(s_pushSeeded.begin(), s_pushSeeded.end(), idx) != s_pushSeeded.end())
+					continue;
+				s_pushSeeded.push_back(idx);
+				CBaseToggle *pT = static_cast<CBaseToggle *>(pE);
+				Vector size = pE->pev->absmax - pE->pev->absmin, move = pT->m_vecPosition2 - pT->m_vecPosition1;
+				// (a flat floor that moves mostly up and down, as the ride code reads a lift)
+				if (size.z > 24.0f || size.x < 64.0f || size.y < 64.0f || Q_fabs(move.z) < 64.0f || move.Make2D().Length() > Q_fabs(move.z) * 0.25f)
+					continue;
+				for (int stop = 0; stop < 2; stop++)
+				{
+					Vector shift = (stop ? pT->m_vecPosition2 : pT->m_vecPosition1) - pE->pev->origin;
+					Vector lo = pE->pev->absmin + shift, hi = pE->pev->absmax + shift, c = (lo + hi) * 0.5f;
+					for (int way = 0; way < 4; way++)
+						for (float o = 24.0f; o <= 64.0f; o += 20.0f)
+						{
+							Vector q = c;
+							(way < 2 ? q.x : q.y) += (way % 2 ? -1.0f : 1.0f) * (o + 0.5f * (way < 2 ? size.x : size.y));
+							q.z = hi.z + 30.0f;
+							float gz;
+							Vector n;
+							if (!GroundBelow(q, 70.0f, &gz, &n) || n.z < 0.7f || Q_fabs(gz - hi.z) > 20.0f)
+								continue;
+							Vector pos(floorf(q.x / GenerationStepSize + 0.5f) * GenerationStepSize, floorf(q.y / GenerationStepSize + 0.5f) * GenerationStepSize, gz);
+							if (!GroundBelow(pos + Vector(0, 0, 30.0f), 60.0f, &gz, &n) || n.z < 0.7f)
+								continue;
+							pos.z = gz;
+							TraceResult tr;
+							Vector body(pos.x, pos.y, pos.z + HalfHumanHeight + 2.0f);
+							UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &tr);
+							if (tr.fStartSolid || DeadlyAt(s_learnHurts, pos) || LsDraceNoNode(pos) || CNavNode::GetNode(&pos) || TheNavAreaGrid.GetNavArea(&pos, HumanHeight))
+								continue;
+							s_teleSeeds++;
+							// (the rest of this lift's spots on the next calls: not marked seeded till they're all looked at)
+							s_pushSeeded.pop_back();
+							return new CNavNode(&pos, &n, nullptr);
+						}
+				}
+			}
 	}
 
 	// (the map I/O on: every place a teleport can be rewired to send you, as well)
@@ -1961,6 +2042,15 @@ static std::vector<float> s_progT;			// ...from the T start
 static std::vector<float> s_toEnd;			// to the course end
 static std::vector<int> s_next;				// the next area toward the end
 static std::vector<char> s_deadly;
+struct BreakFloor { EntityHandle<CBaseEntity> ent; Vector lo, hi; };	// (Death Race) a floor that breaks under damage, over a lower floor
+static std::vector<BreakFloor> s_breakFloors;
+// (Death Race) a leap through a godmode crate hung over death crates: from a floor's edge (takeoff) at the crate (aim), and
+// with the godmode on, down onto whatever is under it (land) - through the death crates, and a floor that breaks there
+// (floor: s_breakFloors, -1 none). calle's godmode crate hangs off the end of its plank over the hatch in its bridge deck,
+// the deck all death crates round the hatch: the way into its channel
+struct GodLeap { int from, to, crate, floor; Vector takeoff, aim, land; };
+static std::vector<GodLeap> s_godLeaps;
+static std::vector<char> s_duckOnly;		// (Death Race) index -> no standing room anywhere in it (AreaNoStand)
 // (lava or slime that rises on a timer - a named func_water door: the floors it can reach, and how deep it gets over each)
 struct Rising { EntityHandle<CBaseEntity> ent; Vector lo, hi; };
 static std::vector<Rising> s_floods;
@@ -1979,7 +2069,7 @@ static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pair
 // Death Race (bot_ls_deathrace): the finish buttons (the course ends at the one it reaches first), the gates
 // across the course (a door, a wall the map breaks or switches away: the start's countdown), and the walls
 // of death crates the nav goes up to on both sides (a way through once they're shot)
-struct Finish { EntityHandle<CBaseEntity> btn; Vector spot; int idx = -1; bool reached = false; };
+struct Finish { EntityHandle<CBaseEntity> btn; Vector spot; int idx = -1; bool reached = false; bool surf = false; Vector2D uphill = Vector2D(0, 0); };	// (surf: pressed from the top of a steep ramp, climbed from its foot at spot, uphill that way)
 struct Gate { EntityHandle<CBaseEntity> ent; Vector a, b, mid; int from = -1; float prog = -1.0f, toEnd = -1.0f; int trap = -1; };
 struct CrateLink
 {
@@ -1993,6 +2083,9 @@ struct CrateLink
 	Vector a, b;				// its line, floor to floor (walked straight once the crates are gone)
 	int floorAll = -1;			// (Death Race) floor all along that line (-1 not looked yet): else it's a gap with crates on its far side
 	float top = 0.0f;			// (its crates' top)
+	bool wall = false;			// (Death Race) a thin wall duck-jumped over, no crates (DraceWallHurdles): always standing
+	bool crawl = false;			// (Death Race) under a low lintel: only a ducked body gets through once it's open
+	int ride = -1;				// (Death Race) a ride's wall (s_rideWalls): death crates on the walk onto a mover, or in the shaft it goes down
 };
 struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool beam = false, dive = false, swim = false; };	// (beam: a walk over slime; dive: down through deep water to a hole in its floor)	// a way through death crates the nav's grid has no room for (room: the least clearance along it)
 static std::vector<Squeeze> s_squeezes;
@@ -2000,13 +2093,36 @@ static std::vector<char> s_crateFloor;	// (Death Race: index -> an area down in 
 static int s_sqGen = 0;	// (bumped each time the lanes are made again)
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
-struct LadderLink { int from, to; Vector foot, top; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
+struct LadderLink { int from, to; Vector foot, top, lo, hi; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
 static std::vector<LadderLink> s_ladders;
 static std::vector<Finish> s_finish;
 static int s_finishPick = -1;
 static std::vector<Gate> s_gates;
 static std::vector<CrateLink> s_crateLinks;
 static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
+// (Death Race) a ride's wall: death crates a rider meets - on the walk from where it's boarded onto the mover (jailbreak_b2's lift
+// has one in its doorway; the strips beside it are a hull's width exactly, and a body only fits there to a hair's breadth, with
+// nothing to slide along into it), and in what it sweeps (thirteen in that lift's shaft, in turns at its four corners: no spot on
+// it clear of them all the way down, a rider standing still or ducked, moving about or not). Opened as any wall is - shot, an HE,
+// someone going in: on the walk, into the crate; in the shaft, riding down at the spot with the fewest under it, the first it
+// meets broken by its death (J11: the one rider down met the first, under the lift's floor). Ridden once a spot on it is clear the
+// whole way, one rider a spot
+struct RideWall
+{
+	int link = -1;					// its crate link (s_crateLinks)
+	const CNavArea *from = nullptr, *to = nullptr;
+	Vector board, lo, hi, delta;	// where it's boarded; the mover's box there (z: the floor stood on); how far it goes from there
+	Vector wait;					// where to wait for it: back from where it's boarded, clear of the walk's crates
+	std::vector<int> walk;			// death crates on the walk onto it (no way round them for a body)
+	bool noRound = false;			// (no way round on its own straight walk - the walk's crates of the others boarded at its stop are its too)
+	std::vector<int> sweep;			// death crates anywhere in what it sweeps
+	std::vector<Vector2D> spots;	// clear spots on it now, all the way (offsets from its middle), a rider each
+	Vector2D sacSpot;				// no clear spot: the one with the fewest under it
+	bool hasSac = false;
+	float spotsAt = -99.0f;
+};
+static std::vector<RideWall> s_rideWalls;
+static std::vector<std::pair<Vector, Vector>> s_rideWalks;	// (Death Race) every ride link's walk on: where it's boarded to the mover's near side
 
 // (a death crate of a wall still standing that blocks the way even crouched - one from 40 over the floor up is ducked
 // under: a sacrifice at simple's four-high wall breaks the bottom row and the hole under the next is crouched through)
@@ -2016,7 +2132,7 @@ static std::vector<std::vector<int>> s_crateLinkOut;	// index -> its crate links
 // nobody walks into it)
 static bool DraceGravityHurdle(const CrateLink &l, const CBasePlayer *p)
 {
-	return p && p->pev->gravity > 0.05f && p->pev->gravity < 0.8f && l.top - l.floorZ <= 66.0f && l.hi - l.lo <= 66.0f;
+	return l.ride < 0 && !l.crawl && p && p->pev->gravity > 0.05f && p->pev->gravity < 0.8f && l.top - l.floorZ <= 66.0f && l.hi - l.lo <= 66.0f;
 }
 static float WallBase(const CrateLink &l)
 {
@@ -2067,12 +2183,89 @@ static int CrateLinkOf(int i, int j)
 
 // (over low death crates: a jump, a little dearer than the floor; through a wall of them still standing: only with no
 // other way; through one shot open: a doorway)
+// (Death Race) a jump up costs more than the walk: people take the stairs to a floor over a jump onto its side - jailbreak_b2's
+// course went onto its staircase's third step from the floor beside it, over the stringer, and the runners piled up there;
+// the bottom step is 150 units round. Up more than a step: a little and a little more for every unit of it
+static int Index(const CNavArea *area);
+static float DraceClimbExtra(const CNavArea *A, const CNavArea *B)
+{
+	if (!LsDraceOn() || !A || !B)
+		return 0.0f;
+	// (the real floors there, not the areas' planes: a staircase's area slopes from its bottom step to its top, and the side
+	// of its third step read 20 up from the floor beside it, not 32 - cached a link a nav)
+	static std::map<std::pair<const CNavArea *, const CNavArea *>, float> s_rise;
+	static int s_riseFor = -1;
+	if (s_riseFor != g_lsNavLoads)
+	{
+		s_riseFor = g_lsNavLoads;
+		s_rise.clear();
+	}
+	auto key = std::make_pair(A, B);
+	auto it = s_rise.find(key);
+	float rise;
+	Vector cb = *B->GetCenter(), pa, pb;
+	A->GetClosestPointOnArea(&cb, &pa);
+	B->GetClosestPointOnArea(&pa, &pb);
+	if (it != s_rise.end())
+		rise = it->second;
+	else
+	{
+		float za = pa.z, zb = pb.z, gz;
+		Vector gn;
+		Vector2D d = (pb - pa).Make2D();
+		float dl = d.Length();
+		// (touching areas: their closest points are one point - the way from one's middle to the other's)
+		if (dl <= 1.0f)
+		{
+			d = (cb - *A->GetCenter()).Make2D();
+			dl = d.Length();
+		}
+		d = dl > 1.0f ? d / dl : Vector2D(0, 0);
+		// (a little into each: the edge itself can be the step's lip)
+		if (GroundBelow(Vector(pa.x - d.x * 4.0f, pa.y - d.y * 4.0f, pa.z + 30.0f), 60.0f, &gz, &gn))
+			za = gz;
+		if (GroundBelow(Vector(pb.x + d.x * 12.0f, pb.y + d.y * 12.0f, pb.z + 60.0f), 90.0f, &gz, &gn))
+			zb = gz;
+		rise = Q_max(zb - za, pb.z - pa.z);
+		s_rise[key] = rise;
+	}
+	// (a low passage crawled through ducked: a way only for want of a standing one - jailbreak_b2's runners crawled under its
+	// floating staircase and stuck there under the third step)
+	float crawl = s_crouchLinks.count(std::make_pair(A->GetID(), B->GetID())) ? 400.0f + 2.0f * (pb - pa).Length() : 0.0f;
+	if (rise <= StepHeight + 2.0f || LsDraceWater(pa + Vector(0, 0, 4.0f)))
+		return crawl;	// (out of water: the swim up's its own)
+	// (a ladder's climb is its own: climbed, not jumped)
+	const NavLadderList *up = A->GetLadderList(LADDER_UP);
+	for (NavLadderList::const_iterator it = up->begin(); it != up->end(); it++)
+	{
+		const CNavLadder *l = *it;
+		if (l->m_topForwardArea == B || l->m_topLeftArea == B || l->m_topRightArea == B || l->m_topBehindArea == B)
+			return 0.0f;
+	}
+	if (LsRideLink(B, A))
+		return 0.0f;
+	int ia = Index(A), ib = Index(B);
+	for (const LadderLink &ll : s_ladders)
+		if (ll.from == ia && ll.to == ib)
+			return 0.0f;
+	for (const PushLink &pl : s_pushes)
+		if (pl.from == ia && pl.to == ib)
+			return 0.0f;
+	for (const Tele &tl : s_teles)
+		if (tl.from == ia && tl.to == ib)
+			return 0.0f;
+	// (past a plain jump's 40 or so a duck-jump, easily missed: a long way round first - jailbreak_b2's floor up 48 over its
+	// staircase's stringer onto the third step, where the runners crouched against the stringer)
+	return crawl + 150.0f + 4.0f * rise + (rise > 40.0f ? 600.0f : 0.0f);
+}
+
 static float CrateLinkExtra(int i, int j)
 {
 	// (Death Race: into slime or lava only with no other way - underground's course ran from its start floor down
 	// into the slime pool under the landing, not onto the landing; abo's pool has no other way and stays the course)
 	if (j >= 0 && size_t(j) < s_areas.size() && ::LsDraceAreaWet(s_areas[j]) && !(i >= 0 && size_t(i) < s_areas.size() && ::LsDraceAreaWet(s_areas[i])))
 		return 3000.0f;
+	float climb = (i >= 0 && j >= 0 && size_t(i) < s_areas.size() && size_t(j) < s_areas.size()) ? DraceClimbExtra(s_areas[i], s_areas[j]) : 0.0f;
 	// (down into a pool with death crates under its surface, not along a swim lane: the course goes along a lane - toronto's
 	// went to the pool floor's areas among its crates, and the runners jumped in for them)
 	if (j >= 0 && size_t(j) < s_crateFloor.size() && s_crateFloor[j] && !(i >= 0 && size_t(i) < s_crateFloor.size() && s_crateFloor[i]))
@@ -2085,7 +2278,7 @@ static float CrateLinkExtra(int i, int j)
 	}
 	int k = CrateLinkOf(i, j);
 	if (k < 0)
-		return 0.0f;
+		return climb;
 	const CrateLink &l = s_crateLinks[k];
 	if (l.hurdle)
 		return 300.0f;
@@ -2194,6 +2387,14 @@ static bool DoorShut(const DoorLink &dl)
 	Vector b = *s_areas[dl.to]->GetCenter() + Vector(0, 0, HalfHumanHeight + 4.0f);
 	TraceResult tr;
 	UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &tr);
+	// (Death Race: past crates on the way - they break at a touch: jailbreak_b2's top touch door has a freeze crate in front of it,
+	// the door never read shut, nobody walked into it, and every runner queued there the round long)
+	for (int k = 0; k < 3 && LsDraceOn() && tr.flFraction < 1.0f && !tr.fStartSolid && tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateEnt(VARS(tr.pHit)); k++)
+	{
+		Vector from = tr.vecEndPos;
+		edict_t *ign = tr.pHit;
+		UTIL_TraceHull(from, b, ignore_monsters, human_hull, ign, &tr);
+	}
 	return tr.flFraction < 1.0f && tr.pHit == pDoor->edict();
 }
 
@@ -2219,6 +2420,7 @@ static bool DoorPieceOf(CBaseEntity *pDoor, CBaseEntity *p)
 
 struct DoorGapSeen { float at = -1.0f; int side = 0; bool open = false, duck = false; Vector through; };
 static DoorGapSeen s_doorGap[64];
+static float s_doorGapRoom = 64.0f;	// (Death Race) room each side of the last DoorGap's way through (its free run's half width)
 static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 {
 	if (link < 0 || size_t(link) >= s_doorLinks.size())
@@ -2272,7 +2474,56 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 		return false;
 	Vector best;
 	int found = 0;	// (2 standing, 1 ducked)
-	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f && found < 2; w += 8.0f)
+	// (Death Race: the middle of the widest free run across it, not its first free spot - jailbreak_b2's second touch door opens onto
+	// a 48-wide gap between death crates: the first free spot had the hull touching the crate on one side)
+	if (LsDraceOn())
+	{
+		for (int ducked = 0; ducked <= 1 && !found; ducked++)
+		{
+			float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f;
+			bool in = false;
+			for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f + 4.0f; w += 4.0f)
+			{
+				bool clear = false;
+				if (w <= hi[wx] - 16.0f + 0.1f)
+				{
+					Vector a, b;
+					a[ax] = mid[ax] + side * (half + 20.0f);
+					b[ax] = mid[ax] - side * (half + 20.0f);
+					a[wx] = b[wx] = w;
+					// (a step over the floor: a body steps over a sunk door's lip - jailbreak_b2's second touch door sinks 125 of its 128 and
+					// stands 3 proud of the floor open; traced at the floor it read shut for good, b95)
+					a.z = b.z = fz + (ducked ? 19.0f : 37.0f) + StepHeight;
+					TraceResult tr;
+					UTIL_TraceHull(a, b, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tr);
+					clear = !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f;
+				}
+				if (clear && !in)
+				{
+					in = true;
+					runLo = w;
+				}
+				else if (!clear && in)
+				{
+					in = false;
+					if (w - 4.0f - runLo > bestHi - bestLo)
+					{
+						bestLo = runLo;
+						bestHi = w - 4.0f;
+					}
+				}
+			}
+			if (bestHi >= bestLo)
+			{
+				s_doorGapRoom = (bestHi - bestLo) * 0.5f;
+				best[wx] = (bestLo + bestHi) * 0.5f;
+				best[ax] = mid[ax] - side * (half + 32.0f);
+				best.z = fz + HalfHumanHeight;
+				found = ducked ? 1 : 2;
+			}
+		}
+	}
+	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 0.1f && found < 2 && !LsDraceOn(); w += 8.0f)
 	{
 		for (int ducked = 0; ducked <= 1 && found < 2; ducked++)
 		{
@@ -2303,6 +2554,61 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 	return true;
 }
 
+// (Death Race) across a door, the middle of the widest free run of standing room past it, clear of death crates (*room: the room each
+// side); false if none. jailbreak_b2's second touch door opens onto a 48-wide gap between death crates
+static bool DraceDoorRun(CBaseEntity *pDoor, const Vector &from, float fz, float *at, float *room)
+{
+	Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+	if (FClassnameIs(pDoor->pev, "func_door"))
+	{
+		Vector shift = pDoor->pev->origin - static_cast<CBaseToggle *>(pDoor)->m_vecPosition1;
+		lo = lo - shift;
+		hi = hi - shift;
+	}
+	Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+	int ax = size.x < size.y ? 0 : 1, wx = 1 - ax;
+	float side = from[ax] < mid[ax] ? -1.0f : 1.0f, half = size[ax] * 0.5f;
+	float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f;
+	bool in = false;
+	for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 4.1f; w += 4.0f)
+	{
+		bool clear = false;
+		if (w <= hi[wx] - 16.0f + 0.1f)
+		{
+			Vector far = mid;
+			far[ax] = mid[ax] - side * (half + 20.0f);
+			far[wx] = w;
+			far.z = fz + HalfHumanHeight + 1.0f;
+			clear = !LsDraceNearDeath(Vector(far.x, far.y, fz), 0.5f);
+			if (clear)
+			{
+				TraceResult ct;
+				UTIL_TraceHull(far, far, ignore_monsters, human_hull, pDoor->edict(), &ct);
+				clear = !ct.fStartSolid && !ct.fAllSolid;
+			}
+		}
+		if (clear && !in)
+		{
+			in = true;
+			runLo = w;
+		}
+		else if (!clear && in)
+		{
+			in = false;
+			if (w - 4.0f - runLo > bestHi - bestLo)
+			{
+				bestLo = runLo;
+				bestHi = w - 4.0f;
+			}
+		}
+	}
+	if (bestHi < bestLo)
+		return false;
+	*at = (bestLo + bestHi) * 0.5f;
+	*room = (bestHi - bestLo) * 0.5f;
+	return true;
+}
+
 // The spot to wait at for a door: right in front of its opening's middle, on this side
 static Vector DoorWaitSpot(int link, const Vector &from)
 {
@@ -2325,7 +2631,38 @@ static Vector DoorWaitSpot(int link, const Vector &from)
 	float fz;
 	Vector fn;
 	spot.z = GroundBelow(Vector(spot.x, spot.y, from.z), 160.0f, &fz, &fn) ? fz + HalfHumanHeight : from.z;
+	// (Death Race: across from the room past it - from the door's middle, the way through went into a death crate beside the gap)
+	float at, room;
+	if (LsDraceOn() && DraceDoorRun(pDoor, from, spot.z - HalfHumanHeight, &at, &room))
+		spot[1 - ax] = at;
 	return spot;
+}
+
+// (Death Race) through the door already: on the course's far side of its plane by more than a body - jailbreak_b2's runners
+// ducked through the touch door at the top of its tower as it came down, and waited for it from the far side, the round out
+static bool DracePastDoor(int link, const Vector &o)
+{
+	if (link < 0 || size_t(link) >= s_doorLinks.size())
+		return false;
+	const DoorLink &dl = s_doorLinks[link];
+	CBaseEntity *pDoor = dl.door;
+	if (!pDoor || dl.from < 0 || dl.to < 0 || size_t(dl.from) >= s_toEnd.size() || size_t(dl.to) >= s_toEnd.size())
+		return false;
+	float ef = s_toEnd[dl.from], et = s_toEnd[dl.to];
+	if (ef < 0.0f || et < 0.0f || ef == et)
+		return false;
+	int fwd = et < ef ? dl.to : dl.from;
+	Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+	if (FClassnameIs(pDoor->pev, "func_door"))
+	{
+		Vector shift = pDoor->pev->origin - static_cast<CBaseToggle *>(pDoor)->m_vecPosition1;
+		lo = lo - shift;
+		hi = hi - shift;
+	}
+	Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+	int ax = size.x < size.y ? 0 : 1;
+	float sign = (*s_areas[fwd]->GetCenter())[ax] < mid[ax] ? -1.0f : 1.0f;
+	return (o[ax] - mid[ax]) * sign > size[ax] * 0.5f + 24.0f && Q_fabs(o.z - HalfHumanHeight - lo.z) < 48.0f;
 }
 
 static std::vector<Death> s_deaths;
@@ -2393,7 +2730,8 @@ static void Flood(int from, bool backwards, std::vector<float> &dist, std::vecto
 			if (s_deadly[j])
 				continue;
 			// (Death Race: through a wall of death crates only when there's no other way)
-			float nd = top.first + Dist(i, j) + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
+			int into = backwards ? i : j;
+			float nd = top.first + Dist(i, j) * (size_t(into) < s_duckOnly.size() && s_duckOnly[into] ? 4.0f : 1.0f) + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
 			if (dist[j] < 0.0f || nd < dist[j])
 			{
 				dist[j] = nd;
@@ -3057,8 +3395,17 @@ static void DraceCrateLinks(size_t n)
 			LsDraceCratesSolid(false);
 			TraceResult tr;
 			UTIL_TraceHull(from, to, ignore_monsters, human_hull, nullptr, &tr);
-			LsDraceCratesSolid(true);
 			bool clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
+			// (a low hole - room for a ducked body only: badday's two death crates stand in a hole 62 high in a thin wall, the gap
+			// between them a hull's width exactly; once one's gone, crawled through)
+			bool crawl = false;
+			if (!clear && level)
+			{
+				Vector dfrom(a.x, a.y, za + 18.0f + 2.0f), dto(b.x, b.y, zb + 18.0f + 2.0f);
+				UTIL_TraceHull(dfrom, dto, ignore_monsters, head_hull, nullptr, &tr);
+				crawl = clear = !tr.fStartSolid && tr.flFraction >= 1.0f;
+			}
+			LsDraceCratesSolid(true);
 			if (dbg)
 				CONSOLE_ECHO("ls_drace wall: crate %d: trace %s %.2f, %d crates through, death %d\n", c, tr.fStartSolid ? "start solid" : "frac", tr.flFraction, int(through.size()), death ? 1 : 0);
 			if (!clear || through.empty())
@@ -3078,6 +3425,10 @@ static void DraceCrateLinks(size_t n)
 			float top = -1e9f;
 			for (int k : through)
 			{
+				// (the death crates' own extent and height: the others in the row break at a touch - calle's row of gravity crates
+				// beside the death crates at its deck read as a wall 96 deep, no jump; over the death crates alone it's a hurdle)
+				if (death && LsDraceCrateKind(k) != LSC_DEATH)
+					continue;
 				Vector klo, khi;
 				LsDraceCrateBox(k, &klo, &khi);
 				l.lo = Q_min(l.lo, klo[axis]);
@@ -3086,7 +3437,8 @@ static void DraceCrateLinks(size_t n)
 				l.latHi = Q_max(l.latHi, khi[1 - axis]);
 				top = Q_max(top, khi.z);
 			}
-			l.hurdle = top - l.floorZ <= 47.0f && l.hi - l.lo <= 64.0f;
+			l.hurdle = !crawl && top - l.floorZ <= 47.0f && l.hi - l.lo <= 64.0f;
+			l.crawl = crawl;
 			l.top = top;
 			l.a = Vector(a.x, a.y, za);
 			l.b = Vector(b.x, b.y, zb);
@@ -3173,6 +3525,472 @@ static int DraceCellNudged(const std::vector<int> &field, float x, float y, floa
 		}
 	}
 	return -3;
+}
+
+// (Death Race, a ride's wall) a standing body at x y on the mover, carried along with it from feet z: does it meet the box on the
+// way? (its middle moved along the ride, against the box grown by the hull; only touching it isn't meeting it)
+static bool RideSweepHits(float x, float y, float feet, const Vector &delta, const Vector &blo, const Vector &bhi)
+{
+	Vector p0(x, y, feet + HalfHumanHeight);
+	Vector lo = blo - Vector(16.0f, 16.0f, HalfHumanHeight), hi = bhi + Vector(16.0f, 16.0f, HalfHumanHeight);
+	float t0 = 0.0f, t1 = 1.0f;
+	for (int k = 0; k < 3; k++)
+	{
+		if (Q_fabs(delta[k]) < 0.001f)
+		{
+			if (p0[k] <= lo[k] || p0[k] >= hi[k])
+				return false;
+			continue;
+		}
+		float a = (lo[k] - p0[k]) / delta[k], b = (hi[k] - p0[k]) / delta[k];
+		if (a > b)
+			std::swap(a, b);
+		t0 = Q_max(t0, a);
+		t1 = Q_min(t1, b);
+		if (t0 >= t1)
+			return false;
+	}
+	return true;
+}
+
+// The spots on the mover clear of its death crates the whole ride (all of them standing: assumeLive), a rider each, the roomiest
+// first; with none, the one the fewest of them are in the way of (*sac, its crates in *sacCrates, the first met first)
+static void RideWallSpots(const RideWall &W, bool assumeLive, std::vector<Vector2D> *spots, Vector2D *sac, std::vector<int> *sacCrates)
+{
+	spots->clear();
+	if (sacCrates)
+		sacCrates->clear();
+	Vector mid = (W.lo + W.hi) * 0.5f;
+	struct Cand { Vector2D at; float room; int hits; };
+	std::vector<Cand> cands;
+	for (float x = W.lo.x + 16.0f; x <= W.hi.x - 16.0f + 0.01f; x += 4.0f)
+		for (float y = W.lo.y + 16.0f; y <= W.hi.y - 16.0f + 0.01f; y += 4.0f)
+		{
+			// (room: from the mover's edges and the crates it passes by - a rider stands within a few units of its spot)
+			float room = Q_min(Q_min(x - W.lo.x, W.hi.x - x), Q_min(y - W.lo.y, W.hi.y - y)) - 16.0f;
+			int hits = 0;
+			for (int k : W.sweep)
+			{
+				if (!assumeLive && !LsDraceCrateLive(k))
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(k, &clo, &chi);
+				if (RideSweepHits(x, y, W.lo.z, W.delta, clo, chi))
+				{
+					hits++;
+					continue;
+				}
+				float gx = Q_max(clo.x - (x + 16.0f), (x - 16.0f) - chi.x), gy = Q_max(clo.y - (y + 16.0f), (y - 16.0f) - chi.y);
+				room = Q_min(room, Q_max(gx, gy));
+			}
+			cands.push_back({ Vector2D(x - mid.x, y - mid.y), room, hits });
+		}
+	std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.hits != b.hits ? a.hits < b.hits : a.room > b.room; });
+	for (const Cand &c : cands)
+	{
+		if (c.hits > 0 || c.room < 6.0f)
+			continue;
+		bool apart = true;
+		for (const Vector2D &o : *spots)
+			apart = apart && Q_max(Q_fabs(o.x - c.at.x), Q_fabs(o.y - c.at.y)) >= 34.0f;
+		if (apart)
+			spots->push_back(c.at);
+	}
+	if (sac && !cands.empty())
+	{
+		*sac = cands[0].at;
+		if (sacCrates)
+		{
+			std::vector<std::pair<float, int>> met;
+			for (int k : W.sweep)
+			{
+				if (!assumeLive && !LsDraceCrateLive(k))
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(k, &clo, &chi);
+				if (RideSweepHits(mid.x + sac->x, mid.y + sac->y, W.lo.z, W.delta, clo, chi))
+					met.push_back(std::make_pair(-(W.delta.z <= 0.0f ? chi.z : -clo.z), k));	// (down: the highest first)
+			}
+			std::sort(met.begin(), met.end());
+			for (const auto &m : met)
+				sacCrates->push_back(m.second);
+		}
+	}
+}
+
+// (the wall's crates as they stand: the walk's, then - no clear spot on it - the ones under the spot with the fewest)
+static void RideWallRefresh(RideWall &W, bool force = false)
+{
+	float now = gpGlobals->time;
+	if (!force && now - W.spotsAt < 0.25f && W.spotsAt <= now)
+		return;
+	W.spotsAt = now;
+	std::vector<int> col;
+	RideWallSpots(W, false, &W.spots, &W.sacSpot, &col);
+	W.hasSac = W.spots.empty() && !col.empty();
+	if (W.link < 0 || size_t(W.link) >= s_crateLinks.size())
+		return;
+	CrateLink &L = s_crateLinks[W.link];
+	L.crates = W.walk;
+	if (W.spots.empty())
+		L.crates.insert(L.crates.end(), col.begin(), col.end());
+}
+
+static bool RideWalkCrate(int w, int c)
+{
+	return w >= 0 && size_t(w) < s_rideWalls.size() && std::find(s_rideWalls[w].walk.begin(), s_rideWalls[w].walk.end(), c) != s_rideWalls[w].walk.end();
+}
+
+// Death Race: the rides' walls (RideWall), once the rides are read - each a crate link on the ride's own link, so the wall's wait,
+// shots, HE and sacrifices work on it as on any other
+static int DraceRideWalls()
+{
+	s_rideWalls.clear();
+	s_rideWalks.clear();
+	std::vector<std::pair<CNavArea *, CNavArea *>> pairs;
+	std::vector<Vector> g;
+	int n = LsRideLinkGeom(&pairs, &g);
+	int crates = LsDraceCrateCount();
+	bool dbg = cv_bot_ls_trace.value >= 2.0f;
+	for (int k = 0; k < n && s_crateLinks.size() < 800; k++)
+	{
+		RideWall W;
+		W.from = pairs[k].first;
+		W.to = pairs[k].second;
+		W.board = g[k * 5];
+		W.lo = g[k * 5 + 1];
+		W.hi = g[k * 5 + 2];
+		W.delta = g[k * 5 + 4];
+		int ia = Index(W.from), ib = Index(W.to);
+		{
+			Vector t0(Q_max(W.lo.x + 20.0f, Q_min(W.board.x, W.hi.x - 20.0f)), Q_max(W.lo.y + 20.0f, Q_min(W.board.y, W.hi.y - 20.0f)), W.lo.z);
+			s_rideWalks.push_back(std::make_pair(W.board, t0));
+		}
+		if (ia < 0 || ib < 0 || CrateLinkOf(ia, ib) >= 0)
+			continue;
+		// what it sweeps: the mover's top, a body's height over it, along the ride
+		Vector slo = W.lo, shi = W.hi;
+		shi.z = W.lo.z + HumanHeight;
+		for (int a = 0; a < 3; a++)
+		{
+			slo[a] = Q_min(slo[a], slo[a] + W.delta[a]);
+			shi[a] = Q_max(shi[a], shi[a] + W.delta[a]);
+		}
+		for (int c = 0; c < crates; c++)
+		{
+			if (LsDraceCrateKind(c) != LSC_DEATH)
+				continue;
+			Vector clo, chi;
+			LsDraceCrateBox(c, &clo, &chi);
+			if (clo.x < shi.x && chi.x > slo.x && clo.y < shi.y && chi.y > slo.y && clo.z < shi.z && chi.z > slo.z)
+				W.sweep.push_back(c);
+		}
+		// the walk onto it: from where it's boarded to the near side of its top; a way round the crates on it for a body - a line beside
+		// it, clear of them by a careful margin and of the walls (doors aside: they're open when it's boarded) - or they're in the way
+		float feet = W.board.z;
+		Vector tgt(Q_max(W.lo.x + 20.0f, Q_min(W.board.x, W.hi.x - 20.0f)), Q_max(W.lo.y + 20.0f, Q_min(W.board.y, W.hi.y - 20.0f)), W.lo.z);
+		Vector2D dir = (tgt - W.board).Make2D();
+		float len = dir.Length();
+		dir = len > 1.0f ? dir / len : Vector2D(1, 0);
+		Vector2D perp(-dir.y, dir.x);
+		auto clearOf = [&](float x, float y, float z) {
+			float c = 64.0f;
+			for (int kc = 0; kc < crates; kc++)
+			{
+				if (LsDraceCrateKind(kc) != LSC_DEATH)
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(kc, &clo, &chi);
+				if (clo.z >= z + HumanHeight || chi.z <= z + 1.0f)
+					continue;
+				float cx = Q_max(clo.x, Q_min(x, chi.x)), cy = Q_max(clo.y, Q_min(y, chi.y));
+				c = Q_min(c, Q_max(Q_fabs(x - cx), Q_fabs(y - cy)));
+			}
+			return c;
+		};
+		auto hullClear = [&](const Vector &a, const Vector &b) {
+			edict_t *ign = nullptr;
+			Vector from = a;
+			LsDraceCratesSolid(false);
+			bool ok = false;
+			for (int t = 0; t < 6; t++)
+			{
+				TraceResult tr;
+				UTIL_TraceHull(from, b, ignore_monsters, human_hull, ign, &tr);
+				if (tr.fStartSolid && !ign)
+					break;
+				if (tr.flFraction >= 1.0f)
+				{
+					ok = true;
+					break;
+				}
+				// (a door or a breakable on the way: past it)
+				if (!tr.pHit || FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0) || !(FClassnameIs(VARS(tr.pHit), "func_door") || FClassnameIs(VARS(tr.pHit), "func_door_rotating")
+					|| FClassnameIs(VARS(tr.pHit), "func_breakable")))
+					break;
+				ign = tr.pHit;
+				from = tr.vecEndPos;
+			}
+			LsDraceCratesSolid(true);
+			return ok;
+		};
+		bool round = false;
+		for (float o = -56.0f; o <= 56.0f && !round; o += 4.0f)
+		{
+			Vector a(W.board.x + perp.x * o, W.board.y + perp.y * o, feet + HalfHumanHeight + 1.0f), b(tgt.x + perp.x * o, tgt.y + perp.y * o, W.lo.z + HalfHumanHeight + 1.0f);
+			bool clear = true;
+			for (float t = 0.0f; t <= len && clear; t += 4.0f)
+				clear = clearOf(a.x + dir.x * t, a.y + dir.y * t, feet) >= DRACE_CLEAR;
+			round = clear && hullClear(a, b);
+		}
+		if (!round)
+			for (int c = 0; c < crates; c++)
+			{
+				if (LsDraceCrateKind(c) != LSC_DEATH)
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(c, &clo, &chi);
+				if (clo.z >= feet + HumanHeight || chi.z <= feet + 1.0f)
+					continue;
+				bool on = false;
+				for (float t = 0.0f; t <= len && !on; t += 4.0f)
+				{
+					float x = W.board.x + dir.x * t, y = W.board.y + dir.y * t;
+					float cx = Q_max(clo.x, Q_min(x, chi.x)), cy = Q_max(clo.y, Q_min(y, chi.y));
+					on = Q_max(Q_fabs(x - cx), Q_fabs(y - cy)) < 17.0f;
+				}
+				if (on)
+					W.walk.push_back(c);
+			}
+		W.noRound = !round;
+		// (no way round and nothing on its own line: the same stop's other walks' crates are looked at after - its way in is
+		// theirs, jailbreak_b2's areas either side of the lift's doorway)
+		std::vector<Vector2D> all;
+		RideWallSpots(W, true, &all, nullptr, nullptr);
+		if (dbg)
+			CONSOLE_ECHO("ls_drace ride wall: link %d -> %d, %d on the walk (way round %d), %d in the sweep, %d spots clear with all of them standing\n",
+				W.from->GetID(), W.to->GetID(), int(W.walk.size()), round ? 1 : 0, int(W.sweep.size()), int(all.size()));
+		if (W.walk.empty() && !all.empty() && !W.noRound)
+			continue;
+		// where to wait: back from where it's boarded, clear of the walk's crates by a body and a little
+		W.wait = W.board;
+		for (float t = 0.0f; t <= 160.0f; t += 4.0f)
+		{
+			Vector q(W.board.x - dir.x * t, W.board.y - dir.y * t, feet);
+			float gz;
+			Vector gn;
+			if (!GroundBelow(Vector(q.x, q.y, feet + 30.0f), 60.0f, &gz, &gn) || gn.z < 0.7f)
+				break;
+			W.wait = Vector(q.x, q.y, gz);
+			if (clearOf(q.x, q.y, gz) >= 16.0f + 12.0f)
+				break;
+		}
+		CrateLink l;
+		l.from = ia;
+		l.to = ib;
+		l.ride = int(s_rideWalls.size());
+		l.a = W.wait;
+		l.b = tgt;
+		l.axis = Q_fabs(dir.x) >= Q_fabs(dir.y) ? 0 : 1;
+		l.floorZ = feet;
+		l.floorAll = 1;
+		l.hurdle = false;
+		l.lo = 1e9f; l.hi = -1e9f; l.latLo = 1e9f; l.latHi = -1e9f;
+		float top = -1e9f;
+		std::vector<int> any = W.walk;
+		any.insert(any.end(), W.sweep.begin(), W.sweep.end());
+		for (int c : any)
+		{
+			Vector clo, chi;
+			LsDraceCrateBox(c, &clo, &chi);
+			l.lo = Q_min(l.lo, clo[l.axis]);
+			l.hi = Q_max(l.hi, chi[l.axis]);
+			l.latLo = Q_min(l.latLo, clo[1 - l.axis]);
+			l.latHi = Q_max(l.latHi, chi[1 - l.axis]);
+			top = Q_max(top, chi.z);
+		}
+		l.top = top;
+		if (!any.empty())
+		{
+			Vector clo, chi;
+			LsDraceCrateBox(any[0], &clo, &chi);
+			l.at = (clo + chi) * 0.5f;
+		}
+		else
+			l.at = tgt;
+		l.crates = any;
+		W.link = int(s_crateLinks.size());
+		s_crateLinkOut[ia].push_back(W.link);
+		s_crateLinks.push_back(l);
+		s_rideWalls.push_back(W);
+		RideWallRefresh(s_rideWalls.back(), true);
+	}
+	// (a walk with no way round of its own: the crates on the walks of the others boarded at the same stop - same mover box - are on its)
+	for (RideWall &W : s_rideWalls)
+	{
+		if (!W.noRound)
+			continue;
+		for (const RideWall &O : s_rideWalls)
+			if (&O != &W && (O.lo - W.lo).Length() < 1.0f && (O.hi - W.hi).Length() < 1.0f)
+				for (int c : O.walk)
+					if (std::find(W.walk.begin(), W.walk.end(), c) == W.walk.end())
+						W.walk.push_back(c);
+		RideWallRefresh(W, true);
+	}
+	// (and a wall with nothing on its walk and a clear spot after all: none)
+	for (RideWall &W : s_rideWalls)
+	{
+		std::vector<Vector2D> all;
+		RideWallSpots(W, true, &all, nullptr, nullptr);
+		if (W.walk.empty() && !all.empty() && W.link >= 0 && size_t(W.link) < s_crateLinks.size())
+			s_crateLinks[W.link].crates.clear();
+	}
+	return int(s_rideWalls.size());
+}
+
+// Death Race: a thin wall between two areas the nav left apart, its top within a duck-jump of the near floor and room over it for a
+// ducked body, the far floor no higher: duck-jumped over, as a hurdle with no crates (CrateLink.wall). calle's channel ends at a wall
+// a few units thick, its top 52 over the plateau before it and 44 under the ceiling, the floor past it 28 under the plateau: a
+// standing body fits nowhere there, the learner never stepped across it, and the course stopped at it
+static int DraceWallHurdles(size_t n)
+{
+	int made = 0;
+	LsDraceCratesSolid(false);
+	for (size_t i = 0; i < n && s_crateLinks.size() < 800; i++)
+	{
+		if (s_deadly[i])
+			continue;
+		CNavArea *A = s_areas[i];
+		const Extent *ea = A->GetExtent();
+		for (size_t j = 0; j < n; j++)
+		{
+			if (j == i || s_deadly[j])
+				continue;
+			CNavArea *B = s_areas[j];
+			const Extent *eb = B->GetExtent();
+			float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+			float sep = Q_max(sx, sy);
+			if (sep < 2.0f || sep > 48.0f || Q_min(sx, sy) > -16.0f || A->IsConnected(B, NUM_DIRECTIONS) || CrateLinkOf(int(i), int(j)) >= 0)
+				continue;
+			int ax = sx > sy ? 0 : 1, lat = 1 - ax;
+			float sign = ax == 0 ? (eb->lo.x >= ea->hi.x - 0.5f ? 1.0f : -1.0f) : (eb->lo.y >= ea->hi.y - 0.5f ? 1.0f : -1.0f);
+			float edgeA = ax == 0 ? (sign > 0 ? ea->hi.x : ea->lo.x) : (sign > 0 ? ea->hi.y : ea->lo.y);
+			float edgeB = ax == 0 ? (sign > 0 ? eb->lo.x : eb->hi.x) : (sign > 0 ? eb->lo.y : eb->hi.y);
+			float lo = Q_max(ea->lo[lat], eb->lo[lat]) + 16.0f, hi = Q_min(ea->hi[lat], eb->hi[lat]) - 16.0f;
+			if (hi < lo)
+			{
+				float m = 0.5f * (lo + hi);
+				lo = hi = m;
+			}
+			float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f, bestTop = 0.0f, topSum = 0.0f;
+			float fzA = 0.0f, fzB = 0.0f;
+			bool in = false;
+			int inN = 0;
+			for (float t = lo; t <= hi + 4.1f; t += 4.0f)
+			{
+				bool ok = false;
+				float top = 0.0f;
+				if (t <= hi + 0.1f)
+				{
+					Vector pa, pb, mid;
+					pa[ax] = edgeA - sign * 4.0f; pa[lat] = t;
+					pb[ax] = edgeB + sign * 4.0f; pb[lat] = t;
+					pa.z = A->GetZ(&pa);
+					pb.z = B->GetZ(&pb);
+					float gz;
+					Vector gn;
+					if (GroundBelow(Vector(pa.x, pa.y, pa.z + 30.0f), 50.0f, &gz, &gn))
+						pa.z = gz;
+					if (GroundBelow(Vector(pb.x, pb.y, pb.z + 30.0f), 50.0f, &gz, &gn))
+						pb.z = gz;
+					mid = (pa + pb) * 0.5f;
+					// (blocked straight across, standing and ducked: not the plain walk's)
+					TraceResult tr;
+					UTIL_TraceHull(Vector(pa.x, pa.y, pa.z + 18.0f + 1.0f + StepHeight), Vector(pb.x, pb.y, pa.z + 18.0f + 1.0f + StepHeight), ignore_monsters, head_hull, nullptr, &tr);
+					bool blocked = tr.fStartSolid || tr.flFraction < 1.0f;
+					// (the wall's top: down from a ducked body's reach over the near floor)
+					TraceResult wt;
+					Vector wtop(mid.x, mid.y, pa.z + 56.0f + 1.0f);
+					UTIL_TraceLine(wtop, Vector(mid.x, mid.y, pa.z - 1.0f), ignore_monsters, nullptr, &wt);
+					if (blocked && !wt.fStartSolid && wt.flFraction < 1.0f && wt.vecPlaneNormal.z > 0.7f)
+					{
+						top = wt.vecEndPos.z;
+						if (top - pa.z > StepHeight + 2.0f && top - pa.z <= 56.0f && pb.z <= pa.z + 2.0f && pb.z < top - StepHeight && pa.z - pb.z <= 64.0f)	// (not over a railing down into a pit)
+						{
+							// (a ducked body over the top from the near side to the far, and room for it to come down past the wall)
+							Vector o1(pa.x, pa.y, top + 18.0f + 1.0f), o2(pb.x + (ax == 0 ? sign * 12.0f : 0.0f), pb.y + (ax == 1 ? sign * 12.0f : 0.0f), top + 18.0f + 1.0f);
+							UTIL_TraceHull(o1, o2, ignore_monsters, head_hull, nullptr, &tr);
+							ok = !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f;
+							if (ok)
+							{
+								UTIL_TraceHull(o2, Vector(o2.x, o2.y, pb.z + 18.0f + 1.0f), ignore_monsters, head_hull, nullptr, &tr);
+								ok = !tr.fStartSolid && tr.flFraction >= 1.0f && !DeadlyAt(s_hurts, pb);
+							}
+							if (ok)
+							{
+								fzA = pa.z;
+								fzB = pb.z;
+							}
+						}
+					}
+				}
+				if (ok && !in)
+				{
+					in = true;
+					runLo = t;
+					topSum = 0.0f;
+					inN = 0;
+				}
+				if (ok)
+				{
+					topSum += top;
+					inN++;
+				}
+				if (!ok && in)
+				{
+					in = false;
+					if (t - 4.0f - runLo > bestHi - bestLo)
+					{
+						bestLo = runLo;
+						bestHi = t - 4.0f;
+						bestTop = topSum / Q_max(1, inN);
+					}
+				}
+			}
+			if (bestHi < bestLo)
+				continue;
+			float tm = 0.5f * (bestLo + bestHi);
+			CrateLink l;
+			l.from = int(i);
+			l.to = int(j);
+			l.wall = true;
+			l.hurdle = true;
+			l.axis = ax;
+			l.lo = Q_min(edgeA, edgeB) + 1.0f;
+			l.hi = Q_max(edgeA, edgeB) - 1.0f;
+			l.latLo = bestLo - 16.0f;
+			l.latHi = bestHi + 16.0f;
+			l.floorZ = fzA;
+			l.top = bestTop;
+			l.floorAll = 1;
+			Vector a, b;
+			a[ax] = edgeA - sign * 4.0f; a[lat] = tm; a.z = fzA;
+			b[ax] = edgeB + sign * 4.0f; b[lat] = tm; b.z = fzB;
+			l.a = a;
+			l.b = b;
+			l.at = (a + b) * 0.5f;
+			NavDirType dir = ax == 0 ? (sign > 0 ? EAST : WEST) : (sign > 0 ? SOUTH : NORTH);
+			A->ConnectTo(B, dir);
+			s_out[i].push_back(int(j));
+			s_crateLinkOut[i].push_back(int(s_crateLinks.size()));
+			s_crateLinks.push_back(l);
+			made++;
+			if (cv_bot_ls_trace.value >= 2.0f)
+				CONSOLE_ECHO("ls_drace wall hurdle: #%d -> #%d, top %.0f over %.0f, down to %.0f, across %.0f..%.0f\n", A->GetID(), B->GetID(), bestTop, fzA, fzB, bestLo, bestHi);
+		}
+	}
+	LsDraceCratesSolid(true);
+	return made;
 }
 
 static int DraceSqueezes()
@@ -4070,6 +4888,468 @@ static int DraceSwimLanes()
 	return made;
 }
 
+// Death Race: the nav's walking links checked with a body. A link no body gets through anywhere along it - a cell's bars
+// (player clip the nav was made through: jailbreak_b2's cells open only at one door each), a ramp's side between two floors
+// under it - goes. A gap link with floor all across that a body gets through only off the straight line between the areas -
+// past a post beside a wall of death crates - is walked through where it does, as a lane (a squeeze of two points). Drops,
+// climbs and real jumps are the gap code's.
+// The check of one link: -1 not a walking link, 0 straight across, 1 only off the straight line (*la, *lb, *rm the lane), 2 no body
+// (Death Race) a walk up a stair a tread at a time, with the player's hull: along at a step's height over where it stands, then
+// down onto the footing (the learner's LsStairWalk, cs_bot_learn.cpp) - jailbreak_b2's floating staircase, two steps between
+// two of its areas, read as a 32 climb
+static bool DraceStairWalk(const Vector &from, const Vector &to)
+{
+	Vector cur = from;
+	Vector2D d = (to - from).Make2D();
+	float len = d.Length();
+	if (len < 1.0f || Q_fabs(to.z - from.z) > 4.0f * StepHeight)
+		return false;
+	d = d / len;
+	for (float a = 4.0f; ; a += 4.0f)
+	{
+		bool last = a >= len;
+		Vector2D xy = last ? to.Make2D() : from.Make2D() + d * a;
+		TraceResult tr;
+		float up = cur.z + StepHeight + 1.0f + HalfHumanHeight;
+		UTIL_TraceHull(Vector(cur.x, cur.y, up), Vector(xy.x, xy.y, up), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction < 1.0f)
+			return false;
+		UTIL_TraceHull(Vector(xy.x, xy.y, up), Vector(xy.x, xy.y, cur.z - StepHeight - 1.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			return false;
+		cur = Vector(xy.x, xy.y, tr.vecEndPos.z - HalfHumanHeight);
+		if (last)
+			return Q_fabs(cur.z - to.z) <= StepHeight;
+	}
+}
+
+static std::vector<std::pair<Vector, Vector>> s_roomBoxes;	// (the live death crates, read before they're made not solid for the traces)
+static void DraceRoomRead()
+{
+	s_roomBoxes.clear();
+	for (int k = 0, crates = LsDraceCrateCount(); k < crates; k++)
+		if (LsDraceCrateKind(k) == LSC_DEATH && LsDraceCrateLive(k))
+		{
+			Vector lo, hi;
+			LsDraceCrateBox(k, &lo, &hi);
+			s_roomBoxes.push_back(std::make_pair(lo, hi));
+		}
+}
+
+static float DraceRoomAt(const Vector &p)
+{
+	float c = 64.0f;
+	for (const auto &bx : s_roomBoxes)
+	{
+		const Vector &lo = bx.first, &hi = bx.second;
+		if (lo.z > p.z + HumanHeight || hi.z < p.z + 1.0f)
+			continue;
+		float cx = Q_max(lo.x, Q_min(p.x, hi.x)), cy = Q_max(lo.y, Q_min(p.y, hi.y));
+		c = Q_min(c, Q_max(Q_fabs(p.x - cx), Q_fabs(p.y - cy)) - 16.0f);
+	}
+	return c;
+}
+
+static int DraceBodyLink(CNavArea *A, CNavArea *B, Vector *la, Vector *lb, float *rm, bool *separated, bool say)
+{
+	auto blocks = [](const TraceResult &tr) {
+		if (tr.fStartSolid || tr.fAllSolid)
+			return true;
+		if (tr.flFraction >= 1.0f)
+			return false;
+		// (a door, a breakable, a crate, a train: there some of the time, not a wall)
+		if (tr.pHit && !FNullEnt(tr.pHit) && tr.pHit != INDEXENT(0) && !FClassnameIs(VARS(tr.pHit), "func_wall") && !FClassnameIs(VARS(tr.pHit), "func_illusionary"))
+			return false;
+		return true;
+	};
+	const Extent *ea = A->GetExtent(), *eb = B->GetExtent();
+	float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+	*separated = Q_max(sx, sy) > 2.0f;
+	if (Q_max(sx, sy) > 80.0f)
+		return -1;	// (a jump's)
+	// (Death Race: one over the other - a floor above part of this one, jailbreak_b2's staircase over the floor under it: the climb
+	// is only from this one's floor out past the higher one's edge, up and onto it)
+	if (sx < -4.0f && sy < -4.0f && LsDraceOn())
+	{
+		Vector cb = *B->GetCenter(), ca2 = *A->GetCenter();
+		float za = A->GetZ(&cb), zb = B->GetZ(&cb);
+		if (zb - za <= StepHeight || zb - za > 66.0f)
+			return -1;	// (level, or a drop, or higher than any jump: not this check's)
+		int tested = 0;
+		for (int side = 0; side < 4; side++)
+		{
+			Vector2D d(side == 0 ? 1.0f : side == 1 ? -1.0f : 0.0f, side == 2 ? 1.0f : side == 3 ? -1.0f : 0.0f);
+			float bx = side == 0 ? eb->hi.x : side == 1 ? eb->lo.x : Q_max(Q_max(ea->lo.x, eb->lo.x), Q_min(cb.x, Q_min(ea->hi.x, eb->hi.x)));
+			float by = side == 2 ? eb->hi.y : side == 3 ? eb->lo.y : Q_max(Q_max(ea->lo.y, eb->lo.y), Q_min(cb.y, Q_min(ea->hi.y, eb->hi.y)));
+			Vector edge(bx, by, 0.0f);
+			Vector take(edge.x + d.x * 18.0f, edge.y + d.y * 18.0f, 0.0f), land(edge.x - d.x * 16.0f, edge.y - d.y * 16.0f, 0.0f);
+			if (take.x < ea->lo.x || take.x > ea->hi.x || take.y < ea->lo.y || take.y > ea->hi.y)
+				continue;	// (that side of it isn't over this one)
+			take.z = A->GetZ(&take);
+			land.z = B->GetZ(&land);
+			float dz = land.z - take.z;
+			tested++;
+			TraceResult up, across;
+			UTIL_TraceHull(Vector(take.x, take.y, take.z + 21.0f), Vector(take.x, take.y, land.z + 23.0f), ignore_monsters, head_hull, nullptr, &up);
+			bool cb2 = dz > 63.0f || up.fStartSolid || up.fAllSolid || up.flFraction < 1.0f;
+			if (!cb2)
+			{
+				UTIL_TraceHull(Vector(take.x, take.y, land.z + 23.0f), Vector(land.x, land.y, land.z + 23.0f), ignore_monsters, head_hull, nullptr, &across);
+				cb2 = across.fStartSolid || across.flFraction < 1.0f;
+			}
+			if (say)
+				CONSOLE_ECHO("  over: climb %.0f %.0f %.0f -> %.0f %.0f %.0f (up %.0f): %s\n", take.x, take.y, take.z, land.x, land.y, land.z, dz, cb2 ? "BLOCKED" : "through");
+			if (!cb2)
+				return 0;
+		}
+		(void)ca2;
+		return 2;	// (from under it, or every side's climb blocked)
+	}
+	bool alongX = sx >= sy;	// (crossed along x: the way across is a range of y)
+	float lo = alongX ? Q_max(ea->lo.y, eb->lo.y) : Q_max(ea->lo.x, eb->lo.x);
+	float hi = alongX ? Q_min(ea->hi.y, eb->hi.y) : Q_min(ea->hi.x, eb->hi.x);
+	// (corner to corner - areas only diagonal to each other: one try, from the corner of one to the corner of the other)
+	bool corner = hi - lo < 1.0f;
+	float cornerA = 0.0f, cornerB = 0.0f;
+	if (corner)
+	{
+		if (!LsDraceOn())
+			return -1;
+		float alo = alongX ? ea->lo.y : ea->lo.x, ahi = alongX ? ea->hi.y : ea->hi.x, blo = alongX ? eb->lo.y : eb->lo.x, bhi = alongX ? eb->hi.y : eb->hi.x;
+		float m = (Q_max(alo, blo) + Q_min(ahi, bhi)) * 0.5f;
+		cornerA = Q_max(alo + 1.0f, Q_min(m, ahi - 1.0f));
+		cornerB = Q_max(blo + 1.0f, Q_min(m, bhi - 1.0f));
+		lo = hi = m;
+	}
+	float sgn = alongX ? (eb->lo.x >= ea->hi.x - 0.5f ? 1.0f : -1.0f) : (eb->lo.y >= ea->hi.y - 0.5f ? 1.0f : -1.0f);
+	// (from a little inside one to a little inside the other, at the higher floor and a duck's height over it)
+	float wa = alongX ? ea->hi.x - ea->lo.x : ea->hi.y - ea->lo.y, wb = alongX ? eb->hi.x - eb->lo.x : eb->hi.y - eb->lo.y;
+	float edgeA = alongX ? (sgn > 0 ? ea->hi.x : ea->lo.x) : (sgn > 0 ? ea->hi.y : ea->lo.y);
+	float edgeB = alongX ? (sgn > 0 ? eb->lo.x : eb->hi.x) : (sgn > 0 ? eb->lo.y : eb->hi.y);
+	float inA = edgeA - sgn * Q_min(24.0f, wa * 0.5f), inB = edgeB + sgn * Q_min(24.0f, wb * 0.5f);
+	float mid = (lo + hi) * 0.5f;
+	std::vector<float> lat;
+	lat.push_back(mid);
+	float step = hi - lo < 64.0f ? 4.0f : 8.0f;
+	for (float t = lo + 1.0f; !corner && t <= hi - 1.0f + 0.01f; t += step)
+		if (Q_fabs(t - mid) > 1.0f)
+			lat.push_back(t);
+	bool any = false, level = false, climbing = false;
+	int blocked = 0, unknown = 0;
+	float bestRoom = -1e9f;
+	for (size_t li = 0; li < lat.size(); li++)
+	{
+		float t = lat[li], tA = corner ? cornerA : t, tB = corner ? cornerB : t;
+		Vector pa = alongX ? Vector(inA, tA, 0.0f) : Vector(tA, inA, 0.0f), pb = alongX ? Vector(inB, tB, 0.0f) : Vector(tB, inB, 0.0f);
+		pa.z = A->GetZ(&pa);
+		pb.z = B->GetZ(&pb);
+		// (the real floors there, not the areas' planes: a staircase's area slopes over steps that stand above it in places)
+		{
+			float gz;
+			Vector gn;
+			if (GroundBelow(Vector(pa.x, pa.y, pa.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+				pa.z = gz;
+			if (GroundBelow(Vector(pb.x, pb.y, pb.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+				pb.z = gz;
+		}
+		if (pa.z - pb.z > StepHeight)
+		{
+			if (li == 0)
+				return -1;	// (a drop: the gap code's)
+			continue;
+		}
+		if (pb.z - pa.z > StepHeight && DraceStairWalk(pa, pb))
+		{
+			if (say)
+				CONSOLE_ECHO("  stairs %.0f %.0f %.0f -> %.0f %.0f %.0f: through\n", pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
+			if (li == 0)
+				return 0;
+			level = true;
+			any = true;
+			continue;
+		}
+		if (pb.z - pa.z > 66.0f)
+			return -1;	// (higher than any jump: a push's, a ladder's, the learner's own - not this check's: deathrace_simple's launch up out of its pit)
+		if (pb.z - pa.z > StepHeight)
+		{
+			// (a climb: a jump up from the edge - room to rise straight up there to the higher floor, then across onto it; and no
+			// higher than a duck-jump makes. jailbreak_b2's tower floor was linked 64 up to its staircase, under the stair's
+			// stringer: runners crouched under it the round long)
+			if (li > 0 && !climbing)
+				continue;
+			climbing = true;
+			level = true;
+			float dz = pb.z - pa.z;
+			Vector ta = alongX ? Vector(edgeA - sgn * Q_min(16.0f, wa * 0.5f), tA, pa.z) : Vector(tA, edgeA - sgn * Q_min(16.0f, wa * 0.5f), pa.z);
+			Vector lb2 = alongX ? Vector(edgeB + sgn * Q_min(16.0f, wb * 0.5f), tB, pb.z) : Vector(tB, edgeB + sgn * Q_min(16.0f, wb * 0.5f), pb.z);
+			{
+				float gz;
+				Vector gn;
+				if (GroundBelow(Vector(ta.x, ta.y, ta.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+					ta.z = gz;
+				if (GroundBelow(Vector(lb2.x, lb2.y, lb2.z + 30.0f), 50.0f, &gz, &gn) && gn.z >= 0.7f)
+					lb2.z = gz;
+				dz = lb2.z - ta.z;
+				if (dz <= StepHeight)
+				{
+					// (a step after all, on the real floors: walked - the level try below)
+					climbing = false;
+					goto levelTry;
+				}
+			}
+			TraceResult up, across;
+			UTIL_TraceHull(Vector(ta.x, ta.y, ta.z + 21.0f), Vector(ta.x, ta.y, lb2.z + 23.0f), ignore_monsters, head_hull, nullptr, &up);
+			if (up.fStartSolid || up.fAllSolid)
+			{
+				unknown++;
+				continue;
+			}
+			bool cb = dz > 63.0f || blocks(up);
+			if (!cb)
+			{
+				UTIL_TraceHull(Vector(ta.x, ta.y, lb2.z + 23.0f), Vector(lb2.x, lb2.y, lb2.z + 23.0f), ignore_monsters, head_hull, nullptr, &across);
+				cb = blocks(across);
+			}
+			if (say)
+				CONSOLE_ECHO("  climb %.0f %.0f %.0f -> %.0f %.0f %.0f (up %.0f): %s\n", ta.x, ta.y, ta.z, lb2.x, lb2.y, lb2.z, dz, cb ? "BLOCKED" : "through");
+			if (cb)
+				blocked++;
+			else
+				return 0;
+			continue;
+		}
+		if (climbing)
+			continue;
+	levelTry:
+		level = true;
+		float top = Q_max(pa.z, pb.z) + 19.0f + 2.0f;
+		TraceResult tr;
+		// (from where a body stands in this one - the start moved back toward the far side of it when the edge is too close to a
+		// wall - and over a stair's step on the way: at a step's height or two over the higher floor too)
+		bool started = false, b = true;
+		for (float up : { 0.0f, 9.0f, 18.0f })
+		{
+			for (float back : { 0.0f, 12.0f, 24.0f, 40.0f })
+			{
+				if (back > 0.0f && back >= wa - Q_min(24.0f, wa * 0.5f) - 1.0f)
+					break;
+				Vector st = alongX ? Vector(inA - sgn * back, tA, top + up) : Vector(tA, inA - sgn * back, top + up);
+				UTIL_TraceHull(st, Vector(pb.x, pb.y, top + up), ignore_monsters, head_hull, nullptr, &tr);
+				if (!tr.fStartSolid && !tr.fAllSolid)
+					break;
+			}
+			if (tr.fStartSolid || tr.fAllSolid)
+				continue;
+			started = true;
+			b = blocks(tr);
+			// (stopped inside the other one, past its edge: the body got there - a strip along a wall has room only near its far side)
+			if (b)
+			{
+				float past = alongX ? (tr.vecEndPos.x - edgeB) * sgn : (tr.vecEndPos.y - edgeB) * sgn;
+				if (past >= Q_min(4.0f, wb * 0.5f))
+				{
+					b = false;
+					pb = Vector(tr.vecEndPos.x, tr.vecEndPos.y, pb.z);
+				}
+			}
+			if (!b)
+				break;
+		}
+		if (say)
+			CONSOLE_ECHO("  %.0f %.0f %.0f -> %.0f %.0f %.0f: %s frac %.2f end %.0f %.0f %.0f hit %s\n", pa.x, pa.y, top, pb.x, pb.y, top, !started ? "no start" : b ? "BLOCKED" : "through",
+				tr.flFraction, tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z, tr.pHit && !FNullEnt(tr.pHit) ? STRING(VARS(tr.pHit)->classname) : "-");
+		if (!started)
+		{
+			unknown++;
+			continue;
+		}
+		if (b)
+			blocked++;
+		if (b)
+			continue;
+		if (li == 0)
+			return 0;
+		any = true;
+		Vector m = (pa + pb) * 0.5f;
+		float r = Q_min(DraceRoomAt(pa), Q_min(DraceRoomAt(m), DraceRoomAt(pb)));
+		// (a lane clear of the death crates by the careful margin: through them is the crate links' business)
+		if (r >= DRACE_CLEAR - 16.0f && r > bestRoom)
+		{
+			bestRoom = r;
+			*la = pa;
+			*lb = pb;
+			*rm = Q_min(64.0f, r);
+		}
+	}
+	if (!level)
+		return -1;
+	if (!any)
+		return blocked ? 2 : -1;	// (no start a body stands at anywhere along it: not this check's to judge)
+	return bestRoom > -1e8f ? 1 : 0;
+}
+
+static int DraceBodyLinks(size_t n, int *lanes)
+{
+	*lanes = 0;
+	int cut = 0;
+	DraceRoomRead();
+	LsDraceCratesSolid(false);	// (crates aren't walls: they break, or are kept clear of by their own rules)
+	for (size_t i = 0; i < n; i++)
+	{
+		if (s_deadly[i])
+			continue;
+		CNavArea *A = s_areas[i];
+		for (size_t q = 0; q < s_out[i].size(); q++)
+		{
+			int j = s_out[i][q];
+			if (j < 0 || j == int(i) || s_deadly[j])
+				continue;
+			CNavArea *B = s_areas[j];
+			if (!A->IsConnected(B, NUM_DIRECTIONS) || LsRideLink(B, A))
+				continue;	// (a ladder's, or a ride)
+			bool special = false;
+			for (const Tele &tl : s_teles)
+				special = special || (tl.from == int(i) && tl.to == j);
+			for (const DoorLink &dl : s_doorLinks)
+				special = special || (dl.from == int(i) && dl.to == j);
+			if (special)
+				continue;
+			Vector la, lb;
+			float rm = 64.0f;
+			bool sep = false;
+			int v = DraceBodyLink(A, B, &la, &lb, &rm, &sep, false);
+			if (v == 2)
+			{
+				A->Disconnect(B);
+				s_out[i].erase(s_out[i].begin() + q);
+				q--;
+				cut++;
+				if (cv_bot_ls_trace.value > 1.0f)
+					CONSOLE_ECHO("Loner-Strike Death Race: link #%d -> #%d cut, no body gets through\n", A->GetID(), B->GetID());
+				continue;
+			}
+			// (a lane only for a link across a gap in the nav: between touching areas the plain walk finds its way round)
+			if (v == 1 && sep && s_squeezes.size() < 600)
+			{
+				Squeeze sq;
+				sq.from = int(i);
+				sq.to = j;
+				sq.pts.push_back(la);
+				sq.pts.push_back(lb);
+				sq.room = rm;
+				s_squeezes.push_back(sq);
+				(*lanes)++;
+				if (cv_bot_ls_trace.value > 1.0f)
+					CONSOLE_ECHO("Loner-Strike Death Race: link #%d -> #%d walked off the straight line, %.0f %.0f -> %.0f %.0f (room %.0f)\n", A->GetID(), B->GetID(),
+						la.x, la.y, lb.x, lb.y, rm);
+			}
+		}
+	}
+	// (a crawl mark on a link a standing body walks: no crawl - jailbreak_b2's runners went ducked from the floor at its staircase's
+	// foot, a "low passage" under the stringer, and crawled in under it instead of up onto it)
+	int uncrawled = 0;
+	for (auto it = s_crouchLinks.begin(); it != s_crouchLinks.end();)
+	{
+		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(it->first), *B = TheNavAreaGrid.GetNavAreaByID(it->second);
+		bool stands = false;
+		if (A && B)
+		{
+			Vector cb = *B->GetCenter(), pa, pb;
+			A->GetClosestPointOnArea(&cb, &pa);
+			B->GetClosestPointOnArea(&pa, &pb);
+			Vector2D d = (pb - pa).Make2D();
+			float dl = d.Length();
+			d = dl > 1.0f ? d / dl : (cb - *A->GetCenter()).Make2D().Normalize();
+			Vector from(pa.x - d.x * 12.0f, pa.y - d.y * 12.0f, pa.z), to(pb.x + d.x * 12.0f, pb.y + d.y * 12.0f, pb.z);
+			float gz;
+			Vector gn;
+			if (GroundBelow(from + Vector(0, 0, 30.0f), 50.0f, &gz, &gn))
+				from.z = gz;
+			if (GroundBelow(to + Vector(0, 0, 30.0f), 50.0f, &gz, &gn))
+				to.z = gz;
+			stands = Q_fabs(to.z - from.z) <= StepHeight ? DraceStairWalk(from, Vector(to.x, to.y, from.z + Q_max(-StepHeight, Q_min(StepHeight, to.z - from.z)))) || DraceStairWalk(from, to) : DraceStairWalk(from, to);
+		}
+		if (stands)
+		{
+			it = s_crouchLinks.erase(it);
+			uncrawled++;
+		}
+		else
+			++it;
+	}
+	if (uncrawled)
+		CONSOLE_ECHO("Loner-Strike Death Race: %d crawl marks taken off links a standing body walks\n", uncrawled);
+
+	// (and the walking links the nav left out between areas a step apart: jailbreak_b2's staircase is floating slabs, 32 deep, and
+	// the nav has its second step and its third with 25 units between and no link - the course went up its side instead)
+	int added = 0;
+	for (size_t i = 0; i < n; i++)
+	{
+		if (s_deadly[i])
+			continue;
+		CNavArea *A = s_areas[i];
+		const Extent *ea = A->GetExtent();
+		for (size_t j = 0; j < n; j++)
+		{
+			if (j == i || s_deadly[j])
+				continue;
+			CNavArea *B = s_areas[j];
+			const Extent *eb = B->GetExtent();
+			float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+			if (Q_max(sx, sy) > 32.0f || Q_max(sx, sy) < 2.0f || Q_min(sx, sy) > -8.0f)
+				continue;	// (touching ones the nav judged; a little apart, and side by side by 8 or more)
+			if (Q_fabs(Q_min(ea->lo.z, ea->hi.z) - Q_min(eb->lo.z, eb->hi.z)) > 64.0f || A->IsConnected(B, NUM_DIRECTIONS))
+				continue;
+			Vector cb = *B->GetCenter(), pa, pb;
+			A->GetClosestPointOnArea(&cb, &pa);
+			B->GetClosestPointOnArea(&pa, &pb);
+			if (Q_fabs(pb.z - pa.z) > StepHeight)
+				continue;
+			Vector la, lb;
+			float rm = 64.0f;
+			bool sep = false;
+			// (or walked off the straight line, as a lane: jailbreak_b2's floor under its first flight - where runners who fall off it land -
+			// is joined to the way out only past the stair's foot; without it they ran circles there the round long)
+			int bv = DraceBodyLink(A, B, &la, &lb, &rm, &sep, false);
+			if (bv != 0 && !(bv == 1 && sep && s_squeezes.size() < 600))
+				continue;
+			// (and floor all the way across: not a gap the nav was right to leave)
+			Vector2D d = (pb - pa).Make2D();
+			float dl = d.Length();
+			bool floor = true;
+			for (float t = 4.0f; t < dl - 2.0f && floor; t += 6.0f)
+			{
+				Vector q(pa.x + d.x / dl * t, pa.y + d.y / dl * t, Q_max(pa.z, pb.z) + 24.0f);
+				float gz;
+				Vector gn;
+				floor = GroundBelow(q, 24.0f + StepHeight + 8.0f, &gz, &gn) && gn.z >= 0.7f && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+			}
+			if (!floor)
+				continue;
+			NavDirType dir = Q_fabs(d.x) > Q_fabs(d.y) ? (d.x > 0 ? EAST : WEST) : (d.y > 0 ? SOUTH : NORTH);
+			A->ConnectTo(B, dir);
+			s_out[i].push_back(int(j));
+			if (bv == 1)
+			{
+				Squeeze sq;
+				sq.from = int(i);
+				sq.to = int(j);
+				sq.pts.push_back(la);
+				sq.pts.push_back(lb);
+				sq.room = rm;
+				s_squeezes.push_back(sq);
+			}
+			added++;
+			if (cv_bot_ls_trace.value > 1.0f)
+				CONSOLE_ECHO("Loner-Strike Death Race: link #%d -> #%d added, a walk across %.0f\n", A->GetID(), B->GetID(), dl);
+		}
+	}
+	if (added)
+		CONSOLE_ECHO("Loner-Strike Death Race: %d walking links the nav left out added\n", added);
+	LsDraceCratesSolid(true);
+	return cut;
+}
+
 // Death Race: pushes as ways - from each floor under a trigger_push (always on) to the floor it throws you onto, one way;
 // walked into at its middle (LsDrPathTick), then the push does the rest
 static int DracePushLinks(size_t n)
@@ -4152,16 +5432,26 @@ static int DraceLadderLinks(size_t n)
 				topAt = q;
 			}
 		}
-		if (foot < 0 || top < 0 || foot == top || s_areas[foot]->IsConnected(s_areas[top], NUM_DIRECTIONS))
+		if (foot < 0 || top < 0 || foot == top)
+			continue;
+		// (joined already by a nav link no one walks or jumps - calle's deck to the plank above it, 92 up: the runners stood at the
+		// deck's edge under the plank "going for" the jump the round long, the ladder beside them: the ladder's the way)
+		bool linked = s_areas[foot]->IsConnected(s_areas[top], NUM_DIRECTIONS);
+		if (linked && topAt.z - footAt.z <= JumpCrouchHeight)
 			continue;
 		LadderLink ll;
 		ll.from = foot;
 		ll.to = top;
 		ll.foot = Vector(Q_max(lo.x, Q_min(footAt.x, hi.x)), Q_max(lo.y, Q_min(footAt.y, hi.y)), footAt.z);
+		ll.lo = lo;
+		ll.hi = hi;
 		Vector2D in = (*s_areas[top]->GetCenter() - topAt).Make2D();
 		ll.top = topAt + (in.IsLengthGreaterThan(1.0f) ? Vector(in.x, in.y, 0.0f).Normalize() * 24.0f : Vector(0, 0, 0));
-		s_areas[foot]->ConnectTo(s_areas[top], NORTH);
-		s_out[foot].push_back(top);
+		if (!linked)
+		{
+			s_areas[foot]->ConnectTo(s_areas[top], NORTH);
+			s_out[foot].push_back(top);
+		}
 		s_ladders.push_back(ll);
 		made++;
 	}
@@ -4303,7 +5593,68 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 			d.z = 0.0f;
 			d = d.Normalize();
 			TraceResult tr;
-			if (kind == 3)
+			if (kind == 3 && (pb - pa).Make2D().IsLengthLessThan(1.0f))
+			{
+				// (the lower floor runs on under this one's edge - jailbreak_b2's walkway ends over the water channel its finish
+				// button is in, the channel's area reaching under it: off whichever edge has the lower floor out past it, the
+				// side it reaches furthest past first)
+				struct Side { float margin; Vector2D d; Vector at; };
+				Side sides[4] = {
+					{ eb->hi.x - ea->hi.x, Vector2D(1, 0), Vector(ea->hi.x, Q_max(ea->lo.y, Q_min(ca.y, ea->hi.y)), 0.0f) },
+					{ ea->lo.x - eb->lo.x, Vector2D(-1, 0), Vector(ea->lo.x, ca.y, 0.0f) },
+					{ eb->hi.y - ea->hi.y, Vector2D(0, 1), Vector(ca.x, ea->hi.y, 0.0f) },
+					{ ea->lo.y - eb->lo.y, Vector2D(0, -1), Vector(ca.x, ea->lo.y, 0.0f) } };
+				std::sort(sides, sides + 4, [](const Side &a, const Side &b) { return a.margin > b.margin; });
+				bool linked = false;
+				// (straight down where it stands: a floor that breaks at a touch - jailbreak_b2's glass pane over its finish channel)
+				{
+					Vector top(ca.x, ca.y, ca.z + HalfHumanHeight + 2.0f), bottom(ca.x, ca.y, B->GetZ(&ca) + HalfHumanHeight + 2.0f);
+					UTIL_TraceHull(top, bottom, ignore_monsters, human_hull, nullptr, &tr);
+					TraceResult gt;
+					UTIL_TraceLine(Vector(ca.x, ca.y, ca.z + 8.0f), Vector(ca.x, ca.y, ca.z - 8.0f), ignore_monsters, nullptr, &gt);
+					if (!tr.fStartSolid && tr.flFraction >= 1.0f && gt.flFraction >= 1.0f)
+					{
+						linked = true;
+						if (cv_bot_ls_trace.value >= 2.0f)
+							CONSOLE_ECHO("ls_drace step-off: %d -> %d straight down through what breaks, %.0f down\n", A->GetID(), B->GetID(), -rise);
+					}
+				}
+				for (const Side &sd : sides)
+				{
+					if (linked || sd.margin < 12.0f)
+						break;
+					Vector e = sd.at;
+					e.z = A->GetZ(&e);
+					Vector from(e.x - sd.d.x * 2.0f, e.y - sd.d.y * 2.0f, e.z + HalfHumanHeight + 2.0f), over(e.x + sd.d.x * 20.0f, e.y + sd.d.y * 20.0f, e.z + HalfHumanHeight + 2.0f);
+					UTIL_TraceHull(from, over, ignore_monsters, human_hull, nullptr, &tr);
+					if (tr.fStartSolid || tr.flFraction < 1.0f)
+						continue;
+					Vector downTo(over.x, over.y, B->GetZ(&over) + HalfHumanHeight + 2.0f);
+					UTIL_TraceHull(over, downTo, ignore_monsters, human_hull, nullptr, &tr);
+					if (cv_bot_ls_trace.value >= 2.0f)
+						CONSOLE_ECHO("ls_drace step-off: %d -> %d off its edge %.0f %.0f, %.0f down, down trace %s %.2f\n", A->GetID(), B->GetID(), sd.d.x, sd.d.y, -rise,
+							tr.fStartSolid ? "start solid" : "frac", tr.flFraction);
+					if (tr.fStartSolid || tr.flFraction < 1.0f || DeadlyAt(s_hurts, Vector(over.x, over.y, pb.z)))
+						continue;
+					d = Vector(sd.d.x, sd.d.y, 0.0f);
+					linked = true;
+					// (walked off there: a lane to the edge and over it - the path's own point for it is straight under its feet)
+					if (s_squeezes.size() < 600)
+					{
+						Squeeze sq;
+						sq.from = int(i);
+						sq.to = int(j);
+						sq.pts.push_back(Vector(e.x - sd.d.x * 24.0f, e.y - sd.d.y * 24.0f, e.z));
+						sq.pts.push_back(Vector(e.x + sd.d.x * 24.0f, e.y + sd.d.y * 24.0f, e.z));
+						sq.room = 64.0f;
+						s_squeezes.push_back(sq);
+					}
+					break;
+				}
+				if (!linked)
+					continue;
+			}
+			else if (kind == 3)
 			{
 				// (off the edge level, then down)
 				Vector from(pa.x, pa.y, pa.z + HalfHumanHeight + 2.0f), over(pb.x + d.x * 18.0f, pb.y + d.y * 18.0f, pa.z + HalfHumanHeight + 2.0f);
@@ -4344,6 +5695,217 @@ static int DraceStepLinks(size_t n, int *wet, int *up, int *down)
 
 // Death Race: the course ends at a finish button (Deathrace_Main's "winbut"): the floor in front of the one the
 // course gets to soonest. None the nav gets to: the place furthest along, as deathrun's courses end
+// Death Race: leaps through godmode crates (GodLeap). A godmode crate with death crates under or round it, a floor's edge in a
+// running jump's reach of it, and floor under it a body lands on (through the death crates - the godmode's on by then - and
+// a floor that breaks): the edge's area linked to the landing's
+static int DraceGodLeaps(size_t n)
+{
+	int made = 0;
+	int crates = LsDraceCrateCount();
+	for (int c = 0; c < crates && s_godLeaps.size() < 32; c++)
+	{
+		if (LsDraceCrateKind(c) != LSC_GOD || !LsDraceCrateLive(c))
+			continue;
+		Vector lo, hi;
+		LsDraceCrateBox(c, &lo, &hi);
+		Vector mid = (lo + hi) * 0.5f;
+		// (down from it, the crates and the floors that break out of the way: where a body comes down - through the middle of
+		// a floor that breaks there, calle's hatch, the crate hung a little off its middle)
+		LsDraceCratesSolid(false);
+		for (const BreakFloor &bf : s_breakFloors)
+			if (CBaseEntity *pF = bf.ent)
+				pF->pev->solid = SOLID_NOT;
+		TraceResult tr;
+		UTIL_TraceLine(Vector(mid.x, mid.y, lo.z - 1.0f), Vector(mid.x, mid.y, lo.z - 700.0f), ignore_monsters, nullptr, &tr);
+		int floor = -1;
+		Vector land(mid.x, mid.y, tr.vecEndPos.z);
+		if (!tr.fStartSolid && tr.flFraction < 1.0f)
+			for (size_t f = 0; f < s_breakFloors.size(); f++)
+			{
+				const BreakFloor &bf = s_breakFloors[f];
+				if (mid.x >= bf.lo.x && mid.x <= bf.hi.x && mid.y >= bf.lo.y && mid.y <= bf.hi.y && bf.hi.z > land.z && bf.hi.z < lo.z)
+				{
+					floor = int(f);
+					land.x = (bf.lo.x + bf.hi.x) * 0.5f;
+					land.y = (bf.lo.y + bf.hi.y) * 0.5f;
+				}
+			}
+		bool fits = false;
+		if (!tr.fStartSolid && tr.flFraction < 1.0f)
+		{
+			TraceResult ht;
+			UTIL_TraceHull(Vector(land.x, land.y, lo.z - HalfHumanHeight), Vector(land.x, land.y, lo.z - 700.0f), ignore_monsters, human_hull, nullptr, &ht);
+			fits = !ht.fStartSolid && ht.flFraction < 1.0f && Q_fabs(ht.vecEndPos.z - HalfHumanHeight - land.z) < 24.0f;
+		}
+		for (const BreakFloor &bf : s_breakFloors)
+			if (CBaseEntity *pF = bf.ent)
+				pF->pev->solid = SOLID_BSP;
+		LsDraceCratesSolid(true);
+		if (cv_bot_ls_trace.value >= 2.0f)
+			CONSOLE_ECHO("ls_drace godleap: crate %d at %.0f %.0f %.0f, down to %.0f %.0f %.0f, fits %d, floor %d\n", c, mid.x, mid.y, mid.z, land.x, land.y, land.z, fits ? 1 : 0, floor);
+		if (!fits)
+			continue;
+		// (only where death crates are what's in the way: under it, or round where it comes down)
+		bool deaths = false;
+		for (float z = land.z; z < lo.z && !deaths; z += 24.0f)
+			deaths = LsDraceNearDeath(Vector(mid.x, mid.y, z), 24.0f);
+		bool dbg = cv_bot_ls_trace.value >= 2.0f;
+		if (!deaths)
+		{
+			if (dbg)
+				CONSOLE_ECHO("ls_drace godleap: crate %d - no death crates under it\n", c);
+			continue;
+		}
+		Vector landUp(land.x, land.y, land.z + 30.0f);
+		CNavArea *B = TheNavAreaGrid.GetNavArea(&landUp, 60.0f);
+		int ib = B ? Index(B) : -1;
+		if (ib < 0 || s_deadly[ib] || Q_fabs(B->GetZ(&land) - land.z) > 24.0f)
+		{
+			if (dbg)
+				CONSOLE_ECHO("ls_drace godleap: crate %d - no area to land in (%d)\n", c, B ? int(B->GetID()) : -1);
+			continue;
+		}
+		// (the edge: the nearest floor a running jump from reaches it - its feet no higher than over it, its head up to its bottom)
+		int best = -1;
+		float bestD = 1e9f;
+		Vector bestT, bestFloor;
+		for (size_t i = 0; i < n; i++)
+		{
+			if (int(i) == ib || s_deadly[i] || s_areas[i]->IsConnected(B, NUM_DIRECTIONS))
+				continue;
+			Vector t;
+			s_areas[i]->GetClosestPointOnArea(&mid, &t);
+			float gz;
+			Vector gn;
+			float cx = Q_max(lo.x, Q_min(t.x, hi.x)), cy = Q_max(lo.y, Q_min(t.y, hi.y));
+			float d = Vector2D(t.x - cx, t.y - cy).Length();
+			if (d > 150.0f || d >= bestD)
+				continue;
+			if (!GroundBelow(Vector(t.x, t.y, s_areas[i]->GetZ(&t) + 40.0f), 80.0f, &gz, &gn) || gn.z < 0.7f)
+			{
+				if (dbg)
+					CONSOLE_ECHO("ls_drace godleap: crate %d - #%d no floor at %.0f %.0f\n", c, s_areas[i]->GetID(), t.x, t.y);
+				continue;
+			}
+			if (gz + HumanHeight + 40.0f < lo.z || gz > hi.z + 40.0f || gz < land.z + 40.0f)
+			{
+				if (dbg)
+					CONSOLE_ECHO("ls_drace godleap: crate %d - #%d floor %.0f out of reach\n", c, s_areas[i]->GetID(), gz);
+				continue;
+			}
+			// (where a body stands there: the area's edge can run under a curb - calle's plank has one along each side)
+			{
+				Vector ctr = *s_areas[i]->GetCenter();
+				for (int k = 0; k < 12; k++)
+				{
+					TraceResult st;
+					Vector body(t.x, t.y, gz + HalfHumanHeight + 1.0f);
+					UTIL_TraceHull(body, body, ignore_monsters, human_hull, nullptr, &st);
+					if (!st.fStartSolid && !st.fAllSolid)
+						break;
+					Vector2D in = (ctr - t).Make2D();
+					if (in.Length() < 4.0f)
+						break;
+					in = in.Normalize() * 4.0f;
+					t.x += in.x;
+					t.y += in.y;
+				}
+			}
+			// (the way to it open: nothing but the crates between)
+			LsDraceCratesSolid(false);
+			TraceResult wt;
+			Vector a(t.x, t.y, gz + HalfHumanHeight + 40.0f), b(mid.x, mid.y, Q_max(a.z, mid.z));	// (at a jump's height: over a curb)
+			UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &wt);
+			LsDraceCratesSolid(true);
+			if (wt.fStartSolid || wt.flFraction < 1.0f)
+			{
+				if (dbg)
+					CONSOLE_ECHO("ls_drace godleap: crate %d - #%d way blocked (%s %.2f) %.0f %.0f %.0f to %.0f %.0f %.0f, hit %s\n", c, s_areas[i]->GetID(), wt.fStartSolid ? "start solid" : "frac", wt.flFraction,
+						a.x, a.y, a.z, b.x, b.y, b.z, wt.pHit ? STRING(VARS(wt.pHit)->classname) : "-");
+				continue;
+			}
+			best = int(i);
+			bestD = d;
+			bestT = Vector(t.x, t.y, gz);
+		}
+		if (best < 0)
+		{
+			if (dbg)
+				CONSOLE_ECHO("ls_drace godleap: crate %d - no edge in reach\n", c);
+			continue;
+		}
+		GodLeap g;
+		g.from = best;
+		g.to = ib;
+		g.crate = c;
+		g.floor = floor;
+		g.takeoff = bestT;
+		g.aim = mid;
+		g.land = land;
+		s_areas[best]->ConnectTo(B, NORTH);
+		s_out[best].push_back(ib);
+		s_godLeaps.push_back(g);
+		made++;
+		CONSOLE_ECHO("Loner-Strike Death Race: a leap through the godmode crate at %.0f %.0f %.0f, from #%d (%.0f %.0f %.0f) down to #%d%s\n", mid.x, mid.y, mid.z,
+			s_areas[best]->GetID(), bestT.x, bestT.y, bestT.z, B->GetID(), floor >= 0 ? " through a floor it breaks" : "");
+	}
+	return made;
+}
+
+static int GodLeapOf(int ia, int ib)
+{
+	for (size_t k = 0; k < s_godLeaps.size(); k++)
+		if (s_godLeaps[k].from == ia && s_godLeaps[k].to == ib)
+			return int(k);
+	return -1;
+}
+
+// (Death Race) a steep ramp under a button no floor is near, down to a floor: its foot (*foot) and the way up it (*uphill). badday's two
+// winbuts are at the tops of 63-degree ramps rising from its end room's floor - no floor within reach, the nav never got to one
+static bool DraceSurfFoot(const Vector &c, Vector *foot, Vector2D *uphill)
+{
+	static const float rr[4] = { 16.0f, 32.0f, 48.0f, 72.0f };
+	for (int ri = 0; ri < 4; ri++)
+		for (int a = 0; a < 8; a++)
+		{
+			float ang = float(a) * float(M_PI) * 0.25f;
+			Vector2D d(cosf(ang), sinf(ang));
+			Vector p(c.x + d.x * rr[ri], c.y + d.y * rr[ri], c.z - 4.0f);
+			TraceResult tr;
+			UTIL_TraceLine(p, p - Vector(0, 0, 160.0f), ignore_monsters, nullptr, &tr);
+			if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.25f || tr.vecPlaneNormal.z >= 0.7f)
+				continue;
+			// (down the ramp, along its fall line, till what's under is a floor that holds)
+			Vector2D down(tr.vecPlaneNormal.x, tr.vecPlaneNormal.y);
+			if (!down.IsLengthGreaterThan(0.1f))
+				continue;
+			down = down.Normalize();
+			Vector q = tr.vecEndPos;
+			for (int k = 0; k < 120; k++)
+			{
+				Vector n2(q.x + down.x * 8.0f, q.y + down.y * 8.0f, q.z + 4.0f);
+				TraceResult dt;
+				UTIL_TraceLine(n2, n2 - Vector(0, 0, 400.0f), ignore_monsters, nullptr, &dt);
+				if (dt.fStartSolid || dt.flFraction >= 1.0f)
+					break;
+				if (dt.vecPlaneNormal.z >= 0.7f)
+				{
+					// (a body's room on it, past the ramp's toe)
+					Vector f2(dt.vecEndPos.x + down.x * 18.0f, dt.vecEndPos.y + down.y * 18.0f, dt.vecEndPos.z);
+					TraceResult ht;
+					UTIL_TraceHull(Vector(f2.x, f2.y, f2.z + HalfHumanHeight + 2.0f), Vector(f2.x, f2.y, f2.z + HalfHumanHeight + 2.0f), ignore_monsters, human_hull, nullptr, &ht);
+					if (ht.fStartSolid || ht.fAllSolid || DeadlyAt(s_hurts, f2))
+						break;
+					*foot = f2;
+					*uphill = Vector2D(-down.x, -down.y);
+					return true;
+				}
+				q = dt.vecEndPos;
+			}
+		}
+	return false;
+}
+
 static void DraceFinish()
 {
 	s_finish.clear();
@@ -4385,6 +5947,25 @@ static void DraceFinish()
 			}
 		}
 		f.reached = f.idx >= 0 && bestD <= 100.0f;
+		// (no floor in reach: up a steep ramp under it, from its foot - on the course)
+		Vector foot;
+		Vector2D up;
+		if (!f.reached && LsDraceOn() && DraceSurfFoot(c, &foot, &up))
+		{
+			CNavArea *FA = TheNavAreaGrid.GetNavArea(&foot, 60.0f);
+			int fi = FA ? Index(FA) : -1;
+			if (fi >= 0 && s_prog[fi] >= 0.0f && !s_deadly[fi])
+			{
+				f.idx = fi;
+				f.spot = foot;
+				f.surf = true;
+				f.uphill = up;
+				f.reached = true;
+				CONSOLE_ECHO("Loner-Strike Death Race: finish button %d pressed from the top of a steep ramp, climbed from %.0f %.0f %.0f (up %.2f %.2f)\n", b, foot.x, foot.y, foot.z, up.x, up.y);
+			}
+			else
+				CONSOLE_ECHO("Loner-Strike Death Race: finish button %d over a steep ramp from %.0f %.0f %.0f, its foot not on the course yet\n", b, foot.x, foot.y, foot.z);
+		}
 		if (f.reached && s_prog[f.idx] < bestProg)
 		{
 			bestProg = s_prog[f.idx];
@@ -4518,12 +6099,15 @@ static void Build()
 	s_finishPick = -1;
 	s_gates.clear();
 	s_crateLinks.clear();
+	s_rideWalls.clear();
 	s_crateLinkOut.clear();
 	s_squeezes.clear();
 	s_sqGen++;
 	s_crateFloor.clear();
 	s_pushes.clear();
 	s_ladders.clear();
+	s_breakFloors.clear();
+	s_godLeaps.clear();
 	s_endIdx = s_startIdx = s_tStartIdx = -1;
 	s_course = 0.0f;
 
@@ -4537,7 +6121,7 @@ static void Build()
 				for (int k = A->GetAdjacentCount((NavDirType)dir) - 1; k >= 0; k--)
 				{
 					CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
-					if (!B || !LsDrSeparated(A, B))
+					if (!B || !LsDrSeparated(A, B) || LsRideLink(B, A))
 						continue;
 					Vector cb = *B->GetCenter(), pa, pb;
 					A->GetClosestPointOnArea(&cb, &pa);
@@ -4571,8 +6155,8 @@ static void Build()
 				for (int k = A->GetAdjacentCount((NavDirType)dir) - 1; k >= 0; k--)
 				{
 					CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
-					if (!B)
-						continue;
+					if (!B || LsRideLink(B, A))
+						continue;	// (a lift's ride up is no climb)
 					Vector cb = *B->GetCenter(), pa, pb;
 					A->GetClosestPointOnArea(&cb, &pa);
 					B->GetClosestPointOnArea(&pa, &pb);
@@ -4585,6 +6169,33 @@ static void Build()
 		}
 		if (high)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d nav links up more than a jump cut\n", high);
+		// (and a nav ladder whose top or foot area is nowhere near its own top or foot - jailbreak_b2's bunk-bed ladders, 68 tall,
+		// have tops on the cell block's roof 1150 units off: runners in their cells climbed the bunk for a path over the roof)
+		int ladderCut = 0;
+		for (CNavLadder *l : TheNavLadderList)
+		{
+			auto far = [](CNavArea *a, const Vector &at) {
+				if (!a)
+					return false;
+				Vector c;
+				a->GetClosestPointOnArea(&at, &c);
+				return (c - at).Make2D().IsLengthGreaterThan(80.0f) || Q_fabs(c.z - at.z) > 48.0f;
+			};
+			CNavArea **tops[4] = { &l->m_topForwardArea, &l->m_topLeftArea, &l->m_topRightArea, &l->m_topBehindArea };
+			for (CNavArea **t : tops)
+				if (far(*t, l->m_top))
+				{
+					*t = nullptr;
+					ladderCut++;
+				}
+			if (far(l->m_bottomArea, l->m_bottom))
+			{
+				l->m_bottomArea = nullptr;
+				ladderCut++;
+			}
+		}
+		if (ladderCut)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d nav ladder ends far from the ladder cut\n", ladderCut);
 	}
 
 	size_t n = IndexNav();
@@ -4731,6 +6342,35 @@ static void Build()
 					else { a.y -= half; b.y += half; a.x += off; b.x += off; }
 					a.z = b.z = lo.z + 24.0f;
 					CNavArea *A = TheNavAreaGrid.GetNavArea(&a), *B = TheNavAreaGrid.GetNavArea(&b);
+					// (Death Race: a side the nav stops short of - learned with the door shut, jailbreak_b2's touch door at the top
+					// has its far room's floor 100 on: the nearest area on along the way through, a body's walk from the door)
+					if (LsDraceOn())
+						for (int side = 0; side < 2; side++)
+						{
+							CNavArea *&S = side ? B : A;
+							Vector &p = side ? b : a;
+							if (S && Q_fabs(S->GetZ(&p) - (lo.z + 0.0f)) <= 24.0f)
+								continue;
+							float sg = side ? 1.0f : -1.0f;
+							for (float on = 8.0f; on <= 160.0f; on += 8.0f)
+							{
+								Vector q = p;
+								if (thinX) q.x += sg * on; else q.y += sg * on;
+								CNavArea *C = TheNavAreaGrid.GetNavArea(&q);
+								if (!C || Q_fabs(C->GetZ(&q) - lo.z) > 24.0f)
+									continue;
+								TraceResult wt;
+								Vector from = thinX ? Vector(mid.x, p.y, 0.0f) : Vector(p.x, mid.y, 0.0f), to = q;
+								from.z = to.z = lo.z + HalfHumanHeight + 2.0f;
+								UTIL_TraceHull(from, to, ignore_monsters, human_hull, pDoor->edict(), &wt);
+								if (wt.flFraction >= 1.0f && !wt.fStartSolid)
+								{
+									S = C;
+									p = q;
+								}
+								break;
+							}
+						}
 					if (!A || !B || A == B || Q_fabs(A->GetZ(&a) - B->GetZ(&b)) > 24.0f)
 						continue;
 					int ia = Index(A), ib = Index(B);
@@ -4759,7 +6399,9 @@ static void Build()
 	for (size_t i = 0; i < n; i++)
 	{
 		s_deadly[i] = DeadlyAt(s_hurts, *s_areas[i]->GetCenter()) ? 1 : 0;
-		if (!s_deadly[i] && DrOff(256) && AreaNoBody(s_areas[i]))
+		// (Death Race: on - jailbreak_b2's cell doors have a sliver of nav between a post and the cell wall, and the course
+		// went through it: runners pressed into the post the round long)
+		if (!s_deadly[i] && (DrOff(256) || LsDraceOn()) && AreaNoBody(s_areas[i]))
 		{
 			s_deadly[i] = 1;
 			noBody++;
@@ -4769,6 +6411,108 @@ static void Build()
 	}
 	if (noBody)
 		CONSOLE_ECHO("Loner-Strike deathrun: %d areas no body fits in, kept off\n", noBody);
+	s_duckOnly.assign(n, 0);
+	if (LsDraceOn())
+	{
+		// (a crouch mark the nav put on an area a standing body fits all across the middle of - jailbreak_b2's floor beside its
+		// staircase's stringer, its stairs' bottom steps: the runners crawled the tower's floor ducked, and stuck on every edge -
+		// taken off: ducked where the room is low, standing where it isn't)
+		int unducked = 0;
+		LsDraceCratesSolid(false);	// (a crate beside it isn't a low ceiling: the good crates at jailbreak_b2's stair foot kept its floor ducked)
+		for (size_t i = 0; i < n; i++)
+		{
+			CNavArea *A = s_areas[i];
+			if (!(A->GetAttributes() & NAV_CROUCH) || s_deadly[i])
+				continue;
+			const Extent *e = A->GetExtent();
+			float ix = Q_max(0.0f, (e->hi.x - e->lo.x) * 0.5f - 16.0f), iy = Q_max(0.0f, (e->hi.y - e->lo.y) * 0.5f - 16.0f);
+			Vector c = *A->GetCenter();
+			bool stands = true;
+			for (int k = 0; k < 5 && stands; k++)
+			{
+				Vector p(c.x + (k == 1 ? ix : k == 2 ? -ix : 0.0f), c.y + (k == 3 ? iy : k == 4 ? -iy : 0.0f), 0.0f);
+				p.z = A->GetZ(&p);
+				// (the real floor there: the area's plane can run under a step - its stair's stringer - that a body stands on)
+				{
+					float gz;
+					Vector gn;
+					if (GroundBelow(Vector(p.x, p.y, p.z + 40.0f), 60.0f, &gz, &gn) && gn.z >= 0.7f)
+						p.z = gz;
+				}
+				bool any = false;
+				for (float up : { 36.5f, 40.0f, 46.0f })
+				{
+					TraceResult tr;
+					Vector at(p.x, p.y, p.z + up);
+					UTIL_TraceHull(at, at, ignore_monsters, human_hull, nullptr, &tr);
+					any = any || (!tr.fStartSolid && !tr.fAllSolid);
+				}
+				stands = any;
+			}
+			if (stands)
+			{
+				A->SetAttributes(A->GetAttributes() & ~NAV_CROUCH);
+				unducked++;
+			}
+		}
+		LsDraceCratesSolid(true);
+		if (unducked)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d crouch marks taken off areas with standing room across their middle\n", unducked);
+		int duck = 0, cliffed = 0;
+		for (size_t i = 0; i < n; i++)
+			if (!s_deadly[i] && AreaNoStand(s_areas[i]))
+			{
+				s_duckOnly[i] = 1;
+				duck++;
+			}
+		// (and an area whose real floor has a step up more than a step inside it - jailbreak_b2's area at its staircase's foot
+		// runs from the floor up onto the stair's stringer, 30 over it: the course went through there and the runners, on the
+		// floor half, stood under the stringer. A way only for want of another, as a ducked one)
+		for (size_t i = 0; i < n; i++)
+		{
+			if (s_deadly[i] || s_duckOnly[i])
+				continue;
+			CNavArea *A = s_areas[i];
+			const Extent *e = A->GetExtent();
+			float w = e->hi.x - e->lo.x, h = e->hi.y - e->lo.y;
+			if (w < 9.0f && h < 9.0f)
+				continue;
+			float sx = Q_max(8.0f, w / 12.0f), sy = Q_max(8.0f, h / 12.0f);
+			int nx = int((w - 2.0f) / sx) + 1, ny = int((h - 2.0f) / sy) + 1;
+			std::vector<float> fz(nx * ny, -1e9f);
+			for (int y = 0; y < ny; y++)
+				for (int x = 0; x < nx; x++)
+				{
+					Vector p(e->lo.x + 1.0f + x * sx, e->lo.y + 1.0f + y * sy, 0.0f);
+					p.z = A->GetZ(&p);
+					float gz;
+					Vector gn;
+					if (GroundBelow(Vector(p.x, p.y, p.z + 40.0f), 80.0f, &gz, &gn) && gn.z >= 0.7f)
+						fz[y * nx + x] = gz;
+				}
+			bool cliff = false;
+			for (int y = 0; y < ny && !cliff; y++)
+				for (int x = 0; x < nx && !cliff; x++)
+				{
+					float z0 = fz[y * nx + x];
+					if (z0 < -1e8f)
+						continue;
+					if (x + 1 < nx && fz[y * nx + x + 1] > -1e8f && Q_fabs(fz[y * nx + x + 1] - z0) > StepHeight + 2.0f)
+						cliff = true;
+					if (y + 1 < ny && fz[(y + 1) * nx + x] > -1e8f && Q_fabs(fz[(y + 1) * nx + x] - z0) > StepHeight + 2.0f)
+						cliff = true;
+				}
+			if (cliff)
+			{
+				s_duckOnly[i] = 2;
+				cliffed++;
+			}
+		}
+		if (cliffed)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d areas with a step up more than a step inside them, a way only for want of another\n", cliffed);
+		if (duck)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d areas only a ducked body fits in, a way only for want of another\n", duck);
+	}
 
 	// (a rising lava/slime: starwars' start corridor fills with slime 11 s after the button - its dip first, the floors
 	// 48 up later; the dip is jumped, not walked down into, and nothing it covers is walked onto while it's up)
@@ -4816,6 +6560,12 @@ static void Build()
 	s_crateLinkOut.assign(n, std::vector<int>());
 	if (LsDraceOn())
 	{
+		int bodyLanes = 0, bodyCut = DraceBodyLinks(n, &bodyLanes);
+		if (bodyCut || bodyLanes)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d nav links no body gets through cut, %d walked off their straight line\n", bodyCut, bodyLanes);
+		int wallHurdles = DraceWallHurdles(n);
+		if (wallHurdles)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d thin walls linked across with a duck-jump\n", wallHurdles);
 		int squeezes = DraceSqueezes();
 		if (squeezes)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d gaps between death crates linked through\n", squeezes);
@@ -4829,6 +6579,9 @@ static void Build()
 		if (swims)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d swims along the gaps of a pool with death crates under its surface\n", swims);
 		DraceCrateLinks(n);
+		int rideWalls = DraceRideWalls();
+		if (rideWalls)
+			CONSOLE_ECHO("Loner-Strike Death Race: %d rides with death crates on their way (a wall each)\n", rideWalls);
 		int laddered = DraceLadderLinks(n);
 		if (laddered)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d ladders linked foot to top (the nav had no ladder for them)\n", laddered);
@@ -4836,8 +6589,37 @@ static void Build()
 		if (pushed)
 			CONSOLE_ECHO("Loner-Strike Death Race: %d push links (launch pads, pushes onto another floor)\n", pushed);
 		int wet, up, down;
-		if (DraceStepLinks(n, &wet, &up, &down))
+		// (what breaks at a touch isn't a floor that holds: jailbreak_b2's way down into its finish channel is a hole in the
+		// walkway with a touch-glass pane in it - the step-offs are judged as if it's gone)
+		std::vector<CBaseEntity *> touchGlass;
+		for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+		{
+			if (pB->pev->solid != SOLID_BSP || pB->pev->takedamage == DAMAGE_NO || LsDraceCrateEnt(pB->pev) || (pB->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+				continue;
+			Vector bsz = pB->pev->absmax - pB->pev->absmin;
+			bool touch = (pB->pev->spawnflags & (SF_BREAK_TOUCH | SF_BREAK_PRESSURE)) != 0;
+			// (and a flat one that breaks under damage, set in a floor - calle's hatch in its bridge deck, health 100: shot or knifed
+			// open, then dropped through - judged gone, and remembered for the runners to break)
+			bool hatch = !touch && bsz.z <= 24.0f && bsz.x >= 40.0f && bsz.y >= 40.0f && pB->pev->health > 0.0f;
+			if (!touch && !hatch)
+				continue;
+			pB->pev->solid = SOLID_NOT;
+			touchGlass.push_back(pB);
+			if (hatch)
+			{
+				BreakFloor bf;
+				bf.ent = pB;
+				bf.lo = pB->pev->absmin;
+				bf.hi = pB->pev->absmax;
+				s_breakFloors.push_back(bf);
+			}
+		}
+		int stepped = DraceStepLinks(n, &wet, &up, &down);
+		for (CBaseEntity *pB : touchGlass)
+			pB->pev->solid = SOLID_BSP;
+		if (stepped)
 			CONSOLE_ECHO("Loner-Strike Death Race: steps linked - %d out of water, %d ledges, %d drops\n", wet, up, down);
+		DraceGodLeaps(n);
 	}
 
 	CBaseEntity *pStart = UTIL_FindEntityByClassname(nullptr, "info_player_start");
@@ -4934,6 +6716,33 @@ static void Build()
 				if (bestT && !DrOff(16))
 					pressArea = bestT;
 			}
+			// (Death Race: no terrorist's side - the nearest floor the runners get to, in sight of it, over a nearest area they
+			// don't: jailbreak_b2's start button stands by the door, and its nearest area straddles the door's line - unreached,
+			// the gate read "no button opens it" some builds, and nobody pressed it all round)
+			if (LsDraceOn() && (!pressArea || Index(pressArea) < 0 || s_prog[Index(pressArea)] < 0.0f))
+			{
+				CNavArea *bestC = nullptr;
+				float bestD = 1e9f;
+				for (size_t i = 0; i < s_areas.size(); i++)
+				{
+					if (s_prog[i] < 0.0f || s_deadly[i])
+						continue;
+					CNavArea *A = s_areas[i];
+					Vector c;
+					A->GetClosestPointOnArea(&t.btn, &c);
+					float d = (c - t.btn).Make2D().Length();
+					if (d > 120.0f || Q_fabs(c.z + HumanHeight * 0.75f - t.btn.z) > 90.0f || d >= bestD)
+						continue;
+					TraceResult tr;
+					UTIL_TraceLine(c + Vector(0, 0, HumanHeight * 0.75f), t.btn, ignore_monsters, nullptr, &tr);
+					if (tr.flFraction < 1.0f && tr.pHit != pBtn->edict())
+						continue;
+					bestD = d;
+					bestC = A;
+				}
+				if (bestC)
+					pressArea = bestC;
+			}
 			if (pressArea)
 			{
 				pressArea->GetClosestPointOnArea(&t.btn, &t.spot);
@@ -5014,8 +6823,15 @@ static bool Ready()
 	if (TheNavAreaList.empty())
 		return false;
 	const char *map = STRING(gpGlobals->mapname);
-	if (Q_strcmp(s_map, map) || s_navLoads != g_lsNavLoads || s_navFront != TheNavAreaList.front() || s_navSize != TheNavAreaList.size())
+	// (Death Race: the rides' links are part of the course - read a few seconds into the map, after the first build)
+	static unsigned int s_rideSig = 0;
+	unsigned int rideSig = LsDraceOn() ? LsRideLinkSig() : 0;
+	if (Q_strcmp(s_map, map) || s_navLoads != g_lsNavLoads || s_navFront != TheNavAreaList.front() || s_navSize != TheNavAreaList.size()
+		|| rideSig != s_rideSig)
 	{
+		if (rideSig != s_rideSig && !Q_strcmp(s_map, map) && s_navLoads == g_lsNavLoads)
+			CONSOLE_ECHO("Loner-Strike Death Race: the rides' links read - the course built again with them\n");
+		s_rideSig = rideSig;
 		bool newMap = Q_strcmp(s_map, map) != 0;
 		Q_strlcpy(s_map, map);
 		s_navLoads = g_lsNavLoads;
@@ -5094,6 +6910,9 @@ struct Runner
 	float jumpedAt = -9.0f;
 	float slowSince = -9.0f;		// (pushing on but hardly moving since then)
 	float lowClimbAt = -9.0f;		// (last jump onto a low block in the way)
+	Vector2D blockDir = Vector2D(0, 0);	// (Death Race: that jump's way, held through it - the path's next point up there, not along the face)
+	float blockUntil = 0.0f;
+	float climbJumpAt = -9.0f;		// (Death Race: a jump up onto a ledge the path climbs, pressed then)
 	float armedAt = -9.0f;			// (the path armed it then: a jump not re-armed lately is let go)
 	bool duckJump = false;
 	bool tightLine = false;			// (an edge jump: squared onto its line to a few units, not 16)
@@ -5135,6 +6954,28 @@ struct Runner
 	float pressUntil = 0.0f;
 	Vector stepTo;					// stepping there while it holds
 	float stepUntil = 0.0f;
+	float leapLookAt = -9.0f, leapNoteAt = -9.0f;	// (Death Race) a godmode crate leap's flight last traced
+	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
+	Vector2D leapDir = Vector2D(0, 0);	// (Death Race) ...and its push, the world's way, eyes on the crate (back-pedalled for a run, then straight in)
+	float leapDirUntil = -9.0f;
+	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
+	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
+	Vector2D surfDir = Vector2D(0, 0);	// ...the way it pushes, in the world
+	bool leapWalkOk = false;
+	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
+	float shiftO = 0.0f, shiftAt = -9.0f;
+	const CNavArea *stairA = nullptr, *stairB = nullptr;	// (Death Race) a stair walk's line for this link (stairO aside), worked out at stairAt
+	float stairO = 0.0f, stairAt = -9.0f;
+	bool stairOk = false;
+	float doorRoom = 64.0f, doorRoomUntil = 0.0f;	// (Death Race) through a door onto death crates: the room each side, as a lane's
+	int wallLink = -1;				// (Death Race) the crate wall it's held at (s_crateLinks), since wallSince, last seen at wallSeenAt
+	float heNoRoomAt = -99.0f;
+	float crateWayAt = -99.0f;
+	float ladderOffAt = -99.0f;		// (Death Race) last on a ladder		// (Death Race) a hop refused for a death crate on its way down, then: stopped short of that lip, no going for it		// (Death Race) an HE in hand at a wall, no floor behind to back off to its throw
+	int rideW = -1, rideSpot = -1;	// (Death Race) the ride's wall it was let onto, and which of its clear spots (RideWall)
+	float wallSince = 0.0f, wallSeenAt = -99.0f;
+	int godLeap = -1;				// (Death Race) on a leap through a godmode crate (s_godLeaps), since godLeapAt
+	float godLeapAt = -9.0f;
 	float clearSince = 0.0f;		// waiting for death crates in the way to be cleared, since
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
@@ -5678,6 +7519,63 @@ static bool DraceGapOverDeath(const CNavArea *fromArea, const CNavArea *area)
 	return death;
 }
 
+// (Death Race) a linked door standing open across a link, the way the path tick reads it (a hull from one area's middle to the
+// other's): jailbreak_b2's start doors swing into the tower, a leaf across the way to its staircase
+static bool DraceOpenDoorAcross(const CNavArea *fromArea, const CNavArea *area, Vector *roundA = nullptr, Vector *roundB = nullptr)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || s_doorLinks.empty())
+		return false;
+	Vector a = *fromArea->GetCenter() + Vector(0, 0, HalfHumanHeight + 4.0f), b = *area->GetCenter() + Vector(0, 0, HalfHumanHeight + 4.0f);
+	for (const DoorLink &dl : s_doorLinks)
+	{
+		CBaseEntity *pDoor = dl.door;
+		if (!pDoor || static_cast<CBaseToggle *>(pDoor)->m_toggle_state != TS_AT_TOP)
+			continue;
+		// (a leaf swung across - not a sliding door slid open: jailbreak_b2's touch door at the top of its tower rises, ducked under;
+		// read as a leaf across, its link was no way while it stood open and runners there turned back down the stairs)
+		if (!FClassnameIs(pDoor->pev, "func_door_rotating"))
+			continue;
+		if (!IsIntersectingBox(a, b, pDoor->pev->absmin - Vector(18, 18, 40), pDoor->pev->absmax + Vector(18, 18, 40)))
+			continue;
+		TraceResult tr;
+		UTIL_TraceHull(a, b, ignore_monsters, human_hull, nullptr, &tr);
+		auto isDoor = [pDoor](const TraceResult &t) {
+			return t.flFraction < 1.0f && t.pHit && (t.pHit == pDoor->edict() || (!FStringNull(pDoor->pev->targetname) && !FStringNull(t.pHit->v.targetname)
+				&& FStrEq(STRING(pDoor->pev->targetname), STRING(t.pHit->v.targetname))));
+		};
+		if (!isDoor(tr))
+			continue;
+		// (a way round the leaf across the areas' shared edge, past its end: not blocked - jailbreak_b2's south leaf leaves a strip
+		// over the stringer's low end to the floor beside its staircase)
+		const Extent *ea = fromArea->GetExtent(), *eb = area->GetExtent();
+		float sx = Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), sy = Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y);
+		bool alongX = sx >= sy;
+		float lo = alongX ? Q_max(ea->lo.y, eb->lo.y) : Q_max(ea->lo.x, eb->lo.x), hi = alongX ? Q_min(ea->hi.y, eb->hi.y) : Q_min(ea->hi.x, eb->hi.x);
+		float sgn = alongX ? (eb->lo.x >= ea->hi.x - 0.5f ? 1.0f : -1.0f) : (eb->lo.y >= ea->hi.y - 0.5f ? 1.0f : -1.0f);
+		float edgeA = alongX ? (sgn > 0 ? ea->hi.x : ea->lo.x) : (sgn > 0 ? ea->hi.y : ea->lo.y);
+		float edgeB = alongX ? (sgn > 0 ? eb->lo.x : eb->hi.x) : (sgn > 0 ? eb->lo.y : eb->hi.y);
+		bool round = false;
+		for (float t = lo + 1.0f; t <= hi - 1.0f + 0.01f && !round; t += 6.0f)
+		{
+			Vector pa = alongX ? Vector(edgeA - sgn * 12.0f, t, 0.0f) : Vector(t, edgeA - sgn * 12.0f, 0.0f);
+			Vector pb = alongX ? Vector(edgeB + sgn * 12.0f, t, 0.0f) : Vector(t, edgeB + sgn * 12.0f, 0.0f);
+			float z = Q_max(fromArea->GetZ(&pa), area->GetZ(&pb)) + HalfHumanHeight + StepHeight + 1.0f;
+			TraceResult rt;
+			UTIL_TraceHull(Vector(pa.x, pa.y, z), Vector(pb.x, pb.y, z), ignore_monsters, human_hull, nullptr, &rt);
+			round = !rt.fStartSolid && !isDoor(rt);
+			if (round && roundA && roundB)
+			{
+				*roundA = Vector(pa.x, pa.y, fromArea->GetZ(&pa));
+				*roundB = Vector(pb.x, pb.y, area->GetZ(&pb));
+			}
+		}
+		if (!round)
+			return true;
+	}
+	return false;
+}
+
 static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea);
 bool LsDrLaneLink(const CNavArea *from, const CNavArea *to);
 // (Death Race: into a pool with death crates under its surface other than along a swim lane - off the bank anywhere, down
@@ -5702,11 +7600,26 @@ static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 	const Extent *ea = fromArea->GetExtent(), *eb = area->GetExtent();
 	float sep = Q_max(Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x), Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
 	if (sep <= 10.0f)
-		return 0.0f;
+	{
+		// (Death Race: a door swung open across the way and staying open - jailbreak_b2's start doors open into the tower, a leaf
+		// along the way to its staircase: the runners waited at it for "the door between" to open the round long)
+		if (DraceOpenDoorAcross(fromArea, area))
+			return -1.0f;
+		return DraceClimbExtra(fromArea, area);
+	}
+	if (DraceOpenDoorAcross(fromArea, area))
+		return -1.0f;
 	int ia = Index(fromArea), ib = Index(area);
 	for (const Tele &tl : s_teles)
 		if (tl.from == ia && tl.to == ib)
 			return 0.0f;
+	if (LsDraceOn() && LsRideLink(area, fromArea))
+		return 0.0f;	// (a lift's ride: the ride code's own cost)
+	{
+		int gl = GodLeapOf(ia, ib);
+		if (gl >= 0)
+			return LsDraceCrateLive(s_godLeaps[gl].crate) ? 400.0f : -1.0f;	// (only while its godmode crate is there to take)
+	}
 	for (const PushLink &pl : s_pushes)
 		if (pl.from == ia && pl.to == ib)
 			return 0.0f;
@@ -5779,8 +7692,8 @@ static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 	// (Death Race: a jump over a pit or a hurt is a risk a person takes only when there's no way round - toronto's corner jump from its
 	// top walkway into the big room's middle column, over the 700-deep pit, beat the walk round its end; five died on it in M1)
 	if (LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapOverDeath(fromArea, area))
-		return 1500.0f + 250.0f + 2.0f * sep;
-	return 250.0f + 2.0f * sep;
+		return 1500.0f + 250.0f + 2.0f * sep + DraceClimbExtra(fromArea, area);
+	return 250.0f + 2.0f * sep + DraceClimbExtra(fromArea, area);
 }
 
 float LsDrAreaCost(const CNavArea *area)
@@ -5791,6 +7704,8 @@ float LsDrAreaCost(const CNavArea *area)
 		return 1.0f;
 	if (s_deadly[i])
 		return -1.0f;
+	if (size_t(i) < s_duckOnly.size() && s_duckOnly[i])
+		return 4.0f;	// (Death Race: ducked under something - the long way round standing, where there is one)
 	// (a crusher at rest across it - deathrun_death's spinners sit on the west ledge till the terrorist sends them: the gap's landing
 	// inside one was waited on for whole rounds while the next area along the ledge was free; looked at once a second; drtest2 1 off)
 	if (!Dr2Off(1))
@@ -5948,6 +7863,12 @@ bool CCSBot::LsDrTick()
 	}
 	if (now < r.startAt)
 		return true;
+	// (Death Race: on a lift's ride, or on the way to it, waiting for it, getting on and off - the ride code's)
+	if (LsDraceOn() && LsRideBusy(this))
+	{
+		LsWhy("drace: on a ride");
+		return true;
+	}
 
 	// Death Race: gates, the finish button, crates, crate weapons
 	if (LsDraceOn() && !IsOnLadder())
@@ -6010,6 +7931,15 @@ bool CCSBot::LsDrTick()
 	// a shut door on the way: the button that opens it (one runner at a time: the nearest), else a wait
 	if (r.openDoor >= int(s_doorLinks.size()))
 		r.openDoor = -1;
+	// (Death Race: a door far on along the way isn't the runner's business yet - jailbreak_b2's second touch door, 700 off down the
+	// top corridor, had runners in the lanes through its death crates walking at it by turns, out of their lane)
+	if (r.openDoor >= 0 && LsDraceOn() && (pev->origin - s_doorLinks[r.openDoor].at).Make2D().IsLengthGreaterThan(250.0f))
+		r.openDoor = -1;
+	if (r.openDoor >= 0 && LsDraceOn() && DracePastDoor(r.openDoor, pev->origin))
+	{
+		r.openDoor = -1;
+		r.moveState = -1.0f;	// (back on the course)
+	}
 	if (r.openDoor >= 0)
 	{
 		const DoorLink &dl = s_doorLinks[r.openDoor];
@@ -6028,6 +7958,11 @@ bool CCSBot::LsDrTick()
 			r.doorThrough = through;
 			r.doorThroughUntil = now + 2.0f;
 			r.doorDuck = duck;
+			if (LsDraceOn() && s_doorGapRoom < 24.0f)
+			{
+				r.doorRoom = s_doorGapRoom;
+				r.doorRoomUntil = now + 2.5f;
+			}
 			if (cv_bot_ls_trace.value > 0.0f)
 			{
 				char note[128];
@@ -6262,6 +8197,81 @@ bool CCSBot::LsDrTick()
 				LsWhy("deathrun: opens the door (use)");
 				return true;
 			}
+			// (a door nothing names that isn't use-only opens at a touch: walked into - jailbreak_b2's two at the top of its tower.
+			// Waiting in front of it, nobody ever touched it)
+			// (shut by its own state too: the hull trace between the link's areas can meet a wall before the door - jailbreak_b2's top
+			// touch door read never shut, b87)
+			if (LsDraceOn() && !presser && pDoor && !(pDoor->pev->spawnflags & SF_DOOR_USE_ONLY) && FStringNull(pDoor->pev->targetname)
+				&& (DoorShut(s_doorLinks[r.openDoor]) || static_cast<CBaseToggle *>(pDoor)->m_toggle_state == TS_AT_BOTTOM))
+			{
+				Vector lo = pDoor->pev->absmin, hi = pDoor->pev->absmax;
+				Vector o = pev->origin;
+				Vector near(Q_max(lo.x, Q_min(o.x, hi.x)), Q_max(lo.y, Q_min(o.y, hi.y)), o.z);
+				// (at it across from where there's room past it - jailbreak_b2's second touch door opens onto death crates with a
+				// 48-wide gap between them: runners making for its nearest point were held off it by their margin from the crates,
+				// never touching it - and through that gap with a lane's margin)
+				{
+					Vector size = hi - lo, mid = (lo + hi) * 0.5f;
+					int ax = size.x < size.y ? 0 : 1, wx = 1 - ax;
+					float side = o[ax] < mid[ax] ? -1.0f : 1.0f, half = size[ax] * 0.5f;
+					float fz = GetFeetZ();
+					float runLo = 0.0f, bestLo = 0.0f, bestHi = -1.0f;
+					bool in = false;
+					for (float w = lo[wx] + 16.0f; w <= hi[wx] - 16.0f + 4.1f; w += 4.0f)
+					{
+						bool clear = false;
+						if (w <= hi[wx] - 16.0f + 0.1f)
+						{
+							Vector far = mid;
+							far[ax] = mid[ax] - side * (half + 20.0f);
+							far[wx] = w;
+							far.z = fz + HalfHumanHeight + 1.0f;
+							clear = !LsDraceNearDeath(Vector(far.x, far.y, fz), 0.5f);
+							if (clear)
+							{
+								TraceResult ct;
+								UTIL_TraceHull(far, far, ignore_monsters, human_hull, pDoor->edict(), &ct);
+								clear = !ct.fStartSolid && !ct.fAllSolid;
+							}
+						}
+						if (clear && !in)
+						{
+							in = true;
+							runLo = w;
+						}
+						else if (!clear && in)
+						{
+							in = false;
+							if (w - 4.0f - runLo > bestHi - bestLo)
+							{
+								bestLo = runLo;
+								bestHi = w - 4.0f;
+							}
+						}
+					}
+					if (bestHi >= bestLo)
+					{
+						near[wx] = (bestLo + bestHi) * 0.5f;
+						near[ax] = mid[ax] + side * (half + 2.0f);
+						float room = (bestHi - bestLo) * 0.5f;
+						if (room < 24.0f)
+						{
+							r.doorRoom = room;
+							r.doorRoomUntil = gpGlobals->time + 0.5f;
+						}
+						// (lined up across from the room first, then straight at the door)
+						if (Q_fabs(o[wx] - near[wx]) > 6.0f && (o - near).Make2D().IsLengthLessThan(60.0f))
+						{
+							Vector line = near;
+							line[ax] = mid[ax] + side * (half + 40.0f);
+							near = line;
+						}
+					}
+				}
+				MoveTowardsPosition(&near);
+				LsWhy("deathrun: opens the door (touch)");
+				return true;
+			}
 			// (waits right in front of it, as people do, in the queue there - not wherever it saw the door shut: starwars' runners
 			// waited back in its room on floors that drop before the door opens)
 			if (!presser)
@@ -6404,30 +8414,74 @@ bool CCSBot::LsDracePress(CBaseEntity *pBtn, const Vector &spot)
 	Runner &r = s_run[entindex()];
 	float now = gpGlobals->time;
 	Vector c = pBtn->Center(), lo = pBtn->pev->absmin, hi = pBtn->pev->absmax, size = hi - lo, o = pev->origin;
-	// (the face: the thin side toward it - not beside it; the other face when that one's in a wall)
+	// (the face: the thin side toward it - not beside it; the other face when that one's in a wall. A square one - a pedestal - any
+	// of its four sides, the nearest a body stands at clear of the death crates: jailbreak_b2's start button stands between the
+	// door and the end of a wall of them, and its side toward the runners is 10 from a crate - the presser held off it for a minute)
 	Vector front = c;
-	if (size.x < size.y)
-		front.x += (o.x >= c.x ? 1.0f : -1.0f) * (0.5f * size.x + 22.0f);
-	else
-		front.y += (o.y >= c.y ? 1.0f : -1.0f) * (0.5f * size.y + 22.0f);
-	TraceResult ft;
-	Vector fz(front.x, front.y, o.z);
-	UTIL_TraceHull(fz, fz, ignore_monsters, human_hull, ENT(pev), &ft);
-	if (ft.fStartSolid)
 	{
-		if (size.x < size.y)
-			front.x = c.x - (front.x - c.x);
+		float sz = spot.z + HalfHumanHeight;
+		Vector cand[4];
+		int nc = 0;
+		bool square = Q_fabs(size.x - size.y) < 8.0f;
+		if (square || size.x < size.y)
+		{
+			cand[nc++] = Vector(c.x + (o.x >= c.x ? 1.0f : -1.0f) * (0.5f * size.x + 22.0f), c.y, sz);
+			cand[nc++] = Vector(c.x - (o.x >= c.x ? 1.0f : -1.0f) * (0.5f * size.x + 22.0f), c.y, sz);
+		}
+		if (square || size.x >= size.y)
+		{
+			cand[nc++] = Vector(c.x, c.y + (o.y >= c.y ? 1.0f : -1.0f) * (0.5f * size.y + 22.0f), sz);
+			cand[nc++] = Vector(c.x, c.y - (o.y >= c.y ? 1.0f : -1.0f) * (0.5f * size.y + 22.0f), sz);
+		}
+		float best = 1e9f;
+		int pick = -1;
+		for (int k = 0; k < nc; k++)
+		{
+			TraceResult ft;
+			UTIL_TraceHull(cand[k], cand[k], ignore_monsters, human_hull, ENT(pev), &ft);
+			if (ft.fStartSolid || ft.fAllSolid)
+				continue;
+			bool clear = true;
+			for (int ci = 0, crates = LsDraceCrateCount(); ci < crates && clear; ci++)
+			{
+				if (LsDraceCrateKind(ci) != LSC_DEATH || !LsDraceCrateLive(ci))
+					continue;
+				Vector clo, chi;
+				LsDraceCrateBox(ci, &clo, &chi);
+				if (clo.z > cand[k].z + HalfHumanHeight || chi.z < cand[k].z - HalfHumanHeight)
+					continue;
+				float cx = Q_max(clo.x, Q_min(cand[k].x, chi.x)), cy = Q_max(clo.y, Q_min(cand[k].y, chi.y));
+				clear = Q_max(Q_fabs(cand[k].x - cx), Q_fabs(cand[k].y - cy)) >= DRACE_CLEAR;
+			}
+			// (the near faces first; a clear one beats one by a crate)
+			float d = (cand[k] - o).Make2D().Length() + (clear ? 0.0f : 5000.0f);
+			if (d < best)
+			{
+				best = d;
+				pick = k;
+			}
+		}
+		if (pick >= 0)
+			front = cand[pick];
 		else
-			front.y = c.y - (front.y - c.y);
+			front = cand[0];
 	}
 	front.z = o.z;
 	float far = (front - o).Make2D().Length();
-	if (far > 110.0f || Q_fabs(spot.z + HalfHumanHeight - o.z) > 70.0f)
+	bool around = false;	// (the face round the far side of it: walked to by the path, not straight through the button)
+	if (far <= 110.0f && far > 8.0f)
+	{
+		TraceResult wt;
+		UTIL_TraceHull(o, front, ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, ENT(pev), &wt);
+		around = wt.flFraction < 1.0f && !(wt.pHit && !FNullEnt(wt.pHit) && LsDraceCrateOf(wt.pHit) >= 0);
+	}
+	if (far > 110.0f || around || Q_fabs(spot.z + HalfHumanHeight - o.z) > 70.0f)
 	{
 		bool headed = IsMovingTo() && Q_fabs(m_stateTimestamp - r.moveState) < 0.05f;
 		if (!headed)
 		{
-			Vector to = spot;
+			// (to the face it presses from: the nav's nearest point to the button can be the other side of it)
+			Vector to = Q_fabs(spot.z + HalfHumanHeight - o.z) > 70.0f ? spot : Vector(front.x, front.y, spot.z);
 			MoveTo(&to, FASTEST_ROUTE);
 			r.moveState = m_stateTimestamp;
 			Run();
@@ -6487,8 +8541,11 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 	// front meet them first - a runner falling behind may end the round with none. The user's call, 2026-12-12)
 	float skill = GetProfile() ? GetProfile()->GetSkill() : 0.5f;
 	bool none = false;
-	(void)leader;
 	float reach = (120.0f + 300.0f * greed) * (0.6f + 0.7f * skill);
+	// (the one out front reaches further for them, racing for the lead with what's on the way: on toronto the back half picked up more
+	// than the front, b82, against the user's crate rule)
+	if (leader)
+		reach *= 1.35f;
 	// (a wall of death crates ahead that only a gun or an HE opens, and neither in hand: an uzi or an HE is worth a
 	// long way, even back a little)
 	float wallNear = -1.0f;
@@ -6748,6 +8805,60 @@ static Vector DraceCrateApproach(int c, const Vector &from)
 	return bestAt;
 }
 
+// (cs_bot_ls_ride.cpp, as a ride on the path is begun) Death Race: a ride with death crates on its way (RideWall) - held (-1) while
+// they stand, unless this one's gone to open the way by riding into them; else at a clear spot on it (1, *spot from its middle),
+// one rider a spot; 0 no such wall
+int LsDraceRideSpot(CCSBot *bot, const CNavArea *from, const CNavArea *to, Vector *spot)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || !bot || bot->m_iTeam != CT || !bot->IsBot())
+		return 0;
+	int w = -1;
+	for (size_t k = 0; k < s_rideWalls.size() && w < 0; k++)
+		if (s_rideWalls[k].from == from && s_rideWalls[k].to == to)
+			w = int(k);
+	if (w < 0)
+		return 0;
+	RideWall &W = s_rideWalls[w];
+	RideWallRefresh(W);
+	for (int c : W.walk)
+		if (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c))
+			return -1;
+	int me = bot->entindex();
+	Runner &r = s_run[me];
+	float now = gpGlobals->time;
+	if (W.spots.empty())
+	{
+		if (W.hasSac && r.sacLink == W.link && now < r.sacrificeUntil)
+		{
+			*spot = Vector(W.sacSpot.x, W.sacSpot.y, 0.0f);
+			r.rideW = w;
+			r.rideSpot = -1;
+			bot->LsTraceNote(UTIL_VarArgs("drace: rides into the death crates in the way down, at %.0f %.0f on it", W.sacSpot.x, W.sacSpot.y));
+			return 1;
+		}
+		return -1;
+	}
+	std::vector<char> used(W.spots.size(), 0);
+	for (int c = 1; c <= gpGlobals->maxClients; c++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(c);
+		if (c == me || !p || !p->IsAlive() || s_run[c].rideW != w || s_run[c].rideSpot < 0 || size_t(s_run[c].rideSpot) >= used.size() || !LsRideBusy(p))
+			continue;
+		used[s_run[c].rideSpot] = 1;
+	}
+	for (size_t k = 0; k < W.spots.size(); k++)
+		if (!used[k])
+		{
+			*spot = Vector(W.spots[k].x, W.spots[k].y, 0.0f);
+			r.rideW = w;
+			r.rideSpot = int(k);
+			bot->LsTraceNote(UTIL_VarArgs("drace: onto the ride at clear spot %d of %d (%.0f %.0f)", int(k), int(W.spots.size()), W.spots[k].x, W.spots[k].y));
+			return 1;
+		}
+	return -1;
+}
+
 int CCSBot::LsDraceRunTick()
 {
 	int idx = entindex();
@@ -6802,7 +8913,24 @@ int CCSBot::LsDraceRunTick()
 	// (off every area - on a crate, a ledge the nav left out - and the last area known a long way off: the nearest one is where it
 	// is. Toronto's runner on the random crate past its last pad still had the third pad as its area, armed for the jump back
 	// to it, and stood there backing and stopping the round out)
-	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea && now - r.jumpedAt > 1.0f)
+	// (not part way along a crate link out of it - a hole through a wall of death crates, walked along its own line: simple's hole is
+	// 125 long with no area in it, and its runners, made "in" the area past it 19 short of its edge, steered off the hole's line for
+	// that area and were held against the hole's side, the queue behind them stuck)
+	bool inLink = false;
+	if (here >= 0 && size_t(here) < s_crateLinkOut.size())
+		for (int k : s_crateLinkOut[here])
+		{
+			const CrateLink &L = s_crateLinks[k];
+			Vector2D ab = (L.b - L.a).Make2D();
+			float len = ab.Length();
+			if (len < 1.0f)
+				continue;
+			ab = ab / len;
+			Vector2D rel = pev->origin.Make2D() - L.a.Make2D();
+			float along = DotProduct(rel, ab), side = Q_fabs(rel.x * ab.y - rel.y * ab.x);
+			inLink = inLink || (along > -8.0f && along < len + 8.0f && side < 40.0f);
+		}
+	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea && now - r.jumpedAt > 1.0f && !inLink)
 	{
 		Vector cp;
 		m_lastKnownArea->GetClosestPointOnArea(&pev->origin, &cp);
@@ -6830,6 +8958,197 @@ int CCSBot::LsDraceRunTick()
 	{
 		r.holeDuckUntil = 0.0f;
 		StandUp();
+	}
+
+	// a leap through a godmode crate (GodLeap): along the floor to its edge, at the crate with a jump, through it, the godmode
+	// on, down through the death crates under it onto the floor there - broken first if it's one that breaks
+	{
+		int gl = -1;
+		if (r.godLeap >= 0 && size_t(r.godLeap) < s_godLeaps.size() && now - r.godLeapAt < 14.0f)
+			gl = r.godLeap;
+		else
+			r.godLeap = -1;
+		if (gl < 0 && HasPath())
+			for (int k = Q_max(1, m_pathIndex - 1); k < m_pathLength && k <= m_pathIndex + 2 && gl < 0; k++)
+				gl = GodLeapOf(Index(m_path[k - 1].area), Index(m_path[k].area));
+		if (gl >= 0)
+		{
+			const GodLeap &G = s_godLeaps[gl];
+			// (its own keys at the edge and in the air: no gap of the path's armed, no edge guard holding it back from the edge it runs
+			// off on purpose, no filter letting go of its jump over the crates - calle's leaps came down where they left from, b83)
+			auto leapKeys = [&]() {
+				r.leapCtlUntil = now + 0.3f;
+				r.brakeUntil = 0.0f;
+				r.gapArmed = false;
+				r.hopSpeed = 0.0f;
+				r.slimeJump = false;
+			};
+			bool god = LsDraceGodLeft(this) > 0.5f;
+			bool ground = (pev->flags & FL_ONGROUND) != 0;
+			float feet = GetFeetZ();
+			const BreakFloor *bf = G.floor >= 0 && size_t(G.floor) < s_breakFloors.size() ? &s_breakFloors[G.floor] : nullptr;
+			CBaseEntity *pF = bf ? (CBaseEntity *)bf->ent : nullptr;
+			bool floorLive = pF && pF->pev->solid != SOLID_NOT && pF->pev->health > 0.0f;
+			if (r.godLeap >= 0)
+			{
+				leapKeys();
+				if (!ground)
+				{
+					// (in the air: at the crate till the godmode's on, then down onto where it lands)
+					Vector aim = god ? Vector(G.land.x, G.land.y, pev->origin.z) : G.aim;
+					LsSteer(aim);
+					LsWhy(god ? "drace: down through the death crates, godmode on" : "drace: leaps at the godmode crate");
+					return 1;
+				}
+				// (down at the floor that breaks, or beside it among the crates: onto it and broken - calle's runner came down a few
+				// units off the hatch, on the deck by it)
+				Vector bc = bf ? (bf->lo + bf->hi) * 0.5f : Vector(0, 0, 0);
+				if (floorLive && feet > bf->hi.z - 12.0f && feet < bf->hi.z + 20.0f && (pev->origin - bc).Make2D().IsLengthLessThan(150.0f))
+				{
+					r.godLeapAt = Q_max(r.godLeapAt, now - 10.0f);	// (as long as the floor takes, up to a few seconds past the godmode)
+					LsDraceBreakFloor(bf->lo, bf->hi);
+					return 1;
+				}
+				if (feet < G.land.z + 40.0f || (feet > G.takeoff.z - 30.0f && now - r.godLeapAt > 1.0f) || now - r.godLeapAt > 12.0f)
+				{
+					// (down - on the floor under it, or back on the edge it left from, missed: the course on from there)
+					LsTraceNote(UTIL_VarArgs("drace: leap through the godmode crate done, %s, feet %.0f", god ? "godmode on" : "no godmode", feet));
+					r.godLeap = -1;
+					r.moveState = -1.0f;
+				}
+				else
+					return 1;
+			}
+			else if (!ground && !god && LsDraceCrateLive(G.crate) && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(120.0f) && feet > G.land.z + 40.0f
+				&& pev->movetype != MOVETYPE_FLY && now - r.ladderOffAt > 1.0f
+				&& DotProduct(pev->velocity.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > 100.0f
+				&& DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), (G.aim - G.takeoff).Make2D().Normalize()) > -16.0f)
+			{
+				// (only off the edge itself, going the crate's way - not hopping off the ladder's top 100 short of it: calle's runners came up
+				// its ladder, were read as leaping, came down on the plank and the leap was over, b105)
+				// (off the edge at a run, on the way to the crate: in the air for it)
+				leapKeys();
+				r.godLeap = gl;
+				r.godLeapAt = now;
+				LsTraceNote(UTIL_VarArgs("drace: off the edge for the godmode crate at %.0f %.0f %.0f, %.0f u/s", pev->origin.x, pev->origin.y, feet, pev->velocity.Length2D()));
+				LsSteer(G.aim);
+				return 1;
+			}
+			else if (ground && !god && LsDraceCrateLive(G.crate) && Q_fabs(feet - G.takeoff.z) < 40.0f)
+			{
+				Vector2D toT = (G.takeoff - pev->origin).Make2D(), dir = (G.aim - G.takeoff).Make2D();
+				float dl = dir.Length();
+				dir = dl > 1.0f ? dir / dl : Vector2D(1, 0);
+				float tl = toT.Length();
+				if (tl < 260.0f)
+				{
+					leapKeys();
+					Run();
+					r.holdUntil = 0.0f;
+					Vector2D v = pev->velocity.Make2D();
+					float along = DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), dir);
+					// (where a jump from here goes, at this pace the crate's way, and where running on off the edge goes: a body's
+					// flight traced - into the godmode crate, not onto a death crate, not down on the floor short of it)
+					auto arc = [&](bool jump) {
+						float sp = Q_max(v.Length(), 150.0f);
+						Vector pos = pev->origin, vel(dir.x * sp, dir.y * sp, jump ? 268.0f : 0.0f);
+						float g = (pev->gravity > 0.0f ? pev->gravity : 1.0f) * (g_psv_gravity ? g_psv_gravity->value : 800.0f);
+						bool air = jump;
+						for (int k = 0; k < 64; k++)
+						{
+							const float dt = 0.025f;
+							if (!air)
+							{
+								float gz;
+								Vector gn;
+								if (!GroundBelow(pos, HalfHumanHeight + 3.0f, &gz, &gn))
+									air = true;
+							}
+							Vector next = pos + vel * dt;
+							if (air)
+								vel.z -= g * dt;
+							TraceResult tr;
+							UTIL_TraceHull(pos, next, ignore_monsters, human_hull, ENT(pev), &tr);
+							if (tr.fStartSolid)
+								return false;
+							if (tr.flFraction < 1.0f)
+							{
+								int hit = tr.pHit ? LsDraceCrateOf(tr.pHit) : -1;
+								if (hit == G.crate)
+									return true;
+								if (air && vel.z < 0.0f && tr.vecPlaneNormal.z > 0.7f && hit < 0)
+									return false;	// (down on a floor short of it)
+								if (hit >= 0 && LsDraceCrateKind(hit) == LSC_DEATH)
+									return false;
+								if (!air)
+								{
+									pos = tr.vecEndPos;
+									continue;
+								}
+								return false;
+							}
+							pos = next;
+						}
+						return false;
+					};
+					bool going = v.IsLengthGreaterThan(150.0f) && DotProduct(v.Normalize(), dir) > 0.8f;
+					if (going && now >= r.leapLookAt && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(140.0f))
+					{
+						r.leapLookAt = now + 0.05f;
+						if (arc(true))
+						{
+							r.climbJumpAt = now;
+							r.godLeap = gl;
+							r.godLeapAt = now;
+							LsSteer(G.aim);
+							LsTraceNote(UTIL_VarArgs("drace: leaps at the godmode crate from %.0f %.0f %.0f, %.0f u/s", pev->origin.x, pev->origin.y, feet, v.Length()));
+							LsWhy("drace: leaps at the godmode crate");
+							return 1;
+						}
+						r.leapWalkOk = arc(false);
+					}
+					// (short of the takeoff: on to it; past it with neither a jump nor a run off the edge making it: back for
+					// another run at it)
+					bool atEdge = along > -6.0f;
+					// (eyes on the crate the whole time, the push the world's way: back-pedalled for the run, then straight in - turning
+					// round twice on calle's plank, runners came to its end at 200 at most, and the flight never reached the crate, b98)
+					SetLookAt("Loner-Strike: the godmode crate", &G.aim, PRIORITY_HIGH, 0.3f);
+					if (tl > 24.0f && along < -6.0f && now >= r.stepUntil)
+					{
+						LsSteer(Vector(G.takeoff.x + dir.x * 12.0f, G.takeoff.y + dir.y * 12.0f, pev->origin.z));
+						Vector2D in = (Vector2D(G.takeoff.x + dir.x * 12.0f, G.takeoff.y + dir.y * 12.0f) - pev->origin.Make2D());
+						r.leapDir = in.IsLengthGreaterThan(1.0f) ? in.Normalize() : dir;
+						r.leapDirUntil = now + 0.2f;
+					}
+					else if (now < r.stepUntil)
+					{
+						LsSteer(r.stepTo);
+						Vector2D back = (r.stepTo - pev->origin).Make2D();
+						r.leapDir = back.IsLengthGreaterThan(1.0f) ? back.Normalize() : -dir;
+						r.leapDirUntil = now + 0.2f;
+					}
+					else if (atEdge && !(going && r.leapWalkOk))
+					{
+						r.stepTo = Vector(G.takeoff.x - dir.x * 110.0f, G.takeoff.y - dir.y * 110.0f, pev->origin.z);
+						r.stepUntil = now + 0.7f;
+						LsSteer(r.stepTo);
+						if (cv_bot_ls_trace.value > 0.0f && now - r.leapNoteAt > 2.0f)
+						{
+							r.leapNoteAt = now;
+							LsTraceNote(UTIL_VarArgs("drace: back for a run at the godmode crate, %.0f u/s, along %.0f", v.Length(), along));
+						}
+					}
+					else
+					{
+						LsSteer(G.aim);
+						r.leapDir = dir;
+						r.leapDirUntil = now + 0.2f;
+					}
+					LsWhy("drace: to the edge for the godmode crate");
+					return 1;
+				}
+			}
+		}
 	}
 
 	// in deep water with a way down through a hole in its floor, and not on it: swum to over the hole, then down. abo's runners
@@ -7387,6 +9706,7 @@ int CCSBot::LsDraceRunTick()
 
 	// where it is in the race (the leader detours less; the far behind fight anyone)
 	float lead = 1e9f;
+	int ahead = 0;	// (runners further on than this one)
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
@@ -7395,8 +9715,11 @@ int CCSBot::LsDraceRunTick()
 		float t = DraceToEnd(p);
 		if (t >= 0.0f)
 			lead = Q_min(lead, t);
+		if (t >= 0.0f && myToEnd >= 0.0f && t < myToEnd - 1.0f)
+			ahead++;
 	}
 	bool leader = myToEnd >= 0.0f && myToEnd <= lead + 1.0f;
+	bool front = myToEnd >= 0.0f && ahead < 3;	// (among the first three)
 	float behind = (myToEnd >= 0.0f && lead < 1e8f) ? myToEnd - lead : 0.0f;
 
 	// the finish: up to the button, look at it, use (any finish button in reach on the way does)
@@ -7405,6 +9728,53 @@ int CCSBot::LsDraceRunTick()
 		const Finish &f = s_finish[b];
 		CBaseEntity *pBtn = f.btn;
 		if (!pBtn || f.idx < 0)
+			continue;
+		// (a steep ramp's: from its foot, up it - the push held into the slope, a little off by skill: a weak runner's try slides back
+		// and goes again - and the button pressed from up there)
+		if (f.surf && (pev->origin - f.spot).Make2D().IsLengthLessThan(320.0f)
+			&& (Q_fabs(GetFeetZ() - f.spot.z) < 40.0f || (now < r.surfUntil + 0.5f && GetFeetZ() > f.spot.z - 10.0f)))
+		{
+			Vector c = pBtn->Center();
+			Vector eye = pev->origin + pev->view_ofs;
+			float feet = GetFeetZ();
+			bool ground = (pev->flags & FL_ONGROUND) != 0;
+			Vector2D toFoot = (f.spot - pev->origin).Make2D();
+			bool atFoot = ground && feet < f.spot.z + 10.0f;
+			if ((c - eye).Length() < 70.0f)
+			{
+				SetLookAt("Loner-Strike: drace finish", &c, PRIORITY_HIGH, 0.4f, false, 3.0f);
+				r.surfDir = f.uphill;
+				r.surfUntil = now + 0.2f;
+				UTIL_MakeVectors(pev->v_angle);
+				if (DotProduct((c - eye).Normalize(), gpGlobals->v_forward) > 0.8f)
+					UseEnvironment();
+				LsWhy("drace: presses the finish from up the ramp");
+				return 1;
+			}
+			if (atFoot && toFoot.IsLengthGreaterThan(14.0f) && now >= r.surfUntil)
+			{
+				LsSteer(Vector(f.spot.x, f.spot.y, pev->origin.z));
+				LsWhy("drace: to the foot of the ramp to the finish");
+				return 1;
+			}
+			if (atFoot && now - r.surfTryAt > 1.5f)
+			{
+				// (a new try: this one's aim off the slope's line by skill - a top runner within a degree or two)
+				float sk = LsSkill();
+				float sd = 1.5f + 14.0f * (1.0f - sk) * (1.0f - sk);
+				r.surfErr = RANDOM_FLOAT(-1.0f, 1.0f) * sd;
+				r.surfTryAt = now;
+				LsTraceNote(UTIL_VarArgs("drace: up the ramp to the finish, %.1f degrees off", r.surfErr));
+			}
+			float e = r.surfErr * float(M_PI / 180.0);
+			r.surfDir = Vector2D(f.uphill.x * cosf(e) - f.uphill.y * sinf(e), f.uphill.x * sinf(e) + f.uphill.y * cosf(e));
+			r.surfUntil = now + 0.3f;
+			SetLookAt("Loner-Strike: drace finish", &c, PRIORITY_HIGH, 0.4f, false, 3.0f);
+			r.holdUntil = 0.0f;
+			LsWhy("drace: climbs the ramp to the finish");
+			return 1;
+		}
+		if (f.surf)
 			continue;
 		if ((pev->origin - f.spot).Make2D().IsLengthLessThan(int(b) == s_finishPick ? 300.0f : 160.0f) && Q_fabs(pev->origin.z - HalfHumanHeight - f.spot.z) < 90.0f)
 		{
@@ -7420,6 +9790,22 @@ int CCSBot::LsDraceRunTick()
 	{
 		const Gate &G = s_gates[g];
 		bool pathShut = false;
+		// (a gate on a ride's walk on - a lift's doors: the ride code calls the ride and goes through them; pressed here, jailbreak_b2's
+		// lift went down empty every twenty seconds and its runners waited at the gate, not at the ride's wall)
+		{
+			bool byRide = false;
+			for (const auto &rw : s_rideWalks)
+			{
+				Vector2D ab = (rw.second - rw.first).Make2D();
+				float len = ab.Length();
+				Vector2D rel = G.mid.Make2D() - rw.first.Make2D();
+				float u = len > 1.0f ? Q_max(0.0f, Q_min(len, DotProduct(rel, ab / len))) : 0.0f;
+				Vector2D cp = rw.first.Make2D() + (len > 1.0f ? ab / len * u : Vector2D(0, 0));
+				byRide = byRide || ((G.mid.Make2D() - cp).IsLengthLessThan(96.0f) && Q_fabs(G.mid.z - rw.first.z) < 140.0f);
+			}
+			if (byRide)
+				continue;
+		}
 		if (cv_bot_ls_trace.value >= 2.0f && (int(now * 2.0f) % 10) == 0 && (pev->origin - G.mid).Make2D().IsLengthLessThan(400.0f))
 			CONSOLE_ECHO("ls_drace gate %d: runner %d toEnd %.0f gate toEnd %.0f, %.0f off, shut %d, trap %d ready %d\n", int(g), idx, myToEnd, G.toEnd,
 				(pev->origin - G.mid).Make2D().Length(), GateShut(G) ? 1 : 0, G.trap, (G.trap >= 0 && size_t(G.trap) < s_traps.size() && ButtonReady(s_traps[G.trap])) ? 1 : 0);
@@ -7440,6 +9826,11 @@ int CCSBot::LsDraceRunTick()
 					onPath = tr.flFraction < 1.0f && tr.pHit && (tr.pHit == pG->edict() || (!FStringNull(VARS(tr.pHit)->targetname) && !FStringNull(pG->pev->targetname)
 						&& FStrEq(STRING(VARS(tr.pHit)->targetname), STRING(pG->pev->targetname))));
 				}
+			// (a door open and staying so isn't shut, whatever its leaf is across: the way round it is the path's - jailbreak_b2's
+			// start doors swing into the tower and stay; runners met the south leaf on their path and waited at the open gate)
+			if (onPath && pG && (FClassnameIs(pG->pev, "func_door") || FClassnameIs(pG->pev, "func_door_rotating"))
+				&& static_cast<CBaseToggle *>(pG)->m_toggle_state == TS_AT_TOP && static_cast<CBaseToggle *>(pG)->m_flWait < 0.0f)
+				onPath = false;
 			if (!onPath)
 				continue;	// (passed it)
 			pathShut = true;
@@ -7544,32 +9935,85 @@ int CCSBot::LsDraceRunTick()
 					continue;
 			}
 			int live = -1;
+			if (s_crateLinks[link].ride >= 0)
+				RideWallRefresh(s_rideWalls[s_crateLinks[link].ride]);
 			for (int c : s_crateLinks[link].crates)
 				if (WallBlocks(s_crateLinks[link], c))
 				{
 					live = c;
 					break;
 				}
+			if (live < 0 && s_crateLinks[link].ride >= 0 && !LsRideBusy(this))
+			{
+				// (the ride's way clear, a spot on it for each rider, and none free now: its turn waited for where it's boarded - the ride
+				// code takes it once one is (LsDraceRideSpot); not walked at down the ride's link)
+				const CrateLink &RW = s_crateLinks[link];
+				float dm = (pev->origin - RW.a).Make2D().Length();
+				if (dm > 200.0f || Q_fabs(GetFeetZ() - RW.a.z) > 60.0f)
+					break;
+				r.holdUntil = now + 0.25f;
+				r.holdLook = RW.b;
+				if (dm > 20.0f)
+				{
+					r.stepTo = Vector(RW.a.x, RW.a.y, pev->origin.z);
+					r.stepUntil = now + 0.3f;
+				}
+				r.moveState = -1.0f;
+				LsDraceHeld(idx, "ride turn");
+				LsWhy("drace: waits for its turn on the ride");
+				return 1;
+			}
 			if (live < 0)
 				break;
 			Vector lo, hi;
 			LsDraceCrateBox(live, &lo, &hi);
 			Vector mid = (lo + hi) * 0.5f;
 			float d = (pev->origin - mid).Make2D().Length();
-			if (d > 450.0f)
+			// (a ride's wall: by where it's boarded; a crate in what the ride sweeps - its shaft, under the lift - isn't seen from the
+			// floor, nor shot or blown from there)
+			const CrateLink &RW = s_crateLinks[link];
+			bool rideCol = RW.ride >= 0 && !RideWalkCrate(RW.ride, live);
+			float dMouth = (pev->origin - RW.a).Make2D().Length();
+			if (RW.ride >= 0 ? (dMouth > 600.0f || Q_fabs(GetFeetZ() - RW.a.z) > 120.0f) : d > 450.0f)
 				break;
 			// (seen from here - nothing but crates between: shot from here; not yet: on up to it)
 			TraceResult los;
 			UTIL_TraceLine(pev->origin + pev->view_ofs, mid, ignore_monsters, ENT(pev), &los);
-			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit)));
-			if (!seen && d > 110.0f)
+			// (or close to its mouth on the mouth's floor: a wall down past a ledge is hidden by the ledge itself - toronto's start walkway
+			// ends over a lane of death crates; coming up to the edge the runners lost sight of them, the path ran them at the drop, and
+			// the edge guard caught them too late at a run: six of nine crate deaths on b98)
+			// (b99 also counted a wall as seen within 200 of its mouth, for walls down past a ledge; on simple it held runners at the shut
+			// part of its wall who'd have gone on to the open hole - wall waits doubled, a sacrifice a round, b99/b100 - and was taken out:
+			// toronto's walkway drop is stopped by judging the drop early, b102)
+			bool seen = los.flFraction >= 1.0f || (los.pHit && LsDraceCrateEnt(VARS(los.pHit))) || (RW.ride >= 0 && dMouth < 300.0f);
+			// (held at it a moment ago: still held, out of sight a moment or not - jailbreak_b2's landings, met from the flight
+			// below: the stair hid the crate as the runner bobbed, and it climbed on toward it and waited by turns)
+			bool held = r.wallLink == link && now - r.wallSeenAt < 2.0f;
+			if (!seen && d > 110.0f && !held)
 				break;
 			if (r.clearSince <= 0.0f)
 				r.clearSince = now;
 			r.clearLastAt = now;
+			// (the wall it's held at, and since when - kept through a detour for a crate and back: jailbreak_b2's runners went for
+			// the hecrates below the tower's landings and back, each time from nothing, and no one ever counted long enough for
+			// the wall's sacrifice)
+			{
+				bool same = r.wallLink == link;
+				if (!same && r.wallLink >= 0 && size_t(r.wallLink) < s_crateLinks.size())
+					for (int c1 : s_crateLinks[r.wallLink].crates)
+						for (int c2 : s_crateLinks[link].crates)
+							same = same || (c1 == c2 && LsDraceCrateKind(c1) == LSC_DEATH);
+				if (!same || now - r.wallSeenAt > 25.0f || r.wallSince > now)
+				{
+					r.wallLink = link;
+					r.wallSince = now;
+				}
+				r.wallSeenAt = now;
+			}
 			Vector2D away = (pev->origin - mid).Make2D();
 			away = away.IsLengthGreaterThan(1.0f) ? away.Normalize() : Vector2D(1, 0);
-			int gun = LsDraceGunReady(this);
+			int gun = rideCol ? 0 : LsDraceGunReady(this);
+			const char *wallWhy = "wall";	// (the hold's reason for the waits line: "wall crowd" behind others at its mouth)
 			if (gun)
 			{
 				CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -7599,7 +10043,9 @@ int CCSBot::LsDraceRunTick()
 				}
 				LsWhy("drace: shoots the death crate in the way");
 			}
-			else if (HasNamedPlayerItem("weapon_hegrenade") && d >= 200.0f && !DraceMateNear(this, mid, 110.0f) && !DraceBlastByDrop(mid))
+			// (or from where it stands, with no floor behind it to back off onto - jailbreak_b2's first flight: its HE holder stood 115
+			// from the landing's crate the round long, neither throwing nor picked to walk in, and the wall never opened)
+			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && (d >= 200.0f || (d >= 110.0f && now - r.heNoRoomAt < 1.0f)) && !DraceMateNear(this, mid, 110.0f) && !DraceBlastByDrop(mid))
 			{
 				// (no gun: an HE at them, from back off)
 				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -7613,14 +10059,14 @@ int CCSBot::LsDraceRunTick()
 			{
 				// (nothing to open it, and nobody opening it: back for an uzi or an HE, from further the longer the wait -
 				// simple's runners stood five minutes at its wall once the guns there were spent)
-				float stalled = now - r.clearSince;
+				float stalled = now - Q_min(r.clearSince, r.wallSince);
 				// (one crate high and thick: a gravity crate opens it as well as a gun - jumped over)
-				if (s_crateLinks[link].top - s_crateLinks[link].floorZ <= 66.0f && s_crateLinks[link].hi - s_crateLinks[link].lo <= 66.0f)
+				if (RW.ride < 0 && s_crateLinks[link].top - s_crateLinks[link].floorZ <= 66.0f && s_crateLinks[link].hi - s_crateLinks[link].lo <= 66.0f)
 					r.needGravUntil = now + 1.5f;
-				if (stalled > 4.0f && now >= r.crateNextAt)
+				if (!rideCol && stalled > 4.0f && now >= r.crateNextAt)
 				{
 					r.crateNextAt = now + 1.0f;
-					int c = LsDraceCratePick(myToEnd, leader, stalled - 4.0f);
+					int c = LsDraceCratePick(myToEnd, front, stalled - 4.0f);
 					if (c >= 0)
 					{
 						Vector clo, chi;
@@ -7700,17 +10146,38 @@ int CCSBot::LsDraceRunTick()
 							continue;
 						const Runner &o = s_run[c];
 						// (only one that has waited as long as it waits before going in itself: picked sooner, it didn't ask yet, and the
-						// others kept picking it - toronto's walls stood shut a long while)
-						if (o.clearSince <= 0.0f || now - o.clearSince < Q_max(12.0f, 22.0f + 10.0f * (1.0f - static_cast<CCSBot *>(p)->LsAggro())))
+						// others kept picking it - toronto's walls stood shut a long while. The wait counts through a crate's detour while it's
+						// back at the same wall now: jailbreak_b2's runners went for the hecrates below the tower's landings and back, each time
+						// from nothing, and none ever waited long enough)
+						float waited = o.clearSince > 0.0f ? now - o.clearSince : 0.0f;
+						if (o.wallLink >= 0 && size_t(o.wallLink) < s_crateLinks.size() && now - o.wallSeenAt < 4.0f && o.wallSince <= now)
+						{
+							bool same = o.wallLink == link;
+							for (int c1 : s_crateLinks[o.wallLink].crates)
+								for (int c2 : s_crateLinks[link].crates)
+									same = same || (c1 == c2 && LsDraceCrateKind(c1) == LSC_DEATH);
+							if (same)
+								waited = Q_max(waited, now - o.wallSince);
+						}
+						if (waited < Q_max(12.0f, 22.0f + 10.0f * (1.0f - static_cast<CCSBot *>(p)->LsAggro())))
 							continue;
 						// (not one holding a gun or an HE for it: that one's opening it the other way, and never walks in - picked, it left
 						// toronto's left-corridor wall shut the round out with three runners waiting on it)
-						if (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade"))
+						if (!rideCol && (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade")))
 							continue;
 						// (nor one picked before this round that came back alive: it never asks again - picked again and again, toronto's
 						// big room wall stood shut five minutes with two runners waiting at it)
 						if (o.sacrificeUntil > RoundStart() && o.sacrificeUntil > now - 30.0f)	// (again after half a minute: once each, six runners at toronto's maze all came back and nobody was left to go)
 							continue;
+						// (one waiting at the wall's mouth, on its floor, first: from there the walk in reaches the crate - jailbreak_b2's pick
+						// on the flight below the landing never got to it. One further off walks there along the course, picked only when
+						// nobody waits at the mouth: toronto's lane queue stands far from its big room's wall)
+						bool farMouth;
+						{
+							const CrateLink &ML = s_crateLinks[link];
+							float pf = p->pev->origin.z - ((p->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+							farMouth = (p->pev->origin - ML.a).Make2D().IsLengthGreaterThan(220.0f) || Q_fabs(pf - ML.a.z) > 40.0f;
+						}
 						// (who goes: one out of the race anyway - furthest behind, then the fewest crates and least health -
 						// not the leader; the same answer for everyone waiting)
 						// (Death Race: the one at the front of the wait - nearest the wall along the course - not the one furthest back: at
@@ -7718,7 +10185,7 @@ int CCSBot::LsDraceRunTick()
 						// front of it; it stood there till its time ran out, and the next pick was the back one again. At one wall "out of
 						// the race anyway" means nothing - they're all stopped there)
 						float behindBy = DraceToEnd(p);
-						int key = (LsDraceOn() ? int(Q_max(0.0f, behindBy) / 24.0f) : int(-Q_max(0.0f, behindBy) / 50.0f)) * 100000 + LsDracePicks(c) * 10000 + int(p->pev->health) * 10 + (c * 131 + seed * 17) % 10;
+						int key = (farMouth ? 1000000000 : 0) + (LsDraceOn() ? int(Q_max(0.0f, behindBy) / 24.0f) : int(-Q_max(0.0f, behindBy) / 50.0f)) * 100000 + LsDracePicks(c) * 10000 + int(p->pev->health) * 10 + (c * 131 + seed * 17) % 10;
 						if (key < pickKey)
 						{
 							pickKey = key;
@@ -7737,14 +10204,21 @@ int CCSBot::LsDraceRunTick()
 						s_wallSacs[link]++;
 						r.sacLink = link;
 						r.sacSeed = seed;
-						r.sacrificeUntil = now + 8.0f;
-						LsTraceNote("drace: walks into the wall to open it");
+						r.sacrificeUntil = now + (rideCol ? 40.0f : 8.0f);	// (a ride's: the button, the wait, the way down)
+						LsTraceNote(rideCol ? "drace: rides into the death crates in the ride's way to open it" : "drace: walks into the wall to open it");
 					}
 				}
 				else if (stalled > 40.0f && cv_bot_ls_trace.value > 0.0f && now - r.sacNoteAt > 10.0f)
 				{
 					r.sacNoteAt = now;
 					LsTraceNote(UTIL_VarArgs("drace: no sacrifice yet - stalled %.0f, mine until %.0f (round %.0f), last %.0f ago, rows %d, this wall %d, round %d", stalled, r.sacrificeUntil, RoundStart(), now - s_lastSacrifice, rows, s_wallSacs[link], s_sacrifices));
+				}
+				if (now < r.sacrificeUntil && rideCol)
+				{
+					// (the ride code takes it from here: on at the spot the fewest are under - LsDraceRideSpot)
+					r.holdUntil = 0.0f;
+					LsWhy("drace: onto the ride to open the way down");
+					return 1;
 				}
 				if (now < r.sacrificeUntil)
 				{
@@ -7763,27 +10237,105 @@ int CCSBot::LsDraceRunTick()
 					// wall steered straight for it across the pit's corner, was held at the edge and stood there till its time ran out)
 					if (!r.sacrificeIn && (pev->origin - mouth).Make2D().IsLengthGreaterThan(120.0f))
 					{
+						// (a path to the mouth itself, not the course: simple's course goes on through the open hole in its wall, and a pick
+						// sent along it never came to the shut part's mouth - picked again and again, a 247 s round on b100)
+						Vector m2(SL.a.x, SL.a.y, SL.a.z + 2.0f);
+						if (r.moveState != m_stateTimestamp || !HasPath() || (GetPathEndpoint() - m2).Make2D().IsLengthGreaterThan(48.0f))
+						{
+							MoveTo(&m2, FASTEST_ROUTE);
+							r.moveState = m_stateTimestamp;
+						}
+						Run();
 						LsWhy("drace: on to the wall to open it");
-						return -1;
+						return 0;
+					}
+					// (a crate standing up on a ledge - badday's start wall stands on a strip 48 over the floor: walked at, the runner met the
+					// strip's side and never the crate, the wall shut the round long - jumped up into it, ducked for a high one)
+					if (r.sacrificeIn && (pev->flags & FL_ONGROUND) && now - r.climbJumpAt > 1.0f)
+					{
+						float rise = lo.z - GetFeetZ();
+						Vector2D toB = (SL.b - pev->origin).Make2D();
+						float tb = toB.Length();
+						float gapC = Q_max(Q_max(lo.x - pev->origin.x, pev->origin.x - hi.x), Q_max(lo.y - pev->origin.y, pev->origin.y - hi.y)) - 16.0f;
+						if (rise > StepHeight && rise <= 58.0f && gapC < 40.0f && tb > 1.0f)
+						{
+							r.climbJumpAt = now;
+							r.lowClimbAt = now;
+							r.blockDir = toB / tb;
+							r.blockUntil = now + 0.7f;
+							if (rise > 36.0f)
+								r.duckUntil = now + 0.8f;
+							LsTraceNote(UTIL_VarArgs("drace: jumps up into the death crate %.0f up to open the wall", rise));
+						}
 					}
 					LsSteer(r.sacrificeIn ? Vector(SL.b.x, SL.b.y, pev->origin.z) : mouth);
 					LsWhy("drace: walks into the death crate to open the wall");
 					return 1;
 				}
 				LsWhy("drace: waits for the death crates in the way to go");
+				// (no gun: up to the wall's mouth to wait, on its floor - not wherever it first saw the crates: jailbreak_b2's runners
+				// waited on the flight below the landing, and the one picked to walk in from there never got to the crate)
+				const CrateLink &WL = s_crateLinks[link];
+				if (WL.ride < 0 && now >= r.sacrificeUntil && ((pev->origin - WL.a).Make2D().IsLengthGreaterThan(150.0f) || Q_fabs(GetFeetZ() - WL.a.z) > 30.0f))
+				{
+					// (unless the way there is full of others waiting at it: then here, behind them - simple's runners at its wall stood in
+					// the crowd neither walking on nor waiting, four "stuck" a round)
+					float mineD = (pev->origin - WL.a).Make2D().Length();
+					bool crowd = false;
+					for (int c = 1; c <= gpGlobals->maxClients && !crowd; c++)
+					{
+						CBasePlayer *p = UTIL_PlayerByIndex(c);
+						crowd = p && p != this && p->IsAlive() && p->m_iTeam == CT && (p->pev->origin - pev->origin).IsLengthLessThan(96.0f)
+							&& (p->pev->origin - WL.a).Make2D().Length() < mineD - 8.0f;
+					}
+					if (!crowd)
+					{
+						r.holdUntil = 0.0f;
+						break;
+					}
+					wallWhy = "wall crowd";
+				}
+			}
+			// (a ride's wall: waited for where it's boarded, not out on the ride, nor walked at along the ride's link - the path's next
+			// step; further off, on along the course to there)
+			if (RW.ride >= 0 && (rideCol || !gun))
+			{
+				if (dMouth > 150.0f)
+				{
+					r.holdUntil = 0.0f;
+					return -1;
+				}
+				r.holdUntil = now + 0.25f;
+				r.holdLook = mid;
+				if (dMouth > 20.0f)
+				{
+					r.stepTo = Vector(RW.a.x, RW.a.y, pev->origin.z);
+					r.stepUntil = now + 0.3f;
+				}
+				r.moveState = -1.0f;
+				LsDraceHeld(idx, "ride wall");
+				return 1;
 			}
 			r.holdUntil = now + 0.25f;
 			r.holdLook = mid;
-			// (too close to shoot it safely, or to wait: back off a little)
+			// (too close to shoot it safely, or to wait: back off a little - onto floor about as high, not off a stair's side)
 			// (an HE in hand: back to where it's thrown from - it's thrown from 200 out; held at 150 it was never thrown, and toronto's
 			// start wall stood shut the round out, its HE holders never picked to walk in either)
 			if (d < (gun ? 100.0f : HasNamedPlayerItem("weapon_hegrenade") ? 215.0f : 150.0f))
 			{
-				r.stepTo = pev->origin + Vector(away.x, away.y, 0.0f) * 64.0f;
-				r.stepUntil = now + 0.25f;
+				Vector back = pev->origin + Vector(away.x, away.y, 0.0f) * 64.0f;
+				float bz;
+				Vector bn;
+				if (!LsDraceOn() || (GroundBelow(back, HalfHumanHeight + 40.0f, &bz, &bn) && Q_fabs(bz - GetFeetZ()) < 40.0f))
+				{
+					r.stepTo = back;
+					r.stepUntil = now + 0.25f;
+				}
+				else if (!gun && HasNamedPlayerItem("weapon_hegrenade"))
+					r.heNoRoomAt = now;
 			}
 			r.moveState = -1.0f;
-			LsDraceHeld(idx, "wall");
+			LsDraceHeld(idx, wallWhy);
 			return 1;
 		}
 	}
@@ -7821,7 +10373,7 @@ int CCSBot::LsDraceRunTick()
 	if (now >= r.crateNextAt && r.gateWait < 0 && (pev->flags & FL_ONGROUND) && m_lastKnownArea && m_lastKnownArea->Contains(&pev->origin))
 	{
 		r.crateNextAt = now + RANDOM_FLOAT(0.3f, 0.5f);
-		int c = LsDraceCratePick(myToEnd, leader);
+		int c = LsDraceCratePick(myToEnd, front);
 		if (c >= 0)
 		{
 			Vector lo, hi;
@@ -8518,6 +11070,49 @@ static bool DraceBlastByDrop(const Vector &mid)
 }
 }	// namespace LsDr
 
+// (Death Race) a floor that breaks under damage - calle's hatch in its bridge deck: onto its middle, ducked, looking down,
+// shot with a crate's gun or knifed till it goes
+void CCSBot::LsDraceBreakFloor(const Vector &lo, const Vector &hi)
+{
+	Runner &r = s_run[entindex()];
+	float now = gpGlobals->time;
+	Vector c((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, hi.z);
+	float off = (pev->origin - c).Make2D().Length();
+	if (off > 14.0f)
+	{
+		LsSteer(c);
+		r.goalBy = "onto the floor it breaks"; r.goalByAt = now;
+		LsWhy("drace: to the floor it breaks");
+		return;
+	}
+	r.duckUntil = now + 0.3f;
+	Vector aim(c.x, c.y, lo.z);
+	r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
+	r.holdLook = aim;
+	SetLookAt("Loner-Strike: drace floor", &aim, PRIORITY_HIGH, 0.4f, false, 3.0f);
+	int gun = LsDraceGunReady(this);
+	if (gun)
+	{
+		CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
+		if (!pGun || pGun->m_iId != gun)
+			for (CBasePlayerItem *item : m_rgpPlayerItems)
+				for (; item; item = item->m_pNext)
+					if (item->m_iId == gun)
+						SelectItem(STRING(item->pev->classname));
+	}
+	else if (!IsUsingKnife())
+		EquipKnife();
+	UTIL_MakeVectors(pev->v_angle + pev->punchangle);
+	Vector to = (aim - (pev->origin + pev->view_ofs)).Normalize();
+	if (DotProduct(to, gpGlobals->v_forward) > 0.95f && now - r.shotAt > (IsUsingKnife() ? 0.45f : 0.3f))
+	{
+		PrimaryAttack();
+		r.shotAt = now;
+	}
+	LsHoldStill();
+	LsWhy("drace: breaks the floor to drop through");
+}
+
 void CCSBot::LsDrPathTick()
 {
 	int idx = entindex();
@@ -8528,6 +11123,13 @@ void CCSBot::LsDrPathTick()
 	if (!LsDrJumps() || m_pathLength < 2)
 	{
 		r.gapArmed = false;
+		return;
+	}
+	// (Death Race: on a leap through a godmode crate - LsDraceRunTick's own moves)
+	if (r.godLeap >= 0 && now - r.godLeapAt < 14.0f)
+	{
+		r.gapArmed = false;
+		r.sqLink = -1;
 		return;
 	}
 	// (in the air on a jump: keep steering for the landing)
@@ -8610,11 +11212,54 @@ void CCSBot::LsDrPathTick()
 				}
 		}
 	}
+	// (Death Race: off the nav, on a lane's line through death crates - the area it last stood in is behind it, the path from there
+	// knows nothing of the lane it's half way along: that lane, on from where it is. jailbreak_b2's top-corridor slalom has no nav
+	// between its columns of death crates; runners half way through it read as still in the area past it and walked at the
+	// touch door 700 off, through the crates)
+	int forceSq = -1;
+	if (LsDraceOn() && !s_squeezes.empty() && (pev->flags & FL_ONGROUND))
+	{
+		const CNavArea *cur = m_lastKnownArea;
+		bool off = true;
+		if (cur)
+		{
+			const Extent *ce = cur->GetExtent();
+			float ox = Q_max(Q_max(ce->lo.x - pev->origin.x, pev->origin.x - ce->hi.x), Q_max(ce->lo.y - pev->origin.y, pev->origin.y - ce->hi.y));
+			off = ox > 8.0f || Q_fabs(cur->GetZ(&pev->origin) - GetFeetZ()) > 24.0f;
+		}
+		if (off)
+		{
+			float bestTo = 1e9f;
+			for (size_t k = 0; k < s_squeezes.size(); k++)
+			{
+				const Squeeze &q = s_squeezes[k];
+				if (q.pts.size() < 2 || q.to < 0 || size_t(q.to) >= s_toEnd.size() || s_toEnd[q.to] < 0.0f || s_toEnd[q.to] >= bestTo)
+					continue;
+				if (q.from >= 0 && size_t(q.from) < s_toEnd.size() && s_toEnd[q.from] >= 0.0f && s_toEnd[q.to] >= s_toEnd[q.from])
+					continue;	// (the way back)
+				float dmin = 1e9f;
+				for (size_t t = 0; t + 1 < q.pts.size(); t++)
+				{
+					Vector2D a2 = q.pts[t].Make2D(), ab = q.pts[t + 1].Make2D() - a2;
+					float len2 = ab.LengthSquared();
+					float u = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(pev->origin.Make2D() - a2, ab) / len2)) : 0.0f;
+					if (Q_fabs(q.pts[t].z - GetFeetZ()) < 30.0f)
+						dmin = Q_min(dmin, (pev->origin.Make2D() - (a2 + ab * u)).Length());
+				}
+				if (dmin <= 20.0f)
+				{
+					bestTo = s_toEnd[q.to];
+					forceSq = int(k);
+				}
+			}
+		}
+	}
+	// (not while on a lane's line off the nav, above)
 	// (Death Race: the walk to the path's next point crosses no floor - a nav made with crates for floor, its areas reaching out over a pit
 	// the crates hang over: toronto's big room joins its middle column to the floor west of it along an edge over the 700-deep pit, and
 	// the real way, a strip of floor just north of it, is in no area; the edge guard held nine runners there for minutes (M3). As a person
 	// goes round a hole: the nearest floor of the next area, by a spot both legs to it are floor)
-	if (LsDraceOn() && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength && m_pathIndex >= 1 && !m_path[m_pathIndex].ladder && m_path[m_pathIndex].how <= GO_WEST
+	if (LsDraceOn() && forceSq < 0 && (pev->flags & FL_ONGROUND) && m_pathIndex < m_pathLength && m_pathIndex >= 1 && !m_path[m_pathIndex].ladder && m_path[m_pathIndex].how <= GO_WEST
 		&& m_path[m_pathIndex - 1].area && m_path[m_pathIndex].area && !LsDrSeparated(m_path[m_pathIndex - 1].area, m_path[m_pathIndex].area)
 		&& !LsDrLaneLink(m_path[m_pathIndex - 1].area, m_path[m_pathIndex].area)
 		&& (CrateLinkOf(Index(m_path[m_pathIndex - 1].area), Index(m_path[m_pathIndex].area)) < 0
@@ -8769,6 +11414,92 @@ void CCSBot::LsDrPathTick()
 		}
 		if (onB)
 			continue;
+		// (Death Race: a godmode crate's leap - the leap code's (LsDraceRunTick), from its takeoff; never armed here as a plain gap: on b86
+		// calle's runners stood at the plank's end with a hop "not taken" toward the hatch, and walked off it short of the crate)
+		if (LsDraceOn())
+		{
+			int gl = GodLeapOf(Index(A), Index(B));
+			if (gl >= 0)
+			{
+				const GodLeap &G = s_godLeaps[gl];
+				r.gapArmed = false;
+				LsSteer(Vector(G.takeoff.x, G.takeoff.y, pev->origin.z));
+				LsWhy("drace: on to the godmode crate's leap");
+				return;
+			}
+		}
+		// (Death Race: a ladder link - walked into at its foot, then up it looking at its top. First: calle's plank is over its deck,
+		// the two areas touching, and the climb and gap code took the link for a ledge to jump)
+		{
+			int la = Index(A), lb = Index(B);
+			for (const LadderLink &ll : s_ladders)
+				if (ll.from == la && ll.to == lb)
+				{
+					if (pev->movetype == MOVETYPE_FLY)
+					{
+						r.gapArmed = false;
+						Vector top = ll.top;
+						// (facing the ladder, looking up it, till the feet are at its top; then off onto the floor there - calle's plank
+						// is beside the ladder's top, not up its face: steered at the plank all the way, runners slid along the
+						// ladder off its end and down again)
+						if (GetFeetZ() < ll.hi.z - 6.0f)
+						{
+							Vector lc((ll.lo.x + ll.hi.x) * 0.5f, (ll.lo.y + ll.hi.y) * 0.5f, pev->origin.z);
+							Vector up(lc.x, lc.y, pev->origin.z + 160.0f);
+							LsSteer(lc);
+							SetLookAt("Loner-Strike: up the ladder", &up, PRIORITY_HIGH, 0.3f);
+						}
+						else
+						{
+							LsSteer(top);
+							SetLookAt("Loner-Strike: off the ladder", &top, PRIORITY_HIGH, 0.3f);
+						}
+						LsWhy("drace: up the ladder");
+						return;
+					}
+					// (from its foot's own floor: one still the other side of a wall of death crates from it walked at the foot through them -
+					// calle's ladder stands past the death crates at the deck's way in)
+					const Extent *fe = A->GetExtent();
+					float offA = Q_max(Q_max(fe->lo.x - pev->origin.x, pev->origin.x - fe->hi.x), Q_max(fe->lo.y - pev->origin.y, pev->origin.y - fe->hi.y));
+					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f) && offA < 24.0f && Q_fabs(GetFeetZ() - A->GetZ(&pev->origin)) < 40.0f)
+					{
+						r.landing = ll.foot;
+						r.gapArmed = true;
+						r.tele = true;
+						r.hopSpeed = 0.0f;
+						r.climb = false;
+						r.armedAt = now;
+						r.jumpedAt = -9.0f;
+						LsSteer(ll.foot);
+						LsWhy("drace: to the ladder");
+						return;
+					}
+					break;
+				}
+		}
+		// (Death Race: a floor to break and drop through - calle's hatch in its bridge deck: onto it, ducked, looking down, shot or
+		// knifed till it goes)
+		if (!s_breakFloors.empty() && B->GetCenter()->z < A->GetCenter()->z - 40.0f)
+		{
+			bool broke = false;
+			for (const BreakFloor &bf : s_breakFloors)
+			{
+				CBaseEntity *pF = bf.ent;
+				if (!pF || pF->pev->solid == SOLID_NOT || pF->pev->health <= 0.0f)
+					continue;
+				const Vector *ac = A->GetCenter();
+				if (ac->x < bf.lo.x - 24.0f || ac->x > bf.hi.x + 24.0f || ac->y < bf.lo.y - 24.0f || ac->y > bf.hi.y + 24.0f || Q_fabs(ac->z - bf.hi.z) > 24.0f)
+					continue;
+				Vector c((bf.lo.x + bf.hi.x) * 0.5f, (bf.lo.y + bf.hi.y) * 0.5f, bf.hi.z);
+				if ((pev->origin - c).Make2D().IsLengthGreaterThan(220.0f) || Q_fabs(GetFeetZ() - c.z) > 40.0f)
+					continue;
+				broke = true;
+				LsDraceBreakFloor(bf.lo, bf.hi);
+				return;
+			}
+			if (broke)
+				return;
+		}
 		// (Death Race: a way through death crates - point by point, straight at each)
 		if (!s_squeezes.empty())
 		{
@@ -8779,6 +11510,11 @@ void CCSBot::LsDrPathTick()
 					sq = int(k);
 					break;
 				}
+			if (forceSq >= 0)
+			{
+				sq = forceSq;
+				forceSq = -1;
+			}
 			if (sq >= 0)
 			{
 				const Squeeze &q = s_squeezes[sq];
@@ -8786,6 +11522,44 @@ void CCSBot::LsDrPathTick()
 					continue;
 				if (sqWas != sq || r.sqAt < 0 || r.sqAt >= int(q.pts.size()))
 				{
+					// (back on a lane it was part way along - a door's wait or a crate's detour took a tick: on from where it is on
+					// it, not from its start. jailbreak_b2's slalom of death crates across its top corridor: runners half way down it
+					// turned back for its start, or, more than 250 from it, dropped the lane and walked into the crates)
+					int resume = 0;
+					float resumeD = (pev->origin - q.pts[0]).Make2D().Length();
+					for (size_t t = 0; t + 1 < q.pts.size(); t++)
+					{
+						Vector2D a2 = q.pts[t].Make2D(), ab = q.pts[t + 1].Make2D() - a2;
+						float len2 = ab.LengthSquared();
+						float u = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(pev->origin.Make2D() - a2, ab) / len2)) : 1.0f;
+						float d = (pev->origin.Make2D() - (a2 + ab * u)).Length();
+						if (d < resumeD - 0.5f && Q_fabs(q.pts[t + 1].z - GetFeetZ()) < 40.0f)
+						{
+							resumeD = d;
+							resume = int(t) + 1;
+						}
+					}
+					// (straight on to that point only clear of the death crates: else an earlier one, back to the start)
+					for (; resume > 0; resume--)
+					{
+						Vector2D d2 = (q.pts[resume] - pev->origin).Make2D();
+						float dl = d2.Length();
+						bool clear = true;
+						for (float f = 0.0f; clear && f <= dl; f += 6.0f)
+						{
+							Vector2D p2 = pev->origin.Make2D() + d2 * (dl > 1.0f ? f / dl : 0.0f);
+							clear = !LsDraceNearDeath(Vector(p2.x, p2.y, GetFeetZ()), 1.5f);
+						}
+						if (clear)
+							break;
+					}
+					// (only one on the lane's line already: one coming at it from the side starts at its start, in the queue - simple's
+					// runners joining mid-lane cut in ahead of the ones in it, and the lane held itself up)
+					if (resume > 0 && resumeD <= 20.0f)
+					{
+						r.sqAt = resume;
+						goto sqResumed;
+					}
 					if ((pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(250.0f) && !((q.dive || q.swim) && pev->waterlevel >= 1))
 						continue;	// (further on: not a jump)
 					// (Death Race: a lane a step or more on, from an area it isn't at yet - the path walks it there first: toronto's runner at
@@ -8799,6 +11573,18 @@ void CCSBot::LsDrPathTick()
 						if ((pa - pev->origin).Make2D().IsLengthGreaterThan(24.0f))
 							break;
 					}
+					// (nor from a ledge over its start: a lane through death crates is walked from its own floor, not dropped into - calle's
+					// runners on the ledge over its crate field walked off it for the lane's start below and came down on the crates, three
+					// of them skill 0.75 and up, b98)
+					if (!q.swim && !q.dive && (pev->flags & FL_ONGROUND) && GetFeetZ() - q.pts[0].z > StepHeight + 8.0f)
+						continue;
+					// (and its start in reach in a straight line - not through a wall: jailbreak_b2's runners in their cells
+					// took the lane past the post in the corridor, 120 off through the cell's bars, and walked into the bars)
+					TraceResult st;
+					Vector s0(q.pts[0].x, q.pts[0].y, q.pts[0].z + HalfHumanHeight + 1.0f);
+					UTIL_TraceHull(pev->origin, Vector(s0.x, s0.y, Q_max(s0.z, pev->origin.z)), ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, ENT(pev), &st);
+					if (st.flFraction < 1.0f && !(st.pHit && !FNullEnt(st.pHit) && LsDraceCrateOf(st.pHit) >= 0) && (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(32.0f))
+						continue;	// (the path on to its start first)
 					r.sqAt = 0;
 					// (a swim already in the water: on from the point of it nearest, not back to the bank)
 					if (q.swim && pev->waterlevel >= 1 && q.pts.size() >= 3)
@@ -8842,6 +11628,7 @@ void CCSBot::LsDrPathTick()
 						}
 					}
 				}
+			sqResumed:
 				r.sqLink = sq;
 				// (on to the next point when at this one - in a tight lane, nearer, or when past it along its segment)
 				float reach = (q.room < 8.0f || q.swim) ? 6.0f : 14.0f;	// (a swim's corners too: a body in water drifts on past a turn)
@@ -9101,7 +11888,28 @@ void CCSBot::LsDrPathTick()
 						aim = Vector(onLine.x, onLine.y, r.landing.z);
 					}
 				}
-				// (eyes level on where it's swimming while swimming it: the forward key in water goes the way the eyes point)
+				// (on the lane's line, not just at its next point: a swimmer drifts, and steering only at the point let it come up to the
+				// crates 14-18 off a 64-wide gap's middle - at toronto's pool the surface is 16 over the crates' tops, so a body at the
+				// surface is already at their height and only its place across the gap keeps it off them; five of nine crate deaths on
+				// b82. Aimed a little ahead of the nearest point of the segment it's on, slower while it's off the line)
+				if (q.swim && pev->waterlevel >= 1 && r.sqAt >= 1 && r.sqAt < int(q.pts.size()) && now >= r.sqMissUntil)	// (not over a misjudge's own cut)
+				{
+					Vector2D a = q.pts[r.sqAt - 1].Make2D(), ab = q.pts[r.sqAt].Make2D() - a;
+					float len = ab.Length();
+					if (len > 1.0f)
+					{
+						Vector2D dir = ab / len;
+						float along = Q_max(0.0f, Q_min(len, DotProduct(pev->origin.Make2D() - a, dir)));
+						Vector2D cp = a + dir * along;
+						float off = (pev->origin.Make2D() - cp).Length();
+						Vector2D ai2 = a + dir * Q_min(len, along + Q_max(12.0f, 28.0f - off));
+						r.landing = Vector(ai2.x, ai2.y, r.landing.z);
+						aim = r.landing;
+						if (off > 4.0f)
+							r.hopSpeed = Q_min(r.hopSpeed, 60.0f);
+					}
+				}
+				// (eyes level on where it swims: the forward key in water goes the way the eyes point)
 				if (q.swim && pev->waterlevel >= 2 && r.sqAt < int(q.pts.size()))
 				{
 					Vector lk(aim.x, aim.y, pev->origin.z + pev->view_ofs.z);
@@ -9146,7 +11954,7 @@ void CCSBot::LsDrPathTick()
 			if (k >= 0)
 			{
 				const CrateLink &L = s_crateLinks[k];
-				bool live = false;
+				bool live = L.wall;	// (a thin wall: always there to duck-jump)
 				for (int c : L.crates)
 					live = live || (L.hurdle ? (LsDraceCrateKind(c) == LSC_DEATH && LsDraceCrateLive(c)) : WallBlocks(L, c));
 				// (open, and the hole further along the wall than it stands - the wall's one link is at one column of it:
@@ -9194,8 +12002,8 @@ void CCSBot::LsDrPathTick()
 				}
 				if (!live && !L.hurdle && (pev->origin - L.a).Make2D().IsLengthLessThan(200.0f))
 				{
-					// (a hole under crates still standing: crouched through it)
-					if (WallLow(L))
+					// (a hole under crates still standing, or under a low lintel: crouched through it)
+					if (WallLow(L) || L.crawl)
 					{
 						Crouch();
 						r.holeDuckUntil = now + 0.4f;
@@ -9220,7 +12028,10 @@ void CCSBot::LsDrPathTick()
 							// the whole queue at simple's wall)
 							const Runner &o = s_run[c];
 							bool going = o.tele && now - o.armedAt < 0.4f && ((o.landing - L.b).Make2D().IsLengthLessThan(8.0f) || (o.landing - L.a).Make2D().IsLengthLessThan(8.0f));
-							if (going && theirs < mine && theirs < len + 40.0f)
+							// (and not one through already, past the far side - one standing just past it, its next way starting there,
+							// held badday's whole queue at its doorway hole, each in turn)
+							float theirAlong = DotProduct(p->pev->origin.Make2D() - L.a.Make2D(), dir);
+							if (going && theirs < mine && theirs < len + 40.0f && theirAlong < len - 8.0f)
 							{
 								r.holdUntil = Q_max(r.holdUntil, now + 0.25f);
 								r.holdLook = L.b;
@@ -9376,6 +12187,12 @@ void CCSBot::LsDrPathTick()
 					Vector takeoff, land;
 					takeoff[ax] = front - sign * 58.0f;
 					land[ax] = back + sign * 44.0f;
+					// (a thin wall: from the near floor's lip, landing just past it - calle's plateau before its wall is 25 deep)
+					if (L.wall)
+					{
+						takeoff[ax] = front - sign * 6.0f;
+						land[ax] = back + sign * 24.0f;
+					}
 					takeoff[lat] = land[lat] = latAt;
 					takeoff.z = land.z = L.floorZ;
 					if ((pev->origin - takeoff).Make2D().IsLengthGreaterThan(320.0f))
@@ -9415,6 +12232,54 @@ void CCSBot::LsDrPathTick()
 					if (pDoor && (pDoor->edict() == tr.pHit || (!FStringNull(pDoor->pev->targetname) && !FStringNull(tr.pHit->v.targetname)
 						&& FStrEq(STRING(pDoor->pev->targetname), STRING(tr.pHit->v.targetname)) && DoorPieceOf(pDoor, CBaseEntity::Instance(tr.pHit)))))
 					{
+						// (Death Race: open already and staying so - its leaf swung across the way: another way round it, not a wait
+						// for it to open - jailbreak_b2's start doors open into the tower across the way to its staircase)
+						CBaseEntity *pHitDoor = CBaseEntity::Instance(tr.pHit);
+						Vector ra, rb;
+						// (a sliding door open with room under or beside it - jailbreak_b2's touch door at the top of its tower rises 56, ducked
+						// under: no leaf to go round - through where there's room, ducked if that's all, as for a door seen opening)
+						if (LsDraceOn() && pHitDoor && FClassnameIs(pHitDoor->pev, "func_door") && static_cast<CBaseToggle *>(pHitDoor)->m_toggle_state == TS_AT_TOP)
+						{
+							int dk = LsDrDoorLinkFor(tr.pHit);
+							Vector through;
+							bool duck = false;
+							if (dk >= 0 && DoorGap(dk, pev->origin, &through, &duck))
+							{
+								r.doorLink = dk;
+								r.doorThrough = through;
+								r.doorThroughUntil = now + 2.0f;
+								r.doorDuck = duck;
+								LsSteer(through);
+								r.goalBy = "through the door"; r.goalByAt = now;
+								LsWhy("deathrun: door open");
+								return;
+							}
+						}
+						if (LsDraceOn() && pHitDoor && !FClassnameIs(pHitDoor->pev, "func_door") && static_cast<CBaseToggle *>(pHitDoor)->m_toggle_state == TS_AT_TOP && !DraceOpenDoorAcross(A, B, &ra, &rb))
+						{
+							// (open, a way round its leaf's end: along that way, not straight at the leaf - jailbreak_b2's runners pushed on
+							// the start door's south leaf, the way round it a body's width south of where they pressed)
+							Vector2D toA = (ra - pev->origin).Make2D(), ab = (rb - ra).Make2D();
+							float abl = ab.Length();
+							bool pastA = abl > 1.0f && DotProduct(pev->origin.Make2D() - ra.Make2D(), ab / abl) > -4.0f;
+							Vector aim = pastA ? rb + Vector(ab.x / Q_max(1.0f, abl) * 24.0f, ab.y / Q_max(1.0f, abl) * 24.0f, 0.0f) : ra;
+							if (!pastA || (pev->origin - rb).Make2D().IsLengthGreaterThan(16.0f))
+							{
+								LsSteer(aim);
+								r.goalBy = "round the open door's leaf"; r.goalByAt = now;
+								LsWhy("drace: round the open door's leaf");
+								return;
+							}
+							(void)toA;
+							continue;
+						}
+						if (LsDraceOn() && pHitDoor && static_cast<CBaseToggle *>(pHitDoor)->m_toggle_state == TS_AT_TOP)
+						{
+							DestroyPath();
+							r.moveState = -1.0f;
+							LsWhy("drace: an open door's leaf across the way - round it");
+							return;
+						}
 						r.openDoor = LsDrDoorLinkFor(tr.pHit);
 						r.openPiece = ENTINDEX(tr.pHit);
 						LsDrNoArm(this, r, "a door between", A, B);
@@ -9449,44 +12314,74 @@ void CCSBot::LsDrPathTick()
 			const Vector *cb = B->GetCenter();
 			A->GetClosestPointOnArea(cb, &pa);
 			B->GetClosestPointOnArea(&pa, &pb);
-			climb = pb.z - pa.z > 20.0f && pb.z - pa.z <= 56.0f;
+			float rise = pb.z - pa.z;
+			// (Death Race: the real floors either side, a little into each - an area's plane can run under a stair's stringer, and
+			// jailbreak_b2's runners "walked" from the floor into the stringer's side, 27 up, the round long)
+			Vector upOn;
+			bool realClimb = false;
+			if (LsDraceOn())
+			{
+				Vector2D dd = (*cb - *A->GetCenter()).Make2D();
+				dd = dd.IsLengthGreaterThan(1.0f) ? dd.Normalize() : Vector2D(1, 0);
+				float gza, gzb;
+				Vector gn;
+				if (GroundBelow(Vector(pa.x - dd.x * 4.0f, pa.y - dd.y * 4.0f, pa.z + 30.0f), 60.0f, &gza, &gn)
+					&& GroundBelow(Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, pb.z + 60.0f), 90.0f, &gzb, &gn))
+				{
+					float r2 = gzb - Q_min(gza, GetFeetZ() + 2.0f);
+					if (r2 > rise && r2 > 20.0f)
+					{
+						realClimb = true;
+						upOn = Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, gzb);
+					}
+					rise = Q_max(rise, r2);
+				}
+			}
+			climb = rise > 20.0f && rise <= 56.0f;
 			if (!climb)
 				continue;
+			// (Death Race: a ledge only the real floor shows - the nav's own jump search reads the plane, and lands back where it
+			// stood: up to the edge, then a jump straight onto it, the way held, tucked for a high one)
+			if (realClimb && (pev->flags & FL_ONGROUND) && Q_fabs(GetFeetZ() - pa.z) < 30.0f)
+			{
+				Vector2D to = (upOn - pev->origin).Make2D();
+				float tl = to.Length();
+				if (tl > 1.0f && tl < 240.0f)
+				{
+					Vector2D dir = to / tl;
+					// (square to it: from straight back off the edge, not sliding along its face)
+					Vector edgeAt(upOn.x - dir.x * 34.0f, upOn.y - dir.y * 34.0f, pev->origin.z);
+					if ((pev->origin - edgeAt).Make2D().IsLengthGreaterThan(14.0f) && tl > 40.0f)
+					{
+						LsSteer(edgeAt);
+						r.goalBy = "up to the ledge"; r.goalByAt = now;
+						LsWhy("drace: to the ledge it jumps up");
+						return;
+					}
+					if (now - r.climbJumpAt > 1.0f)
+					{
+						r.climbJumpAt = now;
+						r.blockDir = dir;
+						r.blockUntil = now + 0.7f;
+						r.lowClimbAt = now;
+						if (rise > 36.0f)
+							r.duckUntil = now + 0.8f;
+						if (cv_bot_ls_trace.value > 0.0f)
+						{
+							char note[96];
+							Q_snprintf(note, sizeof(note), "drace: jumps up onto a ledge %.0f up at %.0f %.0f", rise, upOn.x, upOn.y);
+							LsTraceNote(note);
+						}
+					}
+					LsSteer(upOn);
+					r.goalBy = "onto the ledge"; r.goalByAt = now;
+					return;
+				}
+			}
 		}
 		// (Death Race: out of a pool - swum up and climbed out, LsSwimDrive - not a jump from the bottom)
 		if (LsDraceOn() && LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)) && LsDraceWaterTop(*A->GetCenter() + Vector(0, 0, 4.0f)) > A->GetCenter()->z + 30.0f)
 			continue;
-		// (Death Race: a ladder link - walked into at its foot, then up it looking at its top)
-		{
-			int la = Index(A), lb = Index(B);
-			for (const LadderLink &ll : s_ladders)
-				if (ll.from == la && ll.to == lb)
-				{
-					if (pev->movetype == MOVETYPE_FLY)
-					{
-						r.gapArmed = false;
-						Vector top = ll.top;
-						LsSteer(top);
-						SetLookAt("Loner-Strike: up the ladder", &top, PRIORITY_HIGH, 0.3f);
-						LsWhy("drace: up the ladder");
-						return;
-					}
-					if ((pev->origin - ll.foot).Make2D().IsLengthLessThan(300.0f))
-					{
-						r.landing = ll.foot;
-						r.gapArmed = true;
-						r.tele = true;
-						r.hopSpeed = 0.0f;
-						r.climb = false;
-						r.armedAt = now;
-						r.jumpedAt = -9.0f;
-						LsSteer(ll.foot);
-						LsWhy("drace: to the ladder");
-						return;
-					}
-					break;
-				}
-		}
 		// (Death Race: a push link - walked into at its middle, straight; in the air on it, the push's own flight)
 		{
 			int pa = Index(A), pb = Index(B);
@@ -9806,6 +12701,7 @@ void CCSBot::LsDrPathTick()
 		}
 		// (a shut door across the jump's way - a gap link learned with the door open, jigsaw2's from its walkway start over
 		// door1: runners jumped into the shut door again and again. Its button or a wait, as for any door on the way)
+		if (!LsDraceOn() || (pev->origin - takeoff).Make2D().IsLengthLessThan(250.0f))
 		{
 			TraceResult dt;
 			Vector a(takeoff.x, takeoff.y, A->GetZ(&takeoff) + HalfHumanHeight + 4.0f), b(land.x, land.y, land.z + HalfHumanHeight + 4.0f);
@@ -9855,18 +12751,109 @@ void CCSBot::LsDrPathTick()
 			bool floorAll = true;
 			Vector2D tl = (land - takeoff).Make2D();
 			float tlen = tl.Length();
+			// (Death Race: a walk's floor rises a step at a time from where the runner stands - not a ledge more than a step up on
+			// the way: jailbreak_b2's area at its staircase's foot runs from the floor onto the stringer, its plane a step under
+			// the treads, and the runners on the floor half "walked" into the stringer's side for whole rounds)
+			float prevZ = GetFeetZ();
+			if (LsDraceOn())
+			{
+				float gz0;
+				Vector gn0;
+				if ((pev->origin - takeoff).Make2D().IsLengthGreaterThan(48.0f) && GroundBelow(Vector(takeoff.x, takeoff.y, A->GetZ(&takeoff) + HalfHumanHeight), HalfHumanHeight + 40.0f, &gz0, &gn0))
+					prevZ = gz0;
+			}
 			for (float a2 = 8.0f; a2 < tlen && floorAll; a2 += 8.0f)
 			{
 				Vector q(takeoff.x + tl.x / tlen * a2, takeoff.y + tl.y / tlen * a2, A->GetZ(&takeoff) + HalfHumanHeight);
 				float gz;
 				Vector gn;
-				if (!GroundBelow(q, HalfHumanHeight + StepHeight + 8.0f, &gz, &gn) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+				edict_t *gh = nullptr;
+				if (!GroundBelow(q, HalfHumanHeight + StepHeight + 8.0f, &gz, &gn, &gh) || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
 					floorAll = false;
+				else if (LsDraceOn() && (!gh || FNullEnt(gh) || gh == INDEXENT(0) || FClassnameIs(VARS(gh), "func_wall")))
+				{
+					// (a ledge of the map's own on the way - not a door, a button, a crate: a climb)
+					if (gz - prevZ > StepHeight + 2.0f && (pev->origin - takeoff).Make2D().IsLengthLessThan(200.0f))
+						floorAll = false;
+					prevZ = gz;
+				}
 			}
 			if (floorAll && tlen > 1.0f)
 			{
 				LsDrNoArm(this, r, "floor all across", A, B);
 				continue;
+			}
+		}
+		// (Death Race: stairs up more than a step between two areas - a step at a time all the way, a body standing on each one, on the
+		// straight line or one beside it: walked, along that line. jailbreak_b2's flights have a rail up each side and the areas'
+		// middles in line with the rail's edge - runners jumped the "gap", hit the rail, came down on the first tread and backed off
+		// to jump again, the round long)
+		if (LsDraceOn() && land.z - A->GetZ(&takeoff) >= StepHeight && land.z - A->GetZ(&takeoff) < 120.0f && (pev->flags & FL_ONGROUND))
+		{
+			Vector2D tl = (land - takeoff).Make2D();
+			float tlen = tl.Length();
+			Vector2D dir2 = tlen > 1.0f ? tl / tlen : Vector2D(1, 0), perp(-dir2.y, dir2.x);
+			auto stairs = [&](float o) {
+				float prevZ = A->GetZ(&takeoff);
+				for (float a2 = 0.0f; a2 <= tlen + 0.1f; a2 += 6.0f)
+				{
+					Vector q(takeoff.x + dir2.x * a2 + perp.x * o, takeoff.y + dir2.y * a2 + perp.y * o, prevZ + StepHeight + HalfHumanHeight + 2.0f);
+					float gz;
+					Vector gn;
+					if (!GroundBelow(q, HalfHumanHeight + 2.0f * StepHeight + 6.0f, &gz, &gn) || gn.z < 0.7f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+						return false;
+					if (gz - prevZ > StepHeight + 1.0f || prevZ - gz > StepHeight + 1.0f)
+						return false;
+					// (a body there - stepped up onto the next tread when it's that close to its riser)
+					bool fits = false;
+					for (float up = 1.0f; up <= StepHeight + 2.0f && !fits; up += 4.0f)
+					{
+						TraceResult ht;
+						Vector body(q.x, q.y, gz + HalfHumanHeight + up);
+						UTIL_TraceHull(body, body, ignore_monsters, human_hull, ENT(pev), &ht);
+						fits = !ht.fStartSolid && !ht.fAllSolid;
+					}
+					if (!fits)
+						return false;
+					prevZ = gz;
+				}
+				return Q_fabs(prevZ - land.z) <= StepHeight + 2.0f;
+			};
+			if (r.stairA != A || r.stairB != B || now - r.stairAt > 1.0f || now < r.stairAt)
+			{
+				r.stairA = A;
+				r.stairB = B;
+				r.stairAt = now;
+				r.stairOk = false;
+				r.stairO = 0.0f;
+				for (float o = 0.0f; o <= 40.0f && !r.stairOk; o += 8.0f)
+				{
+					if (stairs(o))
+					{
+						r.stairOk = true;
+						r.stairO = o;
+					}
+					else if (o > 0.0f && stairs(-o))
+					{
+						r.stairOk = true;
+						r.stairO = -o;
+					}
+				}
+			}
+			if (r.stairOk)
+			{
+				// (onto the line, then up it to the far end)
+				Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
+				float along = DotProduct(rel, dir2), across = DotProduct(rel, perp);
+				Vector aim;
+				if (Q_fabs(across - r.stairO) > 6.0f && along < 12.0f)
+					aim = Vector(takeoff.x + perp.x * r.stairO - dir2.x * 4.0f, takeoff.y + perp.y * r.stairO - dir2.y * 4.0f, pev->origin.z);
+				else
+					aim = Vector(land.x + perp.x * r.stairO + dir2.x * 16.0f, land.y + perp.y * r.stairO + dir2.y * 16.0f, land.z);
+				LsSteer(aim);
+				r.goalBy = "up the stairs"; r.goalByAt = now;
+				LsDrNoArm(this, r, "stairs", A, B);
+				return;
 			}
 		}
 		// (a crack narrower than a body, at about the same height - a doorway's threshold between two floors: walked over, not
@@ -10074,6 +13061,51 @@ void CCSBot::LsDrPathTick()
 				if (mineAlong < 72.0f)
 					LsSteer(pev->origin - Vector(d.x * 48.0f, d.y * 48.0f, 0.0f));
 				return;
+			}
+		}
+		// (Death Race: the line from takeoff to landing blocked for a body where a line beside it isn't - jailbreak_b2's flights have
+		// a rail up their middle, on the line between its step areas' middles: runners pushed into it the round long. Over the
+		// nearest clear line beside it, both ends moved)
+		if (LsDraceOn())
+		{
+			float zT = A->GetZ(&takeoff), zL = land.z;
+			Vector2D perp(-d.y, d.x);
+			auto lineClear = [&](float o) {
+				Vector t(takeoff.x + perp.x * o, takeoff.y + perp.y * o, zT), l(land.x + perp.x * o, land.y + perp.y * o, zL);
+				float gz;
+				Vector gn;
+				if (o != 0.0f && (!GroundBelow(Vector(t.x, t.y, zT + 30.0f), 50.0f, &gz, &gn) || Q_fabs(gz - zT) > StepHeight
+					|| !GroundBelow(Vector(l.x, l.y, zL + 30.0f), 50.0f, &gz, &gn) || Q_fabs(gz - zL) > StepHeight))
+					return false;
+				Vector back(t.x - d.x * 24.0f, t.y - d.y * 24.0f, zT);
+				const int parts = 4;
+				for (int k = 0; k < parts; k++)
+				{
+					float f0 = float(k) / parts, f1 = float(k + 1) / parts;
+					Vector a = back + (l - back) * f0, b = back + (l - back) * f1;
+					float z = Q_max(a.z, b.z) + HalfHumanHeight + 3.0f;
+					TraceResult tr;
+					UTIL_TraceHull(Vector(a.x, a.y, z), Vector(b.x, b.y, z), ignore_monsters, human_hull, ENT(pev), &tr);
+					if (tr.fStartSolid || (tr.flFraction < 1.0f && !(tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateOf(tr.pHit) >= 0)))
+						return false;
+				}
+				return true;
+			};
+			// (worked out once a second for the link it's on)
+			if (r.shiftA != A || r.shiftB != B || now - r.shiftAt > 1.0f || now < r.shiftAt)
+			{
+				r.shiftA = A;
+				r.shiftB = B;
+				r.shiftAt = now;
+				r.shiftO = 0.0f;
+				if (!lineClear(0.0f))
+					for (float o = 8.0f; o <= 48.0f && r.shiftO == 0.0f; o += 8.0f)
+						r.shiftO = lineClear(o) ? o : (lineClear(-o) ? -o : 0.0f);
+			}
+			if (r.shiftO != 0.0f)
+			{
+				takeoff.x += perp.x * r.shiftO; takeoff.y += perp.y * r.shiftO;
+				land.x += perp.x * r.shiftO; land.y += perp.y * r.shiftO;
 			}
 		}
 		if (LsDraceOn() && cv_bot_ls_trace.value > 0.0f && ((r.landing - land).IsLengthGreaterThan(8.0f) || now - r.armedAt > 1.0f))
@@ -10447,6 +13479,10 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		return;
 	if (!(bot->pev->flags & FL_ONGROUND) || (*buttons & IN_JUMP) || bot->pev->movetype == MOVETYPE_FLY || bot->pev->waterlevel >= 2)
 		return;
+	if (LsDraceOn() && gpGlobals->time < s_run[bot->entindex()].leapCtlUntil)
+		return;	// (a godmode crate leap: off the edge on purpose)
+	if (LsDraceOn() && gpGlobals->time < s_run[bot->entindex()].surfUntil)
+		return;	// (a surf climb: onto the ramp on purpose)
 	edict_t *gEnt = bot->pev->groundentity;
 	if (gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f))
 		return;	// (a moving floor: the ride's own rules)
@@ -10507,6 +13543,14 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		float z;
 		Vector n;
 		bool burns = false;
+		// (Death Race: a wall there, not an edge: the point ahead inside a pillar or a cell's wall reads as no floor under it -
+		// jailbreak_b2's runners stood the round in their cell doors "held at an edge" by the post beside them)
+		{
+			TraceResult wt;
+			UTIL_TraceLine(bot->pev->origin, q, ignore_monsters, dont_ignore_glass, bot->edict(), &wt);
+			if (LsDraceOn() && (wt.fStartSolid || wt.flFraction < 1.0f) && !(wt.pHit && !FNullEnt(wt.pHit) && LsDraceCrateOf(wt.pHit) >= 0))
+				continue;
+		}
 		// (Death Race: a crate is no floor - it breaks at the touch; toronto's big room has a speed crate standing out over its
 		// pit's edge, and the runners stepped onto it and fell with it. What holds is what's under it)
 		// (Death Race: a ducked body's feet are 18 under its middle, not 36 - toronto's runner at its big room's column corner, ducked
@@ -10997,7 +14041,46 @@ void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigne
 
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
+	if (LsDraceOn() && LsRideBusy(bot))
+		return;	// (a ride's moves: LsRideDrive)
+	// (tests: why a runner is ducked - trace 2)
+	if (cv_bot_ls_trace.value > 1.0f && LsDraceOn() && bot->IsBot() && bot->m_iTeam == CT && (*buttons & IN_DUCK))
+	{
+		static float s_duckNoteAt[MAX_CLIENTS + 1];
+		int ix = bot->entindex();
+		if (ix >= 1 && ix <= MAX_CLIENTS && gpGlobals->time - s_duckNoteAt[ix] > 1.0f)
+		{
+			s_duckNoteAt[ix] = gpGlobals->time;
+			const LsDr::Runner &rr = LsDr::s_run[ix];
+			char note[128];
+			Q_snprintf(note, sizeof(note), "drace: ducked (duckUntil %d, crouching %d, crouch-walk %d, area crouch %d)", int(gpGlobals->time < rr.duckUntil),
+				int(static_cast<CCSBot *>(bot)->IsCrouching()), 0,
+				static_cast<CCSBot *>(bot)->GetLastKnownArea() ? int(static_cast<CCSBot *>(bot)->GetLastKnownArea()->GetAttributes() & NAV_CROUCH) : -1);
+			static_cast<CCSBot *>(bot)->LsTraceNote(note);
+		}
+	}
 	LsDrDriveKeys(bot, forward, strafe, buttons);
+	// (Death Race: no jump toward a death crate close ahead that isn't an armed jump's own - a jump can't be steered off it in the
+	// air: jailbreak_b2's runners jumped at the uzi crate by its lift's doorway and came down on the death crate past it, three
+	// leaders in three runs)
+	if (LsDraceOn() && bot->m_iTeam == CT && (*buttons & IN_JUMP) && (bot->pev->flags & FL_ONGROUND))
+	{
+		bool LsDrHurdleOn(int idx);
+		const Runner &rj = s_run[bot->entindex()];
+		float t = gpGlobals->time;
+		bool own = (rj.gapArmed && t - rj.armedAt < 0.4f) || LsDrHurdleOn(bot->entindex()) || t < rj.slimeArmedUntil || t - rj.climbJumpAt < 0.15f;
+		Vector2D v = bot->pev->velocity.Make2D();
+		if (!own && v.IsLengthGreaterThan(60.0f))
+		{
+			Vector2D dir = v.Normalize();
+			float feet = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+			bool near = false;
+			for (float a = 16.0f; a <= 96.0f && !near; a += 16.0f)
+				near = LsDraceNearDeath(Vector(bot->pev->origin.x + dir.x * a, bot->pev->origin.y + dir.y * a, feet), 2.0f);
+			if (near)
+				*buttons &= ~IN_JUMP;
+		}
+	}
 	LsDrEdgeGuard(bot, forward, strafe, buttons);
 	int idx = bot->entindex();
 	if (idx >= 1 && idx <= MAX_CLIENTS)
@@ -11117,11 +14200,42 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
 		}
 	}
+	if (bot->pev->movetype == MOVETYPE_FLY)
+		r.ladderOffAt = now;
+	// (Death Race: a godmode leap's run - the push the world's way, the eyes on the crate; its own jump and duck kept)
+	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && ground)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		float wx = r.leapDir.x * 250.0f, wy = r.leapDir.y * 250.0f;
+		*forward = wx * c + wy * sn;
+		*strafe = wx * sn - wy * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+	}
+	// (Death Race: a surf climb - the push held into the ramp, the world's way, whatever the eyes do; nothing else)
+	if (LsDraceOn() && now < r.surfUntil)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		float wx = r.surfDir.x * 250.0f, wy = r.surfDir.y * 250.0f;
+		*forward = wx * c + wy * sn;
+		*strafe = wx * sn - wy * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+		if (cv_bot_ls_trace.value > 0.0f && now - r.surfNoteAt >= 0.25f)
+		{
+			r.surfNoteAt = now;
+			CONSOLE_ECHO("ls_dr surf #%d: %.2f s left, at %.0f %.0f %.1f vel %.0f %.0f %.0f %s\n", idx, r.surfUntil - now, bot->pev->origin.x, bot->pev->origin.y,
+				bot->pev->origin.z, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z, ground ? "ground" : "air");
+		}
+		return;
+	}
 	// (Death Race: a jump key from anything but this code's own jumps - the stock look-ahead, a stuck wiggle - let go of where the
 	// way it goes comes down on a hurting floor or into slime: toronto's runners on a pad's lip took it into the acid)
 	// (in the air too: a key pressed just before landing jumps as the feet touch - toronto's runner came down on its bank's edge at 174
 	// and the stock jump went with it into the acid, N3)
-	if (LsDraceOn() && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f && bot->pev->movetype != MOVETYPE_FLY && bot->pev->waterlevel < 2)
+	if (LsDraceOn() && bot->m_iTeam == CT && (*buttons & IN_JUMP) && now - r.jumpedAt > 0.1f && now - r.lowClimbAt > 0.1f && bot->pev->movetype != MOVETYPE_FLY && bot->pev->waterlevel < 2 && now >= r.leapCtlUntil)
 	{
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0);
 		// (the way it moves, the way it faces, and all round it close by: a jump on the spot at a lip drifts - toronto's runners
@@ -11181,11 +14295,43 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				r.slowSince = now;
 			if (now - r.slowSince > 0.3f)
 			{
-				Vector2D u = wish / wl;
 				Vector o = bot->pev->origin;
 				float feet = o.z - HalfHumanHeight;
+				// (the way it's pushing, and - Death Race - the way to the path's next point up a step or more: a runner slides
+				// along a face toward the path's look-ahead with the point it must climb to straight across the face - jailbreak_b2's
+				// staircase stringer, pushed along the round long)
+				Vector2D dirs[4];
+				int nd = 0;
+				dirs[nd++] = wish / wl;
+				if (LsDraceOn())
+				{
+					CCSBot *cb = static_cast<CCSBot *>(bot);
+					for (int k = cb->LsPathIndex(); k < cb->LsPathLength() && k <= cb->LsPathIndex() + 2 && nd < 4; k++)
+					{
+						Vector pp = cb->LsPathPos(k);
+						Vector2D dd = (pp - o).Make2D();
+						float dl = dd.Length();
+						if (dl > 4.0f && dl < 140.0f && pp.z - feet > StepHeight && pp.z - feet <= 60.0f)
+							dirs[nd++] = dd / dl;
+					}
+				}
+				for (int di = 0; di < nd; di++)
+				{
+				Vector2D u = dirs[di];
 				TraceResult tb;
 				UTIL_TraceHull(o, Vector(o.x + u.x * 20.0f, o.y + u.y * 20.0f, o.z), ignore_monsters, human_hull, bot->edict(), &tb);
+				if (cv_bot_ls_trace.value > 1.0f && LsDraceOn())
+				{
+					static float s_blockNoteAt[MAX_CLIENTS + 1];
+					int bi = bot->entindex();
+					if (bi >= 1 && bi <= MAX_CLIENTS && now - s_blockNoteAt[bi] > 1.0f)
+					{
+						s_blockNoteAt[bi] = now;
+						char note[128];
+						Q_snprintf(note, sizeof(note), "drace: block check, wish %.0f %.0f, ahead frac %.2f start %d", u.x, u.y, tb.flFraction, int(tb.fStartSolid));
+						static_cast<CCSBot *>(bot)->LsTraceNote(note);
+					}
+				}
 				if (tb.flFraction < 1.0f && !tb.fStartSolid)
 				{
 					for (float a : { 24.0f, 36.0f })
@@ -11195,19 +14341,45 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						Vector q(o.x + u.x * a, o.y + u.y * a, feet + 64.0f);
 						if (UTIL_PointContents(q) == CONTENTS_SOLID || !GroundBelow(q, 64.0f, &z, &n) || n.z < 0.7f)
 							continue;
+						// (Death Race: where a body comes to rest there, not a point's floor - jailbreak_b2's staircase has its stringer
+						// a step below the treads beside it, and a body landing on the one rests on the other)
+						if (LsDraceOn())
+						{
+							TraceResult hd;
+							UTIL_TraceHull(Vector(q.x, q.y, feet + 64.0f + 19.0f), Vector(q.x, q.y, z + 19.0f), ignore_monsters, head_hull, bot->edict(), &hd);
+							if (!hd.fStartSolid && hd.flFraction < 1.0f)
+								z = hd.vecEndPos.z - 19.0f;
+						}
 						float up = z - feet;
+						if (cv_bot_ls_trace.value > 1.0f && LsDraceOn())
+						{
+							char note[128];
+							Q_snprintf(note, sizeof(note), "drace: block at %.0f %.0f, up %.0f", q.x, q.y, up);
+							static_cast<CCSBot *>(bot)->LsTraceNote(note);
+						}
 						if (up < StepHeight + 1.0f || up > 60.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 							continue;
 						TraceResult tr;
 						Vector top(q.x, q.y, z + 18.0f + 1.0f);
 						UTIL_TraceHull(top, top, ignore_monsters, head_hull, bot->edict(), &tr);
 						if (tr.fStartSolid || tr.fAllSolid)
-							continue;
+						{
+							// (a unit or two higher where the floor's uneven under the hull)
+							top.z += 3.0f;
+							UTIL_TraceHull(top, top, ignore_monsters, head_hull, bot->edict(), &tr);
+							if (!LsDraceOn() || tr.fStartSolid || tr.fAllSolid)
+								continue;
+						}
 						*buttons |= IN_JUMP;
 						if (up > 40.0f)
 							r.duckUntil = now + 0.7f;
 						r.lowClimbAt = now;
 						r.slowSince = -9.0f;
+						if (LsDraceOn())
+						{
+							r.blockDir = u;
+							r.blockUntil = now + 0.6f;
+						}
 						if (cv_bot_ls_trace.value > 0.0f)
 						{
 							char note[128];
@@ -11217,10 +14389,27 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						break;
 					}
 				}
+				if (now - r.lowClimbAt < 0.01f)
+					break;	// (jumped)
+				}
 			}
 		}
 		else
 			r.slowSince = -9.0f;
+	}
+	// (Death Race: a jump up onto a ledge the path climbs - pressed once, on the ground)
+	if (LsDraceOn() && now - r.climbJumpAt < 0.12f && ground && bot->m_iTeam == CT)
+		*buttons |= IN_JUMP;
+	// (Death Race: through a jump onto a block, the way onto it held)
+	if (LsDraceOn() && now < r.blockUntil && bot->m_iTeam == CT)
+	{
+		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
+		float wx = r.blockDir.x * 250.0f, wy = r.blockDir.y * 250.0f;
+		*forward = wx * c + wy * sn;
+		*strafe = wx * sn - wy * c;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
 	}
 	edict_t *gEnt = bot->pev->groundentity;
 	bool movingFloor = gEnt && !FNullEnt(gEnt) && gEnt != INDEXENT(0) && (VARS(gEnt)->avelocity.Length() > 1.0f || VARS(gEnt)->velocity.Length() > 1.0f);
@@ -11529,7 +14718,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				r.stallAt = o;
 				r.stallLand = r.landing;
 			}
-			else if (now - r.stallSince > r.stallPatience)
+			else if (now - r.stallSince > r.stallPatience && !(LsDraceOn() && now - r.crateWayAt < 3.0f))	// (not onto death crates)
 			{
 				r.goForItUntil = now + 2.5f;
 				r.stallSince = now;
@@ -11768,6 +14957,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						&& toEdge < 4.0f + speed * speed / 1600.0f)
 						paced = true;
 					landRefused = !paced;
+					if (!paced && s_hopWhy && Q_strstr(s_hopWhy, "death crate"))
+						r.crateWayAt = now;
 					if (!paced && cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
 					{
 						r.edgeNoteAt = now;
@@ -11856,6 +15047,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			{
 				float sp2 = bot->pev->velocity.Make2D().Length();
 				float stopIn = 8.0f + sp2 * sp2 / 1600.0f;
+				// (Death Race: a drop down among death crates - its landing within 64 of one: come at its lip at a pace it can stop from,
+				// not a full run - the landing check refuses some of them only 16 from the lip, and at 250 calle's skilled runners slid off
+				// the ledge over its crate field onto them, b104)
+				if (LsDraceOn() && !r.slimeJump && !r.climb && !r.hurdle && r.landing.z < bot->pev->origin.z - HalfHumanHeight - 40.0f
+					&& toEdge > 0.0f && toEdge < 140.0f && sp2 > 150.0f && LsDraceNearDeath(r.landing, 64.0f))
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.1f);
 				bool onPace = r.hopSpeed > 0.0f ? speed > 0.6f * r.hopSpeed : speed > (pastArea ? 110.0f : 190.0f);	// (from the real lip: a short run's pace)
 				// (Death Race, a hop onto a small block: within a sixth of its pace, as the takeoff wants it - "on pace" at 125 for 180,
 				// toronto's runner wasn't braked, was refused 8 from the pad's lip and walked into the acid, M7)
@@ -11899,6 +15096,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				float creepIn = 4.0f + sp2 * sp2 / 1600.0f + speed * 0.034f;
 				bool creep = LsDraceOn() && landRefused && !r.slimeJump && sp2 > 8.0f && speed > 4.0f && toEdge < creepIn;
 				if (!onPace && !r.climb && ((sp2 > 60.0f && speed > 40.0f && toEdge < stopIn) || creep) && toEdge > -20.0f)
+					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
+				// (a drop with death crates on the way down, refused a moment ago: stopped from well back, not slid off the lip at a run -
+				// toronto's start walkway ends over a lane of them, six of nine crate deaths on b98)
+				// (and judged from that far out the first time too, not only in the takeoff window: refused at 20 from the lip at 250, the
+				// runner can't stop - toronto's walkway, b100)
+				if (LsDraceOn() && !r.slimeJump && !r.climb && !r.hurdle && r.landing.z < bot->pev->origin.z - HalfHumanHeight - 40.0f && toEdge < stopIn + 40.0f && toEdge > 0.0f && speed > 30.0f && now - r.crateWayAt >= 0.2f)	// (a drop: down among them)
+				{
+					if (!DraceHopLands(bot, r) && s_hopWhy && Q_strstr(s_hopWhy, "death crate"))
+						r.crateWayAt = now;
+				}
+				if (LsDraceOn() && now - r.crateWayAt < 3.0f && toEdge < stopIn + 32.0f && toEdge > -20.0f && speed > 30.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
 			}
 		}
@@ -11951,6 +15159,55 @@ void LsDrCommand()
 		DeadlyHurts(s_learnHurts);
 		CONSOLE_ECHO("ls_dr gap from %.0f %.0f %.0f dir %d:\n", p.x, p.y, p.z, Q_atoi(CMD_ARGV(5)));
 		GapJumpAt(p, Q_atoi(CMD_ARGV(5)) & 3, true, &land, &n, true);
+		return;
+	}
+	// ls_dr bodylink <from area> <to area>: Death Race's body check of that link, each try along it
+	// ls_dr surftest <bot index> <x> <y> <z> <dir x> <dir y> <secs>: puts a bot there at rest and holds its push that way, the world's
+	// way, logging where it goes (a test of the surf climb on a steep ramp: badday's finish)
+	if (CMD_ARGC() >= 9 && FStrEq(CMD_ARGV(1), "surftest"))
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(Q_atoi(CMD_ARGV(2)));
+		if (!p || !p->IsBot() || !p->IsAlive())
+			return;
+		Vector at(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		Vector2D d(Q_atof(CMD_ARGV(6)), Q_atof(CMD_ARGV(7)));
+		UTIL_SetOrigin(p->pev, at);
+		p->pev->velocity = Vector(0, 0, 0);
+		Runner &r = s_run[p->entindex()];
+		r.surfDir = d.IsLengthGreaterThan(0.01f) ? d.Normalize() : Vector2D(1, 0);
+		r.surfUntil = gpGlobals->time + Q_atof(CMD_ARGV(8));
+		CONSOLE_ECHO("ls_dr surftest #%d from %.0f %.0f %.0f pushing %.2f %.2f\n", p->entindex(), at.x, at.y, at.z, r.surfDir.x, r.surfDir.y);
+		return;
+	}
+	if (CMD_ARGC() >= 2 && FStrEq(CMD_ARGV(1), "doors"))
+	{
+		for (size_t k = 0; k < s_doorLinks.size(); k++)
+		{
+			const DoorLink &dl = s_doorLinks[k];
+			CBaseEntity *pDoor = dl.door;
+			Vector through;
+			bool duck = false;
+			bool gap = DoorGap(int(k), dl.at + Vector(0, 0, 40.0f), &through, &duck);
+			CONSOLE_ECHO("ls_dr door %d: '%s' %s at %.0f %.0f %.0f, areas #%u -> #%u, state %d, shut %d, gap %d%s, trap %d\n", int(k),
+				pDoor ? STRING(pDoor->pev->targetname) : "-", pDoor ? STRING(pDoor->pev->classname) : "-", dl.at.x, dl.at.y, dl.at.z,
+				dl.from >= 0 ? s_areas[dl.from]->GetID() : 0, dl.to >= 0 ? s_areas[dl.to]->GetID() : 0,
+				pDoor ? int(static_cast<CBaseToggle *>(pDoor)->m_toggle_state) : -1, int(DoorShut(dl)), int(gap), duck ? " ducked" : "", dl.trap);
+		}
+		return;
+	}
+	if (CMD_ARGC() >= 4 && FStrEq(CMD_ARGV(1), "bodylink"))
+	{
+		CNavArea *A = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(2))), *B = TheNavAreaGrid.GetNavAreaByID(Q_atoi(CMD_ARGV(3)));
+		if (!A || !B)
+			return;
+		Vector la, lb;
+		float rm = 0.0f;
+		bool sep = false;
+		DraceRoomRead();
+		LsDraceCratesSolid(false);
+		int v = DraceBodyLink(A, B, &la, &lb, &rm, &sep, true);
+		LsDraceCratesSolid(true);
+		CONSOLE_ECHO("ls_dr bodylink #%d -> #%d: %d (separated %d), lane %.0f %.0f -> %.0f %.0f room %.0f\n", A->GetID(), B->GetID(), v, int(sep), la.x, la.y, lb.x, lb.y, rm);
 		return;
 	}
 	// ls_dr hull <x0> <y0> <x1> <y1> <feet z> [step]: rows of y, '.' stands, 'd' only ducked, '#' neither (feet at z, or up to 20 over)
@@ -12519,6 +15776,10 @@ void LsDraceCommand()
 		CBaseEntity *pEnt = G.ent;
 		CONSOLE_ECHO("  gate %d: %s '%s' at %.0f %.0f %.0f, %.0f units along, %s, %s\n", int(g), pEnt ? STRING(pEnt->pev->classname) : "?", pEnt ? STRING(pEnt->pev->targetname) : "?",
 			G.mid.x, G.mid.y, G.mid.z, G.prog, G.trap >= 0 ? "opened by a button" : "no button opens it", GateShut(G) ? "shut" : "open");
+		if (pEnt)
+			CONSOLE_ECHO("    now %.0f %.0f %.0f .. %.0f %.0f %.0f, origin %.0f %.0f %.0f, angles %.0f %.0f %.0f\n", pEnt->pev->absmin.x, pEnt->pev->absmin.y, pEnt->pev->absmin.z,
+				pEnt->pev->absmax.x, pEnt->pev->absmax.y, pEnt->pev->absmax.z, pEnt->pev->origin.x, pEnt->pev->origin.y, pEnt->pev->origin.z,
+				pEnt->pev->angles.x, pEnt->pev->angles.y, pEnt->pev->angles.z);
 	}
 	int live = 0;
 	for (const CrateLink &l : s_crateLinks)
@@ -12554,6 +15815,8 @@ bool LsDrHurdleOn(int idx)
 		return false;
 	const Runner &r = s_run[idx];
 	float now = gpGlobals->time;
+	if (r.godLeap >= 0 && now - r.godLeapAt < 3.0f)
+		return true;	// (a leap through a godmode crate: the leap's own line)
 	return r.hurdle && (now - r.armedAt < 0.4f || now - r.jumpedAt < 1.2f);
 }
 
@@ -12597,6 +15860,8 @@ float LsDrSqueezeRoom(int idx)
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return -1.0f;
 	const Runner &r = s_run[idx];
+	if (gpGlobals->time < r.doorRoomUntil)
+		return Q_max(0.5f, r.doorRoom);
 	if (r.sqLink < 0 || size_t(r.sqLink) >= s_squeezes.size() || gpGlobals->time - r.armedAt > 0.4f || s_navLoads != g_lsNavLoads)
 		return -1.0f;
 	// (on its way to the lane's mouth, not in it yet: the full margin - a runner coming back from an uzi crate cut

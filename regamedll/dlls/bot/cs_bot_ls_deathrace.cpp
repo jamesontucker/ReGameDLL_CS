@@ -522,6 +522,15 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		return;
 	if (LsDraceGodLeft(bot) > 1.0f)
 		return;	// (godmode: they're nothing)
+	bool LsRideBusy(CBasePlayer *bot);
+	if (LsRideBusy(bot))
+	{
+		// (on the lift itself: the ride code's moves. Walking to it or waiting by it, the death crates are kept clear of as ever -
+		// jailbreak_b2's lift has one in its doorway, and runners walked to the lift's stop straight into it)
+		edict_t *g = bot->pev->groundentity;
+		if (!(bot->pev->flags & FL_ONGROUND) || (g && !FNullEnt(g) && g != INDEXENT(0) && !LsDraceCrateEnt(VARS(g))))
+			return;
+	}
 	bool LsDrHurdleOn(int idx);
 	if (LsDrHurdleOn(bot->entindex()))
 		return;	// (a duck-jump over them: the jump's own line)
@@ -865,6 +874,24 @@ static void LsDraceSum(const char *why)
 			(int(k) < half ? fp : tp) += order[k].second;
 			(int(k) < n3 ? f3 : r3) += order[k].second;
 		}
+		// (and by aggression - the personality's recklessness: calm under 0.35, reckless 0.65 up)
+		{
+			int an[3] = { 0, 0, 0 }, ap[3] = { 0, 0, 0 }, ad[3] = { 0, 0, 0 };
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *p = UTIL_PlayerByIndex(i);
+				if (!p || p->m_iTeam != CT || !p->IsBot())
+					continue;
+				float ag = static_cast<CCSBot *>(p)->LsAggro();
+				int b = ag < 0.35f ? 0 : (ag < 0.65f ? 1 : 2);
+				an[b]++;
+				ap[b] += s_lsLife[i].picks;
+				ad[b] += s_lsLife[i].crateDeaths;
+			}
+			CONSOLE_ECHO("ls_drace round %d crates by aggro: calm %d bots avg %.2f deaths %d, mid %d avg %.2f deaths %d, reckless %d avg %.2f deaths %d; first three avg %.2f, the rest avg %.2f\n",
+				R.number, an[0], an[0] ? float(ap[0]) / an[0] : 0.0f, ad[0], an[1], an[1] ? float(ap[1]) / an[1] : 0.0f, ad[1], an[2], an[2] ? float(ap[2]) / an[2] : 0.0f, ad[2],
+				n3 ? float(f3) / n3 : 0.0f, int(order.size()) - n3 ? float(r3) / (int(order.size()) - n3) : 0.0f);
+		}
 		CONSOLE_ECHO("ls_drace round %d crates by skill: top %d bots avg %.2f deaths %d, mid %d avg %.2f deaths %d, low %d avg %.2f deaths %d; front half avg %.2f, back half avg %.2f; first three avg %.2f, the rest avg %.2f\n",
 			R.number, bn[0], bn[0] ? float(bp[0]) / bn[0] : 0.0f, bd[0], bn[1], bn[1] ? float(bp[1]) / bn[1] : 0.0f, bd[1], bn[2], bn[2] ? float(bp[2]) / bn[2] : 0.0f, bd[2],
 			half ? float(fp) / half : 0.0f, int(order.size()) - half ? float(tp) / (int(order.size()) - half) : 0.0f,
@@ -1049,8 +1076,9 @@ void LsDraceStep()
 			{
 				R.crateDeaths++;
 				s_lsLife[i].crateDeaths++;
-				CONSOLE_ECHO("ls_drace: death crate death \"%s\" at %.0f %.0f %.0f (crate #%d at %.0f %.0f %.0f) %.1f s\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z,
-					crate, s_lsCrates[crate].mid.x, s_lsCrates[crate].mid.y, s_lsCrates[crate].mid.z, now - R.start);
+				CONSOLE_ECHO("ls_drace: death crate death \"%s\" at %.0f %.0f %.0f (crate #%d at %.0f %.0f %.0f) %.1f s, skill %.2f aggro %.2f\n", STRING(p->pev->netname), L.last.x, L.last.y, L.last.z,
+					crate, s_lsCrates[crate].mid.x, s_lsCrates[crate].mid.y, s_lsCrates[crate].mid.z, now - R.start,
+					p->IsBot() ? static_cast<CCSBot *>(p)->LsSkill() : -1.0f, p->IsBot() ? static_cast<CCSBot *>(p)->LsAggro() : -1.0f);
 				if (p->IsBot())
 					static_cast<CCSBot *>(p)->LsTraceNote(UTIL_VarArgs("drace: death crate death crate %d", crate));
 			}

@@ -519,9 +519,14 @@ static CBaseEntity *LsTouchFloorAt(CCSBot *me, const Vector &at)
 	TraceResult tr;
 	Vector a(at.x, at.y, me->GetFeetZ() + 8.0f), b(at.x, at.y, me->GetFeetZ() - 40.0f);
 	UTIL_TraceLine(a, b, ignore_monsters, me->edict(), &tr);
-	if (tr.flFraction >= 1.0f || !tr.pHit)
+	// (Death Race: a floor is under the feet: a line that starts inside the breakable is a box standing there, not a floor - Death Race's
+	// crates are touch-breakables of health 1, and its runners went ducked wherever one stood within 260 ahead: jailbreak_b2's
+	// crouched under its staircase's stringer beside the good crates at its foot)
+	if (tr.flFraction >= 1.0f || !tr.pHit || (LsDraceOn() && (tr.fStartSolid || tr.fAllSolid)))
 		return nullptr;
 	CBaseEntity *p = CBaseEntity::Instance(tr.pHit);
+	if (p && LsDraceOn() && LsDraceCrateEnt(p->pev))
+		return nullptr;	// (a crate: Death Race's own rules for them)
 	return LsTouchFloor(p) ? p : nullptr;
 }
 
