@@ -12060,6 +12060,45 @@ void CCSBot::LsDrPathTick()
 			climb = rise > 20.0f && rise <= 56.0f;
 			if (!climb)
 				continue;
+			// (Death Race: a high one with a block a step or two up beside the way - onto that first: calle's channel ends at a block 56
+			// over its floor under a low ceiling, with one 28 up beside it; jumped at straight, the runner bonked its head the round long)
+			if (realClimb && rise > 38.0f && (pev->flags & FL_ONGROUND))
+			{
+				float feetZ = GetFeetZ();
+				Vector2D dd = (*cb - *A->GetCenter()).Make2D();
+				dd = dd.IsLengthGreaterThan(1.0f) ? dd.Normalize() : Vector2D(1, 0);
+				Vector2D pp(-dd.y, dd.x);
+				float bestD = 1e9f;
+				Vector best;
+				for (float t = -32.0f; t <= 24.0f; t += 8.0f)
+					for (float l = -48.0f; l <= 48.0f; l += 8.0f)
+					{
+						Vector q(pb.x + dd.x * t + pp.x * l, pb.y + dd.y * t + pp.y * l, upOn.z + 20.0f);
+						float gz;
+						Vector gn;
+						if (!GroundBelow(q, 90.0f, &gz, &gn) || gn.z < 0.7f)
+							continue;
+						float up1 = gz - feetZ, up2 = upOn.z - gz;
+						if (up1 <= StepHeight + 2.0f || up1 > 40.0f || up2 > 40.0f || up2 < -2.0f)
+							continue;
+						TraceResult ht;
+						Vector at(q.x, q.y, gz + 18.5f);
+						UTIL_TraceHull(at, at, ignore_monsters, head_hull, nullptr, &ht);
+						if (ht.fStartSolid || ht.fAllSolid)
+							continue;
+						float dq = (pev->origin - q).Make2D().Length();
+						if (dq < bestD)
+						{
+							bestD = dq;
+							best = Vector(q.x, q.y, gz);
+						}
+					}
+				if (bestD < 1e8f)
+				{
+					rise = best.z - feetZ;
+					upOn = best;
+				}
+			}
 			// (Death Race: a ledge only the real floor shows - the nav's own jump search reads the plane, and lands back where it
 			// stood: up to the edge, then a jump straight onto it, the way held, tucked for a high one)
 			if (realClimb && (pev->flags & FL_ONGROUND) && Q_fabs(GetFeetZ() - pa.z) < 30.0f)
@@ -12084,7 +12123,10 @@ void CCSBot::LsDrPathTick()
 						r.blockDir = dir;
 						r.blockUntil = now + 0.7f;
 						r.lowClimbAt = now;
-						if (rise > 36.0f)
+						// (tucked for a high one, or where a standing body has no room up there - a low ceiling over it)
+						TraceResult ct;
+						UTIL_TraceHull(Vector(upOn.x, upOn.y, upOn.z + 19.0f), Vector(upOn.x, upOn.y, upOn.z + 19.0f + 40.0f), ignore_monsters, head_hull, nullptr, &ct);
+						if (rise > 36.0f || ct.fStartSolid || ct.flFraction < 1.0f)
 							r.duckUntil = now + 0.8f;
 						if (cv_bot_ls_trace.value > 0.0f)
 						{
