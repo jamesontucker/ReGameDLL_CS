@@ -780,6 +780,30 @@ int CCSBot::FindOurPositionOnPath(Vector *close, bool local) const
 bool CCSBot::IsStraightLinePathWalkable(const Vector *goal) const
 {
 // this is causing hang-up problems when crawling thru ducts/windows that drop off into rooms (they fail the "falling" check)
+	// (Loner-Strike: Death Race - the rise check alone, on the ground: no look ahead past a wall higher than a jump. toronto's
+	// runners fallen off its start ramp into the corner below had their path point put on the ramp's top over the corner's
+	// 60-high wall - the way up, along the ramp's side where it's low, was skipped - and jumped at the wall the round out, N7-N9)
+	if (LsDraceOn() && (pev->flags & FL_ONGROUND))
+	{
+		Vector feet(pev->origin.x, pev->origin.y, GetFeetZ());
+		Vector dir = *goal - feet;
+		dir.z = 0.0f;
+		float length = dir.NormalizeInPlace();
+		float lastGround = feet.z;
+		for (float along = GenerationStepSize; along < length + GenerationStepSize; along += GenerationStepSize)
+		{
+			Vector pos = feet + Q_min(along, length) * dir;
+			pos.z = Q_max(lastGround, goal->z) + HalfHumanHeight + StepHeight;
+			float ground;
+			if (!GetSimpleGroundHeight(&pos, &ground))
+				return true;
+			if (ground - lastGround > JumpHeight)
+				return false;
+			// (a drop is no matter here: the fall check is what hung bots in ducts)
+			lastGround = Q_max(ground, lastGround - 400.0f);
+		}
+		return true;
+	}
 return true;
 
 	const float inc = GenerationStepSize;

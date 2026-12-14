@@ -3442,6 +3442,57 @@ static void DraceCrateLinks(size_t n)
 			l.top = top;
 			l.a = Vector(a.x, a.y, za);
 			l.b = Vector(b.x, b.y, zb);
+			// (Death Race: the line walked once the crates are gone, with floor under the body by the crates - across its width, not its
+			// middle only. toronto's big room hole runs down the middle column from the top walkway through a death crate hanging
+			// half over the pit; through the crate's middle, its line was the column's very edge, and the edge guard held the runners
+			// walking it, five real stucks in N9's first round. Moved across within the crates' span to where there's floor)
+			if (LsDraceOn() && level && !crawl)
+			{
+				LsDraceCratesSolid(false);
+				auto lineFloor = [&](float off) -> bool {
+					Vector2D ab2 = (l.b - l.a).Make2D();
+					float len2 = ab2.Length();
+					if (len2 < 1.0f)
+						return true;
+					// (the stretch by the crates only: the line's ends lie out where its areas were found, off past corners)
+					float u0 = (l.lo - 48.0f) - l.a[axis], u1 = (l.hi + 48.0f) - l.a[axis];
+					float sgn2 = (l.b[axis] - l.a[axis]) >= 0.0f ? 1.0f : -1.0f;
+					float t0 = Q_max(0.0f, Q_min(sgn2 * u0, sgn2 * u1)), t1 = Q_min(len2, Q_max(sgn2 * u0, sgn2 * u1));
+					for (float t = t0; t <= t1 + 0.01f; t += 8.0f)
+						for (float s : { -12.0f, 0.0f, 12.0f })
+						{
+							Vector p = l.a + (l.b - l.a) * (Q_min(t, len2) / len2);
+							p[1 - axis] += off + s;
+							float gz;
+							Vector gn;
+							if (!GroundBelow(Vector(p.x, p.y, p.z + 20.0f), 20.0f + 24.0f, &gz, &gn) || gn.z < 0.7f || DeadlyAt(s_hurts, Vector(p.x, p.y, gz)))
+								return false;
+						}
+					return true;
+				};
+				if (!lineFloor(0.0f))
+				{
+					float shift = 0.0f;
+					bool found = false;
+					for (float off = 4.0f; off <= 40.0f && !found; off += 4.0f)
+						for (float sg : { 1.0f, -1.0f })
+						{
+							float lat = l.a[1 - axis] + sg * off;
+							if (found || lat - 16.0f < l.latLo - 1.0f || lat + 16.0f > l.latHi + 1.0f || !lineFloor(sg * off))
+								continue;
+							shift = sg * off;
+							found = true;
+						}
+					if (found)
+					{
+						l.a[1 - axis] += shift;
+						l.b[1 - axis] += shift;
+					}
+					if (dbg)
+						CONSOLE_ECHO("ls_drace wall: crate %d: its line has no floor by the crates - %s %.0f\n", c, found ? "moved across" : "no line with floor, kept", shift);
+				}
+				LsDraceCratesSolid(true);
+			}
 			l.from = ia; l.to = ib;
 			s_crateLinkOut[ia].push_back(int(s_crateLinks.size()));
 			s_crateLinks.push_back(l);
@@ -12068,6 +12119,27 @@ void CCSBot::LsDrPathTick()
 							{
 								float onLine = Q_max(0.0f, Q_min(len, along + 24.0f));
 								Vector2D p2 = L.a.Make2D() + dir * onLine;
+								// (Death Race: well off the line beside it, onto the line straight across first where that's floor -
+								// toronto's runners on its big room's top walkway 32 west of the hole's line cut the corner over the pit
+								// to the line ahead and stood held at the edge, N9)
+								if (LsDraceOn() && along >= 0.0f && along < len && side.IsLengthGreaterThan(10.0f))
+								{
+									Vector2D p3 = L.a.Make2D() + dir * along;
+									Vector2D d3 = p3 - pev->origin.Make2D();
+									float l3 = d3.Length();
+									bool ok3 = true;
+									for (float t = 8.0f; t <= l3 + 0.01f && ok3; t += 8.0f)
+									{
+										Vector q(pev->origin.x + d3.x / l3 * Q_min(t, l3), pev->origin.y + d3.y / l3 * Q_min(t, l3), pev->origin.z);
+										float gz;
+										Vector gn;
+										if (!GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) || gz < feet - StepHeight - 24.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz))
+											|| !HullFloorAt(q, feet, StepHeight + 24.0f))
+											ok3 = false;
+									}
+									if (ok3)
+										p2 = p3 + dir * 4.0f;
+								}
 								r.landing = Vector(p2.x, p2.y, r.landing.z);
 								// (still short of the hole's mouth, and no floor straight to it: the path's own way there first -
 								// toronto's runners up its left corridor went straight for the top row's hole across the corner of
