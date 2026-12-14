@@ -11754,7 +11754,9 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				// pad's side)
 				// (going for it too - in Death Race a blind go at a gap is a fall into its acid or pit: toronto's runners stalled at
 				// a jump across its big room's pit corner "went for it" at 50 and fell 500)
-				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle && (smallBlock || r.hopSpeed <= 0.0f))
+				// (every hop in Death Race, not just onto a small block: toronto's hop to pad 213 has pad past its landing point, so it went on the
+				// pace rule alone - taken at 97 from the next floor's lip, across the acid on a slant, short, N7)
+				if (LsDraceOn() && !flatOut && !r.slimeJump && !r.climb && !r.hurdle)
 				{
 					paced = DraceHopLands(bot, r);
 					// (refused only for a mate on the landing or in the air before it, and too close at this pace to stop short of the lip: it
