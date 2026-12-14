@@ -74,6 +74,7 @@
 cvar_t cv_bot_ls_human = { "bot_ls_human", "3071", FCVAR_SERVER, 3071.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
+cvar_t cv_bot_ls_human_hwin = { "bot_ls_human_hwin", "0.8", FCVAR_SERVER, 0.8f, nullptr };	// 1024: how long after a played step the stock footsteps still count (s)
 cvar_t cv_bot_ls_human_htest = { "bot_ls_human_htest", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 the 1024 "running" guesses as before (velocity), 2 the 1024 footstep gate off
 cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log), 2 also step counts (LS_STEPS)
 
@@ -84,6 +85,7 @@ void LsHumanRegister()
 	CVAR_REGISTER(&cv_bot_ls_human_sidebits);
 	CVAR_REGISTER(&cv_bot_ls_human_log);
 	CVAR_REGISTER(&cv_bot_ls_human_htest);
+	CVAR_REGISTER(&cv_bot_ls_human_hwin);
 }
 
 // The demo habits are for competitive play: classic rounds (bomb or hostages, a de_/cs_/as_/es_ map, teams, the usual
@@ -190,7 +192,7 @@ void LsStockStep(CBaseEntity *pEntity)
 	{
 		s_lsStockAt[i] = gpGlobals->time;
 		s_lsStepCount[1][i]++;
-		if (!pEntity->IsPlayer() || !LsStepHeard(static_cast<CBasePlayer *>(pEntity), 0.45f))
+		if (!pEntity->IsPlayer() || !LsStepHeard(static_cast<CBasePlayer *>(pEntity), Q_max(0.3f, Q_min(2.0f, cv_bot_ls_human_hwin.value))))
 			s_lsStepCount[2][i]++;
 	}
 }
@@ -274,7 +276,7 @@ bool CCSBot::LsHearsStep(CBaseEntity *pEntity) const
 	if (!LsHuman(LSH_HEARING) || (int(cv_bot_ls_human_htest.value) & 2))
 		return true;
 	CBasePlayer *pPlayer = (pEntity && pEntity->IsPlayer()) ? static_cast<CBasePlayer *>(pEntity) : nullptr;
-	return pPlayer && LsStepHeard(pPlayer, 0.45f);
+	return pPlayer && LsStepHeard(pPlayer, Q_max(0.3f, Q_min(2.0f, cv_bot_ls_human_hwin.value)));
 }
 
 // ---- 1: bursts ---------------------------------------------------------------------------------------------------
