@@ -9155,22 +9155,31 @@ int CCSBot::LsDraceRunTick()
 	// (on dry floor past a slime pool's lip where the nav has no area - abo's first pit's far lip is 25 short of its floor's area -
 	// the last area known is still the pool's, and the path from it ran the runner back off the lip into the slime it had just
 	// jumped: the dry area next to the pool it stands by is where it is)
-	if ((pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea)
+	// (and out of a pool of water onto its bank the same way - toronto's west bank areas end 7 short of the lip and a body stands on it
+	// 9 over the water: the last area known was the pool's floor 160 under the feet, the path from it went back in, and runners out
+	// on the lip jumped back in over the next swimmer, P4-P8. LsDraceAreaWet is 1 for slime or an always-on hurt and 2 for lava -
+	// this block compared it with CONTENTS_SLIME/LAVA, -4/-5, and never ran)
+	if (LsDraceOn() && (pev->flags & FL_ONGROUND) && m_lastKnownArea && !m_currentArea && pev->waterlevel == 0)
 	{
-		int wetHere = LsDraceAreaWet(m_lastKnownArea);
+		auto pool = [](const CNavArea *A) {
+			int aw = LsDraceAreaWet(A);
+			if (aw)
+				return aw == 2 ? CONTENTS_LAVA : CONTENTS_SLIME;
+			return LsDraceWater(*A->GetCenter() + Vector(0, 0, 4.0f)) == CONTENTS_WATER ? CONTENTS_WATER : 0;
+		};
+		int wetHere = pool(m_lastKnownArea);
 		int feetWet = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
-		if ((wetHere == CONTENTS_SLIME || wetHere == CONTENTS_LAVA) && feetWet != CONTENTS_SLIME && feetWet != CONTENTS_LAVA && here >= 0 && size_t(here) < s_out.size())
+		Vector lp;
+		m_lastKnownArea->GetClosestPointOnArea(&pev->origin, &lp);
+		bool out = wetHere == CONTENTS_WATER ? (feetWet != CONTENTS_WATER && GetFeetZ() > lp.z + 40.0f)
+			: (wetHere != 0 && feetWet != CONTENTS_SLIME && feetWet != CONTENTS_LAVA);
+		if (out && here >= 0 && size_t(here) < s_out.size())
 		{
 			CNavArea *best = nullptr;
 			float bestD = 64.0f;
-			for (int nb : s_out[here])
-			{
-				if (nb < 0 || size_t(nb) >= s_areas.size())
-					continue;
-				CNavArea *B = s_areas[nb];
-				int w = LsDraceAreaWet(B);
-				if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
-					continue;
+			auto consider = [&](CNavArea *B) {
+				if (!B || B == m_lastKnownArea || pool(B))
+					return;
 				Vector cp;
 				B->GetClosestPointOnArea(&pev->origin, &cp);
 				float d = (cp - pev->origin).Make2D().Length();
@@ -9179,18 +9188,30 @@ int CCSBot::LsDraceRunTick()
 					bestD = d;
 					best = B;
 				}
-			}
+			};
+			for (int nb : s_out[here])
+				if (nb >= 0 && size_t(nb) < s_areas.size())
+					consider(s_areas[nb]);
+			// (a pool's floor areas don't link up to its banks - toronto's 383 links only to the floor round it: the dry areas
+			// within reach of where it stands, any of them)
+			if (!best)
+				for (CNavArea *B : s_areas)
+				{
+					const Extent *eb = B->GetExtent();
+					if (eb->lo.x > pev->origin.x + 64.0f || eb->hi.x < pev->origin.x - 64.0f || eb->lo.y > pev->origin.y + 64.0f || eb->hi.y < pev->origin.y - 64.0f)
+						continue;
+					consider(B);
+				}
 			if (best)
 			{
+				if (cv_bot_ls_trace.value > 0.0f && m_lastKnownArea != best)
+					LsTraceNote(UTIL_VarArgs("drace: out of the pool on the lip - on area %d, not the pool's %d", best->GetID(), m_lastKnownArea->GetID()));
+				bool wasPool = m_lastKnownArea != best;
 				m_lastKnownArea = best;
 				here = Index(best);
 				myToEnd = here >= 0 ? s_toEnd[here] : -1.0f;
-				if (HasPath() && m_pathIndex < m_pathLength && m_path[m_pathIndex].area)
-				{
-					int wp = LsDraceAreaWet(m_path[m_pathIndex].area);
-					if (wp == CONTENTS_SLIME || wp == CONTENTS_LAVA)
-						DestroyPath();
-				}
+				if (wasPool && HasPath() && m_pathIndex < m_pathLength && m_path[m_pathIndex].area && pool(m_path[m_pathIndex].area))
+					DestroyPath();
 			}
 		}
 	}
@@ -12666,7 +12687,10 @@ void CCSBot::LsDrPathTick()
 				if (GroundBelow(Vector(pa.x - dd.x * 4.0f, pa.y - dd.y * 4.0f, pa.z + 30.0f), 60.0f, &gza, &gn)
 					&& GroundBelow(Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, pb.z + 60.0f), 90.0f, &gzb, &gn))
 				{
-					float r2 = gzb - Q_min(gza, GetFeetZ() + 2.0f);
+					// (the feet only when standing on a floor: a swimmer's feet are under the bank - toronto's pool west lip read its two
+					// flat bank areas 323 -> 324 as a 32 climb, armed it from the water and jumped at the lip along the wall, P8)
+					bool feetCount = (pev->flags & FL_ONGROUND) && pev->waterlevel < 2;
+					float r2 = gzb - (feetCount ? Q_min(gza, GetFeetZ() + 2.0f) : gza);
 					if (r2 > rise && r2 > 20.0f)
 					{
 						realClimb = true;
