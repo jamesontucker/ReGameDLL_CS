@@ -74,7 +74,7 @@
 cvar_t cv_bot_ls_human = { "bot_ls_human", "3071", FCVAR_SERVER, 3071.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
-cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log)
+cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log), 2 also step counts (LS_STEPS)
 
 void LsHumanRegister()
 {
@@ -160,6 +160,8 @@ static float s_lsStepVol[MAX_CLIENTS + 1];
 static float s_lsStockAt[MAX_CLIENTS + 1];
 static float s_lsStepPending[MAX_CLIENTS + 1];
 static float s_lsStepDispatchVol = 0.0f;	// > 0 while a played step (2048) goes out to the bots
+static int s_lsStepCount[2][MAX_CLIENTS + 1];	// tests (bot_ls_human_log 2): played steps / stock footsteps per player
+static float s_lsStepLogAt = 0.0f;
 
 // A step sound the game plays for that player (server side, after mp_footsteps; a plugin that mutes steps stops it
 // before it gets here). fvol: the game's volume (0.5 a usual step, x0.35 ducked, 0.35 a ladder, 1 a jump, 0.85-1 a
@@ -173,6 +175,7 @@ void LsStepSound(int index, float fvol)
 		return;
 	s_lsStepAt[index] = gpGlobals->time;
 	s_lsStepVol[index] = fvol;
+	s_lsStepCount[0][index]++;
 	if (int(cv_bot_ls_human.value) & LSH_HEARMORE)
 		s_lsStepPending[index] = Q_max(s_lsStepPending[index], fvol);
 }
@@ -182,7 +185,10 @@ void LsStockStep(CBaseEntity *pEntity)
 {
 	int i = pEntity ? pEntity->entindex() : 0;
 	if (i >= 1 && i <= MAX_CLIENTS && LsStepDispatchVolume() <= 0.0f)
+	{
 		s_lsStockAt[i] = gpGlobals->time;
+		s_lsStepCount[1][i]++;
+	}
 }
 
 // Each frame (CCSBotManager::StartFrame), bot_ls_human 2048: the steps played since that had no stock footstep with
@@ -190,6 +196,18 @@ void LsStockStep(CBaseEntity *pEntity)
 void LsStepDispatch()
 {
 	float now = gpGlobals->time;
+	// (tests: every 10 s, how many steps the game played and stock footsteps went out, per player)
+	if (cv_bot_ls_human_log.value >= 2.0f && (now - s_lsStepLogAt > 10.0f || now < s_lsStepLogAt))
+	{
+		s_lsStepLogAt = now;
+		for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && (s_lsStepCount[0][i] || s_lsStepCount[1][i]))
+				UTIL_LogPrintf("LS_STEPS \"%s\" bot %d played %d stock %d\n", STRING(p->pev->netname), p->IsBot() ? 1 : 0, s_lsStepCount[0][i], s_lsStepCount[1][i]);
+			s_lsStepCount[0][i] = s_lsStepCount[1][i] = 0;
+		}
+	}
 	for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
 	{
 		float vol = s_lsStepPending[i];
