@@ -12705,7 +12705,10 @@ void CCSBot::LsDrPathTick()
 			float gz;
 			Vector gn;
 			Vector spot3(spot.x, spot.y, pev->origin.z);
-			if ((spot3 - pev->origin).Make2D().IsLengthGreaterThan(24.0f) && GroundBelow(spot3, 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(spot.x, spot.y, gz))
+			// (Death Race: right onto the spot, not within 24 of it - from 8 beside it the line ahead left the floor: toronto's bank corner
+			// takeoff for its first pad runs along the bank's very edge, and a runner 8 to the side of the spot stood there for good, P1)
+			float spotNear = LsDraceOn() ? 4.0f : 24.0f;
+			if ((spot3 - pev->origin).Make2D().IsLengthGreaterThan(spotNear) && GroundBelow(spot3, 80.0f, &gz, &gn) && !DeadlyAt(s_hurts, Vector(spot.x, spot.y, gz))
 				&& LsDrFloorAlong(pev->origin, spot3, d, edgeAlong))
 			{
 				LsSteer(spot3);
@@ -15192,6 +15195,12 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				}
 				if (LsDraceOn() && now - r.crateWayAt < 3.0f && toEdge < stopIn + 32.0f && toEdge > -20.0f && speed > 30.0f)
 					r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
+				// (Death Race: a hop held for its turn - a mate on the landing or in the air before it - is a wait on purpose, for the waits
+				// line: toronto's runners at its first pad took the hops one at a time and read as real stuck, P1)
+				if (LsDraceOn() && toEdge < stopIn + 64.0f && toEdge > -20.0f
+					&& ((landRefused && s_hopWhy && (!Q_strcmp(s_hopWhy, "one in the air before it") || !Q_strcmp(s_hopWhy, "someone on the landing")))
+						|| (toEdge > 0.0f && DraceLandingBusy(bot, r, toEdge))))
+					LsDraceHeld(idx, "hop turn");
 			}
 		}
 	}
