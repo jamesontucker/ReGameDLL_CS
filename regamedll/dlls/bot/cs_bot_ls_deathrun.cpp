@@ -14847,6 +14847,40 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			return;
 		wish = wish / len;
 	}
+	else if (ground && LsDraceOn() && !r.slimeJump && !r.climb && !r.hurdle && r.hopSpeed <= 0.0f
+		&& r.landing.z < bot->pev->origin.z - HalfHumanHeight - 60.0f && r.landing.z > bot->pev->origin.z - HalfHumanHeight - 210.0f
+		&& (r.landing.Make2D() - o).IsLengthLessThan(28.0f) && r.gapDir.IsLengthGreaterThan(0.5f)
+		&& !LsDraceNearDeath(r.landing + Vector(r.gapDir.x, r.gapDir.y, 0.0f) * 40.0f, 24.0f) && !DeadlyAt(s_hurts, r.landing))
+	{
+		// (Death Race: a drop whose landing is right under the lip it stands on - nothing to jump across: walked off, on out the way the
+		// link goes. calle's drop from #99 to its -472 level (204, no fall damage) had its landing a unit from the runners, the hop read
+		// "slow" and six stood at the lip the round long, b164)
+		wish = r.gapDir;
+		// (off the side where the floor really ends over the landing: the link's way can run along the lip)
+		{
+			float feetZ = bot->pev->origin.z - HalfHumanHeight;
+			Vector2D toL = r.landing.Make2D() - o;
+			float best = -2.0f;
+			for (int k = 0; k < 16; k++)
+			{
+				float an = float(k) * float(M_PI) / 8.0f;
+				Vector2D d(cosf(an), sinf(an));
+				Vector q(o.x + d.x * 28.0f, o.y + d.y * 28.0f, bot->pev->origin.z);
+				float gz, gz2;
+				Vector gn;
+				if (GroundBelow(q, HalfHumanHeight + StepHeight + 24.0f, &gz, &gn) && gz > feetZ - StepHeight - 24.0f)
+					continue;	// (floor still here that way)
+				if (!GroundBelow(q, 260.0f, &gz2, &gn) || Q_fabs(gz2 - r.landing.z) > 32.0f || LsDraceNearDeath(Vector(q.x, q.y, gz2), 20.0f))
+					continue;
+				float sc = toL.IsLengthGreaterThan(4.0f) ? DotProduct(d, toL.Normalize()) : DotProduct(d, r.gapDir);
+				if (sc > best)
+				{
+					best = sc;
+					wish = d;
+				}
+			}
+		}
+	}
 	else if (ground)
 	{
 		float toEdge = r.edge - DotProduct(o, r.gapDir);
