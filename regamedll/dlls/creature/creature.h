@@ -76,6 +76,16 @@ enum LsCreatureBehaviour
 	LSB_COUNT
 };
 
+// A wave hunter's way of coming at the defenders (key "style"; with none given, one is picked at spawn for a
+// spreading hunter while ls_creature_styles is on): plain - straight for them; pusher - straight in without
+// a lane of its own, bunching up with others before the rush, never giving up the chase; lurker - walks up
+// quietly to a spot near the defenders none of them can see, waits there for a gap (a defender reloading or
+// looking away, the wave thinning) and then charges; flanker - comes in wide, from a side
+enum LsCreatureStyle
+{
+	LSY_AUTO = 0, LSY_PLAIN, LSY_PUSHER, LSY_LURKER, LSY_FLANKER, LSY_COUNT
+};
+
 enum LsCreatureAttackType
 {
 	LSA_NONE = 0,
@@ -453,6 +463,10 @@ private:
 	void Shockwave();				// LSA_SHOCKWAVE's blast
 	int PackNear() const;			// live packmates (same type, same side) within its blast radius
 	void MakeNoise(float range);
+	void PickStyle();				// a wave hunter's style at spawn (LsCreatureStyle)
+	bool LurkTick(CBaseEntity *pTarget, float dist);	// a lurker's approach and wait (true: it's handled this think)
+	bool PickLurkSpot(CBaseEntity *pTarget, Vector *spot) const;
+	bool PackTick(float dist);		// a pusher far off, waiting for its pack (true: walking this think)
 	float Dist2D(CBaseEntity *pOther) const { return (pOther->pev->origin - pev->origin).Make2D().Length(); }
 
 public:
@@ -475,6 +489,14 @@ public:
 	int m_tier;					// 1..3 (key "tier"; 0 = 1)
 	int m_keyFriendly;			// key "friendly": 0 the type's, 1 no, 2 yes
 	bool m_spread;				// key "spread" 1: a hunter that keeps off the routes its kind already takes
+	int m_keyStyle;				// key "style": LSY_* + 1 (0 not given: picked at spawn, see LsCreatureStyle)
+	int m_style;				// its style now (LSY_PLAIN when off)
+	int m_lurkPhase;			// a lurker: 0 not yet near, 1 on its way to its spot, 2 waiting there, 3 sprung
+	Vector m_lurkSpot;
+	float m_lurkSince;			// ...on its way / waiting since then
+	float m_lurkUntil;			// ...waits till then at the most
+	float m_packWaitUntil;		// a pusher: walking for its pack to catch up till then
+	float m_packDone;			// ...the rush is on (no more waiting) after then
 								// and comes in on its own line (waves: several ways in, not one file)
 	int m_ownerIndex;			// key "owner": the player who placed it (its kills are theirs)
 	float m_keyFleeHp;			// key "flee_hp" + 1 (0 = the type's; flee_hp=0 = never flees, not even a passive one)
@@ -611,6 +633,8 @@ bool LsCreaturesExist();										// cheap: anything registered at all
 int LsCreatureShouldCollide(edict_t *pentTouched, edict_t *pentOther);	// NEW_DLL_FUNCTIONS: creatures pass through each other
 
 extern cvar_t ls_creature_debug;
+extern cvar_t ls_creature_styles;
+const char *LsCreatureStyleName(int style);
 
 // Loner-Strike watchdog: where the game DLL was when a server frame stops coming (a hang). The main
 // thread leaves cheap marks (a string and an entity index) in a ring; a second thread notices

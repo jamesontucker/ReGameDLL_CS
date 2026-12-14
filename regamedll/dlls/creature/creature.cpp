@@ -53,6 +53,11 @@ cvar_t ls_creature_sounds    = { "ls_creature_sounds", "2", 0, 2.0f, nullptr };	
 cvar_t ls_creature_skipped   = { "ls_creature_skipped", "", 0, 0.0f, nullptr };		// types left out this map for want of precache room
 cvar_t ls_creature_precache_late = { "ls_creature_precache_late", "1", 0, 1.0f, nullptr };	// precache at ServerActivate (the real count)
 cvar_t ls_creature_frags     = { "ls_creature_frags", "0", 0, 0.0f, nullptr };		// 1 = kills add the type's frags to the score (counts toward mp_fraglimit)
+// wave hunters' styles (LsCreatureStyle): 0 off (all plain), 1 picked at spawn by the shares in ls_creature_style_mix
+// ("pushers lurkers flankers", percent of the spreading hunters; the rest plain - see PickStyle)
+cvar_t ls_creature_styles    = { "ls_creature_styles", "1", 0, 1.0f, nullptr };
+cvar_t ls_creature_style_mix = { "ls_creature_style_mix", "18 10 6", 0, 0.0f, nullptr };	// (Last Stand sets it by difficulty)
+cvar_t ls_creature_style_log = { "ls_creature_style_log", "0", 0, 0.0f, nullptr };	// (tests) 1: styles picked and lurkers' ambushes to the log
 
 cvar_t ls_watchdog           = { "ls_watchdog", "10", 0, 10.0f, nullptr };
 cvar_t ls_creature_adaptive  = { "ls_creature_adaptive", "1", 0, 1.0f, nullptr };	// lower the live cap while the server's fps is low (players never see it)
@@ -876,6 +881,9 @@ void LsCreatures_RegisterCVars()
 	CVAR_REGISTER(&ls_creature_skipped);
 	CVAR_REGISTER(&ls_creature_precache_late);
 	CVAR_REGISTER(&ls_creature_frags);
+	CVAR_REGISTER(&ls_creature_styles);
+	CVAR_REGISTER(&ls_creature_style_mix);
+	CVAR_REGISTER(&ls_creature_style_log);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2805,6 +2813,12 @@ void CLsCreature::KeyValue(KeyValueData *pkvd)
 		m_ownerIndex = Q_atoi(value);
 	else if (FStrEq(key, "spread"))
 		m_spread = Q_atoi(value) != 0;
+	else if (FStrEq(key, "style"))
+	{
+		// (plain, pusher, lurker, flanker; auto or anything else: picked at spawn)
+		static const char *names[] = { "auto", "plain", "pusher", "lurker", "flanker" };
+		m_keyStyle = LsNameIndex(value, names, LSY_COUNT, LSY_AUTO) + 1;
+	}
 	else if (FStrEq(key, "tier"))
 		SetTier(Q_atoi(value));		// (also on one already spawned: a plugin's DispatchKeyValue after the spawn)
 	else
@@ -2996,6 +3010,7 @@ void CLsCreature::Setup()
 	m_anim = -1;
 	m_noiseAt = -1000.0f;
 	m_noiseRange = 0.0f;
+	PickStyle();
 
 	m_improv->OnReset();
 	m_improv->SetSpeeds(m_walkSpeed, m_runSpeed);
@@ -4347,7 +4362,9 @@ void CLsCreature::OnMoveToFailure(const Vector &goal, int reason)
 	}
 
 	default:
-		// chase: try again shortly (the follower already wiggled)
+		// chase: try again shortly (the follower already wiggled); a lurker with no way to its spot comes
+		if (m_style == LSY_LURKER && m_lurkPhase == 1)
+			m_lurkPhase = 3;
 		m_nextRepath = gpGlobals->time + 0.3f;
 		break;
 	}
@@ -4431,6 +4448,255 @@ void CLsCreature::UpdateHome()
 		m_nextIdleSound = now + RANDOM_FLOAT(6.0f, 15.0f);
 		PlaySound(LSS_IDLE, 0.8f);
 	}
+}
+
+// ---- a wave hunter's style (LsCreatureStyle) -----------------------------------------------
+
+const char *LsCreatureStyleName(int style)
+{
+	static const char *names[] = { "auto", "plain", "pusher", "lurker", "flanker" };
+	return (style >= 0 && style < LSY_COUNT) ? names[style] : "?";
+}
+
+// At spawn: the key's style, else for a spreading hunter (a wave's) one by the shares in ls_creature_style_mix,
+// leaning by what it is - the quick ones and the blasters push more and hardly lurk (a hound waiting in a corner
+// isn't a hound), the ranged ones neither push nor lurk (they keep their distance anyway), a type that flanks
+// already isn't made a flanker; a tougher tier lurks a little more (they're the cunning ones)
+void CLsCreature::PickStyle()
+{
+	m_style = LSY_PLAIN;
+	m_lurkPhase = 0;
+	m_lurkSince = m_lurkUntil = 0.0f;
+	m_packWaitUntil = 0.0f;
+	m_packDone = 0.0f;
+	const LsCreatureType *t = GetType();
+	if (!t || !t->moves || m_friendly || ls_creature_styles.value <= 0.0f)
+		return;
+	if (m_keyStyle > LSY_AUTO + 1)
+	{
+		m_style = m_keyStyle - 1;
+		return;
+	}
+	if (!m_spread)
+		return;
+	float push = 18.0f, lurk = 10.0f, flank = 6.0f;
+	sscanf(ls_creature_style_mix.string, "%f %f %f", &push, &lurk, &flank);
+	if (t->attack == LSA_RANGED)
+		push = lurk = 0.0f;
+	else if (t->attack == LSA_SHOCKWAVE)
+	{
+		push += 20.0f;
+		lurk = 0.0f;
+	}
+	if (m_runSpeed >= 280.0f)
+	{
+		push += 15.0f;
+		lurk *= 0.4f;
+	}
+	if (t->flank)
+		flank = 0.0f;
+	if (Tier() >= 2)
+		lurk *= 1.3f;
+	float r = RANDOM_FLOAT(0.0f, 100.0f);
+	if ((r -= push) < 0.0f)
+		m_style = LSY_PUSHER;
+	else if ((r -= lurk) < 0.0f)
+		m_style = LSY_LURKER;
+	else if ((r -= flank) < 0.0f)
+		m_style = LSY_FLANKER;
+	if (ls_creature_style_log.value > 0.0f)
+		UTIL_LogPrintf("ls_creature_style %d %s %s\n", entindex(), t->name, LsCreatureStyleName(m_style));
+}
+
+// A pusher far off with few of its pack about walks a moment so they catch up, then they rush in together
+// (once: a pusher that has waited, or has been on its way long, just comes)
+bool CLsCreature::PackTick(float dist)
+{
+	float now = gpGlobals->time;
+	if (now < m_packDone || dist < 900.0f)
+		return false;
+	if (m_packWaitUntil <= 0.0f)
+	{
+		// (how many hunters near it now: two or more and it's a pack already)
+		int near = 0;
+		for (int i = 0; i < LsCreatureCount() && near < 2; i++)
+		{
+			ILsCreature *pOther = LsCreatureAt(i);
+			CBaseEntity *pEnt = pOther ? pOther->Entity() : nullptr;
+			if (!pEnt || pEnt == this || !pOther->IsAlive() || LsCreatureIsFriendly(pEnt))
+				continue;
+			if ((pEnt->pev->origin - pev->origin).IsLengthLessThan(320.0f))
+				near++;
+		}
+		if (near >= 2)
+		{
+			m_packDone = now + 30.0f;
+			return false;
+		}
+		m_packWaitUntil = now + RANDOM_FLOAT(1.5f, 3.0f);
+	}
+	if (now >= m_packWaitUntil)
+	{
+		m_packDone = now + 30.0f;
+		m_packWaitUntil = 0.0f;
+		return false;
+	}
+	m_improv->Walk();
+	return true;
+}
+
+// A spot to lie in wait at, near its target: on the floor 480-720 units off it on the lurker's own side (or a
+// little round), that none of the players can see, not right by another lurker's
+static Vector s_lurkSpots[16];
+static float s_lurkSpotAt[16];
+
+bool CLsCreature::PickLurkSpot(CBaseEntity *pTarget, Vector *spot) const
+{
+	if (TheNavAreaList.empty())
+		return false;
+	const Vector &at = pTarget->pev->origin;
+	float base = UTIL_VecToYaw(pev->origin - at);
+	static const float turns[] = { 0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 75.0f, -75.0f };
+	int tries = 0;
+	for (int k = 0; k < 7; k++)
+	{
+		int me = const_cast<CLsCreature *>(this)->entindex();
+		float yaw = base + turns[k] * ((me & 1) ? 1.0f : -1.0f);
+		for (int j = 0; j < 2; j++)
+		{
+			float range = j ? 720.0f : 480.0f + RANDOM_FLOAT(0.0f, 80.0f);
+			Vector p = at + Vector(BotCOS(yaw), BotSIN(yaw), 0.0f) * range;
+			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&p);
+			if (!area)
+				continue;
+			Vector q = p;
+			area->GetClosestPointOnArea(&p, &q);
+			q.z = area->GetZ(&q);
+			if ((q - p).Make2D().IsLengthGreaterThan(96.0f) || Q_fabs(q.z - at.z) > 160.0f)
+				continue;
+			bool taken = false;
+			for (int s = 0; s < 16; s++)
+				if (gpGlobals->time - s_lurkSpotAt[s] < 20.0f && (s_lurkSpots[s] - q).IsLengthLessThan(200.0f))
+					taken = true;
+			if (taken)
+				continue;
+			if (++tries > 8)
+				return false;
+			if (SeenByAnyone(q))
+				continue;
+			*spot = q;
+			int s = const_cast<CLsCreature *>(this)->entindex() & 15;
+			s_lurkSpots[s] = q;
+			s_lurkSpotAt[s] = gpGlobals->time;
+			return true;
+		}
+	}
+	return false;
+}
+
+// A lurker: from ~1500 units off its target, a walk to a spot near it nobody can see; there it waits, quiet,
+// facing them, until a gap - a defender near by reloading, its target looking away or busy with another, the
+// wave thinned to a few - or its patience runs out (6-15 s; a tougher tier waits a little better). Hurt, seen
+// on the way, with no spot or no way there, or a defender walking right up to it: it comes at once
+static void LsLurkLog(CLsCreature *c, const char *why, float waited)
+{
+	if (ls_creature_style_log.value > 0.0f)
+		UTIL_LogPrintf("ls_creature_lurk %d %s (waited %.0f) (at %.0f %.0f %.0f)\n", c->entindex(), why, waited, c->pev->origin.x, c->pev->origin.y, c->pev->origin.z);
+}
+
+bool CLsCreature::LurkTick(CBaseEntity *pTarget, float dist)
+{
+	float now = gpGlobals->time;
+	if (m_lurkPhase >= 3)
+		return false;
+	if (pev->health < pev->max_health * 0.97f || dist < 300.0f || LsAliveCount() <= 3)
+	{
+		if (m_lurkPhase == 2)
+			LsLurkLog(this, pev->health < pev->max_health * 0.97f ? "hurt" : dist < 300.0f ? "walked up to" : "few left", now - m_lurkSince);
+		m_lurkPhase = 3;
+		return false;
+	}
+	if (m_lurkPhase == 0)
+	{
+		if (dist > 1500.0f)
+			return false;
+		if (!PickLurkSpot(pTarget, &m_lurkSpot))
+		{
+			LsLurkLog(this, "no spot", 0.0f);
+			m_lurkPhase = 3;
+			return false;
+		}
+		m_lurkPhase = 1;
+		m_lurkSince = now;
+		m_nextRepath = 0.0f;
+	}
+	if (m_lurkPhase == 1)
+	{
+		bool there = (pev->origin - m_lurkSpot).Make2D().IsLengthLessThan(56.0f);
+		// (seen on the way there, or taking too long: no ambush - it comes)
+		if (!there && (now - m_lurkSince > 18.0f || (now - m_targetSeenAt < 0.4f && dist < 900.0f && SeenByAnyone(pev->origin))))
+		{
+			LsLurkLog(this, now - m_lurkSince > 18.0f ? "never got there" : "seen on the way", 0.0f);
+			m_lurkPhase = 3;
+			return false;
+		}
+		if (!there)
+		{
+			m_improv->Walk();
+			if (now >= m_nextRepath)
+			{
+				m_nextRepath = now + RANDOM_FLOAT(0.6f, 0.9f);
+				m_improv->MoveTo(m_lurkSpot);
+			}
+			return true;
+		}
+		m_lurkPhase = 2;
+		m_lurkSince = now;
+		m_lurkUntil = now + RANDOM_FLOAT(6.0f, 15.0f) * (Tier() >= 2 ? 1.2f : 1.0f);
+		m_improv->Stop();
+	}
+	// waiting: still, facing where they are
+	m_improv->Stop();
+	m_improv->FaceTo(m_targetLastSeen);
+	bool go = now >= m_lurkUntil;
+	const char *why = "patience";
+	// (a defender near reloading; its target looking away, or fighting another one close to it - checked
+	// twice a second, after the first moment there)
+	if (!go && now - m_lurkSince > 1.5f && int(now * 2.0f) != int((now - 0.1f) * 2.0f))
+	{
+		for (int i = 1; i <= gpGlobals->maxClients && !go; i++)
+		{
+			CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+			if (!pPlayer || !pPlayer->IsAlive() || !IsHostileTo(pPlayer) || (pPlayer->pev->origin - pev->origin).IsLengthGreaterThan(1100.0f))
+				continue;
+			CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(pPlayer->m_pActiveItem);
+			if (pGun && pGun->m_fInReload)
+			{
+				go = true;
+				why = "a reload";
+			}
+		}
+		if (!go && pTarget->IsPlayer())
+		{
+			UTIL_MakeVectors(pTarget->pev->v_angle);
+			Vector to = (pev->origin - pTarget->pev->origin).Normalize();
+			// (looking more than ~70 degrees off it, a tougher tier waiting for more)
+			if (DotProduct(gpGlobals->v_forward, to) < (Tier() >= 2 ? 0.2f : 0.35f) && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f)
+			{
+				go = true;
+				why = "looked away";
+			}
+		}
+	}
+	if (go)
+	{
+		LsLurkLog(this, why, now - m_lurkSince);
+		m_lurkPhase = 3;
+		m_improv->Run();
+		PlaySound(LSS_ALERT, 0.9f);
+		return false;
+	}
+	return true;
 }
 
 void CLsCreature::UpdateChase()
@@ -4527,6 +4793,23 @@ void CLsCreature::UpdateChase()
 		return;
 	}
 
+	// (its style: a lurker's walk to its spot and wait there, a pusher waiting a moment for its pack)
+	// (only a hunter on its own: not one the mode sent at a barricade - a guard there - nor one told whom to go for)
+	bool own = m_behaviour == LSB_CHASE && m_forcedTarget != pTarget;
+	if (m_style == LSY_LURKER && own && LurkTick(pTarget, dist))
+		return;
+	if (m_style == LSY_PUSHER && own && PackTick(dist))
+	{
+		m_improv->LookAt(m_targetLastSeen);
+		if (now >= m_nextRepath)
+		{
+			m_nextRepath = now + RANDOM_FLOAT(0.4f, 0.7f);
+			m_lastMoveTo = m_targetLastSeen;
+			m_improv->MoveTo(m_targetLastSeen);
+		}
+		return;
+	}
+
 	m_improv->Run();
 	m_improv->LookAt(m_targetLastSeen);
 
@@ -4540,10 +4823,12 @@ void CLsCreature::UpdateChase()
 
 	// a flanker heads for a spot beside the target (its own side, kept) until it's close
 	Vector goal = m_targetLastSeen;
-	if (t->flank && dist > 350.0f)
+	// (a flanker by style: the same, wider and from further out - it comes round to the target's side)
+	bool flanker = m_style == LSY_FLANKER;
+	if ((t->flank || flanker) && dist > (flanker ? 450.0f : 350.0f))
 	{
-		float yaw = UTIL_VecToYaw(m_targetLastSeen - pev->origin) + ((entindex() & 1) ? 70.0f : -70.0f);
-		Vector beside = m_targetLastSeen + Vector(BotCOS(yaw), BotSIN(yaw), 0.0f) * Q_min(dist * 0.5f, 300.0f);
+		float yaw = UTIL_VecToYaw(m_targetLastSeen - pev->origin) + ((entindex() & 1) ? 70.0f : -70.0f) * (flanker ? 1.15f : 1.0f);
+		Vector beside = m_targetLastSeen + Vector(BotCOS(yaw), BotSIN(yaw), 0.0f) * Q_min(dist * 0.5f, flanker ? 380.0f : 300.0f);
 		TraceResult tr;
 		UTIL_TraceLine(m_targetLastSeen + Vector(0, 0, 36), beside + Vector(0, 0, 36), ignore_monsters, ENT(pev), &tr);
 		if (tr.flFraction > 0.8f)
@@ -4552,7 +4837,7 @@ void CLsCreature::UpdateChase()
 	// a spreader (a wave's hunter) far off comes in on a line of its own: a spot 250 units to one side of
 	// the target or straight on, by its number - with its route kept off the ones its kind
 	// already takes (the path cost), a pack arrives from several sides, not in one file
-	else if (m_spread && dist > 600.0f)
+	else if (m_spread && m_style != LSY_PUSHER && dist > 600.0f)
 	{
 		static const float lanes[5] = { 0.0f, 40.0f, -40.0f, 20.0f, -20.0f };
 		float lane = lanes[entindex() % 5];
@@ -5045,7 +5330,8 @@ void CLsCreature::CreatureThinkBody()
 		if (pTarget)
 			UTIL_DrawBeamPoints(pev->origin + Vector(0, 0, 60), pTarget->pev->origin, 2, 255, 0, 0);
 		if (ls_creature_debug.value > 2.0f)
-			CONSOLE_ECHO("%s#%d %s hp %.0f\n", t->name, entindex(), modes[m_mode], pev->health);
+			CONSOLE_ECHO("%s#%d %s hp %.0f style %s%s\n", t->name, entindex(), modes[m_mode], pev->health, LsCreatureStyleName(m_style),
+				m_style == LSY_LURKER ? (m_lurkPhase == 2 ? " (waiting)" : m_lurkPhase == 1 ? " (to its spot)" : "") : "");
 	}
 }
 
