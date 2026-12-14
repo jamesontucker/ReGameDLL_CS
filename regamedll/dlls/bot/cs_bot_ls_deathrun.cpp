@@ -367,7 +367,7 @@ static bool DraceOnTouchFloor(float x, float y, float z, float pad)
 }
 
 // (the share of an area's floor over a live one - the path's cost: round it when there's a way)
-float LsDrTouchFloorShare(const CNavArea *A)
+static float DraceTouchFloorShare(const CNavArea *A)
 {
 	if (!A || !LsDraceOn())
 		return 0.0f;
@@ -14768,6 +14768,11 @@ bool LsDrArmedDrop(int idx, Vector *land)
 		return false;
 	*land = r.landing;
 	return true;
+}
+
+float LsDrTouchFloorShare(const CNavArea *A)
+{
+	return LsDr::DraceTouchFloorShare(A);
 }
 
 bool LsDrWaterLane(CCSBot *bot)
