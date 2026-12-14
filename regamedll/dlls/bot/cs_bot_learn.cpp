@@ -345,7 +345,17 @@ CNavNode *CCSBot::AddNode(const Vector *destPos, const Vector *normal, NavDirTyp
 
 	// optimization: if deltaZ changes very little, assume connection is commutative
 	const float zTolerance = 10.0f; // 50.0f;
-	if (Q_fabs(source->GetPosition()->z - destPos->z) < zTolerance)
+	// (Loner-Strike: Death Race maps - not over a link the node has already: a seed off the grid (12 or so between two grid nodes) stepping
+	// onto a grid node took that node's link back toward its real neighbour, the neighbour's link was left one-way, and no closed cell -
+	// no area - was made there. abo's slope west of its pit's north end walked fine and came out with no areas on it)
+	// (and not from a seed off the grid at all: the grid node then steps that way itself, to its real neighbour)
+	const Vector *sp = source->GetPosition();
+	bool srcOffGrid = Q_fabs(sp->x - float(SnapToGrid(sp->x))) > 0.5f || Q_fabs(sp->y - float(SnapToGrid(sp->y))) > 0.5f;
+	if (LsDraceMap() && Q_fabs(source->GetPosition()->z - destPos->z) < zTolerance
+		&& (srcOffGrid || (node->GetConnectedNode(OppositeDirection(dir)) && node->GetConnectedNode(OppositeDirection(dir)) != source)))
+	{
+	}
+	else if (Q_fabs(source->GetPosition()->z - destPos->z) < zTolerance)
 	{
 		node->ConnectTo(source, OppositeDirection(dir));
 		node->MarkAsVisited(OppositeDirection(dir));
