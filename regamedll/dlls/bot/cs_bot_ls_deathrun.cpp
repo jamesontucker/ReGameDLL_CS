@@ -14393,6 +14393,23 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						}
 						if (up < StepHeight + 1.0f || up > 60.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 							continue;
+						// (Death Race: a top a body stands on - floor about as high a hull's half out every way from where it lands, not a rail:
+						// calle's plank has a 6-wide rail along it over the crate field, and runners jumped up onto it and fell off its far side, b144)
+						if (LsDraceOn())
+						{
+							int fl = 0;
+							static const float pr[4][2] = { { 10, 0 }, { -10, 0 }, { 0, 10 }, { 0, -10 } };
+							for (const auto &pp : pr)
+							{
+								float z2;
+								Vector n2;
+								Vector q2(q.x + pp[0], q.y + pp[1], z + 8.0f);
+								if (GroundBelow(q2, 14.0f, &z2, &n2) && Q_fabs(z2 - z) < 6.0f)
+									fl++;
+							}
+							if (fl < 3)
+								continue;
+						}
 						TraceResult tr;
 						Vector top(q.x, q.y, z + 18.0f + 1.0f);
 						UTIL_TraceHull(top, top, ignore_monsters, head_hull, bot->edict(), &tr);
