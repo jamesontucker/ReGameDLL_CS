@@ -9134,11 +9134,28 @@ int CCSBot::LsDraceRunTick()
 								// beside it slides along it till the feet are over it; read as a stop, no jump was ever good from the plank)
 								if (hit < 0 && Q_fabs(tr.vecPlaneNormal.z) < 0.7f && k < 63)
 								{
-									pos = tr.vecEndPos;
+									// (the rest of this step's move along the wall, as the move's own bump does - not a stop for the step: a
+									// jump beside calle's rail read as stuck there till it came down on the plank, b119)
+									Vector rem = next - tr.vecEndPos;
 									float into = DotProduct(vel, tr.vecPlaneNormal);
 									if (into < 0.0f)
 										vel = vel - tr.vecPlaneNormal * into;
-									if (vel.Make2D().IsLengthLessThan(30.0f))
+									float rin = DotProduct(rem, tr.vecPlaneNormal);
+									if (rin < 0.0f)
+										rem = rem - tr.vecPlaneNormal * rin;
+									pos = tr.vecEndPos;
+									TraceResult t2;
+									UTIL_TraceHull(pos, pos + rem, ignore_monsters, human_hull, ENT(pev), &t2);
+									if (!t2.fStartSolid)
+									{
+										int hit2 = t2.pHit ? LsDraceCrateOf(t2.pHit) : -1;
+										if (t2.flFraction < 1.0f && !G.drop && hit2 == G.crate)
+											return true;
+										if (t2.flFraction < 1.0f && hit2 >= 0 && LsDraceCrateKind(hit2) == LSC_DEATH)
+											{ arcWhy = 7; arcEnd = t2.vecEndPos; return false; }
+										pos = t2.vecEndPos;
+									}
+									if (vel.Make2D().IsLengthLessThan(30.0f) && vel.z <= 0.0f)
 										{ arcWhy = 4; arcEnd = pos; return false; }
 									continue;
 								}
