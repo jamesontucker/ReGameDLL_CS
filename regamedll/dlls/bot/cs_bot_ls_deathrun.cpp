@@ -12506,12 +12506,15 @@ void CCSBot::LsDrPathTick()
 					}
 				}
 				// (eyes level on where it swims: the forward key in water goes the way the eyes point)
-				if (q.swim && pev->waterlevel >= 2 && r.sqAt < int(q.pts.size()))
+				// (and bobbing up to the feet only in it, too: a swimmer at the surface comes up out of the water to its waist between
+				// strokes, and there it moves as in the air - no swim look, no pace cap - toronto's swimmers on the pool's north lane looked
+				// round the room, reached 130 and drifted 18 off the lane into crate #62, P13)
+				if (q.swim && pev->waterlevel >= 1 && r.sqAt < int(q.pts.size()) && r.sqAt >= 1 && q.pts[r.sqAt].z < GetFeetZ() + 24.0f)
 				{
 					Vector lk(aim.x, aim.y, pev->origin.z + pev->view_ofs.z);
 					SetLookAt("Loner-Strike: drace swim", &lk, PRIORITY_HIGH, 0.3f);
 				}
-				if (q.swim && pev->waterlevel >= 2)
+				if (q.swim && pev->waterlevel >= 1 && r.sqAt >= 1)
 				{
 					r.swimAim = aim;
 					r.swimAimAt = now;
