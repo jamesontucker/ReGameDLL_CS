@@ -5011,6 +5011,62 @@ bool LsZeRideGo(int mover)
 	return true;
 }
 
+// A drop through a hole in the floor - the area dropped to lies under the one it's dropped from (a shot-out hatch): where a
+// body falls through, found by hull traces over where the two areas overlap, nearest the middle of the hole. The stock jump
+// down pushes the path's point 25 past the area's edge, which for a hole under the area is just more floor:
+// ze_armyescape_b10_v2's crawlspace over the pump room (a 40-unit hatch, *26, inside three bigger areas linked down to the
+// pool) had the humans walking about on the floor round it for up to 200 s each, one in now and then by chance
+// (bot_ls_ze_off 512: the stock push). Kept per pair of areas: what's found for 3 s, till the nav changes
+struct ZeHole { int nav = -1; float at = -100.0f; bool found = false; Vector spot; };
+static std::map<std::pair<const CNavArea *, const CNavArea *>, ZeHole> s_zeHoles;
+bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, Vector *top)
+{
+	if (!s_zeOn || (LsZeOff() & 512) || !from || !to)
+		return false;
+	const Extent *a = from->GetExtent(), *b = to->GetExtent();
+	float lox = Q_max(a->lo.x, b->lo.x), hix = Q_min(a->hi.x, b->hi.x);
+	float loy = Q_max(a->lo.y, b->lo.y), hiy = Q_min(a->hi.y, b->hi.y);
+	if (hix - lox < 16.0f || hiy - loy < 16.0f)
+		return false;	// (not under it: a drop off its edge, the stock way)
+	Vector mid((lox + hix) * 0.5f, (loy + hiy) * 0.5f, 0.0f);
+	float fromZ = from->GetZ(&mid), toZ = to->GetZ(&mid);
+	if (fromZ - toZ < 40.0f)
+		return false;
+	ZeHole &h = s_zeHoles[std::make_pair(from, to)];
+	float now = gpGlobals->time;
+	if (h.nav == g_lsNavLoads && now >= h.at && now - h.at < 3.0f)
+	{
+		if (h.found)
+			*top = h.spot;
+		return h.found;
+	}
+	h.nav = g_lsNavLoads;
+	h.at = now;
+	h.found = false;
+	// (a standing body put there just above the floor's height falls 40 and more: no floor under it)
+	float sx = 0.0f, sy = 0.0f;
+	int n = 0;
+	const float step = 8.0f;
+	for (float x = lox + 16.0f; x <= hix - 16.0f + 0.1f && n < 400; x += step)
+		for (float y = loy + 16.0f; y <= hiy - 16.0f + 0.1f; y += step)
+		{
+			Vector p(x, y, from->GetZ(&mid));
+			TraceResult tr;
+			UTIL_TraceHull(Vector(x, y, p.z + HalfHumanHeight + 2.0f), Vector(x, y, p.z + HalfHumanHeight - 40.0f), ignore_monsters, human_hull, nullptr, &tr);
+			if (tr.fStartSolid || tr.flFraction < 1.0f)
+				continue;
+			sx += x;
+			sy += y;
+			n++;
+		}
+	if (!n)
+		return false;
+	h.found = true;
+	h.spot = Vector(sx / n, sy / n, fromZ);
+	*top = h.spot;
+	return true;
+}
+
 // A ride on the way that doesn't come back (not the escape's own - ZeRideGoTime has that one - nor a loop, a lift or a ferry:
 // the ride's side asks only for those): its riders send it off once most of the humans who can still get to it are by it,
 // or the rest have stopped coming (none of them closing in for 20 s), or after 45 s, or with the clock short. It went 10 s
