@@ -12491,8 +12491,12 @@ void CCSBot::LsDrPathTick()
 				dd = dd.IsLengthGreaterThan(1.0f) ? dd.Normalize() : Vector2D(1, 0);
 				float gza, gzb;
 				Vector gn;
+				edict_t *hitB = nullptr;
+				// (not a crate's top: calle's channel end, its hurdle's crate shot - the way past read as a ledge onto the death crate beside
+				// it, and a runner jumped "up onto the ledge" into it, b135)
 				if (GroundBelow(Vector(pa.x - dd.x * 4.0f, pa.y - dd.y * 4.0f, pa.z + 30.0f), 60.0f, &gza, &gn)
-					&& GroundBelow(Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, pb.z + 60.0f), 90.0f, &gzb, &gn))
+					&& GroundBelow(Vector(pb.x + dd.x * 12.0f, pb.y + dd.y * 12.0f, pb.z + 60.0f), 90.0f, &gzb, &gn, &hitB)
+					&& !(hitB && !FNullEnt(hitB) && LsDraceCrateOf(hitB) >= 0))
 				{
 					float r2 = gzb - Q_min(gza, GetFeetZ() + 2.0f);
 					if (r2 > rise && r2 > 20.0f)
@@ -12522,7 +12526,8 @@ void CCSBot::LsDrPathTick()
 						Vector q(pb.x + dd.x * t + pp.x * l, pb.y + dd.y * t + pp.y * l, upOn.z + 20.0f);
 						float gz;
 						Vector gn;
-						if (!GroundBelow(q, 90.0f, &gz, &gn) || gn.z < 0.7f)
+						edict_t *hq = nullptr;
+						if (!GroundBelow(q, 90.0f, &gz, &gn, &hq) || gn.z < 0.7f || (hq && !FNullEnt(hq) && LsDraceCrateOf(hq) >= 0))
 							continue;
 						float up1 = gz - feetZ, up2 = upOn.z - gz;
 						if (up1 <= StepHeight + 2.0f || up1 > 40.0f || up2 > 40.0f || up2 < -2.0f)
