@@ -56,7 +56,8 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 1024 two players wedged in each other unstacked only when their velocity's low, as before - cs_bot_ls_snipe.cpp,
 // 2048 a slow runner may walk off a floor into a deadly drop, 4096 (OPT-IN) past a gap area's edge the floor's real lip is the takeoff
 // and a run-up blocked goes on to that lip (death 79% -> 48% through its opening with it, temple no better),
-// 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds)
+// 8192 (OPT-IN) one runner at a time at a gap's edge, 16384 no going for it after standing at a gap for a few seconds,
+// 65536 Death Race tight lanes not steered every frame, 131072 nor slowed to 85 under 4 of room)
 cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
@@ -12047,7 +12048,7 @@ void CCSBot::LsDrPathTick()
 				r.gapArmed = true;
 				r.tele = true;
 				// (slower between them - the narrower, the slower: a run's momentum carries a hull into one)
-				r.hopSpeed = q.room < 4.0f ? 85.0f : q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
+				r.hopSpeed = (q.room < 4.0f && !Dr2Off(131072)) ? 85.0f : q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
 				// (Death Race: a sharp turn coming up in a tight lane, slowed into - at 110 a runner's momentum carried it 10 past the turn
 				// of calle's maze, the gaps a crate wide, into crate #139; looked for along the lane's next 48, b126)
 				if (LsDraceOn() && !q.swim && q.room < 16.0f && r.sqAt >= 1 && r.sqAt < int(q.pts.size()))
@@ -14105,7 +14106,7 @@ bool LsDrFast(CBasePlayer *bot)
 		return true;	// (a leap's flight: steered each frame, as a person's game sends)
 	// (a tight lane between death crates - a few units of room: steered each frame - at 30 commands a second a runner drifted 4 off calle's
 	// start-field lane and touched crate #10 there, a death in nearly every run, b137)
-	if (r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && now - r.armedAt < 0.4f && s_squeezes[r.sqLink].room < 8.0f && !s_squeezes[r.sqLink].swim)
+	if (r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && now - r.armedAt < 0.4f && s_squeezes[r.sqLink].room < 8.0f && !s_squeezes[r.sqLink].swim && !Dr2Off(65536))
 		return true;
 	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
 	// window for a landing in the middle of the next pad went by between two of them)
@@ -14630,7 +14631,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	{
 		// (Death Race, a tight lane: back onto its line a little ahead of where it is on it, worked out each command - not at the point the
 		// last think set, a tenth of a second stale; b137)
-		if (LsDraceOn() && r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && !s_squeezes[r.sqLink].swim && s_squeezes[r.sqLink].room < 8.0f
+		if (LsDraceOn() && !Dr2Off(65536) && r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size() && !s_squeezes[r.sqLink].swim && s_squeezes[r.sqLink].room < 8.0f
 			&& r.sqAt > 0 && r.sqAt < int(s_squeezes[r.sqLink].pts.size()) && now >= r.sqMissUntil && now - r.armedAt < 0.4f)
 		{
 			const Squeeze &q = s_squeezes[r.sqLink];
