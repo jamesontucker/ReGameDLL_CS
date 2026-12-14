@@ -9265,6 +9265,34 @@ int CCSBot::LsDraceRunTick()
 		if ((cp - pev->origin).Make2D().IsLengthGreaterThan(80.0f) || Q_fabs(cp.z - GetFeetZ()) > 60.0f)
 		{
 			CNavArea *nearA = TheNavAreaGrid.GetNearestNavArea(&pev->origin, true);
+			// (Death Race: the nearest area at the feet' height - over a pool's lip the nearest by the grid was the pool's floor 160 under,
+			// refused, and toronto's runners out on its west lip kept the east bank, 300 back, as theirs: the path from there went back
+			// into the water, P9)
+			if (LsDraceOn())
+			{
+				Vector np;
+				if (nearA)
+					nearA->GetClosestPointOnArea(&pev->origin, &np);
+				if (!nearA || !(np - pev->origin).Make2D().IsLengthLessThan(64.0f) || Q_fabs(np.z - GetFeetZ()) >= 40.0f)
+				{
+					float bestD = 48.0f;
+					for (CNavArea *B : s_areas)
+					{
+						const Extent *eb = B->GetExtent();
+						if (eb->lo.x > pev->origin.x + 48.0f || eb->hi.x < pev->origin.x - 48.0f || eb->lo.y > pev->origin.y + 48.0f || eb->hi.y < pev->origin.y - 48.0f)
+							continue;
+						Vector cp;
+						B->GetClosestPointOnArea(&pev->origin, &cp);
+						float d = (cp - pev->origin).Make2D().Length();
+						int bi = Index(B);
+						if (d < bestD && Q_fabs(cp.z - GetFeetZ()) < 20.0f && bi >= 0 && size_t(bi) < s_deadly.size() && !s_deadly[bi])
+						{
+							bestD = d;
+							nearA = B;
+						}
+					}
+				}
+			}
 			if (nearA && nearA != m_lastKnownArea)
 			{
 				Vector np;
@@ -11873,12 +11901,23 @@ void CCSBot::LsDrPathTick()
 					continue;
 				// (Death Race: out of the water by a swim's far end already - its way out done, not taken up again from its last points under
 				// the bank: toronto's swimmers out on its pool's west lip stepped back in and stood over the next one's water jump, P4/P7)
-				if (LsDraceOn() && q.swim && pev->waterlevel == 0 && (pev->flags & FL_ONGROUND) && q.pts.size() >= 2
-					&& (pev->origin - q.pts.back()).Make2D().IsLengthLessThan(72.0f) && GetFeetZ() > q.pts[q.pts.size() - 2].z + 12.0f
-					&& (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(120.0f))
+				// (and any lane through the water - toronto's lane 303 -> 25 runs from the east bank through the crates' gaps to a west area
+				// whose nearest point is 57 past the lip, so a runner out on the lip was 65-86 from its end, over the 72 above: done once it
+				// stands out of the water past the lane's last point under the surface, nearer the lane's end than that point is, P9.
+				// At the lane's start the runner is on its first point, the whole wet stretch still ahead)
+				if (LsDraceOn() && pev->waterlevel == 0 && (pev->flags & FL_ONGROUND) && q.pts.size() >= 3 && !q.dive)
 				{
-					r.sqAt = int(q.pts.size());
-					continue;
+					int lastWet = -1;
+					for (int t = int(q.pts.size()) - 1; t >= 1 && lastWet < 0; t--)
+						if (q.pts[t].z < GetFeetZ() - 12.0f && LsDraceWater(q.pts[t] + Vector(0, 0, 2.0f)) == CONTENTS_WATER)
+							lastWet = t;
+					float endMe = (pev->origin - q.pts.back()).Make2D().Length();
+					if (lastWet >= 1 && endMe < (q.pts[lastWet] - q.pts.back()).Make2D().Length() && endMe < 160.0f
+						&& (pev->origin - q.pts[0]).Make2D().IsLengthGreaterThan(120.0f))
+					{
+						r.sqAt = int(q.pts.size());
+						continue;
+					}
 				}
 				if (sqWas != sq || r.sqAt < 0 || r.sqAt >= int(q.pts.size()))
 				{
