@@ -9219,6 +9219,26 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 		// (nowhere near a death crate)
 		if (!god && LsDraceNearDeath(floor, 0.5f * Q_max(hi.x - lo.x, hi.y - lo.y) + 12.0f))
 			continue;
+		// (not across slime, lava or a hurting floor from here: a detour for a crate is a walk, not a jump - abo's runner at its slime
+		// trough by the second pool went for a frost crate over it and ran off the lip into the slime, Y3)
+		if (!god && LsDraceOn())
+		{
+			Vector2D to2 = mid.Make2D() - pev->origin.Make2D();
+			float len = to2.Length();
+			bool wet = false;
+			for (float t = 16.0f; t < len && !wet; t += 16.0f)
+			{
+				Vector2D q = pev->origin.Make2D() + to2 * (t / len);
+				float gz;
+				Vector gn;
+				if (!GroundBelow(Vector(q.x, q.y, feet + 40.0f), 240.0f, &gz, &gn))
+					continue;
+				int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
+				wet = w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+			}
+			if (wet)
+				continue;
+		}
 		// (not over slime or lava on the way: abo's runners went for an uzi past its pool, jumped early and burned)
 		{
 			bool burns = false;
