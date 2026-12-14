@@ -4300,8 +4300,6 @@ static int DraceSqueezes()
 // the finish room cut off. Round each finish button, a fine grid (8 units) of spots where a standing hull has floor (the highest
 // floor between the low room and the button); from the areas well below the button, a flood over those spots to the areas by the
 // button that no nav link reaches: linked as a lane (s_squeezes, a beam), walked point by point down the middle of the walk
-int LsDraceWinButtons();
-CBaseEntity *LsDraceWinButton(int i);
 static int DraceFinishWalks()
 {
 	int made = 0;
