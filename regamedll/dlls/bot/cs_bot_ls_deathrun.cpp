@@ -7766,8 +7766,14 @@ static bool DraceGapTooFar(const CNavArea *fromArea, const CNavArea *area)
 				break;
 			gb = t;
 		}
+		// (and the reach to match: from lip to lip a body's centre travels the gap less its width, 32, and wants some leeway - at 250 a
+		// flat jump carries the centre 167: a gap over 183 between the floors' edges is past a run's jump. calle's walkway gap, 184, read
+		// in reach on b133 and seven runners a round fell into the crate field under it, b145)
 		if (LsDraceOn())
+		{
 			len = Q_max(1.0f, len - ga - gb);
+			reach -= 16.0f;
+		}
 	}
 	if (len > reach && pb.z < pa.z + 40.0f)
 	{
