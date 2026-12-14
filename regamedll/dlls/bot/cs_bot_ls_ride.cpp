@@ -1507,10 +1507,19 @@ static int OpenerOf(CBaseEntity *pDoor, const Vector &from)
 	return best;
 }
 
-static bool TimeToGo(const Mover &m, float waited)
+bool LsZeRidePackGo(int mover, const Vector &stop, int riders, float waited);	// (cs_bot_ls_ze.cpp)
+
+static bool TimeToGo(const Mover &m, float waited, int mover = -1, int stop = -1)
 {
 	int want = m.riders + m.heading;
-	return (want > 0 && m.riders * 10 >= want * 7) || waited > (LsZeOn() ? 10.0f : 25.0f);
+	bool go = (want > 0 && m.riders * 10 >= want * 7) || waited > (LsZeOn() ? 10.0f : 25.0f);
+	// (Zombie Escape: one that doesn't come back - not a loop, a lift or a ferry - waits for the pack too)
+	if (go && LsZeOn() && mover >= 0 && stop >= 0 && stop < int(m.stops.size()) && !m.loop && !m.ferry && m.kind != K_PLAT)
+	{
+		const Stop &st = m.stops[stop];
+		go = LsZeRidePackGo(mover, st.boardAt.empty() ? st.origin : st.boardAt[0], m.riders, waited);
+	}
+	return go;
 }
 
 // ---- driving ------------------------------------------------------------------------------------------
@@ -3104,7 +3113,7 @@ void CCSBot::LsRideTick()
 			float waited = now - b.startedAt;
 			int si = StarterInReach(m, EyePosition(), 150.0f);
 			// (none in reach: the one aboard nearest a starter off to press it, once it's time)
-			if (si < 0 && TimeToGo(m, waited) && LsZeRideGo(b.mover) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
+			if (si < 0 && TimeToGo(m, waited, b.mover, at) && LsZeRideGo(b.mover) && waited > (LsZeOn() ? 2.0f : 8.0f) && (m.pressBy == 0 || now > m.pressUntil))
 			{
 				int bestSi = -1;
 				float bestD = 3000.0f;
@@ -3168,7 +3177,7 @@ void CCSBot::LsRideTick()
 					break;
 				}
 			}
-			if (si >= 0 && TimeToGo(m, waited))
+			if (si >= 0 && TimeToGo(m, waited, b.mover, at))
 			{
 				const Switch &sw = s_switches[si];
 				Vector at2 = sw.at;
