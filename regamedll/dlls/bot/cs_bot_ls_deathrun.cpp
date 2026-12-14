@@ -19466,7 +19466,19 @@ bool LsDrLaneTarget(int idx, Vector *at)
 		return false;
 	const Runner &r = s_run[idx];
 	if (r.sqLink < 0 || size_t(r.sqLink) >= s_squeezes.size() || gpGlobals->time - r.armedAt > 0.4f || !r.tele || s_navLoads != g_lsNavLoads)
-		return false;
+	{
+		// (off a lane: the path's next point, the same rule - seaside's mines lie beside its course's points on the sand, and a careful
+		// runner's 14 of berth held it 11 off a mine short of a point 6 from it, minutes, S11)
+		CBasePlayer *p = UTIL_PlayerByIndex(idx);
+		if (!p || !p->IsBot())
+			return false;
+		CCSBot *b = static_cast<CCSBot *>(p);
+		int k = b->LsPathIndex();
+		if (!b->HasPath() || k < 0 || k >= b->LsPathLength())
+			return false;
+		*at = b->LsPathPos(k);
+		return true;
+	}
 	*at = r.landing;
 	return true;
 }
