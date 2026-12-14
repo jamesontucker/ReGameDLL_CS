@@ -9310,6 +9310,7 @@ int CCSBot::LsDraceRunTick()
 					const float airAcc = CVAR_GET_FLOAT("sv_airaccelerate");
 					int arcWhy = 0;
 					Vector arcEnd;
+					std::vector<Vector> *arcLog = nullptr;
 					auto arc = [&](bool jump) {
 						float sp = Q_max(v.Length(), 150.0f);
 						// (from the way it really runs - along calle's rail, not already at the aim - and a command on, when the jump goes)
@@ -9408,6 +9409,8 @@ int CCSBot::LsDraceRunTick()
 								{ arcWhy = 5; arcEnd = pos; return false; }
 							}
 							pos = next;
+							if (arcLog)
+								arcLog->push_back(pos);
 							// (a drop: down past the broken floor's underside inside its hole, touching nothing on the way - through)
 							if (G.drop && bf && pos.z - HalfHumanHeight < bf->lo.z - 2.0f && pos.x > bf->lo.x + 15.0f && pos.x < bf->hi.x - 15.0f
 								&& pos.y > bf->lo.y + 15.0f && pos.y < bf->hi.y - 15.0f)
@@ -9436,6 +9439,19 @@ int CCSBot::LsDraceRunTick()
 							r.godLeapAt = now;
 							LsSteer(G.aim);
 							LsTraceNote(UTIL_VarArgs("drace: leaps at the godmode crate from %.0f %.0f %.0f, %.0f u/s", pev->origin.x, pev->origin.y, feet, v.Length()));
+							if (cv_bot_ls_trace.value > 1.0f)
+							{
+								std::vector<Vector> pts;
+								arcLog = &pts;
+								arc(true);
+								arcLog = nullptr;
+								char buf[480];
+								int n = 0;
+								n += Q_snprintf(buf + n, sizeof(buf) - n, "drace: the flight it was judged by (25 ms steps):");
+								for (size_t q = 0; q < pts.size() && n < 440; q += 4)
+									n += Q_snprintf(buf + n, sizeof(buf) - n, " %.0f %.0f %.0f;", pts[q].x, pts[q].y, pts[q].z);
+								LsTraceNote(buf);
+							}
 							LsWhy("drace: leaps at the godmode crate");
 							return 1;
 						}
@@ -15703,11 +15719,13 @@ void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short 
 		return;
 	}
 	static float s_noteAt[MAX_CLIENTS + 1];
-	if (now - s_noteAt[idx] < 0.25f)
+	// (a leap's flight closely: every 40 ms for its first second and a half - against the flight it was judged by)
+	bool flight = r.godLeap >= 0 && now - r.godLeapAt < 1.5f;
+	if (now - s_noteAt[idx] < (flight ? 0.04f : 0.25f))
 		return;
 	s_noteAt[idx] = now;
-	static_cast<CCSBot *>(bot)->LsTraceNote(UTIL_VarArgs("drace: keys fwd %.0f side %.0f btn %d msec %d yaw %.0f vel %.0f %.0f %.0f maxspeed %.0f flags %d ground %d leapDir %.2f %.2f (%.2f s)",
-		forward, strafe, int(buttons), msec, bot->pev->v_angle.y, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z, bot->pev->maxspeed,
+	static_cast<CCSBot *>(bot)->LsTraceNote(UTIL_VarArgs("drace: keys fwd %.0f side %.0f btn %d msec %d yaw %.0f at %.0f %.0f %.0f vel %.0f %.0f %.0f maxspeed %.0f flags %d ground %d leapDir %.2f %.2f (%.2f s)",
+		forward, strafe, int(buttons), msec, bot->pev->v_angle.y, bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z, bot->pev->maxspeed,
 		bot->pev->flags & (FL_FROZEN | FL_DUCKING), int((bot->pev->flags & FL_ONGROUND) != 0), r.leapDir.x, r.leapDir.y, r.leapDirUntil - now));
 }
 
