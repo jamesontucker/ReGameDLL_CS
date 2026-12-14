@@ -158,7 +158,7 @@ struct LsModeOffer
 	float nextTry = 0.0f;				// not before then (taken lately, or a box roll lost)
 	float infl = -1.0f;					// personality influence 0-1 (-1 not given)
 };
-const int LS_MODE_OFFERS = 8;
+const int LS_MODE_OFFERS = 16;	// (8 was too few on a map with five perk machines, the bench, three boxes and six paid traps: the later ones fell off)
 static LsModeOffer s_lsOffer[MAX_CLIENTS + 1][LS_MODE_OFFERS];			// the mode's layer for each player (ls_mode layer): 0 surface, 1 below, 2 high, -1 none
 static unsigned int s_lsFriend[MAX_CLIENTS + 1];	// bit j-1 set: player i treats player j as a teammate
 static unsigned int s_lsFoe[MAX_CLIENTS + 1];		// ...as an enemy
@@ -858,8 +858,13 @@ static bool LsModeZoneFor(int zoneTeam, int team);
 
 // The walk from one area into the next across a blocked door (a shut cell door: ls_mode block): the
 // line between their middles passes through the door's box (the areas either side of it, the
-// doorway's own aside - those are in the zone)
-bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team)
+// doorway's own aside - those are in the zone).
+// A bot right up against the door (within its zone: LsModeInside) may still walk out of the doorway, but
+// never on through the door to its far side: the door is solid, being next to it is no way through.
+// (Last Stand, ls_lab: bots that left by the truck yard's ladder stood pressed against a standing barricade
+// from outside for minutes - once within 16 units of it the block no longer counted for them, so every
+// new path went straight through it again)
+bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team, const Vector *botAt)
 {
 	if (!fromArea || !s_lsModeOn)
 		return false;
@@ -867,8 +872,31 @@ bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned
 	for (int i = 0; i < LS_MODE_ZONES; i++)
 	{
 		const LsModeZone &z = s_lsAvoid[i];
-		if (!z.box || z.value >= 0.0f || (insideMask & (1u << i)) || !LsModeLive(z) || !LsModeZoneFor(z.team, team))
+		if (!z.box || z.value >= 0.0f || !LsModeLive(z) || !LsModeZoneFor(z.team, team))
 			continue;
+		bool inside = (insideMask & (1u << i)) != 0;
+		if (inside)
+		{
+			// (which side of the door it stands on: the axis it's furthest outside the box along)
+			if (!botAt)
+				continue;
+			Vector mid = (z.lo + z.hi) * 0.5f;
+			int k = -1;
+			float best = -99999.0f;
+			for (int ax = 0; ax < 2; ax++)
+			{
+				float out = Q_fabs((*botAt)[ax] - mid[ax]) - 0.5f * (z.hi[ax] - z.lo[ax]);
+				if (out > best)
+				{
+					best = out;
+					k = ax;
+				}
+			}
+			float side = (*botAt)[k] >= mid[k] ? 1.0f : -1.0f;
+			// (into an area on its own side of the door, or the doorway: fine - on past the door's middle: no)
+			if ((b[k] - mid[k]) * side >= 0.0f)
+				continue;
+		}
 		if (Q_max(a.z, b.z) < z.lo.z - 72.0f || Q_min(a.z, b.z) > z.hi.z + 72.0f)
 			continue;
 		// (the segment against the box, grown 8 units: slab clipping in 2D)
@@ -3791,7 +3819,7 @@ void Bot_LsModeCommand()
 			*z = LsModeZone();
 		return;
 	}
-	// block <ent> <until>: the door's bounds are a no-go zone till then (0: open again)
+	// block <ent> <until>: the door's bounds are a no-go zone till then (0: open again; -1: till told otherwise)
 	if (FStrEq(what, "block"))
 	{
 		// (the same for the brain's own modes: LsModeBlockEnt)
@@ -3802,7 +3830,10 @@ void Bot_LsModeCommand()
 		if (LsModeBadArgs())
 			return;
 		edict_t *pEdict = ent > 0 ? INDEXENT(ent) : nullptr;
-		if (secs <= 0.0f || !pEdict || pEdict->free)
+		// (-1 is gm_components' "shut, no end": a standing barricade, a locked door. It was read as "open again", so no
+		// barricade or locked door was ever out of the bots' paths - Last Stand's bots walked into standing barricades from
+		// outside and waited there. LsModeUntil makes a negative time no end)
+		if (secs == 0.0f || !pEdict || pEdict->free)
 		{
 			if (LsModeZone *z = LsModeFindTag(s_lsAvoid, tag, false))
 				*z = LsModeZone();
