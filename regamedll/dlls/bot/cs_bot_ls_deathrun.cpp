@@ -9184,7 +9184,17 @@ int CCSBot::LsDraceRunTick()
 					if (going && now >= r.leapLookAt && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(140.0f))
 					{
 						r.leapLookAt = now + 0.05f;
-						if (arc(true))
+						// (good at this pace and at a little less: the jump goes a command later, and a run loses a little at the lip)
+						float vFull = v.Length();
+						bool good = arc(true);
+						if (good)
+						{
+							Vector2D vKeep = v;
+							v = v * 0.9f;
+							good = vFull * 0.9f < 150.0f ? false : arc(true);
+							v = vKeep;
+						}
+						if (good)
 						{
 							r.climbJumpAt = now;
 							r.godLeap = gl;
@@ -13465,6 +13475,8 @@ bool LsDrFast(CBasePlayer *bot)
 	float now = gpGlobals->time;
 	if (now < r.surfUntil && r.surfTest >= 1)
 		return true;	// (ls_dr surftest: a command a frame, as a person's game sends)
+	if (r.godLeap >= 0 && !(bot->pev->flags & FL_ONGROUND) && now - r.godLeapAt < 3.0f)
+		return true;	// (a leap's flight: steered each frame, as a person's game sends)
 	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
 	// window for a landing in the middle of the next pad went by between two of them)
 	if (!r.gapArmed || r.tele || !(r.slimeJump || r.hopSpeed > 0.0f))
@@ -13561,6 +13573,17 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	if (bot->pev->movetype == MOVETYPE_FLY)
 		r.ladderOffAt = now;
 	// (Death Race: a godmode leap's run - the push the world's way, the eyes on the crate; its own jump and duck kept)
+	// (in the air on a leap: its push worked out afresh each command from where it is and how it moves - set at a think, a tenth of
+	// a second stale, the turn overshot and calle's leapers came down short on the crates, b121)
+	if (LsDraceOn() && !ground && r.godLeap >= 0 && size_t(r.godLeap) < s_godLeaps.size() && now < r.leapCtlUntil && now - r.godLeapAt < 3.0f)
+	{
+		const GodLeap &G = s_godLeaps[r.godLeap];
+		if (G.drop || LsDraceGodLeft(bot) <= 0.5f)
+		{
+			r.leapDir = GodLeapAirWish(G, bot->pev->origin, bot->pev->velocity);
+			r.leapDirUntil = now + 0.1f;
+		}
+	}
 	if (LsDraceOn() && now < r.leapDirUntil && now < r.leapCtlUntil && (ground || r.godLeap >= 0))
 	{
 		if (r.leapHold && r.leapDir.IsLengthLessThan(0.1f))
