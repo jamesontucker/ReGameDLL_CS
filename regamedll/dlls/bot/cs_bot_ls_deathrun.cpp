@@ -3645,6 +3645,14 @@ static void RideWallSpots(const RideWall &W, bool assumeLive, std::vector<Vector
 }
 
 // (the wall's crates as they stand: the walk's, then - no clear spot on it - the ones under the spot with the fewest)
+// (Death Race) the mover gone from the stop it's boarded at: no floor where its top stands there - the shaft open under its doorway
+static bool RideAwayFromStop(const RideWall &W)
+{
+	Vector c((W.lo.x + W.hi.x) * 0.5f, (W.lo.y + W.hi.y) * 0.5f, W.lo.z + 40.0f);
+	float gz;
+	Vector gn;
+	return !GroundBelow(c, 40.0f + 48.0f, &gz, &gn);
+}
 static void RideWallRefresh(RideWall &W, bool force = false)
 {
 	float now = gpGlobals->time;
@@ -10396,6 +10404,20 @@ int CCSBot::LsDraceRunTick()
 				}
 				LsWhy("drace: shoots the death crate in the way");
 			}
+			// (a ride's shaft crates, the mover away from the stop it's boarded at: an HE down the shaft from beside it - jailbreak_b2's lift
+			// shaft has death crates at its corners all the way down, out of sight from the floor and no spot on the lift clear of them; the
+			// map's answer is a grenade down the empty shaft, b136)
+			else if (rideCol && HasNamedPlayerItem("weapon_hegrenade") && dMouth < 260.0f && size_t(RW.ride) < s_rideWalls.size() && RideAwayFromStop(s_rideWalls[RW.ride]))
+			{
+				const RideWall &W = s_rideWalls[RW.ride];
+				Vector tgt((W.lo.x + W.hi.x) * 0.5f, (W.lo.y + W.hi.y) * 0.5f, W.lo.z + Q_min(0.0f, W.delta.z) * 0.6f);
+				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
+				if (!pNade || pNade->m_iId != WEAPON_HEGRENADE)
+					SelectItem("weapon_hegrenade");
+				else
+					ThrowGrenade(&tgt);
+				LsWhy("drace: an HE down the shaft while the lift is away");
+			}
 			// (or from where it stands, with no floor behind it to back off onto - jailbreak_b2's first flight: its HE holder stood 115
 			// from the landing's crate the round long, neither throwing nor picked to walk in, and the wall never opened)
 			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && (d >= 200.0f || (d >= 110.0f && now - r.heNoRoomAt < 1.0f)))
@@ -10416,7 +10438,7 @@ int CCSBot::LsDraceRunTick()
 				// (one crate high and thick: a gravity crate opens it as well as a gun - jumped over)
 				if (RW.ride < 0 && s_crateLinks[link].top - s_crateLinks[link].floorZ <= 66.0f && s_crateLinks[link].hi - s_crateLinks[link].lo <= 66.0f)
 					r.needGravUntil = now + 1.5f;
-				if (!rideCol && stalled > 4.0f && now >= r.crateNextAt)
+				if ((!rideCol || !HasNamedPlayerItem("weapon_hegrenade")) && stalled > 4.0f && now >= r.crateNextAt)
 				{
 					r.crateNextAt = now + 1.0f;
 					int c = LsDraceCratePick(myToEnd, front, stalled - 4.0f);
