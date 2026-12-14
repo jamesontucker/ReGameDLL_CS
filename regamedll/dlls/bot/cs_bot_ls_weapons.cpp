@@ -306,39 +306,82 @@ bool CCSBot::LsCustomTooClose(float rangeToEnemy) const
 }
 
 // ---- buying -------------------------------------------------------------------------------------
+//
+// A custom weapon is weighed against the stock gun of the bot's own favorite kind (damage a second,
+// or how fast it kills, at the range that kind fights at), then against its price, and bought when
+// it beats what this bot needs to try something new. That need is a taste of its own (LsTrait 920):
+// some players buy anything new, others stick with what they know. An even match for its favorite
+// is bought by about four in ten; one clearly better (a fifth or more) by nearly everyone; a worse one
+// hardly ever. (Before: the bot's own kind counted 1.35x and an even match was always bought, so a
+// copy of the AK-47 took every rifle buy on a 15-bot server, 41 to 8.)
 
-// A custom primary (or pistol) for this round, if one the mode offers to its side is worth the
-// money to this bot: weighed by damage a second at the range its kind of player fights at,
-// against its favorite weapon's kind and the money it keeps for armor. Sends the plugin the buy
-// (lsw_botbuy: the buy zone, buy time and money rules are the plugin's). True when it asked.
+// The stock gun of a kind, as the weighing sees it, and what it costs.
+static void LswStockOf(int cls, LsCustomWeapon &stock, int &cost)
+{
+	Q_memset(&stock, 0, sizeof(stock));
+	stock.range = 8192.0f;
+	stock.pellets = 1;
+	switch (cls)
+	{
+	case 0: stock.dmg = 54.0f; stock.rate = 0.225f; stock.spread = 1.0f; stock.rmod = 0.81f; cost = 650; break;	// Deagle
+	case 1: stock.dmg = 26.0f; stock.rate = 0.075f; stock.spread = 1.6f; stock.rmod = 0.84f; cost = 1500; break;	// MP5
+	case 2: stock.dmg = 20.0f; stock.pellets = 9; stock.rate = 0.875f; stock.spread = 3.0f; stock.rmod = 0.7f; cost = 1700; break;	// M3
+	case 4: stock.dmg = 115.0f; stock.rate = 1.45f; stock.spread = 0.0f; stock.rmod = 0.99f; cost = 4750; break;	// AWP
+	case 5: stock.dmg = 32.0f; stock.rate = 0.1f; stock.spread = 2.0f; stock.rmod = 0.97f; cost = 5750; break;	// M249
+	default: stock.dmg = 36.0f; stock.rate = 0.0955f; stock.spread = 1.0f; stock.rmod = 0.98f; cost = 2500; break;	// AK-47
+	}
+}
+
+static float LswRangeOf(int cls)
+{
+	return cls == 4 ? 1600.0f : cls == 2 ? 350.0f : cls == 1 ? 600.0f : cls == 0 ? 600.0f : 900.0f;
+}
+
+// How much better than the stock gun of its kind a custom one is, its price weighed in.
+float CCSBot::LsCustomValue(const LsCustomWeapon &c, int againstCls) const
+{
+	LsCustomWeapon stock;
+	int stockCost = 0;
+	LswStockOf(againstCls, stock, stockCost);
+	const float range = LswRangeOf(againstCls);
+	const float stockDps = Q_max(LsCustomWeaponDps(&stock, range), 1.0f);
+	const float stockKill = Q_max(LsCustomWeaponKillRate(&stock, range), 0.1f);
+	// (the better of the two: a steady stream, or a quick kill)
+	float v = Q_max(LsCustomWeaponDps(&c, range) / stockDps, LsCustomWeaponKillRate(&c, range) / stockKill);
+	// another kind than the one it likes counts for less; snipers keep to snipers
+	if (c.cls != againstCls)
+		v *= (c.cls == 4 || againstCls == 4) ? 0.5f : 0.8f;
+	// a slow projectile wants a good player
+	if (c.proj > 0.0f && c.proj < 1500.0f)
+		v *= 0.7f + 0.3f * LsSkill();
+	// dearer than the stock gun: it has to be that much better
+	if (c.cost > stockCost && c.cost > 0)
+		v *= sqrtf(float(stockCost) / float(c.cost));
+	return v;
+}
+
+// What this bot needs before it buys something new instead of the gun it knows.
+float CCSBot::LsCustomNeed()
+{
+	return 1.2f - 0.35f * LsTrait(920);
+}
+
+// A custom primary for this round, if one the mode offers to its side is worth it to this bot (see
+// above). Sends the plugin the buy (lsw_botbuy: the buy zone, buy time and money rules are the
+// plugin's). True when it asked.
 bool CCSBot::LsBuyCustomWeapon()
 {
 	if (!s_lswCount || cv_bot_ls_custom_weapons.value <= 0.0f)
 		return false;
-	// already holds one to fight with: keeps it
+	// already holds one to fight with, or a primary it kept from last round: keeps it
 	for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
 		if (LsCustomWeaponOf(m_rgpPlayerItems[slot]) && !LsCustomNotAGun(m_rgpPlayerItems[slot]))
 			return false;
-	// its favorite's kind, and the range it fights at with it
+	if (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT])
+		return false;
+	// its favorite's kind
 	int fav = GetProfile()->GetWeaponPreferenceCount() ? GetProfile()->GetWeaponPreference(0) : WEAPON_AK47;
 	int favCls = LswClassOfId(fav);
-	float range = favCls == 4 ? 1600.0f : favCls == 2 ? 350.0f : favCls == 1 ? 600.0f : 900.0f;
-	// the stock weapon of its favorite kind, weighed the same way (damage, pace, spread)
-	LsCustomWeapon stock;
-	Q_memset(&stock, 0, sizeof(stock));
-	stock.range = 8192.0f;
-	stock.pellets = 1;
-	switch (favCls)
-	{
-	case 0: stock.dmg = 34.0f; stock.rate = 0.25f; stock.spread = 1.2f; stock.rmod = 0.8f; break;
-	case 1: stock.dmg = 26.0f; stock.rate = 0.075f; stock.spread = 1.6f; stock.rmod = 0.84f; break;
-	case 2: stock.dmg = 20.0f; stock.pellets = 9; stock.rate = 0.875f; stock.spread = 3.0f; stock.rmod = 0.7f; break;
-	case 4: stock.dmg = 115.0f; stock.rate = 1.45f; stock.spread = 0.0f; stock.rmod = 0.99f; break;
-	case 5: stock.dmg = 32.0f; stock.rate = 0.1f; stock.spread = 2.0f; stock.rmod = 0.97f; break;
-	default: stock.dmg = 36.0f; stock.rate = 0.0955f; stock.spread = 1.0f; stock.rmod = 0.98f; break;
-	}
-	const float stockDps = Q_max(LsCustomWeaponDps(&stock, range), 1.0f);
-	const float stockKill = Q_max(LsCustomWeaponKillRate(&stock, range), 0.1f);
 	int money = m_iAccount;
 	int keep = LsSkill() > 0.5f ? 1000 : 650;	// armor and a grenade
 	int best = -1;
@@ -346,31 +389,48 @@ bool CCSBot::LsBuyCustomWeapon()
 	for (int i = 0; i < LSW_MAX; i++)
 	{
 		const LsCustomWeapon &c = s_lsw[i];
-		if (!c.used || !c.offered || (c.team && c.team != m_iTeam) || c.role != 0 || c.kind != 0)
+		// (pistols are its pistol buys': LsBuyCustomPistol)
+		if (!c.used || !c.offered || (c.team && c.team != m_iTeam) || c.role != 0 || c.kind != 0 || c.cls == 0)
 			continue;
-		if (c.cost > money || (c.cls != 0 && money - c.cost < keep && c.cost > 0))
+		if (c.cost > money || (money - c.cost < keep && c.cost > 0))
 			continue;
-		float dps = LsCustomWeaponDps(&c, range);
-		// (the better of the two: a steady stream, or a quick kill)
-		float score = Q_max(dps / stockDps, LsCustomWeaponKillRate(&c, range) / stockKill);
-		if (c.cls == favCls)
-			score *= 1.35f;
-		else if (c.cls == 4 || favCls == 4)
-			score *= 0.5f;	// snipers keep to snipers
-		if (c.cls == 0)
-			score *= 0.45f;	// a pistol: only when it's really good
-		if (c.proj > 0.0f && c.proj < 1500.0f)
-			score *= 0.7f + 0.3f * LsSkill();	// a slow projectile wants a good player
-		// a little taste of its own, so not everyone buys the same
-		score *= RANDOM_FLOAT(0.8f, 1.2f);
+		// (a little taste of the day, so not everyone buys the same)
+		float score = LsCustomValue(c, favCls) * RANDOM_FLOAT(0.9f, 1.1f);
 		if (score > bestScore)
 		{
 			bestScore = score;
 			best = i;
 		}
 	}
-	// worth it: about as good as its own favorite or better
-	if (best < 0 || bestScore < 0.85f)
+	if (best < 0 || bestScore < LsCustomNeed())
+		return false;
+	SERVER_COMMAND(UTIL_VarArgs("lsw_botbuy %d %d\n", entindex(), best));
+	return true;
+}
+
+// A custom pistol where it would buy a pistol (the pistol round, a save round), weighed against the
+// Deagle the same way, within `budget`. True when it asked.
+bool CCSBot::LsBuyCustomPistol(int budget)
+{
+	if (!s_lswCount || cv_bot_ls_custom_weapons.value <= 0.0f)
+		return false;
+	if (LsCustomWeaponOf(m_rgpPlayerItems[PISTOL_SLOT]))
+		return false;
+	int best = -1;
+	float bestScore = 0.0f;
+	for (int i = 0; i < LSW_MAX; i++)
+	{
+		const LsCustomWeapon &c = s_lsw[i];
+		if (!c.used || !c.offered || (c.team && c.team != m_iTeam) || c.role != 0 || c.kind != 0 || c.cls != 0 || c.cost > budget)
+			continue;
+		float score = LsCustomValue(c, 0) * RANDOM_FLOAT(0.9f, 1.1f);
+		if (score > bestScore)
+		{
+			bestScore = score;
+			best = i;
+		}
+	}
+	if (best < 0 || bestScore < LsCustomNeed())
 		return false;
 	SERVER_COMMAND(UTIL_VarArgs("lsw_botbuy %d %d\n", entindex(), best));
 	return true;

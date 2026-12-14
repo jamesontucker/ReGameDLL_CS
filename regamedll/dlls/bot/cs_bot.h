@@ -1364,6 +1364,9 @@ public:
 	float LsCustomFireDelay(float rangeToEnemy) const;	// its pace with a custom weapon (< 0: stock)
 	void LsCustomAim(Vector &aim) const;			// lead and feet for a custom projectile
 	bool LsCustomTooClose(float rangeToEnemy) const;	// its own blast would reach it
+	float LsCustomValue(const LsCustomWeapon &c, int againstCls) const;	// a custom gun against the stock one of a kind, price weighed
+	float LsCustomNeed();						// how much better something new must be for this bot
+	bool LsBuyCustomPistol(int budget);				// a custom pistol where it buys a pistol
 	bool LsBuyCustomWeapon();						// buys an offered custom weapon worth it						// its own pistol-round buy (true: done)
 	// (end nades)
 	// Loner-Strike moves (cs_bot_ls_moves.cpp)
