@@ -9011,6 +9011,7 @@ int CCSBot::LsDraceRunTick()
 					float along = DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), dir);
 					// (where a jump from here goes, at this pace the crate's way, and where running on off the edge goes: a body's
 					// flight traced - into the godmode crate, not onto a death crate, not down on the floor short of it)
+					const float airAcc = CVAR_GET_FLOAT("sv_airaccelerate");
 					auto arc = [&](bool jump) {
 						float sp = Q_max(v.Length(), 150.0f);
 						Vector pos = pev->origin, vel(dir.x * sp, dir.y * sp, jump ? 268.0f : 0.0f);
@@ -9025,6 +9026,24 @@ int CCSBot::LsDraceRunTick()
 								Vector gn;
 								if (!GroundBelow(pos, HalfHumanHeight + 3.0f, &gz, &gn))
 									air = true;
+							}
+							// (in the air the keys push at the crate, as the leap's own air keys do: the move's air acceleration - its 30 a
+							// command cap - turns a run along the plank's rail out to the crate once the feet clear the rail)
+							if (air)
+							{
+								Vector2D wd = (G.aim - pos).Make2D();
+								if (wd.IsLengthGreaterThan(1.0f))
+								{
+									wd = wd.Normalize();
+									float aa = airAcc;
+									float add = 30.0f - (vel.x * wd.x + vel.y * wd.y);
+									float acc = Q_min(add, aa * 250.0f * dt);
+									if (acc > 0.0f)
+									{
+										vel.x += wd.x * acc;
+										vel.y += wd.y * acc;
+									}
+								}
 							}
 							Vector next = pos + vel * dt;
 							if (air)
