@@ -7717,6 +7717,33 @@ static bool DraceGapTooFar(const CNavArea *fromArea, const CNavArea *area)
 	float drop = Q_max(0.0f, pa.z - pb.z), vz = 268.0f;
 	float reach = 250.0f * (vz + Q_sqrt(vz * vz + 1600.0f * drop)) / 800.0f + 32.0f;
 	float len = (pb - pa).Make2D().Length();
+	// (from the floors' real lips, not the areas' edges: the nav stops short of an edge - calle's walkway gap is 200 between its areas and
+	// 168 lip to lip, inside a running jump's reach, and read too far the course went down among the crates below instead, b133)
+	if (len > reach && len > 1.0f && pb.z < pa.z + 40.0f)
+	{
+		Vector2D u = (pb - pa).Make2D() / len;
+		float ga = 0.0f, gb = 0.0f;
+		for (float t = 4.0f; t < 64.0f && t < len * 0.5f; t += 4.0f)
+		{
+			float gz;
+			Vector gn;
+			Vector q(pa.x + u.x * t, pa.y + u.y * t, pa.z + HalfHumanHeight + 4.0f);
+			if (!GroundBelow(q, HalfHumanHeight + StepHeight + 4.0f, &gz, &gn) || Q_fabs(gz - pa.z) > StepHeight)
+				break;
+			ga = t;
+		}
+		for (float t = 4.0f; t < 64.0f && t < len * 0.5f; t += 4.0f)
+		{
+			float gz;
+			Vector gn;
+			Vector q(pb.x - u.x * t, pb.y - u.y * t, pb.z + HalfHumanHeight + 4.0f);
+			if (!GroundBelow(q, HalfHumanHeight + StepHeight + 4.0f, &gz, &gn) || Q_fabs(gz - pb.z) > StepHeight)
+				break;
+			gb = t;
+		}
+		if (LsDraceOn())
+			len = Q_max(1.0f, len - ga - gb);
+	}
 	if (len > reach && pb.z < pa.z + 40.0f)
 	{
 		float top = Q_max(pa.z, pb.z), low = Q_min(pa.z, pb.z);
