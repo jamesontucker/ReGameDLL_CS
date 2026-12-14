@@ -552,6 +552,30 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		Vector2D away;
 		float now = LsBoxDist2D(o, k.lo, k.hi, &away) - 16.0f;
 		float soon = LsBoxDist2D(ahead, k.lo, k.hi) - 16.0f;
+		// (by its corner, going on past its side: the room that counts is across the way it goes - kept off the side it passes, not pushed back
+		// from the corner. Two runners at calle's channel slalom under the hatch, passing the first crate's corner a unit off its side, were held
+		// back from the corner diagonally and the whole queue stood there for the round, C156/C157, b158)
+		{
+			float cx = Q_max(k.lo.x, Q_min(o.x, k.hi.x)), cy = Q_max(k.lo.y, Q_min(o.y, k.hi.y));
+			float dx = o.x - cx, dy = o.y - cy;
+			float mv = Q_max(Q_fabs(wx), Q_fabs(wy));
+			if (Q_fabs(dx) > 0.5f && Q_fabs(dy) > 0.5f && mv > 20.0f)
+			{
+				// (moving along y past its x-side, or along x past its y-side - and away from or alongside it the other way)
+				if (Q_fabs(wy) > 2.0f * Q_fabs(wx) && Q_fabs(dx) >= 16.0f - 0.5f)
+				{
+					away = Vector2D(dx > 0.0f ? 1.0f : -1.0f, 0.0f);
+					now = Q_fabs(dx) - 16.0f;
+					soon = Q_max(soon, now);
+				}
+				else if (Q_fabs(wx) > 2.0f * Q_fabs(wy) && Q_fabs(dy) >= 16.0f - 0.5f)
+				{
+					away = Vector2D(0.0f, dy > 0.0f ? 1.0f : -1.0f);
+					now = Q_fabs(dy) - 16.0f;
+					soon = Q_max(soon, now);
+				}
+			}
+		}
 		// (now and then one misjudged - this runner's one slip a round near death crates, LsDrSlipDue: no berth from it, a drift its way, and
 		// it may be the one that kills him. The user's call, 2026-12-12: some break a death crate)
 		{
