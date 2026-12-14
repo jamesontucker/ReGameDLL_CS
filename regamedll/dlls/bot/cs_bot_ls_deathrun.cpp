@@ -9653,10 +9653,13 @@ int CCSBot::LsDraceRunTick()
 			float dz = pev->origin.z - q.pts[2].z, d = (pev->origin - q.pts[2]).Make2D().Length();
 			if (dz > 80.0f || dz < -200.0f || d > 700.0f || d >= pickD)
 				continue;
-			// (the same water: nothing solid between at the surface)
+			// (the same water: nothing solid between at the surface - unless already over the hole on its way down: abo's hole is a well
+			// between four crates on the pool's floor, and a diver sunk to their tops met them on this trace, lost the dive, swam up for
+			// air and started again, one runner the whole round, X11)
+			bool overIt = d < 40.0f && int(k) == r.sqLink && now - r.poolDiveAt < 1.0f;
 			TraceResult wt;
 			UTIL_TraceHull(pev->origin, Vector(q.pts[2].x, q.pts[2].y, pev->origin.z), ignore_monsters, head_hull, ENT(pev), &wt);
-			if (wt.fStartSolid || wt.flFraction < 1.0f)
+			if (!overIt && (wt.fStartSolid || wt.flFraction < 1.0f))
 				continue;
 			pick = int(k);
 			pickD = d;
