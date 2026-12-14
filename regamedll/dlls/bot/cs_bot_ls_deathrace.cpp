@@ -704,6 +704,16 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			}
 		}
 	}
+	// (swimming a lane among the crates under the surface: no faster than a careful swimmer, whatever pushed it on - toronto's runners
+	// off the east bank reached 134 along its north lane and swam on into crate #62 at the far end, two in P11. The water's own drag
+	// is slow to take a pace off: the move against it)
+	if (swim && LsDrSwimming(bot->entindex()) && v.IsLengthGreaterThan(95.0f))
+	{
+		float vl = v.Length();
+		wx = -v.x / vl * 120.0f;
+		wy = -v.y / vl * 120.0f;
+		changed = true;
+	}
 	if (!changed)
 		return;
 	float len = sqrtf(wx * wx + wy * wy);
