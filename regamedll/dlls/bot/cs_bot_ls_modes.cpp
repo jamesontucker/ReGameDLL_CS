@@ -1638,6 +1638,7 @@ bool CCSBot::LsModeShootTick()
 		Vector reloaders[4];
 		int nReload = 0;
 		bool bestForMate = false;
+		float closeSeen = -1.0f;
 		bool cover = LsLstDefend(4) && LsSkill() >= 0.25f, lane = LsLstDefend(2) && LsLstHasLane(entindex());
 		if (cover)
 			for (int i = 1; i <= gpGlobals->maxClients && nReload < 4; i++)
@@ -1662,15 +1663,20 @@ bool CCSBot::LsModeShootTick()
 			if (!LsModeSees(pEntity, !sensed, &seen, &traces))
 				continue;
 			float score = s_lsTargetThreat[k] / Q_max(ranges[n], 100.0f);
+			// (one right on it comes first, whatever its lane or a mate's reload: the nearest are looked at first,
+			// so one seen within 320 rules the others' extras out)
+			bool extras = closeSeen < 0.0f || ranges[n] < 320.0f;
+			if (ranges[n] < 320.0f && closeSeen < 0.0f)
+				closeSeen = ranges[n];
 			bool forMate = false;
-			for (int r = 0; r < nReload; r++)
+			for (int r = 0; r < nReload && extras; r++)
 				if ((pEntity->pev->origin - reloaders[r]).IsLengthLessThan(450.0f))
 				{
 					score *= 1.4f + 0.8f * LsSkill();
 					forMate = true;
 					break;
 				}
-			if (lane && LsLstOnLane(entindex(), pev->origin, pEntity->pev->origin))
+			if (lane && extras && LsLstOnLane(entindex(), pev->origin, pEntity->pev->origin))
 				score *= 1.2f + 0.5f * LsSkill();
 			if (score > bestScore)
 			{
