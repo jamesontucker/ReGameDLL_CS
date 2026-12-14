@@ -559,6 +559,38 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	bool LsDrDiving(int idx);
 	if (bot->pev->waterlevel >= 3 && !LsDrDiving(bot->entindex()))
 		*buttons |= IN_JUMP;
+	// (out of the water onto the bank its path goes on from: face the bank and push straight at it with jump held - Half-Life's water
+	// jump wants the wall ahead of the eyes and the forward key. toronto's swimmers at the end of its pool's lane faced along the wall,
+	// pushed forward and sideways, bobbed at the bank for 10 s and more beside a death crate under the surface, and some drifted onto
+	// it: P3's real stuck and two of its crate deaths)
+	bool LsDrSwimming(int idx);
+	if (swim && !LsDrDiving(bot->entindex()) && !LsDrSwimming(bot->entindex()) && me->HasPath() && !me->IsOnLadder())
+	{
+		int k = Q_max(0, Q_min(me->LsPathIndex(), me->LsPathLength() - 1));
+		Vector want = me->LsPathPos(k);
+		Vector2D to = (want - bot->pev->origin).Make2D();
+		float dist = to.Length();
+		if (want.z > bot->pev->origin.z + 12.0f && want.z < bot->pev->origin.z + 80.0f && dist > 4.0f && dist < 96.0f)
+		{
+			TraceResult tr;
+			Vector u(to.x / dist, to.y / dist, 0.0f);
+			Vector a = bot->pev->origin + Vector(0, 0, 8.0f);
+			UTIL_TraceLine(a, a + u * 40.0f, ignore_monsters, ENT(bot->pev), &tr);
+			if (tr.flFraction < 1.0f)
+			{
+				Vector look(want.x, want.y, bot->pev->origin.z + bot->pev->view_ofs.z);
+				me->SetLookAt("Loner-Strike: drace out of the water", &look, PRIORITY_HIGH, 0.4f, false, 10.0f);
+				float yw = bot->pev->v_angle.y * float(M_PI / 180.0), cy = cosf(yw), sy = sinf(yw);
+				float wx2 = u.x * 250.0f, wy2 = u.y * 250.0f;
+				*forward = wx2 * cy + wy2 * sy;
+				*strafe = wx2 * sy - wy2 * cy;
+				*buttons |= IN_JUMP;
+				*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+				if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+				if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+			}
+		}
+	}
 	Vector ahead = o + Vector(v.x, v.y, 0.0f) * (swim ? 0.4f : 0.18f);
 	float zlo = o.z - HalfHumanHeight - 8.0f, zhi = o.z + HalfHumanHeight + 8.0f;
 	if (bot->pev->velocity.z < -50.0f)
