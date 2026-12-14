@@ -5083,58 +5083,6 @@ bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, const Vector &near, 
 	return true;
 }
 
-// A ride on the way that doesn't come back (not the escape's own - ZeRideGoTime has that one - nor a loop, a lift or a ferry:
-// the ride's side asks only for those): its riders send it off once most of the humans who can still get to it are by it,
-// or the rest have stopped coming (none of them closing in for 20 s), or after 45 s, or with the clock short. It went 10 s
-// after its first rider got on: ze_jurassicpark4's car (a track train to its dead end, 110-140 s in) left the ones still
-// climbing its hill standing at the top with no way on ("hunt") till the zombies got them - 16 of 74 infections in 7 rounds
-bool LsZeRidePackGo(int mover, const Vector &stop, int riders, float waited)
-{
-	if (!s_zeOn || (LsZeOff() & 256) || mover == s_zeRide)
-		return true;
-	float now = gpGlobals->time;
-	float left = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
-	if (left < 300.0f || waited > 45.0f)
-		return true;
-	ZeLeftEnsure(stop);
-	// (who of the rest is still closing in: its walk left to the stop down 150 in the last 20 s)
-	static float s_best[MAX_CLIENTS + 1], s_bestAt[MAX_CLIENTS + 1];
-	static Vector s_for;
-	static float s_forAt = -100.0f;
-	bool fresh = (s_for - stop).IsLengthGreaterThan(200.0f) || now < s_forAt || now - s_forAt > 30.0f;
-	s_for = stop;
-	s_forAt = now;
-	int humans = 0, near = 0, coming = 0, closing = 0;
-	for (int i = 1; i <= gpGlobals->maxClients; i++)
-	{
-		CBasePlayer *p = UTIL_PlayerByIndex(i);
-		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_HUMAN)
-			continue;
-		humans++;
-		if ((p->pev->origin - stop).IsLengthLessThan(450.0f))
-		{
-			near++;
-			continue;
-		}
-		float l = ZeLeft(p->pev->origin);
-		if (l < 0.0f || l > 5000.0f || i > MAX_CLIENTS)
-			continue;
-		coming++;
-		if (fresh || l < s_best[i] - 150.0f || l > s_best[i] + 600.0f)
-		{
-			s_best[i] = l;
-			s_bestAt[i] = now;
-		}
-		if (now - s_bestAt[i] < 20.0f)
-			closing++;
-	}
-	near = Q_max(near, riders);
-	bool go = near * 10 >= (near + coming) * 7 || (waited > 20.0f && closing == 0);
-	if (go && cv_bot_ls_trace.value > 0.0f)
-		CONSOLE_ECHO("ls_mode ze ride go: mover %d near %d coming %d closing %d humans %d, waited %.0f s, left %.0f\n", mover, near, coming, closing, humans, waited, left);
-	return go;
-}
-
 // Where the ride that's the escape is got on
 bool LsZeEscapeAt(Vector *at)
 {
