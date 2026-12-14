@@ -9466,6 +9466,11 @@ int CCSBot::LsDraceRunTick()
 							r.climbJumpAt = now;
 							r.godLeap = gl;
 							r.godLeapAt = now;
+							// (the jump's own command pushes on along the run - not the run-up's back-pedal still held from its step back: on that
+							// command calle's leapers lost half their pace, 192 -> 91, and came down short on the crates under the hole, b143)
+							r.stepUntil = 0.0f;
+							r.leapDir = v.IsLengthGreaterThan(50.0f) ? v.Normalize() : dir;
+							r.leapDirUntil = now + 0.15f;
 							LsSteer(G.aim);
 							LsTraceNote(UTIL_VarArgs("drace: leaps at the godmode crate from %.0f %.0f %.0f, %.0f u/s", pev->origin.x, pev->origin.y, feet, v.Length()));
 							if (cv_bot_ls_trace.value > 1.0f)
