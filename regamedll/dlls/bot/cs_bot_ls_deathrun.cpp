@@ -12230,7 +12230,9 @@ void CCSBot::LsDrPathTick()
 						inHole = al > -8.0f && al < abl - 8.0f && off.IsLengthLessThan(48.0f);
 					}
 				}
-				if (!live && !L.hurdle && ((pev->origin - L.a).Make2D().IsLengthLessThan(200.0f) || inHole))
+				// (a duck-jump's crates gone too - shot or broken by deaths: walked through on its line like an opened hole; calle's deck column, three
+				// of its crates broken, left runners in the strip where it stood - no nav there, the path still on the jump - for the round, b153)
+				if (!live && (!L.hurdle || LsDraceOn()) && ((pev->origin - L.a).Make2D().IsLengthLessThan(200.0f) || inHole))
 				{
 					// (a hole under crates still standing, or under a low lintel: crouched through it)
 					if (WallLow(L) || L.crawl)
