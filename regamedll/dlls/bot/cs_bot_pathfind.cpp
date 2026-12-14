@@ -92,7 +92,8 @@ bool CCSBot::ComputePathPositions()
 				// (Loner-Strike, Zombie Escape: down through a hole in the floor - the area below under this one - the point
 				// over the hole itself, where a body falls through; the push past the edge is only more floor there)
 				Vector hole;
-				bool overHole = LsZeOn() && LsZeHoleDrop(from->area, to->area, to->pos, &hole);
+				Vector pushed(to->pos.x + pushDist * dir.x, to->pos.y + pushDist * dir.y, to->pos.z);
+				bool overHole = LsZeOn() && LsZeHoleDrop(from->area, to->area, pushed, &hole);
 				if (overHole)
 				{
 					to->pos.x = hole.x - pushDist * dir.x;

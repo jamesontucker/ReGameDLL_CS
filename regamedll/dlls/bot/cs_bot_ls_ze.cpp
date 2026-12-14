@@ -5032,6 +5032,13 @@ bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, const Vector &near, 
 	float fromZ = from->GetZ(&mid), toZ = to->GetZ(&mid);
 	if (fromZ - toZ < 40.0f)
 		return false;
+	// (only where the stock push lands on floor: off a ledge, past its edge is already air - kept as it was)
+	{
+		TraceResult tr;
+		UTIL_TraceHull(Vector(near.x, near.y, fromZ + HalfHumanHeight + 2.0f), Vector(near.x, near.y, fromZ + HalfHumanHeight - 40.0f), ignore_monsters, human_hull, nullptr, &tr);
+		if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+			return false;
+	}
 	ZeHole &h = s_zeHoles[std::make_pair(from, to)];
 	float now = gpGlobals->time;
 	if (h.nav == g_lsNavLoads && now >= h.at && now - h.at < 3.0f)
