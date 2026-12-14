@@ -16495,6 +16495,10 @@ void CCSBot::LsDrFloorPortalPoint(const CNavArea *from, const CNavArea *to, NavD
 		UTIL_TraceHull(top, bot, ignore_monsters, human_hull, nullptr, &tr);
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
 			return false;
+		// (and no more than a step up from the floor it comes from: abo's finish beam rises past the area beside it, and the point
+		// onto it from there was 24 up its side - a runner pushed into the side for the round, X11)
+		if (tr.vecEndPos.z - HalfHumanHeight > z + StepHeight)
+			return false;
 		return !DeadlyAt(s_hurts, Vector(x, y, tr.vecEndPos.z - HalfHumanHeight));
 	};
 	const Extent *ea = from->GetExtent(), *eb = to->GetExtent();
