@@ -62,6 +62,9 @@ bool CCSBot::ComputePathPositions()
 			if (LsModeCosts())
 				LsModeWallPoint(from->area, to->area, (NavDirType)to->how, m_iTeam, &to->pos);
 
+			// Loner-Strike: Death Race - onto floor a body stands on, along the opening
+			LsDrFloorPortalPoint(from->area, to->area, (NavDirType)to->how, &to->pos);
+
 			// move goal position into the goal area a bit
 			// how far to "step into" an area - must be less than min area size
 			const float stepInDist = 5.0f;
@@ -747,6 +750,12 @@ int CCSBot::FindOurPositionOnPath(Vector *close, bool local) const
 
 		distSq = (pos - feet).LengthSquared();
 
+		// (Loner-Strike: Death Race - a stretch higher over the feet than any jump isn't where it is on the path: toronto's runners
+		// fallen off its start ramp into the corner below were placed on the ramp's top, past the way back up, and jumped at the
+		// corner's wall for minutes, M6/M7)
+		if (LsDraceOn() && (pev->flags & FL_ONGROUND) && pos.z - feet.z > JumpCrouchHeight)
+			continue;
+
 		// keep the closest point so far
 		if (distSq < closeDistSq)
 		{
@@ -774,6 +783,30 @@ int CCSBot::FindOurPositionOnPath(Vector *close, bool local) const
 bool CCSBot::IsStraightLinePathWalkable(const Vector *goal) const
 {
 // this is causing hang-up problems when crawling thru ducts/windows that drop off into rooms (they fail the "falling" check)
+	// (Loner-Strike: Death Race - the rise check alone, on the ground: no look ahead past a wall higher than a jump. toronto's
+	// runners fallen off its start ramp into the corner below had their path point put on the ramp's top over the corner's
+	// 60-high wall - the way up, along the ramp's side where it's low, was skipped - and jumped at the wall the round out, N7-N9)
+	if (LsDraceOn() && (pev->flags & FL_ONGROUND))
+	{
+		Vector feet(pev->origin.x, pev->origin.y, GetFeetZ());
+		Vector dir = *goal - feet;
+		dir.z = 0.0f;
+		float length = dir.NormalizeInPlace();
+		float lastGround = feet.z;
+		for (float along = GenerationStepSize; along < length + GenerationStepSize; along += GenerationStepSize)
+		{
+			Vector pos = feet + Q_min(along, length) * dir;
+			pos.z = Q_max(lastGround, goal->z) + HalfHumanHeight + StepHeight;
+			float ground;
+			if (!GetSimpleGroundHeight(&pos, &ground))
+				return true;
+			if (ground - lastGround > JumpHeight)
+				return false;
+			// (a drop is no matter here: the fall check is what hung bots in ducts)
+			lastGround = Q_max(ground, lastGround - 400.0f);
+		}
+		return true;
+	}
 return true;
 
 	const float inc = GenerationStepSize;
@@ -1640,7 +1673,13 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	// of its path and cannot progress, but also moves around
 	// enough that it never becomes "stuck"
 	const float giveUpDuration = 5.0f; // 4.0f
-	if (didFall || gpGlobals->time - m_areaEnteredTimestamp > giveUpDuration)
+	// (Loner-Strike: Death Race - swimming or diving one of its lanes there's no area underfoot to enter and the lane's last point is up
+	// on the bank: neither is giving up. toronto's swimmers had the pool floor marked bad on the way across or at the climb out, the lane
+	// dropped, and the stock walk's keys took them onto the crates under the surface - all three pool deaths in Q1)
+	bool lsLane = LsDrWaterLane(this);
+	if (lsLane)
+		m_areaEnteredTimestamp = gpGlobals->time;
+	if (!lsLane && (didFall || gpGlobals->time - m_areaEnteredTimestamp > giveUpDuration))
 	{
 		if (didFall)
 		{

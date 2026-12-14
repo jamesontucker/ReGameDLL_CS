@@ -96,6 +96,55 @@ bool CCSBot::Jump(bool mustJump)
 	if (LsSoftCrouch(this))
 		return false;
 
+	// Loner-Strike: Death Race - no stock jump near a death crate (a stuck wiggle's, a look-ahead's): runners waiting in
+	// the lane at simple's 64-unit gap jumped as the stuck check wiggled them, and came down on its crates. The runner
+	// code's own jumps (gaps, low rows) press the key themselves when this says no
+	if (m_iTeam == CT && LsDraceOn() && !LsDrHurdleOn(entindex()) && LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, GetFeetZ()), 96.0f))
+		return false;
+	// Loner-Strike: Death Race - nor while diving down through water to a hole in its floor: in water the jump key swims up, and
+	// the stuck check's jumps (a diver sinks slowly and reads as stuck) brought abo's divers back to the surface over its pool's hole,
+	// three runners for the whole round, X10
+	bool LsDrDiving(int idx);
+	if (m_iTeam == CT && LsDraceOn() && pev->waterlevel >= 1 && LsDrDiving(entindex()))
+		return false;
+	// Loner-Strike: Death Race - nor a stock jump toward slime or lava close ahead: abo's runners took the look-ahead jump
+	// 70 short of its pool's lip and landed in the middle of it. The run-up jump at the lip presses the key itself
+	// (in the air too, in Death Race: a key pressed just before landing jumps as the feet touch - toronto's bank edge, N3)
+	if (m_iTeam == CT && LsDraceOn() && ((pev->flags & FL_ONGROUND) || pev->movetype != MOVETYPE_FLY))
+	{
+		// (the way it moves and the way it faces - backing off for a run-up it faces the pool, and the look-ahead looks
+		// the way it faces)
+		float yaw = pev->v_angle.y * float(M_PI / 180.0);
+		Vector2D dirs[2] = { pev->velocity.Make2D(), Vector2D(cosf(yaw), sinf(yaw)) };
+		int here = LsDraceWater(Vector(pev->origin.x, pev->origin.y, GetFeetZ() + 2.0f));
+		for (int k = 0; k < 2 && here != CONTENTS_SLIME && here != CONTENTS_LAVA; k++)
+		{
+			if (!dirs[k].IsLengthGreaterThan(0.5f))
+				continue;
+			Vector2D v = dirs[k].Normalize();
+			for (float a = 24.0f; a <= 120.0f; a += 24.0f)
+			{
+				for (float dz = 8.0f; dz <= 72.0f; dz += 16.0f)
+				{
+					int w = LsDraceWater(Vector(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() - dz));
+					if (w == CONTENTS_SLIME || w == CONTENTS_LAVA)
+						return false;
+				}
+				// (nor toward a hurting floor below - toronto's acid under its pads is a trigger_hurt: runners standing at a pad's
+				// lip took the look-ahead jump down into it)
+				TraceResult tr;
+				Vector q(pev->origin.x + v.x * a, pev->origin.y + v.y * a, GetFeetZ() + 8.0f);
+				UTIL_TraceLine(q, q - Vector(0, 0, 400.0f), ignore_monsters, ENT(pev), &tr);
+				if (tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecEndPos.z < GetFeetZ() - StepHeight && LsDrDeadlySpot(tr.vecEndPos))
+					return false;
+				// (nor toward a drop deeper than the look - toronto's big room pit, 700 down: the look-ahead jump at 255 on its top walkway
+				// went over, N8)
+				if (tr.flFraction >= 1.0f && !tr.fStartSolid)
+					return false;
+			}
+		}
+	}
+
 	return CBot::Jump(mustJump);
 }
 
@@ -322,6 +371,9 @@ void CCSBot::BotTouch(CBaseEntity *pOther)
 	// See if it's breakable
 	if (FClassnameIs(pOther->pev, "func_breakable"))
 	{
+		// (Loner-Strike: Death Race's crates break at a touch; a death crate is never knifed - it kills the knifer)
+		if (LsDraceOn() && LsDraceCrateEnt(pOther->pev))
+			return;
 
 #ifdef REGAMEDLL_FIXES
 		CBreakable *pBreak = static_cast<CBreakable *>(pOther);

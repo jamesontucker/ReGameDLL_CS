@@ -821,7 +821,7 @@ static void Build()
 	s_movers.clear();
 	s_moversGen++;
 	ReadSwitches();
-	const char *classes[] = { "func_train", "func_tracktrain", "func_plat", "func_platrot", "func_vehicle" };
+	const char *classes[] = { "func_train", "func_tracktrain", "func_plat", "func_platrot", "func_vehicle", "func_door" };
 	for (const char *cls : classes)
 	{
 		edict_t *pEdict = nullptr;
@@ -831,6 +831,27 @@ static void Build()
 			if (!pEnt || pEnt->pev->solid != SOLID_BSP)
 				continue;
 			Vector size = pEnt->pev->maxs - pEnt->pev->mins;
+			// (a func_door that's a lift: a thin floor a button sends up or down - jailbreak_b2's elevator is two of them,
+			// elev1 and elev11, sent 424 down by a multi_manager. Not a door: flat, wide, named, moving mostly up or down; one
+			// lift per place, the twin skipped)
+			if (FStrEq(cls, "func_door"))
+			{
+				CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+				Vector move = pT->m_vecPosition2 - pT->m_vecPosition1;
+				if (FStringNull(pEnt->pev->targetname) || size.z > 24.0f || size.x < 64.0f || size.y < 64.0f
+					|| Q_fabs(move.z) < 64.0f || move.Make2D().Length() > Q_fabs(move.z) * 0.25f)
+					continue;
+				bool twin = false;
+				Vector c = (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f;
+				for (const Mover &o : s_movers)
+				{
+					CBaseEntity *oe = o.ent;
+					if (o.kind == K_PLAT && oe && ((oe->pev->absmin + oe->pev->absmax) * 0.5f - c).Make2D().IsLengthLessThan(32.0f))
+						twin = true;
+				}
+				if (twin)
+					continue;
+			}
 			// (a floor to stand on: not a thin pole or a wall - a vehicle is driven, a motorbike's narrow)
 			bool veh = FStrEq(cls, "func_vehicle");
 			if (size.x < (veh ? 16.0f : 40.0f) || size.y < (veh ? 16.0f : 40.0f))
@@ -854,6 +875,16 @@ static void Build()
 			}
 			else if (FStrEq(cls, "func_vehicle"))
 				m.kind = K_VEHICLE;
+			else if (FStrEq(cls, "func_door"))
+			{
+				// (its two places, as a plat's: m_vecPosition1/2 are the toggle's own)
+				CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+				m.kind = K_PLAT;
+				m.speed = Q_max(50.0f, pEnt->pev->speed);
+				AddStop(m, pT->m_vecPosition1, true, false);
+				AddStop(m, pT->m_vecPosition2, true, false);
+				m.loop = true;
+			}
 			else
 			{
 				m.kind = K_PLAT;
@@ -1006,6 +1037,50 @@ bool LsRideLink(const CNavArea *area, const CNavArea *fromArea)
 	return fromArea && LinkOf(area, fromArea) >= 0;
 }
 
+// (Death Race's course build: the ride links as they stand now, as a number that changes when they do - 0 with none read yet.
+// A course built before the rides were read has no way down jailbreak_b2's lift; it's built again once they are)
+unsigned int LsRideLinkSig()
+{
+	if (!LsRideOn() || !Ready() || s_links.empty())
+		return 0;
+	unsigned int h = 2166136261u;
+	for (const Link &l : s_links)
+	{
+		h = (h ^ unsigned(l.aFrom)) * 16777619u;
+		h = (h ^ unsigned(l.aTo)) * 16777619u;
+	}
+	return h ? h : 1;
+}
+
+// (Death Race's course build: each ride link's areas, where it's boarded, the mover's box at the stop it's boarded at (z: the
+// floor stood on), its middle there, and how far it goes to the stop it's left at)
+int LsRideLinkGeom(std::vector<std::pair<CNavArea *, CNavArea *>> *pairs, std::vector<Vector> *geom)
+{
+	pairs->clear();
+	geom->clear();
+	if (!LsRideOn() || !Ready())
+		return 0;
+	for (const Link &l : s_links)
+	{
+		const Mover &m = s_movers[l.mover];
+		const Stop &s = m.stops[l.from];
+		Vector lo, hi, at = s.boardAt.empty() ? s.origin : s.boardAt[0];
+		for (size_t j = 0; j < s.board.size() && j < s.boardAt.size(); j++)
+			if (s.board[j] == l.aFrom)
+				at = s.boardAt[j];
+		BoxAt(m, s.origin, &lo, &hi);
+		lo.z = hi.z = s.origin.z + s.floor;
+		Vector mid = (lo + hi) * 0.5f;
+		pairs->push_back(std::make_pair(s_areas[l.aFrom], s_areas[l.aTo]));
+		geom->push_back(at);
+		geom->push_back(lo);
+		geom->push_back(hi);
+		geom->push_back(mid);
+		geom->push_back(m.stops[l.to].origin - s.origin);
+	}
+	return int(pairs->size());
+}
+
 struct RBot;
 static float LinkCost(CCSBot *bot, int k);
 
@@ -1062,6 +1137,7 @@ struct RBot
 	float hopAt = -10.0f;
 	float duckCheckAt = 0.0f;
 	Vector offset;				// where it stands on the mover (from the middle)
+	float spotTol = 14.0f;		// (how far off that spot it lets itself stand: Death Race's clear column through a lift's death crates is tighter)
 	Vector useAt;				// a switch it's pressing from here
 	int press = -1;				// ...which
 	bool helper = false;		// pressing it for the riders, not riding
@@ -1371,6 +1447,7 @@ static void PadSteer(CCSBot *me, RBot &b, const Mover &m, CBaseEntity *pM)
 // A Zombie Escape human's ferry that only goes back the way it came: ze_dustwood_lb's humans, over the pit with a path left
 // from before, took it back to the zombies
 bool LsZeEscapeAt(Vector *at);
+int LsDraceRideSpot(CCSBot *bot, const CNavArea *from, const CNavArea *to, Vector *spot);	// (cs_bot_ls_deathrun.cpp: Death Race - -1 held, 0 as usual, 1 *spot its place on it)
 bool LsZeRideCalled(int mover);
 bool LsZeRideGo(int mover);
 static int s_offMover[MAX_CLIENTS + 1];
@@ -1404,6 +1481,7 @@ static void Begin(CCSBot *me, RBot &b, int k)
 		if (s_movers[l.mover].stops[l.from].board[j] == l.aFrom)
 			b.boardFrom = s_movers[l.mover].stops[l.from].boardAt[j];
 	b.offset = RideOffset(s_movers[l.mover], me->entindex());
+	b.spotTol = 14.0f;
 	b.startedAt = gpGlobals->time;
 	b.exitArea = l.aTo;
 	SetPhase(me, b, P_WAIT, "ride: to the stop");
@@ -2599,7 +2677,18 @@ void CCSBot::LsRideTick()
 				const Stop &s = s_movers[s_links[k].mover].stops[s_links[k].from];
 				if ((pev->origin - s.boardAt[0]).IsLengthLessThan(900.0f))
 				{
+					// (Death Race: death crates on the ride's way - in its doorway, in the shaft it goes down - are a wall of its own,
+					// waited at, shot or opened by someone riding into them; once the way is clear, a spot on it clear of them)
+					Vector spot;
+					int dr = LsDraceRideSpot(this, A, B, &spot);
+					if (dr < 0)
+						break;
 					Begin(this, b, k);
+					if (dr > 0)
+					{
+						b.offset = spot;
+						b.spotTol = 5.0f;
+					}
 					return;
 				}
 				break;
@@ -3086,7 +3175,7 @@ void CCSBot::LsRideTick()
 		}
 		// standing still in the middle, away from the edges
 		b.spot = mid + b.offset;
-		b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(14.0f);
+		b.move = (pev->origin - b.spot).Make2D().IsLengthGreaterThan(b.spotTol);
 		b.walk = true;
 		ResetStuckMonitor();
 		if (m.cabin && b.stay)

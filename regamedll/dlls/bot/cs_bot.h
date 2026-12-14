@@ -1408,6 +1408,7 @@ public:
 	bool LsRouteTaste(RouteType route, struct LsRoute *out);	// false: no taste in routes now
 	int LsCrowdAreas(CNavArea **out, int max, float *cost);	// Loner-Strike: where teammates are (for paths)
 	void LsShiftPortalPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, Vector *pos);
+	void LsDrFloorPortalPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, Vector *pos);	// (Death Race: a path point where a body has no floor moved along its portal to where it has)
 	bool LsUpdatePause();
 	void LsPuppetCommand(const char *what, float now);	// ls_bot (a plugin's short say over this bot)
 	void LsPuppetUpdate();
@@ -2097,16 +2098,23 @@ public:
 	void LsDrPostUpdate();							// after the state machine: waiting, stepping up to a button, pressing it
 	void LsDrDumpPath();							// ls_dr path: its path, the jump armed, where it's steering
 	void LsDrAvoidAhead();							// held at an edge too long: the next area out of its paths a while, a new path
+	void LsDrCmdWatch(float yaw, float forward, float side, unsigned short buttons, int msec);	// bot_ls_drcmd: each command inside a box
 	void LsDrPathTick();							// in path movement: a gap to jump, a teleport, a floor not there yet
 	void LsDrPathBrief(char *buf, int n) const;		// (bot_ls_drframes: where it is on its path, briefly)
 	void LsZe9PathTick();							// Zombie Escape: cut9's gap code (cs_bot_ls_deathrun_ze9.inl)
 	bool LsZe9JumpArmed() const;
 	bool LsDrJumpArmed() const;						// the deathrun brain has a gap jump armed (stock early jumps wait)
 	bool LsDrRunner() const;						// a runner (deathrun players pass through each other: no queueing)
+	// Loner-Strike Death Race (cs_bot_ls_deathrace.cpp, bot_ls_deathrace): crate weapons at runners ahead, while running
+	bool LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePlayer *));
 private:
 	bool LsDrActivatorTick();
 	bool LsZe9JumpGap(int i);						// (Zombie Escape: cut9's)
 	bool LsZe9FloorGone(int i, const CNavArea *B);
+	int LsDraceRunTick();							// Death Race: gates, the finish button, crates (cs_bot_ls_deathrun.cpp)
+	bool LsDracePress(CBaseEntity *pBtn, const Vector &spot);
+	int LsDraceCratePick(float myToEnd, bool leader, float stalled = 0.0f);
+	void LsDraceBreakFloor(const Vector &lo, const Vector &hi);	// Death Race: onto a floor that breaks, ducked, looking down, shot or knifed
 	bool LsDrJumpGap(int i);						// the floor ahead is gone: jump to the next one, if it's in reach
 	bool LsDrFloorGone(int i, const CNavArea *B);	// waited long enough for it: another way, or (none) a jump / keep waiting
 	int m_lsDrLife = -1;							// the life its run is for (a respawn starts a new one)
@@ -2426,6 +2434,46 @@ void LsCourseLinkAreas();
 bool LsDrOn();
 void LsDrStep();
 void LsDrCommand();
+// Loner-Strike Death Race (bot/cs_bot_ls_deathrace.cpp, bot_ls_deathrace): Deathrace 2.3's crates and finish button
+enum LsCrateKind
+{
+	LSC_SPEED, LSC_HE, LSC_UZI, LSC_SHIELD, LSC_GOD, LSC_GRAVITY, LSC_HP, LSC_ARMOR, LSC_FROST, LSC_SMOKE,
+	LSC_DEATH, LSC_DRUGS, LSC_SHAKE, LSC_FREEZE, LSC_RANDOM, LSC_OTHER, LSC_KINDS
+};
+bool LsDraceMap();
+bool LsDraceOn();
+bool LsDraceCrateEnt(entvars_t *pev);
+bool LsDraceDeathEnt(entvars_t *pev);
+void LsDraceLearnStart();
+bool LsDraceNoNode(const Vector &floor);
+int LsDraceLearnBoxes();
+void LsDraceLearnBox(int i, Vector *lo, Vector *hi);
+bool LsDraceNearDeath(const Vector &floor, float pad);
+int LsDraceCrateCount();
+int LsDraceCrateKind(int i);
+bool LsDraceCrateLive(int i);
+void LsDraceCrateBox(int i, Vector *lo, Vector *hi);
+int LsDraceCrateOf(edict_t *e);
+int LsDracePicks(int idx);
+bool LsDrHurdleOn(int idx);
+void LsDraceCratesSolid(bool on);
+int LsDraceWater(const Vector &p);
+float LsDraceWaterTop(const Vector &p);
+float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea = nullptr);
+float LsDraceMisjudgeP(CCSBot *me, float scale);
+void LsDraceMisjudgeNote(CCSBot *me, int what, const char *kind);
+int LsDraceAreaWet(const CNavArea *area);
+float LsDraceGodLeft(CBasePlayer *p);
+void LsDraceStep();
+int LsDraceWinButtons();
+CBaseEntity *LsDraceWinButton(int i);
+void LsDraceHeld(int idx, const char *why = "held");	// (why: the round summary's waiting/stuck split)
+const char *LsDraceHeldWhy(int idx);
+bool LsDraceUseLeft(int idx, int kind);
+int LsDraceShotCrate();
+int LsDraceGunReady(CBasePlayer *p);
+const char *LsDraceKindName(int kind);
+void LsDraceCratesLine();
 // Loner-Strike air strafing and long jumps (bot/cs_bot_ls_airmove.cpp)
 void LsAirCommand();
 bool LsAirView(CBasePlayer *bot);
@@ -2440,6 +2488,13 @@ bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
 int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal);	// (Death Race: frozen, held, or a body in the way - no bad area)
+bool LsDrSwimming(int idx);	// (Death Race: swimming a lane - LsDrDriveKeys has its keys)
+bool LsDrWaterLane(class CCSBot *bot);	// (Death Race: on a swim or dive lane in the water or climbing out of it - the stock give-up waits)
+float LsDraceHeldAt(int idx);
+const char *LsDrWaitWhy(CCSBot *bot);	// (Death Race: what a runner stands still for on purpose now, or null)
+bool LsDrFast(CBasePlayer *bot);	// (Death Race: a command a frame near a slime jump's lip)
+bool LsDrDeadlySpot(const Vector &floor);	// (deathrun: a floor spot that kills - a hurt, or by a death crate)
 // Loner-Strike SoccerJam (bot/cs_bot_ls_soccer.cpp)
 bool LsSjOn();
 bool LsSjHasBall(CBasePlayer *pPlayer);	// that one has the ball now (cs_bot_ls_soccer.cpp)
@@ -3340,6 +3395,8 @@ public:
 				float drCost = LsDrAreaCost(area);
 				if (drCost < 0.0f)
 					return -1.0f;
+				// (Death Race: a death crate's edge dear, a bad crate a little)
+				drCost *= LsDraceAreaCost(m_bot, area, fromArea);
 				float drLink = LsDrLinkCost(area, fromArea);
 				if (drLink < 0.0f)
 					return -1.0f;	// (through a shut door)

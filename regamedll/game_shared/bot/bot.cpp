@@ -63,6 +63,7 @@ Vector CBot::GetAutoaimVector(float flDelta)
 }
 
 bool LsAirFast(CBasePlayer *bot);
+bool LsDrFast(CBasePlayer *bot);	// (bot/cs_bot_ls_deathrun.cpp)
 void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
 
 void CBot::BotThink()
@@ -87,8 +88,9 @@ void CBot::BotThink()
 		ExecuteCommand();
 		LsMark("bot think end", entindex());
 	}
-	// Loner-Strike: on a strafe jump, a command every server frame, as a person's game sends (bot/cs_bot_ls_airmove.cpp)
-	else if (LsAirFast(this) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
+	// Loner-Strike: on a strafe jump, a command every server frame, as a person's game sends (bot/cs_bot_ls_airmove.cpp); and
+	// a Death Race runner at a slime jump's lip (bot/cs_bot_ls_deathrun.cpp)
+	else if ((LsAirFast(this) || LsDrFast(this)) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
 		ExecuteCommand();
 }
 
@@ -275,6 +277,10 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+int LsDrJumpSplit(CBasePlayer *bot, unsigned short buttons, int msec);
+void LsDrStage(CBasePlayer *bot, int stage, float forward, float side);	// (bot/cs_bot_ls_deathrun.cpp: Death Race ls_dr path only)
+void LsDrCmdSent(CBasePlayer *bot, float yaw, float forward, float side, unsigned short buttons, int msec);	// (bot/cs_bot_ls_deathrun.cpp: Death Race only)
 
 void LsBotLight(CBasePlayer *bot, float *nextAt, int *level);	// (cs_bot_ls_light.cpp)
 
@@ -303,18 +309,27 @@ void CBot::ExecuteCommand()
 
 	// Loner-Strike: a surf bot's movement, when the brain steers surf (bot_ls_surf, bot/cs_bot_surf.cpp)
 	LsSurfDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 1, m_forwardSpeed, m_strafeSpeed);
 
 	// Loner-Strike: on a train or a lift - getting on, standing still, getting off (bot/cs_bot_ls_ride.cpp)
 	LsRideDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 2, m_forwardSpeed, m_strafeSpeed);
 
 	// Loner-Strike: Zombie Escape, a boost - the base crouched at a ledge's foot, the climber up off its head (bot/cs_bot_ls_ze.cpp)
 	LsZeBoostDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 3, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: Zombie Escape, along the middle of a beam (bot/cs_bot_ls_ze.cpp)
 	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 4, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: a strafe jump (bot/cs_bot_ls_airmove.cpp)
 	LsAirDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 5, m_forwardSpeed, m_strafeSpeed);
+	// Loner-Strike: Death Race, clear of the death crates (bot/cs_bot_ls_deathrace.cpp)
+	LsDraceDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 6, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: in deep water, swum up to what's above - a human at the surface, the way out (bot/cs_bot_ls_ze.cpp)
 	LsSwimDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	LsDrStage(this, 7, m_forwardSpeed, m_strafeSpeed);
 	// Loner-Strike: practice - a placed bot's spot, stance and strafes; a shown lineup's last steps (bot/cs_bot_ls_prac.cpp)
 	if (LS_PRAC)
 		LsPracDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
@@ -350,12 +365,21 @@ void CBot::ExecuteCommand()
 
 	// save the command time
 	// (Loner-Strike: a command a frame keeps the part of a millisecond it can't send for the next)
-	if (LsAirFast(this) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
+	if ((LsAirFast(this) || LsDrFast(this)) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
 		m_flPreviousCommandTime += adjustedMSec * 0.001f;
 	else
 		m_flPreviousCommandTime = gpGlobals->time;
 
 	// Run the command
+	// (Loner-Strike: a Death Race slime jump - up to the lip, then the jump, in two commands, as a person's game at its own frame rate)
+	int lsSplit = LsDrJumpSplit(this, botCmd.buttons, adjustedMSec);
+	if (lsSplit > 0)
+	{
+		PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons & ~IN_JUMP, 0, byte(lsSplit));
+		adjustedMSec = byte(adjustedMSec - lsSplit);
+	}
+	// (Loner-Strike: Death Race, ls_dr path - the command as it went to the engine, after every drive)
+	LsDrCmdSent(this, botCmd.viewangles.y, botCmd.forwardmove, botCmd.sidemove, botCmd.buttons, adjustedMSec);
 	PLAYER_RUN_MOVE(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, 0, adjustedMSec);
 
 	// (Loner-Strike: its light level, as a game reports a player's - the engine sets 0 for a bot's move)

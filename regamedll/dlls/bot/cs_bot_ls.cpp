@@ -92,7 +92,8 @@ const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
-extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course, cv_bot_ls_drtest, cv_bot_ls_drtest2, cv_bot_ls_drwatch, cv_bot_ls_drframes, cv_bot_ls_drtest3, cv_bot_ls_dr_linkms, cv_bot_ls_dr_linkms_wait;	// bot/cs_bot_ls_deathrun.cpp
+extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course, cv_bot_ls_drtest, cv_bot_ls_drtest2, cv_bot_ls_drwatch, cv_bot_ls_drframes, cv_bot_ls_drtest3, cv_bot_ls_dr_linkms, cv_bot_ls_dr_linkms_wait, cv_bot_ls_drcmd;	// bot/cs_bot_ls_deathrun.cpp
+extern cvar_t cv_bot_ls_deathrace;	// bot/cs_bot_ls_deathrace.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
@@ -179,6 +180,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_airmove_hop);
 	CVAR_REGISTER(&cv_bot_ls_airmove);	// (cs_bot_ls_airmove.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
+	CVAR_REGISTER(&cv_bot_ls_deathrace);	// (cs_bot_ls_deathrace.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe);
 	CVAR_REGISTER(&cv_bot_ls_snipe_open);
 	CVAR_REGISTER(&cv_bot_ls_nadewar);	// (cs_bot_ls_nadewar.cpp)
@@ -190,6 +192,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_drtest3);
 	CVAR_REGISTER(&cv_bot_ls_dr_linkms);
 	CVAR_REGISTER(&cv_bot_ls_dr_linkms_wait);
+	CVAR_REGISTER(&cv_bot_ls_drcmd);
 	CVAR_REGISTER(&cv_bot_ls_mapio);	// (cs_bot_ls_mapio.cpp)
 	CVAR_REGISTER(&cv_bot_ls_hurtzone);	// (cs_bot_ls_mapio.cpp: hurt zones that come on)
 	CVAR_REGISTER(&cv_bot_ls_hurtzone_rescue);
@@ -5696,6 +5699,13 @@ void CCSBot::LsDoorButton()
 	LS_PROF("LsDoorButton");
 	if (!LsFight() || !IsAlive() || IsAttacking() || IsUsingLadder() || LsPuppetActive() || LsZpHolds())
 		return;
+	// (Death Race: the runners' own gate code has the doors across the course - who presses, who waits. This one sent them
+	// for badday's start door button, gave up on it, and marked the floor through the door bad: they stood at the door all round)
+	if (m_iTeam == CT && LsDraceOn())
+	{
+		m_lsButton = nullptr;
+		return;
+	}
 	float now = gpGlobals->time;
 	auto giveUp = [&]() {
 		// (a door it couldn't open: round it for a minute)
@@ -5882,6 +5892,9 @@ void CCSBot::LsDoorButton()
 		// (one that really breaks - not unbreakable glass, not a "wall" with a mountain of health
 		// - and not one it gave up on lately)
 		CBreakable *pB = static_cast<CBreakable *>(pHit);
+		// (Death Race's crates break at a touch, and a death crate kills whoever knifes it: never)
+		if (LsDraceOn() && LsDraceCrateEnt(pHit->pev))
+			return;
 		if (pHit->pev->takedamage != DAMAGE_NO && !(pHit->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) && pHit->pev->health > 0.0f
 			&& pHit->pev->health <= 300.0f && pB->IsBreakable()
 			&& (s_breakTriedAt[pHit->entindex()] <= 0.0f || s_breakTriedAt[pHit->entindex()] > now || now - s_breakTriedAt[pHit->entindex()] > 20.0f))
@@ -6186,6 +6199,9 @@ void CCSBot::LsHoleCheck()
 void CCSBot::LsHeardBreak(CBaseEntity *pBreak)
 {
 	if (!LsFight() || !pBreak || IsBlind() || (CBaseEntity *)m_lsBreak == pBreak)
+		return;
+	// (Death Race: crates break all round all race long - nothing to look at)
+	if (LsDraceOn() && LsDraceCrateEnt(pBreak->pev))
 		return;
 	Vector at = BrushCenter(pBreak);
 	float dist = float((at - pev->origin).Length());
@@ -7829,6 +7845,10 @@ bool CCSBot::LsStepOutCheck()
 		return false;
 	// (Zombie Plague, a human: no slowing to clear angles on the way - it runs for the camp)
 	if (LsZpOn() && !LsZpZombie())
+		return false;
+	// (Death Race: a race, no enemy round any corner - and eyes off the way along a pit's edge walked toronto's runners off it,
+	// six a round in its big room)
+	if (LsDraceOn())
 		return false;
 	// (a sniper racing to its opening hold: it has to be there before they cross - dust2's T, slowed to a walk
 	// clearing angles, got to mid at 14 s for a crossing due at 6-10 s)

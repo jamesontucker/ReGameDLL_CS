@@ -341,6 +341,13 @@ int DispatchSpawn(edict_t *pent)
 			}
 		}
 
+		// Loner-Strike: a Death Race map's crates carry a globalname (DeathRace_Monkey's do); in multiplayer a global
+		// entity removed at a map change is marked dead and never spawns again - after the mode's own reload every
+		// crate of that map was gone. Not global there
+		bool LsDraceMap();
+		if (pEntity && pEntity->pev->globalname && LsDraceMap())
+			pEntity->pev->globalname = iStringNull;
+
 		// Handle global stuff here
 		if (pEntity && pEntity->pev->globalname)
 		{

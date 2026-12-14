@@ -405,7 +405,9 @@ static bool LsTeamPlayMode()
 void CCSBot::LsTeamTick()
 {
 	LS_PROF("LsTeamTick");
-	if (!LsFight() || !LsTeamGame() || !IsAlive())
+	// (Death Race: a race, every runner for itself - no pairs, crossfires or objectives; the map's hostage is
+	// Deathrace's own, parked under the map)
+	if (!LsFight() || !LsTeamGame() || !IsAlive() || LsDraceOn())
 		return;
 	float now = gpGlobals->time;
 	int round = LsRoundSerial();

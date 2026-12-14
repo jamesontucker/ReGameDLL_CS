@@ -927,6 +927,9 @@ void CCSBot::LsAreaStuck(const CNavArea *area, bool climb)
 	climb = climb || zeClimb;
 	if (!LsFight() || !area || (IsAttacking() && !zeClimb))
 		return;
+	// (Death Race: frozen by a crate, held by its own waits, or a body in front - not the way's fault)
+	if (LsDrGaveUpNotBad(this, m_goalPosition))
+		return;
 	// (Zombie Escape: off its path - beside a ramp, pushing at its side - the area up there isn't a bad one: its humans
 	// marked all of ze_dustwood_lb's last ramp bad from beside it and stood there)
 	if (zeHuman && !IsOnLadder())

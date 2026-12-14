@@ -2146,7 +2146,10 @@ void CCSBot::LsWallSanity()
 		|| IsUsingLadder() || IsOnLadder() || IsLookingAtSpot(PRIORITY_MEDIUM) || LsPuppetLooking() || LsPuppetActive() || LsOrderActive()
 		|| m_state == &m_plantBombState || m_state == &m_defuseBombState
 		// (walking a beam or a narrow ledge: eyes on where it's going - UpdateLookAngles)
-		|| (pev->velocity.Length2D() > 30.0f && LsNarrowFooting()))
+		|| (pev->velocity.Length2D() > 30.0f && LsNarrowFooting())
+		// (Death Race: swimming - in water the eyes are the way it swims: toronto's swimmers looked off the pool's wall, swam off the
+		// lane at 129 and were thrown up onto a death crate, P12)
+		|| (LsDraceOn() && pev->waterlevel >= 1))
 	{
 		m_lsWallSince = 0.0f;
 		return;

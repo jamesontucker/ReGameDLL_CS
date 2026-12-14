@@ -32,6 +32,39 @@
 // failed (a map whose nav stops short: what stopped it)
 extern cvar_t cv_bot_ls_nav_drop;
 cvar_t cv_bot_ls_learn_dbg = { "bot_ls_learn_dbg", "", FCVAR_SERVER, 0.0f, nullptr };
+// Loner-Strike: stairs steeper than the learner's straight look takes - badday's finish stairs rise 16 a tread 8 deep, two up
+// for one along, within a step each: the line between two samples 25 apart meets the treads' noses and the slope check reads
+// the risers, so no nav went up them though anyone walks them. Walked here as a player would, a few units at a time, a step
+// up or down at most each time, room overhead all the way
+static bool LsStairWalk(const Vector &from, const Vector &to)
+{
+	// (with the player's own hull: a ramp too steep to stand on can carry steps of player clip that a point trace never
+	// sees - badday's finish ramps read 63 degrees to a line, and players walk up them)
+	Vector cur = from;
+	Vector2D d = (to - from).Make2D();
+	float len = d.Length();
+	if (len < 1.0f || Q_fabs(to.z - from.z) > 4.0f * StepHeight)
+		return false;
+	d = d / len;
+	for (float a = 4.0f; ; a += 4.0f)
+	{
+		bool last = a >= len;
+		Vector2D xy = last ? to.Make2D() : from.Make2D() + d * a;
+		TraceResult tr;
+		// (along at a step's height over where it stands, then down onto the footing)
+		float up = cur.z + StepHeight + 1.0f + HalfHumanHeight;
+		UTIL_TraceHull(Vector(cur.x, cur.y, up), Vector(xy.x, xy.y, up), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction < 1.0f)
+			return false;
+		UTIL_TraceHull(Vector(xy.x, xy.y, up), Vector(xy.x, xy.y, cur.z - StepHeight - 1.0f + HalfHumanHeight), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			return false;
+		cur = Vector(xy.x, xy.y, tr.vecEndPos.z - HalfHumanHeight);
+		if (last)
+			return Q_fabs(cur.z - to.z) <= StepHeight;
+	}
+}
+
 static bool LsLearnDbg(const Vector &at)
 {
 	const char *b = cv_bot_ls_learn_dbg.string;
@@ -312,7 +345,17 @@ CNavNode *CCSBot::AddNode(const Vector *destPos, const Vector *normal, NavDirTyp
 
 	// optimization: if deltaZ changes very little, assume connection is commutative
 	const float zTolerance = 10.0f; // 50.0f;
-	if (Q_fabs(source->GetPosition()->z - destPos->z) < zTolerance)
+	// (Loner-Strike: Death Race maps - not over a link the node has already: a seed off the grid (12 or so between two grid nodes) stepping
+	// onto a grid node took that node's link back toward its real neighbour, the neighbour's link was left one-way, and no closed cell -
+	// no area - was made there. abo's slope west of its pit's north end walked fine and came out with no areas on it)
+	// (and not from a seed off the grid at all: the grid node then steps that way itself, to its real neighbour)
+	const Vector *sp = source->GetPosition();
+	bool srcOffGrid = Q_fabs(sp->x - float(SnapToGrid(sp->x))) > 0.5f || Q_fabs(sp->y - float(SnapToGrid(sp->y))) > 0.5f;
+	if (LsDraceMap() && Q_fabs(source->GetPosition()->z - destPos->z) < zTolerance
+		&& (srcOffGrid || (node->GetConnectedNode(OppositeDirection(dir)) && node->GetConnectedNode(OppositeDirection(dir)) != source)))
+	{
+	}
+	else if (Q_fabs(source->GetPosition()->z - destPos->z) < zTolerance)
 	{
 		node->ConnectTo(source, OppositeDirection(dir));
 		node->MarkAsVisited(OppositeDirection(dir));
@@ -395,7 +438,20 @@ void CCSBot::StartLearnProcess()
 	SnapToGrid(&pos.x);
 	SnapToGrid(&pos.y);
 
-	if (!GetGroundHeight(&pos, &pos.z, &normal))
+	bool lsGround = GetGroundHeight(&pos, &pos.z, &normal);
+	// (Loner-Strike: where the bot is isn't somewhere to start from - not spawned yet, stood in something the
+	// course learning just opened: a spawn point is)
+	for (const char *lsCls : { "info_player_start", "info_player_deathmatch" })
+		for (CBaseEntity *pSpot = nullptr; !lsGround && (pSpot = UTIL_FindEntityByClassname(pSpot, lsCls)) != nullptr;)
+		{
+			pos = pSpot->pev->origin;
+			SnapToGrid(&pos.x);
+			SnapToGrid(&pos.y);
+			lsGround = GetGroundHeight(&pos, &pos.z, &normal);
+			if (lsGround)
+				CONSOLE_ECHO("Loner-Strike: nav learning starts from a spawn point (%.0f %.0f %.0f): the bot's own spot was no start\n", pos.x, pos.y, pos.z);
+		}
+	if (!lsGround)
 	{
 		CONSOLE_ECHO("ERROR: Start position invalid\n\n");
 		m_processMode = PROCESS_NORMAL;
@@ -447,7 +503,37 @@ bool CCSBot::LearnStep()
 			if (!m_currentNode)
 			{
 				// all seeds exhausted, sampling complete
+				// (Loner-Strike: bot_ls_learn_dbg - the nodes in the box as the areas are made from them, then the areas made there)
+				if (cv_bot_ls_learn_dbg.string && cv_bot_ls_learn_dbg.string[0])
+				{
+					for (CNavNode *n = CNavNode::GetFirst(); n; n = n->GetNext())
+					{
+						const Vector *p = n->GetPosition();
+						if (!LsLearnDbg(*p))
+							continue;
+						char links[64] = "";
+						static const char *dn[4] = { "N", "E", "S", "W" };
+						for (int d = 0; d < 4; d++)
+						{
+							const CNavNode *t = n->GetConnectedNode((NavDirType)d);
+							Q_snprintf(links + Q_strlen(links), sizeof(links) - Q_strlen(links), " %s%s", dn[d], !t ? "-" : (n->IsBiLinked((NavDirType)d) ? "=" : ">"));
+						}
+						const CNavNode *te = n->GetConnectedNode(EAST), *tw = n->GetConnectedNode(WEST);
+						CONSOLE_ECHO("learn dbg node: %.0f %.0f %.0f attr %d closed %d n.z %.2f%s id %u E->%u (%.0f %.0f %.0f) W->%u\n", p->x, p->y, p->z, int(n->GetAttributes()), n->IsClosedCell() ? 1 : 0,
+							n->GetNormal()->z, links, n->GetID(), te ? te->GetID() : 0u, te ? te->GetPosition()->x : 0.0f, te ? te->GetPosition()->y : 0.0f, te ? te->GetPosition()->z : 0.0f, tw ? tw->GetID() : 0u);
+					}
+				}
 				GenerateNavigationAreaMesh();
+				if (cv_bot_ls_learn_dbg.string && cv_bot_ls_learn_dbg.string[0])
+				{
+					for (auto area : TheNavAreaList)
+					{
+						const Extent *e = area->GetExtent();
+						Vector c = *area->GetCenter();
+						if (LsLearnDbg(c) || LsLearnDbg(e->lo) || LsLearnDbg(e->hi))
+							CONSOLE_ECHO("learn dbg area: #%d %.0f %.0f %.0f .. %.0f %.0f %.0f\n", area->GetID(), e->lo.x, e->lo.y, e->lo.z, e->hi.x, e->hi.y, e->hi.z);
+					}
+				}
 				return false;
 			}
 		}
@@ -503,7 +589,10 @@ bool CCSBot::LearnStep()
 				// (Loner-Strike, with bot_ls_nav_drop set: the ground search takes the lowest floor unless the next is half a
 				// player higher - under a step that floats (a spiral stair, a catwalk's treads) that's the floor below it, and
 				// the step was never walked onto. The floor a step's reach from this node's height comes first)
-				if (cv_bot_ls_nav_drop.value > 0.0f && to.z < from.z - StepHeight)
+				// (and in Death Race: abo's ramps up to its finish room run over the floor below them with crouch room under - the
+				// ground search took that floor, the step up the ramp read as a wall, and the course never got to the finish)
+				// (LsDraceOn wants a nav: while one is learned, a Death Race map)
+				if ((cv_bot_ls_nav_drop.value > 0.0f || LsDraceMap()) && to.z < from.z - StepHeight)
 				{
 					TraceResult up;
 					Vector top(pos.x, pos.y, from.z + JumpCrouchHeight);
@@ -607,6 +696,14 @@ bool CCSBot::LearnStep()
 						lsWhy = result.fStartSolid ? "trace started solid" : result.pHit ? STRING(VARS(result.pHit)->classname) : "trace hit";
 					}
 				}
+				// (Loner-Strike: refused as steep or blocked, and within a few steps' height - walked a tread at a time)
+				if (!walkable && Q_fabs(to.z - from.z) > 4.0f && Q_fabs(to.z - from.z) <= 4.0f * StepHeight && LsStairWalk(from, to))
+				{
+					walkable = true;
+					if (lsDbg)
+						CONSOLE_ECHO("learn dbg:   %s - but walked as stairs\n", lsWhy);
+					lsWhy = "stairs";
+				}
 #ifdef REGAMEDLL_FIXES
 				// if we're incrementally generating, don't overlap existing nav areas
 				CNavArea *overlap = TheNavAreaGrid.GetNavArea(&to, HumanHeight);
@@ -615,6 +712,12 @@ bool CCSBot::LearnStep()
 					walkable = false;
 				}
 #endif
+				// Loner-Strike: Death Race - no nav where a player would touch a death crate (cs_bot_ls_deathrace.cpp)
+				if (walkable && LsDraceNoNode(to))
+				{
+					walkable = false;
+					lsWhy = "death crate";
+				}
 				if (lsDbg)
 					CONSOLE_ECHO("learn dbg: %.0f %.0f %.0f dir %d -> %.0f %.0f %.0f: %s%s\n", from.x, from.y, from.z, dir, to.x, to.y, to.z, walkable ? "walkable" : lsWhy,
 						(walkable && TheNavAreaGrid.GetNavArea(&to, HumanHeight)) ? " (overlap)" : "");

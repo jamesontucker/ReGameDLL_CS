@@ -232,6 +232,10 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 			if (dt.flFraction < 1.0f && dt.pHit && !FNullEnt(dt.pHit) && (FClassnameIs(VARS(dt.pHit), "func_door") || FClassnameIs(VARS(dt.pHit), "func_door_rotating")))
 				doorAhead = jumped = true;	// (as if jumped: the looks below are skipped)
 		}
+		// (Death Race: no look-ahead jump near a death crate - a crate's top read as a ledge to jump to, and a jump into a
+		// lane drifts; simple's runners died in the air at its 64-unit gap so. Hurdles are the deathrun gap code's)
+		if (!jumped && m_iTeam == CT && LsDraceOn() && LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, GetFeetZ()), 96.0f))
+			doorAhead = jumped = true;
 
 		if (IsRunning() && !drRunner && !doorAhead)
 		{
@@ -286,14 +290,18 @@ void CCSBot::MoveTowardsPosition(const Vector *pos)
 			}
 		}
 
-		if (!jumped)
+		// (Loner-Strike: Death Race - not with the gap code's jump armed: it backs off for the pace it needs, and the edge guard holds it
+		// at the lip; the last-moment hop at a walk fell short into badday's burning floor, b86)
+		if (!jumped && !(drRunner && LsDraceOn()))
 		{
 			// about to fall gap-jumping
 			const float lookAheadRange = 10.0f;
 			Vector stepAhead = pev->origin + lookAheadRange * aheadRay;
 			stepAhead.z += HalfHumanHeight;
 
-			if (GetSimpleGroundHeightWithFloor(&stepAhead, &ground))
+			// (Loner-Strike: not a Death Race runner with a gap armed - that jump is the gap code's, judged by where it lands: the
+			// stock one went at 19-32 off toronto's acid pads into the acid, refused by the gap code as too slow, M7/M8)
+			if (GetSimpleGroundHeightWithFloor(&stepAhead, &ground) && !(drRunner && LsDraceOn()))
 			{
 				jumped = DiscontinuityJump(ground, ONLY_JUMP_DOWN, MUST_JUMP);
 			}
