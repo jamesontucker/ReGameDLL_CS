@@ -7032,6 +7032,7 @@ struct Runner
 	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
 	Vector2D leapDir = Vector2D(0, 0);	// (Death Race) ...and its push, the world's way, eyes on the crate (back-pedalled for a run, then straight in)
 	bool leapHold = false;			// (Death Race) ...a zero push is a hold: no jump (breaking the floor under it)
+	bool wallHop = false;			// (Death Race) the armed hurdle is a thin wall's: jumped from its lip at any pace (CrateLink.wall)
 	float kIn[2] = { 0, 0 }, kDK[2] = { 0, 0 }, kEG[2] = { 0, 0 };	// (tests, trace 3: the keys into LsDrDrive, after its keys, after the edge guard)
 	float leapDirUntil = -9.0f;
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
@@ -7124,7 +7125,7 @@ static void ResetBots()
 		r.sqLink = -1;
 		r.sqAt = 0;
 		r.armedAt = -9.0f;
-		r.hurdle = false;
+		r.hurdle = false; r.wallHop = false;
 		r.gateWait = -1;
 		r.goAt = 0.0f;
 		r.crateGoal = -1;
@@ -11130,7 +11131,7 @@ void CCSBot::LsDrPathTick()
 	r.tele = false;
 	int sqWas = r.sqLink;
 	r.sqLink = -1;	// (set again below while it's on one)
-	r.hurdle = false;
+	r.hurdle = false; r.wallHop = false;
 	// (through a door's gap it's seen open - straight through where the room is, ducked if that's what there is room for; the
 	// path's own point can be behind a piece still shut beside the gap)
 	if (now < r.doorThroughUntil)
@@ -11962,6 +11963,7 @@ void CCSBot::LsDrPathTick()
 					r.gapDir = dir;
 					r.edge = DotProduct(takeoff.Make2D(), dir);
 					r.duckJump = true;
+					r.wallHop = L.wall;
 					LsSteer(land);
 					SetLookAt("Loner-Strike: the hurdle", &land, PRIORITY_HIGH, 0.3f);
 					LsWhy("drace: a duck-jump over death crates");
@@ -14261,6 +14263,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				bool paced = r.hopSpeed > 0.0f ? (speed > 0.6f * r.hopSpeed && speed < top * r.hopSpeed) : speed > needSpeed;
 				// (going for it: at the lip it jumps with the pace it has)
 				if (goForIt && pastArea && toEdge < 8.0f)
+					paced = true;
+				// (Death Race: a thin wall's hop - straight up and over from its lip, at whatever pace: pressed against calle's channel-end wall at
+				// 0 u/s, the runner waited for a run-up it had no room for, b123)
+				if (LsDraceOn() && r.hurdle && r.wallHop && toEdge < 12.0f)
 					paced = true;
 				// (a flat-out jump from the lip - the edge search's 250, its landing just over the far lip - wants the full run: taken at 180-210
 				// just after a landing, deathrun_death's jump past crusher 1 fell short into the lava; off with the edge search, drtest 4096)
