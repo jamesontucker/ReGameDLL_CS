@@ -12219,6 +12219,12 @@ void CCSBot::LsDrPathTick()
 				r.hopSpeed = q.room < 8.0f ? 110.0f : q.room < 16.0f ? 140.0f : (r.sqAt > 0 ? 200.0f : 0.0f);
 				// (swimming a pool's gaps among death crates: slow, as a careful swimmer - toronto's runners at a swim's pace drifted
 				// past its turns into the crates, two a run)
+				// (Death Race: stepped in off the bank at a walk, not run in: toronto's runners came off the east bank at 115-200, sank to
+				// the crates' height and swam on into one - or Half-Life's water jump fired at a crate's side and threw them up onto it,
+				// P4/P7/P8's pool deaths "from" the bank or the air at 48-52)
+				if (LsDraceOn() && q.swim && pev->waterlevel == 0 && r.sqAt >= 1 && r.sqAt < int(q.pts.size())
+					&& q.pts[r.sqAt].z < GetFeetZ() - 8.0f && (pev->origin - q.pts[r.sqAt]).Make2D().IsLengthLessThan(96.0f))
+					r.hopSpeed = 80.0f;
 				if (q.swim && pev->waterlevel >= 1)
 				{
 					r.hopSpeed = 70.0f;	// (100 overshot toronto's pool turns into a crate's corner, M5)

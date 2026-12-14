@@ -576,7 +576,10 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			Vector u(to.x / dist, to.y / dist, 0.0f);
 			Vector a = bot->pev->origin + Vector(0, 0, 8.0f);
 			UTIL_TraceLine(a, a + u * 40.0f, ignore_monsters, ENT(bot->pev), &tr);
-			if (tr.flFraction < 1.0f)
+			// (the bank, not a crate's side under the water: pushed at a death crate with jump held, Half-Life's water jump threw toronto's
+			// swimmers up onto it, P8)
+			bool crateSide = tr.flFraction < 1.0f && tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateEnt(VARS(tr.pHit));
+			if (tr.flFraction < 1.0f && !crateSide)
 			{
 				Vector look(want.x, want.y, bot->pev->origin.z + bot->pev->view_ofs.z);
 				me->SetLookAt("Loner-Strike: drace out of the water", &look, PRIORITY_HIGH, 0.4f, false, 10.0f);
