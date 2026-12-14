@@ -6106,8 +6106,25 @@ static Vector2D GodLeapAirWish(const GodLeap &G, const Vector &pos, const Vector
 		if (disc < 0.0f || h < -24.0f)
 			return sp > 15.0f ? -vel.Make2D() / sp : Vector2D(0, 0);
 		float t = Q_max(0.05f, (vel.z + sqrtf(disc)) / grav);
-		Vector2D dv = to / t - vel.Make2D();
-		return dv.IsLengthGreaterThan(6.0f) ? dv.Normalize() : Vector2D(0, 0);
+		Vector2D vh = vel.Make2D();
+		Vector2D dv = to / t - vh;
+		if (!dv.IsLengthGreaterThan(6.0f))
+			return Vector2D(0, 0);
+		// (the part of it ahead along the way it moves is no push at all - the air keys add nothing past 30 that way: the velocity turned
+		// toward where it has to go instead, braked where it's too fast - braked first and turned late, calle's droppers came down 18 west of
+		// the hole on its crate ring, b141)
+		float vl = vh.Length();
+		if (vl > 30.0f)
+		{
+			Vector2D vn = vh / vl;
+			float fwd = DotProduct(dv, vn);
+			if (fwd > 0.0f)
+			{
+				Vector2D perp = dv - vn * fwd;
+				return perp.IsLengthGreaterThan(4.0f) ? perp.Normalize() : Vector2D(0, 0);
+			}
+		}
+		return dv.Normalize();
 	}
 	if (d < 1.0f)
 		return Vector2D(0, 0);
