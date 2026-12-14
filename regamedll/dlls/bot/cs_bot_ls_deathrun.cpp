@@ -7860,6 +7860,7 @@ static bool DraceOpenDoorAcross(const CNavArea *fromArea, const CNavArea *area, 
 
 static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea);
 bool LsDrLaneLink(const CNavArea *from, const CNavArea *to);
+float LsDrBeamRoom(int ia, int ib);
 // (Death Race: into a pool with death crates under its surface other than along a swim lane - off the bank anywhere, down
 // among the crates: dear. toronto's runners jumped in for its floor areas at the old links and met the crates, one a round)
 float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
@@ -7871,6 +7872,12 @@ float LsDrLinkCost(const CNavArea *area, const CNavArea *fromArea)
 	if (ib >= 0 && size_t(ib) < LsDr::s_crateFloor.size() && LsDr::s_crateFloor[ib] && !(ia >= 0 && size_t(ia) < LsDr::s_crateFloor.size() && LsDr::s_crateFloor[ia])
 		&& !LsDrLaneLink(fromArea, area))
 		c += 3000.0f;
+	// (a walk over slime or lava with little room on it, dearer the less there is: abo's runners on its second pool's strip took the
+	// walks along the slime's very edge, 7 of room past the crate there, to the beams' foot, and slid in - two of them each run, X9/X10.
+	// The walks onto the same beams from round the crate's far side have 25-32)
+	float br = LsDrBeamRoom(ia, ib);
+	if (br >= 0.0f && br < 16.0f)
+		c += (16.0f - br) * 150.0f;
 	return c;
 }
 
@@ -16291,6 +16298,34 @@ bool LsDrSacrificing(int idx)
 // the death crates by a margin, so the crates round the far area aren't its cost - LsDraceAreaCost (toronto's maze:
 // its freeze-crate lane priced at up to 30 times its length for the death crates either side, and the runners took
 // a wall of death crates instead)
+// (Death Race) the least room of the beam walks (over slime or lava, or up to a finish) from area index ia to ib; -1 none
+float LsDrBeamRoom(int ia, int ib)
+{
+	if (ia < 0 || ib < 0 || !LsDraceOn() || s_squeezes.empty())
+		return -1.0f;
+	static std::map<std::pair<int, int>, float> s_beams;
+	static int s_beamsGen = -1;
+	static size_t s_beamsN = 0;
+	if (s_beamsGen != s_sqGen || s_beamsN != s_squeezes.size())
+	{
+		s_beamsGen = s_sqGen;
+		s_beamsN = s_squeezes.size();
+		s_beams.clear();
+		for (const Squeeze &q : s_squeezes)
+		{
+			if (!q.beam)
+				continue;
+			auto key = std::make_pair(q.from, q.to);
+			auto it = s_beams.find(key);
+			// (the roomiest of the walks the pair has: the lane walked is the pair's - LsDrPathTick picks among them)
+			if (it == s_beams.end() || q.room > it->second)
+				s_beams[key] = q.room;
+		}
+	}
+	auto it = s_beams.find(std::make_pair(ia, ib));
+	return it == s_beams.end() ? -1.0f : it->second;
+}
+
 bool LsDrLaneLink(const CNavArea *from, const CNavArea *to)
 {
 	if (!from || !to || !LsDraceOn() || s_squeezes.empty())
