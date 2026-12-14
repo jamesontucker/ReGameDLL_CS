@@ -8494,6 +8494,7 @@ static bool DraceStandOk(const Vector2D &q, float feetRef, float *gzOut)
 
 // (Death Race: anyone the blast of an HE at mid would reach stands by a deep drop - the blast throws bodies: toronto's big room wall is beside
 // its pit, and an HE at it threw two runners into the pit, N6)
+namespace LsDr {
 static bool DraceBlastByDrop(const Vector &mid)
 {
 	for (int c = 1; c <= gpGlobals->maxClients; c++)
@@ -8515,6 +8516,7 @@ static bool DraceBlastByDrop(const Vector &mid)
 	}
 	return false;
 }
+}	// namespace LsDr
 
 void CCSBot::LsDrPathTick()
 {
