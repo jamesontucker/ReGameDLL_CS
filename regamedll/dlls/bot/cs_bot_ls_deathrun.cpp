@@ -7275,6 +7275,7 @@ struct Runner
 	float godLeapAt = -9.0f;
 	int leapClaim = -1;				// (Death Race) the godmode leap this runner has the plank for (one at a time), since leapClaimAt
 	float leapClaimAt = -9.0f;
+	float leapClaimSince = -9.0f, leapClaimBanUntil = 0.0f;	// (Death Race) held the plank since; not to claim it again till (wedged short of it)
 	float clearSince = 0.0f;		// waiting for death crates in the way to be cleared, since
 	float clearLastAt = -9.0f;		// (and last seen waiting so)
 	float holeDuckUntil = 0.0f;		// (Death Race) crouched for a hole under crates still standing, till
@@ -9234,8 +9235,17 @@ int CCSBot::LsDraceRunTick()
 							holder = c;
 					}
 				}
-				if (holder < 0 && onFloor)
+				// (a holder that gets nowhere near the takeoff gives it up: calle's runner wedged under the plank's south end, its feet at the
+				// plank's height, held it for five minutes while six others waited, C158, b159)
+				if (r.leapClaim == gl && now - r.leapClaimAt < 2.0f && now - r.leapClaimSince > 8.0f && (G.takeoff - pev->origin).Make2D().IsLengthGreaterThan(60.0f))
 				{
+					r.leapClaim = -1;
+					r.leapClaimBanUntil = now + 12.0f;
+				}
+				if (holder < 0 && onFloor && now >= r.leapClaimBanUntil)
+				{
+					if (r.leapClaim != gl || now - r.leapClaimAt > 2.0f)
+						r.leapClaimSince = now;
 					r.leapClaim = gl;
 					r.leapClaimAt = now;
 				}
