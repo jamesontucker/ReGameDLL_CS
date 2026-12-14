@@ -986,8 +986,9 @@ void LsDraceStep()
 		s_lsWinDown[b] = down ? 1 : 0;
 	}
 
-	// what each runner stands still for on purpose (LsDrWaitWhy), and runners queued behind one that does: a body within 56 in
-	// front of it (toward its path's next point) that is waiting - a queue at a wall, a lane, a gate is waiting too
+	// what each runner stands still for on purpose (LsDrWaitWhy), and runners queued behind one that does: a body within 80 in
+	// front of it (toward its path's next point) that is waiting - a queue at a wall, a lane, a gate is waiting too (80, not 56: on
+	// toronto's start walkway the queue for the wall below stands a body and a half apart, and its back read as real stuck, P2)
 	float dt = R.stepAt > 0.0f ? Q_min(0.5f, Q_max(0.0f, now - R.stepAt)) : 0.0f;
 	R.stepAt = now;
 	const char *wy[MAX_CLIENTS + 1] = {};
@@ -1019,7 +1020,7 @@ void LsDraceStep()
 					continue;
 				Vector2D rel = (o->pev->origin - p->pev->origin).Make2D();
 				float d = rel.Length();
-				if (d < 1.0f || d > 56.0f || Q_fabs(o->pev->origin.z - p->pev->origin.z) > 48.0f || DotProduct(rel / d, fwd) < 0.3f)
+				if (d < 1.0f || d > 80.0f || Q_fabs(o->pev->origin.z - p->pev->origin.z) > 48.0f || DotProduct(rel / d, fwd) < 0.3f)
 					continue;
 				wy[i] = "queue";
 				more = true;

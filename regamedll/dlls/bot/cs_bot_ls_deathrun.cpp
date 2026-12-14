@@ -8584,6 +8584,7 @@ static bool DraceWallAhead(float myToEnd, float *near = nullptr)
 // (stalled: seconds it's stood at a wall of death crates with nothing to open it - then only an uzi or an HE, and from
 // further the longer it's stood)
 static bool DraceFloorPast(const Vector &from, float depth, float *z, bool *death = nullptr);
+static Vector DraceCrateApproach(int c, const Vector &from, bool *onFloor = nullptr);
 int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 {
 	int idx = entindex();
@@ -8656,6 +8657,27 @@ int CCSBot::LsDraceCratePick(float myToEnd, bool leader, float stalled)
 			continue;
 		Vector mid = (lo + hi) * 0.5f;
 		float d = (Vector(Q_max(lo.x, Q_min(pev->origin.x, hi.x)), Q_max(lo.y, Q_min(pev->origin.y, hi.y)), 0.0f) - Vector(pev->origin.x, pev->origin.y, 0.0f)).Length();
+		// (Death Race: no floor under a body anywhere it touches the crate - toronto's speed crate hangs off its big room's middle column
+		// 32 past the column's end, over the 700-deep pit: runners went to its middle, touched it from the lip and went on into the pit,
+		// one a run (P2, known since a104). Left alone, as a person leaves it)
+		if (LsDraceOn() && d < reach + 200.0f)
+		{
+			static std::vector<signed char> s_crateFloor;
+			static int s_crateFloorFor = -1;
+			if (s_crateFloorFor != g_lsNavLoads || int(s_crateFloor.size()) != n)
+			{
+				s_crateFloorFor = g_lsNavLoads;
+				s_crateFloor.assign(n, -1);
+			}
+			if (s_crateFloor[c] < 0)
+			{
+				bool onFloor = true;
+				DraceCrateApproach(c, pev->origin, &onFloor);
+				s_crateFloor[c] = onFloor ? 1 : 0;
+			}
+			if (!s_crateFloor[c])
+				continue;
+		}
 		bool opener = (needGun && (kind == LSC_UZI || kind == LSC_HE)) || (kind == LSC_SPEED && gpGlobals->time < s_run[idx].needSpeedUntil)
 			|| (kind == LSC_GRAVITY && gpGlobals->time < s_run[idx].needGravUntil);
 		if (stalled > 0.0f && !opener)
@@ -8809,7 +8831,7 @@ static bool DraceSlimeHull(const Vector &from, const Vector2D &d, edict_t *ignor
 // (Death Race) Where to walk to get a crate: its middle when there's floor under it; when it stands out over a pit, a hurt or slime -
 // toronto's big room has a speed crate hanging off its middle column over the 700-deep pit - the nearest spot on floor beside it
 // where the body touches it. Walked to the middle, the touch broke it and the runner walked on into the pit, three a round (M2)
-static Vector DraceCrateApproach(int c, const Vector &from)
+static Vector DraceCrateApproach(int c, const Vector &from, bool *onFloor)
 {
 	using namespace LsDr;
 	Vector lo, hi;
@@ -8823,6 +8845,8 @@ static Vector DraceCrateApproach(int c, const Vector &from)
 		int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
 		return w != CONTENTS_SLIME && w != CONTENTS_LAVA && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
 	};
+	if (onFloor)
+		*onFloor = true;
 	if (floorAt(mid.Make2D()))
 		return mid;
 	float best = 1e9f;
@@ -8853,6 +8877,9 @@ static Vector DraceCrateApproach(int c, const Vector &from)
 			}
 		}
 	}
+	// (no spot beside it with floor under a body: out over the pit, not a crate a person goes for)
+	if (onFloor && best >= 1e8f)
+		*onFloor = false;
 	return bestAt;
 }
 
