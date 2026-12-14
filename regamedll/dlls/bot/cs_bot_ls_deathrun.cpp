@@ -12688,10 +12688,36 @@ void CCSBot::LsDrPathTick()
 					Vector2D dir = to / tl;
 					// (square to it: from straight back off the edge, not sliding along its face)
 					Vector edgeAt(upOn.x - dir.x * 34.0f, upOn.y - dir.y * 34.0f, pev->origin.z);
+					// (not along a line that brushes a death crate, nor up onto one: calle's channel end, a runner went for "the ledge" on a
+					// slant past crate #109's corner and touched it, b150)
+					bool crateWay = false;
+					{
+						Vector2D ln = (upOn - pev->origin).Make2D();
+						float ll = ln.Length();
+						for (float t = 0.0f; t <= ll && !crateWay; t += 8.0f)
+						{
+							Vector q(pev->origin.x + ln.x / Q_max(1.0f, ll) * t, pev->origin.y + ln.y / Q_max(1.0f, ll) * t, GetFeetZ() + (upOn.z - GetFeetZ()) * (t / Q_max(1.0f, ll)));
+							crateWay = LsDraceNearDeath(q, 3.0f);
+						}
+					}
+					if (crateWay)
+					{
+						if (cv_bot_ls_trace.value > 1.0f && now - r.edgeNoteAt > 1.0f)
+						{
+							r.edgeNoteAt = now;
+							LsTraceNote(UTIL_VarArgs("drace: no ledge jump to %.0f %.0f %.0f (#%d -> #%d) - a death crate on the way", upOn.x, upOn.y, upOn.z, A->GetID(), B->GetID()));
+						}
+						continue;
+					}
 					if ((pev->origin - edgeAt).Make2D().IsLengthGreaterThan(14.0f) && tl > 40.0f)
 					{
 						LsSteer(edgeAt);
 						r.goalBy = "up to the ledge"; r.goalByAt = now;
+						if (cv_bot_ls_trace.value > 1.0f && now - r.edgeNoteAt > 1.0f)
+						{
+							r.edgeNoteAt = now;
+							LsTraceNote(UTIL_VarArgs("drace: to the ledge at %.0f %.0f %.0f (#%d -> #%d, up %.0f)", upOn.x, upOn.y, upOn.z, A->GetID(), B->GetID(), rise));
+						}
 						LsWhy("drace: to the ledge it jumps up");
 						return;
 					}
