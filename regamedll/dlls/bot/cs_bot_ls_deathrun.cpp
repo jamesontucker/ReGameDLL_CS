@@ -7226,6 +7226,9 @@ struct Runner
 	int surfTest = 0;				// (Death Race, ls_dr surftest) 1: a command a server frame, as a person's game at 100 fps sends; 2: and the
 	float surfSway = 0.0f;			// view held on the slope's level line, the push a strafe key; surfSway: the mouse swayed that many degrees
 	float surfAt = -9.0f;			// either way and back (a person's pattern on a ramp), from surfAt
+	bool surfLoop = false;			// (Death Race) the climb steered each frame: the push turned against the drift along the level line (surfRef: a point on
+	Vector2D surfRef = Vector2D(0, 0);	// the ramp's middle line), as a person's fine corrections; surfGain how hard by skill
+	float surfGain = 1.0f, surfPhase = 0.0f;
 	bool leapWalkOk = false;
 	const CNavArea *shiftA = nullptr, *shiftB = nullptr;	// (Death Race) a gap's line moved aside (shiftO) for this link, worked out at shiftAt
 	float shiftO = 0.0f, shiftAt = -9.0f;
@@ -10007,15 +10010,20 @@ int CCSBot::LsDraceRunTick()
 			}
 			if (atFoot && now - r.surfTryAt > 1.5f)
 			{
-				// (a new try: this one's aim off the slope's line by skill - a top runner within a degree or two)
+				// (a new try: steered each frame against its drift (LsDrDriveKeys), with this try's error and its corrections by skill -
+				// a top runner's a fraction of a degree off and quick to correct, a weak one's degrees off and slow, sliding back to go again)
 				float sk = LsSkill();
-				float sd = 1.5f + 14.0f * (1.0f - sk) * (1.0f - sk);
-				r.surfErr = RANDOM_FLOAT(-1.0f, 1.0f) * sd;
+				r.surfErr = RANDOM_FLOAT(-1.0f, 1.0f) * (0.2f + 5.0f * (1.0f - sk) * (1.0f - sk));
+				r.surfGain = 0.35f + 0.65f * sk;
+				r.surfPhase = RANDOM_FLOAT(0.0f, 6.28f);
+				r.surfAt = now;
 				r.surfTryAt = now;
-				LsTraceNote(UTIL_VarArgs("drace: up the ramp to the finish, %.1f degrees off", r.surfErr));
+				LsTraceNote(UTIL_VarArgs("drace: up the ramp to the finish, %.1f degrees off, corrections %.2f", r.surfErr, r.surfGain));
 			}
-			float e = r.surfErr * float(M_PI / 180.0);
-			r.surfDir = Vector2D(f.uphill.x * cosf(e) - f.uphill.y * sinf(e), f.uphill.x * sinf(e) + f.uphill.y * cosf(e));
+			r.surfLoop = true;
+			r.surfTest = 0;
+			r.surfRef = f.spot.Make2D();
+			r.surfDir = f.uphill;
 			r.surfUntil = now + 0.3f;
 			SetLookAt("Loner-Strike: drace finish", &c, PRIORITY_HIGH, 0.4f, false, 3.0f);
 			r.holdUntil = 0.0f;
@@ -13952,8 +13960,8 @@ bool LsDrFast(CBasePlayer *bot)
 		return false;
 	const Runner &r = s_run[idx];
 	float now = gpGlobals->time;
-	if (now < r.surfUntil && r.surfTest >= 1)
-		return true;	// (ls_dr surftest: a command a frame, as a person's game sends)
+	if (now < r.surfUntil && (r.surfTest >= 1 || r.surfLoop))
+		return true;	// (ls_dr surftest, and a surf climb: a command a frame, as a person's game sends)
 	if (r.godLeap >= 0 && !(bot->pev->flags & FL_ONGROUND) && now - r.godLeapAt < 3.0f)
 		return true;	// (a leap's flight: steered each frame, as a person's game sends)
 	// (a slime jump, or a paced hop - toronto's pads: at 30 commands a second a hop's run covers 6 units a command, and the
@@ -14088,7 +14096,24 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		}
 		float yw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yw), sn = sinf(yw);
 		float wx = r.surfDir.x * 250.0f, wy = r.surfDir.y * 250.0f;
-		if (r.surfTest >= 2)
+		// (closed loop, a command every frame: up the slope's fall line, turned against the drift along its level line and back toward
+		// the ramp's middle - a held push a degree off slides sideways off a 60-wide ramp in a second or two; a person climbs it with small
+		// constant corrections. The try's own error (surfErr) and a slow wobble by skill: a top runner's are a fraction of a degree, a
+		// weak one's drift it off the side and it slides back for another go)
+		if (r.surfLoop && r.surfTest != 1 && r.surfTest != 2)
+		{
+			Vector2D up = r.surfDir, lat(-up.y, up.x);
+			Vector2D v2 = bot->pev->velocity.Make2D();
+			float vl = DotProduct(v2, lat), off = DotProduct(bot->pev->origin.Make2D() - r.surfRef, lat);
+			float sk = static_cast<CCSBot *>(bot)->LsSkill();
+			float wob = (0.15f + 2.5f * (1.0f - sk) * (1.0f - sk)) * sinf((now - r.surfAt) * 2.0f * float(M_PI) * 0.6f + r.surfPhase);
+			float th = r.surfErr + wob - r.surfGain * (0.5f * vl + 0.12f * off);
+			th = Q_max(-20.0f, Q_min(20.0f, th)) * float(M_PI / 180.0);
+			Vector2D w = up * cosf(th) + lat * sinf(th);
+			wx = w.x * 250.0f;
+			wy = w.y * 250.0f;
+		}
+		if (r.surfTest >= 2 && r.surfTest != 3)
 		{
 			// (the strafe key alone, the push swaying with the view)
 			wx = -sn * 250.0f;
@@ -15001,6 +15026,19 @@ void LsDrCommand()
 		r.surfTest = CMD_ARGC() >= 11 ? Q_atoi(CMD_ARGV(10)) : 0;
 		r.surfSway = CMD_ARGC() >= 12 ? Q_atof(CMD_ARGV(11)) : 0.0f;
 		r.surfAt = gpGlobals->time;
+		// (mode 3: the closed-loop climb the finish uses, at this bot's skill - the start point is the ramp's middle line)
+		r.surfLoop = r.surfTest == 3;
+		if (r.surfLoop)
+		{
+			CCSBot *pb = static_cast<CCSBot *>(p);
+			float sk = pb->LsSkill();
+			r.surfRef = at.Make2D();
+			r.surfGain = 0.35f + 0.65f * sk;
+			r.surfErr = RANDOM_FLOAT(-1.0f, 1.0f) * (0.2f + 5.0f * (1.0f - sk) * (1.0f - sk)) + (CMD_ARGC() >= 10 ? Q_atof(CMD_ARGV(9)) : 0.0f);
+			r.surfPhase = RANDOM_FLOAT(0.0f, 6.28f);
+			r.surfDir = d.IsLengthGreaterThan(0.01f) ? d.Normalize() : Vector2D(1, 0);
+			CONSOLE_ECHO("ls_dr surftest #%d closed loop: skill %.2f gain %.2f error %.1f deg\n", p->entindex(), sk, r.surfGain, r.surfErr);
+		}
 		CONSOLE_ECHO("ls_dr surftest #%d from %.0f %.0f %.0f pushing %.2f %.2f, mode %d, sway %.0f\n", p->entindex(), at.x, at.y, at.z, r.surfDir.x, r.surfDir.y,
 			r.surfTest, r.surfSway);
 		return;
