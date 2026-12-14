@@ -9810,6 +9810,10 @@ bool CCSBot::LsDrTick()
 			}
 			r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 			r.holdLook = dl.at;
+			// (Death Race's waits line: waiting at a shut door is waiting - seaside's start door shuts again after its countdown, and the
+			// runners left behind it read as real stuck, 5 a round, S6)
+			if (LsDraceOn())
+				LsDraceHeld(entindex(), "door");
 			LsWhy("deathrun: waits for the door");
 		}
 	}
@@ -15226,6 +15230,8 @@ void CCSBot::LsDrPathTick()
 				}
 				r.holdUntil = Q_max(r.holdUntil, now + 0.3f);
 				r.holdLook = land;
+				if (LsDraceOn())
+					LsDraceHeld(entindex(), "door");
 				LsWhy("deathrun: waits for the door");
 				if (cv_bot_ls_trace.value > 0.0f && now - r.noArmNoteAt > 0.25f)
 				{
@@ -16720,7 +16726,9 @@ const char *LsDrWaitWhy(CCSBot *bot)
 	float now = gpGlobals->time;
 	if (bot->pev->maxspeed < 100.0f)
 		return "frozen";
-	if (now - LsDraceHeldAt(idx) < 1.0f)
+	// (a named hold within 2.5 s: a hop's turn or a door's wait is set on the think it applies, and a think or two between without it -
+	// the path tick taking the runner a step - read as no reason; seaside's and toronto's "hop turn" queues went to real stuck so, S6/T26)
+	if (now - LsDraceHeldAt(idx) < 2.5f)
 		return LsDraceHeldWhy(idx);
 	if (now - r.clearLastAt < 3.0f)
 		return "wall";
