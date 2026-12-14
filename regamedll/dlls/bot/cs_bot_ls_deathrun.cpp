@@ -5915,12 +5915,17 @@ static Vector2D GodLeapAirWish(const GodLeap &G, const Vector &pos, const Vector
 {
 	Vector2D to = (G.aim - pos).Make2D();
 	float d = to.Length();
-	if (!G.drop)
-		return d > 1.0f ? to / d : Vector2D(0, 0);
 	float sp = vel.Make2D().Length();
-	if (d <= 6.0f + sp * sp / 4000.0f)
+	if (G.drop && d <= 6.0f + sp * sp / 4000.0f)
 		return sp > 15.0f ? -vel.Make2D() / sp : Vector2D(0, 0);
-	return to / d;
+	if (d < 1.0f)
+		return Vector2D(0, 0);
+	// (the way it moves turned toward the aim, as a person strafes in the air: a push straight at it adds nothing past the move's
+	// 30 a command cap once the run is mostly that way already - a run slid along calle's rail kept its line west of the hole)
+	float ds = Q_max(sp, 100.0f);
+	Vector2D want = to / d * ds - vel.Make2D();
+	float wl = want.Length();
+	return wl > 1.0f ? want / wl : to / d;
 }
 
 static int GodLeapOf(int ia, int ib)
@@ -8944,8 +8949,10 @@ int CCSBot::LsDraceRunTick()
 					if ((o.leapClaim == gl && now - o.leapClaimAt < 2.0f) || (o.godLeap == gl && now - o.godLeapAt < 3.0f))
 					{
 						// (a holder further from the edge than me on its floor, with me on it too, gives way: it may be stuck behind)
+						// (one in the air on its leap holds it, however far out it is - calle's second runner leapt as the first flew, b115)
 						float od = (G.takeoff - p->pev->origin).Make2D().Length();
-						if (!(onFloor && myD + 40.0f < od))
+						bool flying = o.godLeap == gl && now - o.godLeapAt < 3.0f;
+						if (flying || !(onFloor && myD + 40.0f < od))
 							holder = c;
 					}
 				}
@@ -9002,7 +9009,7 @@ int CCSBot::LsDraceRunTick()
 					// turned with a view swinging to a peek, calle's leapers pushed back against their own run and fell short, b106)
 					Vector2D to = (aim - pev->origin).Make2D();
 					r.leapDir = to.IsLengthGreaterThan(1.0f) ? to.Normalize() : (G.aim - G.takeoff).Make2D().Normalize();
-					if (G.drop)
+					if (G.drop || !god)
 						r.leapDir = GodLeapAirWish(G, pev->origin, pev->velocity);
 					r.leapDirUntil = now + 0.2f;
 					SetLookAt("Loner-Strike: the godmode crate", god || G.drop ? &G.land : &G.aim, PRIORITY_HIGH, 0.3f);
