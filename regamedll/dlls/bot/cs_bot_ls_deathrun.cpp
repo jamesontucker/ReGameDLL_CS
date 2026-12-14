@@ -14605,7 +14605,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		float toEdge = r.edge - DotProduct(o, r.gapDir);
 		float speed = DotProduct(bot->pev->velocity.Make2D(), r.gapDir);
 		// (Death Race: a jump whose run carried it past its landing onto death crates - slowed to the pace that lands it there, b129)
-		if (LsDraceOn() && now < r.capUntil && !r.slimeJump && !r.climb && !r.hurdle && (r.landing - r.capLand).Make2D().IsLengthLessThan(24.0f))
+		if (LsDraceOn() && now < r.capUntil && !r.slimeJump && !r.climb && !r.hurdle && (r.landing - r.capLand).Make2D().IsLengthLessThan(80.0f) && Q_fabs(r.landing.z - r.capLand.z) < 24.0f)
 			r.hopSpeed = r.hopSpeed > 0.0f ? Q_min(r.hopSpeed, r.capPace) : r.capPace;
 		if (cv_bot_ls_trace.value >= 2.0f && LsDraceOn() && r.hopSpeed > 0.0f && !r.slimeJump && !r.tele && toEdge < 80.0f)
 			CONSOLE_ECHO("ls_drace hop %d: t %.2f edge %.1f along %.0f pace %.0f back %.2f brake %.2f hold %.2f fresh %.2f landed %.2f\n", idx, now, toEdge, speed, r.hopSpeed,
@@ -14921,7 +14921,8 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					// (the crate it would meet past the landing - run on too far, not short: the pace that comes down on the landing, a little
 					// over - calle's maze is entered over a step 20 up, its first crates 50 past the landing; at a run every jump read "onto a death
 					// crate", runners stood at the step for minutes, b129)
-					if (!paced && s_hopWhy && Q_strstr(s_hopWhy, "death crate") && speed > 60.0f)
+					// (any refusal whose flight comes down past the landing - onto a crate, or into the wall or crates beyond: "in something")
+					if (!paced && s_hopWhy && (Q_strstr(s_hopWhy, "death crate") || Q_strstr(s_hopWhy, "in something")) && speed > 60.0f)
 					{
 						float toLand = DotProduct(r.landing.Make2D() - o, r.gapDir), toHit = DotProduct(s_hopAt.Make2D() - o, r.gapDir);
 						float feet0 = bot->pev->origin.z - HalfHumanHeight;
