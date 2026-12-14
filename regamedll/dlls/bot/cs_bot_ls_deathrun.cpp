@@ -9404,6 +9404,14 @@ int CCSBot::LsDraceRunTick()
 								vel.z -= g * dt;
 							TraceResult tr;
 							UTIL_TraceHull(pos, next, ignore_monsters, human_hull, ENT(pev), &tr);
+							// (a drop's flight with 8 to spare under it: a real one ran 5-10 lower than the traced one and came down on the plank's rail, b156)
+							if (G.drop && air && tr.flFraction >= 1.0f && !tr.fStartSolid)
+							{
+								TraceResult tl;
+								UTIL_TraceHull(pos - Vector(0, 0, 8.0f), next - Vector(0, 0, 8.0f), ignore_monsters, human_hull, ENT(pev), &tl);
+								if (!tl.fStartSolid && tl.flFraction < 1.0f && tl.vecPlaneNormal.z > 0.7f && (!bf || next.z - HalfHumanHeight > bf->hi.z + 4.0f))
+									{ arcWhy = 8; arcEnd = pos; return false; }
+							}
 							if (tr.fStartSolid)
 								{ arcWhy = 1; arcEnd = pos; return false; }
 							if (tr.flFraction < 1.0f)
@@ -9468,7 +9476,10 @@ int CCSBot::LsDraceRunTick()
 						{ arcWhy = 6; arcEnd = pos; return false; }
 					};
 					bool going = v.IsLengthGreaterThan(150.0f) && DotProduct(v.Normalize(), dir) > 0.8f;
-					if (going && now >= r.leapLookAt && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(140.0f))
+					// (a drop from near the edge only: from 50-100 back on calle's plank the flight ran long and low over the plank's rail, came down
+					// on the rail's end and slid off onto the crate ring - five deaths in C155, b156)
+					bool nearEdge = !G.drop || DotProduct(pev->origin.Make2D() - G.takeoff.Make2D(), dir) > -24.0f;
+					if (going && nearEdge && now >= r.leapLookAt && (G.takeoff - pev->origin).Make2D().IsLengthLessThan(140.0f))
 					{
 						r.leapLookAt = now + 0.05f;
 						// (good at this pace and at a little less: the jump goes a command later, and a run loses a little at the lip)
