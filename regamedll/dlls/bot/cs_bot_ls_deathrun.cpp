@@ -378,7 +378,11 @@ static bool DeadlyAt(const std::vector<Box> &boxes, const Vector &floor)
 		// (standing: from about the floor up into the body - not a pit's slab, whose top is the floor or under it; starwars'
 		// laser starts a unit above its floor)
 		float pad = (b.lo.z >= floor.z - 2.0f && b.hi.z > floor.z + StepHeight) ? 16.0f : 0.0f;
-		if (floor.x >= b.lo.x - pad && floor.x <= b.hi.x + pad && floor.y >= b.lo.y - pad && floor.y <= b.hi.y + pad && floor.z <= b.hi.z + 2.0f
+		// (Death Race: a floor over the hurt's top by any amount is clear of it - the engine tests a brush trigger against the body's
+		// hull exactly: seaside's shore stands at -210 over a 1000-damage sea whose hurt tops out at -212; read as deadly within 2, the
+		// shore's dry strips at the dock were cut off from each other and the course stopped there)
+		float top = LsDraceOn() ? b.hi.z - 0.5f : b.hi.z + 2.0f;
+		if (floor.x >= b.lo.x - pad && floor.x <= b.hi.x + pad && floor.y >= b.lo.y - pad && floor.y <= b.hi.y + pad && floor.z <= top
 			&& floor.z + HumanHeight >= b.lo.z - 2.0f)
 			return true;
 	}
