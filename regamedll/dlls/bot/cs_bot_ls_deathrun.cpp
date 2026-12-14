@@ -15947,7 +15947,9 @@ bool LsDrHurdleOn(int idx)
 	float now = gpGlobals->time;
 	if (r.godLeap >= 0 && now - r.godLeapAt < 3.0f)
 		return true;	// (a leap through a godmode crate: the leap's own line)
-	return r.hurdle && (now - r.armedAt < 0.4f || now - r.jumpedAt < 1.2f);
+	// (not while it's held - waiting for a leap or a lane ahead with a duck-jump armed behind: no berth from the crates it stood 9 from, and a
+	// bump from the queue put calle's deck runner into crate #90, b148)
+	return r.hurdle && ((now - r.armedAt < 0.4f && now >= r.holdUntil) || now - r.jumpedAt < 1.2f);
 }
 
 // Death Race: on a way through death crates, the room it has from them (the steering margin keeps within it); -1 not on one
