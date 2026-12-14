@@ -31,6 +31,10 @@
 void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther)
 {
 	LS_PROF("OnEvent");
+	// Loner-Strike: footsteps from one source only - with bot_ls_human 1024 the step sounds the game played
+	// (LsStepSound), else the stock "running" one from the animation
+	if (event == EVENT_PLAYER_FOOTSTEP && LsHuman(LSH_HEARING) != (LsStepDispatchVolume() > 0.0f))
+		return;
 	GetGameState()->OnEvent(event, pEntity, pOther);
 	GetChatter()->OnEvent(event, pEntity, pOther);
 
@@ -529,6 +533,10 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 	// it is long gone from it)
 	if (event == EVENT_DOOR && pOther && LsFight())
 		return;
+
+	// (Loner-Strike: a played step carries as far as it's loud; bot_ls_human 1024)
+	if (event == EVENT_PLAYER_FOOTSTEP && LsStepDispatchVolume() > 0.0f)
+		range *= LsStepRange(LsStepDispatchVolume());
 
 	// check if noise is close enough for us to hear
 	const Vector *newNoisePosition = &pPlayer->pev->origin;

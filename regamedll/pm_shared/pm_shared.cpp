@@ -2,6 +2,10 @@
 
 BOOL pm_shared_initialized = FALSE;
 
+#ifndef CLIENT_DLL
+void LsStepSound(int index, float fvol);	// Loner-Strike (dlls/bot/cs_bot_ls_human.cpp)
+#endif
+
 vec3_t rgv3tStuckTable[54];
 int rgStuckLast[MAX_CLIENTS][2];
 
@@ -185,6 +189,11 @@ void EXT_FUNC __API_HOOK(PM_PlayStepSound)(int step, float fvol)
 	// FIXME mp_footsteps needs to be a movevar
 	if (pmove->multiplayer && !pmove->movevars->footsteps)
 		return;
+
+#ifndef CLIENT_DLL
+	// Loner-Strike: the bots hear this step, as a person would (bot_ls_human 1024)
+	LsStepSound(pmove->player_index + 1, fvol);
+#endif
 
 	// irand - 0,1 for right foot, 2,3 for left foot
 	// used to alternate left and right foot

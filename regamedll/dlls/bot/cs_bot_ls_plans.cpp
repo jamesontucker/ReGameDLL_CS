@@ -2436,7 +2436,9 @@ void P::Rotate(CCSBot **bots, int n)
 		for (int k = 0; k < n && !known; k++)
 			known = bots[k]->IsEnemyVisible() && bots[k]->GetEnemy() == e;
 		// (running on the ground: footsteps a CT close enough hears)
-		bool running = (e->pev->flags & FL_ONGROUND) && !(e->pev->flags & FL_DUCKING) && e->pev->velocity.Make2D().IsLengthGreaterThan(150.0f);
+		// (bot_ls_human 1024: a step the game played)
+		bool running = LsHearingFair() ? LsStepHeard(e, 0.6f)
+			: (e->pev->flags & FL_ONGROUND) && !(e->pev->flags & FL_DUCKING) && e->pev->velocity.Make2D().IsLengthGreaterThan(150.0f);
 		if (known || (running && CtHears(e->pev->origin, 1100.0f)))
 		{
 			s_noticedSeen[i][z] = known || (s_noticedSeen[i][z] && now - s_noticedAt[i][z] < 4.0f);

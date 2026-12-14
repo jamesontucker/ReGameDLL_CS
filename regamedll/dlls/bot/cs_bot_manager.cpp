@@ -148,6 +148,9 @@ void CCSBotManager::StartFrame()
 	CBotManager::StartFrame();
 	MonitorBotCVars();
 
+	// (Loner-Strike: the step sounds played since the last frame, to the bots; bot_ls_human 1024)
+	LsStepDispatch();
+
 	// (Loner-Strike: the map's sightlines, worked out a little at a time)
 	if (UTIL_BotsInGame() > 0)
 		LsSightStep();

@@ -683,7 +683,7 @@ void CCSBot::LsNwDivide()
 		Vector at = p->pev->origin;
 		bool seen = LsNwThroughPane(this, p) || IsVisible(&at);
 		bool knows = seen || (GetEnemy() == p && GetTimeSinceLastSawEnemy() < 8.0f)
-			|| (d < 1000.0f && p->pev->velocity.Make2D().IsLengthGreaterThan(150.0f));
+			|| (d < 1000.0f && (LsHuman(LSH_HEARING) ? LsStepHeard(p, 0.6f) : p->pev->velocity.Make2D().IsLengthGreaterThan(150.0f)));
 		if (!knows)
 			continue;
 		// (not everybody at the same one)

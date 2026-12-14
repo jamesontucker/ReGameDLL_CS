@@ -12,7 +12,7 @@
 *   bot_ls_human_side 0  tests only: 1 the switches for the Ts only, 2 the CTs only (an A/B of one side against the other)
 *   bot_ls_human_sidebits 0  tests only: the switches bot_ls_human_side applies to (0 all; the others stay on for both)
 *
-*   bot_ls_human  1023  sum of switches (default 1023: every switch; 0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
+*   bot_ls_human  2047  sum of switches (default 2047: every switch; 0 = the bots as before). The very top (LsHumanTop: skill 85-95+) also gets a quicker duel (1, 64, 128) and surer
 *   trades (16) - the 2008 pros killed 0.6 s from the first shot and traded 23% of deaths, the stock-shaped bots
 *   1.5-2 s and 8-9%; it closes part of that gap at the top only, so a lower Career division plays as before.
 *   Classic competitive play only (LsHumanMode: classic / match modes and Career); every other mode plays as before:
@@ -55,12 +55,20 @@
 *        (people fired back in 67% of kills, the cup's 77%, these bots 85-90%; with it 82-84%: the rest is the
 *        bots' long duels, not noticing). Hit or shot at from out of view: the clock to find the shooter starts at the
 *        first bullet (LsHumanBlindHit)
+*  1024  hearing: footsteps are heard only when the game plays one (LsStepSound, from PM_PlayStepSound): running on
+*        the ground, a ladder climbed at speed, a jump with speed in it, a landing from a drop - never a walk (shift),
+*        a crouch, a slow ladder, a hop on the spot, a soft landing, someone in the air, or anyone with mp_footsteps 0
+*        or footsteps a plugin muted. How far it carries follows the step's volume (a ladder or a ducked step less, a
+*        jump or a hard landing more). The stock signal ("running" by the animation, every frame) also fired in the air
+*        and ignored mp_footsteps and missed jumps, landings and ladders a person hears; the "running at it" guesses
+*        (a CT counting a rush, a T picking a grenade target, the Tactics site-hit read) use the same heard steps.
+*        Shots, reloads, zooms, doors, glass, the defuse and the plant are heard as before
 *
 */
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_human = { "bot_ls_human", "1023", FCVAR_SERVER, 1023.0f, nullptr };
+cvar_t cv_bot_ls_human = { "bot_ls_human", "2047", FCVAR_SERVER, 2047.0f, nullptr };
 cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
 cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
 cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log)
@@ -138,6 +146,79 @@ float CCSBot::LsHumanPro() const
 float CCSBot::LsHumanTop() const
 {
 	return Q_max(0.0f, Q_min(1.0f, (LsSkill() - 0.85f) / 0.1f));
+}
+
+// ---- 1024: hearing -------------------------------------------------------------------------------------------------
+
+// The step sounds the game played, per player: when and how loud (0 none yet). Noted from inside the movement code
+// (PM_PlayStepSound) and handed to the bots on the next frame (LsStepDispatch), outside the player's physics
+static float s_lsStepAt[MAX_CLIENTS + 1];
+static float s_lsStepVol[MAX_CLIENTS + 1];
+static float s_lsStepPending[MAX_CLIENTS + 1];
+static float s_lsStepDispatchVol = 0.0f;	// > 0 while a played step goes out to the bots
+
+// A step sound the game plays for that player (server side, after mp_footsteps; a plugin that mutes steps stops it
+// before it gets here). fvol: the game's volume (0.5 a usual step, x0.35 ducked, 0.35 a ladder, 1 a jump, 0.85-1 a
+// landing from a drop)
+void LsStepSound(int index, float fvol)
+{
+	if (index < 1 || index > gpGlobals->maxClients || index > MAX_CLIENTS || fvol <= 0.0f)
+		return;
+	CBasePlayer *pPlayer = UTIL_PlayerByIndex(index);
+	if (!pPlayer || !pPlayer->IsAlive())
+		return;
+	s_lsStepAt[index] = gpGlobals->time;
+	s_lsStepVol[index] = fvol;
+	if (int(cv_bot_ls_human.value) & LSH_HEARING)
+		s_lsStepPending[index] = Q_max(s_lsStepPending[index], fvol);
+}
+
+// Each frame (CCSBotManager::StartFrame): the steps played since, to every bot as a footstep (each bot with the switch
+// on hears these and not the stock ones)
+void LsStepDispatch()
+{
+	for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
+	{
+		float vol = s_lsStepPending[i];
+		if (vol <= 0.0f)
+			continue;
+		s_lsStepPending[i] = 0.0f;
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (!TheBots || !pPlayer || !pPlayer->IsAlive())
+			continue;
+		s_lsStepDispatchVol = vol;
+		TheBots->OnEvent(EVENT_PLAYER_FOOTSTEP, pPlayer);
+		s_lsStepDispatchVol = 0.0f;
+	}
+}
+
+// The volume of the step going out right now (0: a stock footstep, from the running animation)
+float LsStepDispatchVolume()
+{
+	return s_lsStepDispatchVol;
+}
+
+// How far a step of that volume carries, against the stock 1100 for every footstep: a usual step (0.5) the same, a
+// ladder (0.35) ~920, a ducked step ~650, a jump or a hard landing ~1260 (the game's sounds fade out by ~1250)
+float LsStepRange(float fvol)
+{
+	return Q_max(0.55f, Q_min(1.15f, float(sqrt(fvol / 0.5f))));
+}
+
+// Did a person nearby hear that player's step lately - the game played one in the last secs
+bool LsStepHeard(CBasePlayer *pPlayer, float secs)
+{
+	int i = pPlayer ? pPlayer->entindex() : 0;
+	if (i < 1 || i > MAX_CLIENTS)
+		return false;
+	float at = s_lsStepAt[i], now = gpGlobals->time;
+	return s_lsStepVol[i] > 0.0f && at <= now && now - at < secs;
+}
+
+// bot_ls_human 1024 for the team-wide reads (no one bot's side): the switch and the mode
+bool LsHearingFair()
+{
+	return (int(cv_bot_ls_human.value) & LSH_HEARING) && LsFight() && LsHumanMode();
 }
 
 // ---- 1: bursts ---------------------------------------------------------------------------------------------------
