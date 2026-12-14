@@ -7032,6 +7032,7 @@ struct Runner
 	float leapCtlUntil = -9.0f;		// (Death Race) the godmode leap has its keys: no edge guard, no stray-jump filter
 	Vector2D leapDir = Vector2D(0, 0);	// (Death Race) ...and its push, the world's way, eyes on the crate (back-pedalled for a run, then straight in)
 	bool leapHold = false;			// (Death Race) ...a zero push is a hold: no jump (breaking the floor under it)
+	float kIn[2] = { 0, 0 }, kDK[2] = { 0, 0 }, kEG[2] = { 0, 0 };	// (tests, trace 3: the keys into LsDrDrive, after its keys, after the edge guard)
 	float leapDirUntil = -9.0f;
 	float surfUntil = -9.0f, surfNoteAt = -9.0f;	// (Death Race) a surf climb's keys held till (ls_dr surftest; the finish up a steep ramp)
 	float surfErr = 0.0f, surfTryAt = -99.0f;	// (Death Race) this try's aim error up the ramp (degrees), and when it started
@@ -13409,7 +13410,17 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 			static_cast<CCSBot *>(bot)->LsTraceNote(note);
 		}
 	}
+	if (cv_bot_ls_trace.value > 2.0f && bot->entindex() >= 1 && bot->entindex() <= MAX_CLIENTS)
+	{
+		LsDr::s_run[bot->entindex()].kIn[0] = *forward;
+		LsDr::s_run[bot->entindex()].kIn[1] = *strafe;
+	}
 	LsDrDriveKeys(bot, forward, strafe, buttons);
+	if (cv_bot_ls_trace.value > 2.0f && bot->entindex() >= 1 && bot->entindex() <= MAX_CLIENTS)
+	{
+		LsDr::s_run[bot->entindex()].kDK[0] = *forward;
+		LsDr::s_run[bot->entindex()].kDK[1] = *strafe;
+	}
 	// (Death Race: no jump toward a death crate close ahead that isn't an armed jump's own - a jump can't be steered off it in the
 	// air: jailbreak_b2's runners jumped at the uzi crate by its lift's doorway and came down on the death crate past it, three
 	// leaders in three runs)
@@ -13432,6 +13443,11 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 		}
 	}
 	LsDrEdgeGuard(bot, forward, strafe, buttons);
+	if (cv_bot_ls_trace.value > 2.0f && bot->entindex() >= 1 && bot->entindex() <= MAX_CLIENTS)
+	{
+		LsDr::s_run[bot->entindex()].kEG[0] = *forward;
+		LsDr::s_run[bot->entindex()].kEG[1] = *strafe;
+	}
 	int idx = bot->entindex();
 	if (idx >= 1 && idx <= MAX_CLIENTS)
 	{
@@ -14936,8 +14952,8 @@ void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short 
 		if (now - s_stallAt[idx] < 1.0f)
 			return;
 		s_stallAt[idx] = now;
-		static_cast<CCSBot *>(bot)->LsTraceNote(UTIL_VarArgs("drace: still - keys fwd %.0f side %.0f btn %d yaw %.0f maxspeed %.0f flags %d, lane %d at %d, hold %.2f s, brake %.2f s, gap armed %d",
-			forward, strafe, int(buttons), bot->pev->v_angle.y, bot->pev->maxspeed, bot->pev->flags & (FL_FROZEN | FL_DUCKING), r.sqLink, r.sqAt, r.holdUntil - now,
+		static_cast<CCSBot *>(bot)->LsTraceNote(UTIL_VarArgs("drace: still - keys fwd %.0f side %.0f (in %.0f %.0f, own %.0f %.0f, edge %.0f %.0f) btn %d yaw %.0f maxspeed %.0f flags %d, lane %d at %d, hold %.2f s, brake %.2f s, gap armed %d",
+			forward, strafe, r.kIn[0], r.kIn[1], r.kDK[0], r.kDK[1], r.kEG[0], r.kEG[1], int(buttons), bot->pev->v_angle.y, bot->pev->maxspeed, bot->pev->flags & (FL_FROZEN | FL_DUCKING), r.sqLink, r.sqAt, r.holdUntil - now,
 			r.brakeUntil - now, int(r.gapArmed)));
 		return;
 	}
