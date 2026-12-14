@@ -594,6 +594,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			}
 		}
 	}
+	// (diving down to a hole in a pool's floor: no jump key - in water it swims up; abo's divers rose back to the surface over its hole, X10)
+	if (bot->pev->waterlevel >= 1 && LsDrDiving(bot->entindex()))
+		*buttons &= ~IN_JUMP;
 	Vector ahead = o + Vector(v.x, v.y, 0.0f) * (swim ? 0.4f : 0.18f);
 	float zlo = o.z - HalfHumanHeight - 8.0f, zhi = o.z + HalfHumanHeight + 8.0f;
 	if (bot->pev->velocity.z < -50.0f)

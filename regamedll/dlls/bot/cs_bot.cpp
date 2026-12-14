@@ -101,6 +101,12 @@ bool CCSBot::Jump(bool mustJump)
 	// code's own jumps (gaps, low rows) press the key themselves when this says no
 	if (m_iTeam == CT && LsDraceOn() && !LsDrHurdleOn(entindex()) && LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, GetFeetZ()), 96.0f))
 		return false;
+	// Loner-Strike: Death Race - nor while diving down through water to a hole in its floor: in water the jump key swims up, and
+	// the stuck check's jumps (a diver sinks slowly and reads as stuck) brought abo's divers back to the surface over its pool's hole,
+	// three runners for the whole round, X10
+	bool LsDrDiving(int idx);
+	if (m_iTeam == CT && LsDraceOn() && pev->waterlevel >= 1 && LsDrDiving(entindex()))
+		return false;
 	// Loner-Strike: Death Race - nor a stock jump toward slime or lava close ahead: abo's runners took the look-ahead jump
 	// 70 short of its pool's lip and landed in the middle of it. The run-up jump at the lip presses the key itself
 	// (in the air too, in Death Race: a key pressed just before landing jumps as the feet touch - toronto's bank edge, N3)

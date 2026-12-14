@@ -2697,7 +2697,7 @@ static CNavArea *AreaAt(const Vector &pos, float below = 400.0f)
 }
 
 // Dijkstra from one area (forward, or over the links backwards), deadly areas left out
-static void Flood(int from, bool backwards, std::vector<float> &dist, std::vector<int> *parent)
+static void Flood(int from, bool backwards, std::vector<float> &dist, std::vector<int> *parent, bool slimeCost = false)
 {
 	size_t n = s_areas.size();
 	dist.assign(n, -1.0f);
@@ -2735,7 +2735,9 @@ static void Flood(int from, bool backwards, std::vector<float> &dist, std::vecto
 			// (Death Race: and over a floor under slime or lava only when there's no other way - the runners' own path cost has it
 			// 21 times dearer (LsDraceAreaCost), and the course didn't: abo's second pool's course ran through the slime on its floor
 			// beside the two beams over it, and its long trench before the finish beams along the bottom past the bank, X9)
-			float mul = (size_t(into) < s_duckOnly.size() && s_duckOnly[into] ? 4.0f : 1.0f) * (size_t(into) < s_slimeFloor.size() && s_slimeFloor[into] ? 21.0f : 1.0f);
+			// (the way to the end only: the distance from the start stays the walk's - the furthest area and the progress along the course
+			// are measured with it, and with the slime's cost in it abo's furthest area became a slime trench's floor, X10)
+			float mul = (size_t(into) < s_duckOnly.size() && s_duckOnly[into] ? 4.0f : 1.0f) * (slimeCost && size_t(into) < s_slimeFloor.size() && s_slimeFloor[into] ? 21.0f : 1.0f);
 			float nd = top.first + Dist(i, j) * mul + CrateLinkExtra(backwards ? j : i, backwards ? i : j);
 			if (dist[j] < 0.0f || nd < dist[j])
 			{
@@ -6940,7 +6942,7 @@ static void Build()
 				}
 			}
 	}
-	Flood(s_endIdx, true, s_toEnd, &s_next);
+	Flood(s_endIdx, true, s_toEnd, &s_next, true);
 
 	// the traps
 	const char *classes[] = { "func_button", "func_rot_button" };
@@ -7554,7 +7556,7 @@ void LsDrStep()
 		if (open != s_openWalls)
 		{
 			s_openWalls = open;
-			Flood(s_endIdx, true, s_toEnd, &s_next);
+			Flood(s_endIdx, true, s_toEnd, &s_next, true);
 		}
 	}
 	if (cv_bot_ls_drwatch.string[0] && cv_bot_ls_trace.value > 0.0f)
