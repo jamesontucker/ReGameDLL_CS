@@ -460,6 +460,9 @@ float LsDraceAreaCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromAre
 		return 1.0f;
 	// (slime and lava hurt the longer you're in them: round them when there's a way)
 	float cost = 1.0f + (s_lsAreaHurtWet[id] == 1 ? 20.0f : (s_lsAreaHurtWet[id] == 2 ? 40.0f : 0.0f));	// (only with no other way)
+	// (over a floor that breaks at a touch: round it - toronto's slab in its big room's corner, LsDrTouchFloorShare)
+	float LsDrTouchFloorShare(const CNavArea *A);
+	cost += 12.0f * LsDrTouchFloorShare(area);
 	if (s_lsAreaCrates[id].empty())
 		return cost;
 	const Extent *e = area->GetExtent();
@@ -579,7 +582,12 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			// (the bank, not a crate's side under the water: pushed at a death crate with jump held, Half-Life's water jump threw toronto's
 			// swimmers up onto it, P8)
 			bool crateSide = tr.flFraction < 1.0f && tr.pHit && !FNullEnt(tr.pHit) && LsDraceCrateEnt(VARS(tr.pHit));
-			if (tr.flFraction < 1.0f && !crateSide)
+			// (nor along a wall past a death crate's side under the water: a swimmer at toronto's west wall pushed for a path point back east
+			// along it - its last area the east bank - and swam onto #62, Q1)
+			bool crateWay = false;
+			for (float a = 8.0f; a <= 40.0f && !crateWay; a += 8.0f)
+				crateWay = LsDraceNearDeath(Vector(bot->pev->origin.x + u.x * a, bot->pev->origin.y + u.y * a, bot->pev->origin.z - HalfHumanHeight), 2.0f);
+			if (tr.flFraction < 1.0f && !crateSide && !crateWay)
 			{
 				Vector look(want.x, want.y, bot->pev->origin.z + bot->pev->view_ofs.z);
 				me->SetLookAt("Loner-Strike: drace out of the water", &look, PRIORITY_HIGH, 0.4f, false, 10.0f);
@@ -605,6 +613,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	float c = cosf(yaw), s = sinf(yaw);
 	float wx = *forward * c + *strafe * s, wy = *forward * s - *strafe * c;
 	bool changed = false;
+	bool LsDrLaneTarget(int idx, Vector *at);
+	Vector target;
+	bool haveTarget = LsDrLaneTarget(bot->entindex(), &target);
 	for (const LsCrate &k : s_lsCrates)
 	{
 		if (k.kind != LSC_DEATH || k.lo.z > zhi || k.hi.z < zlo)
@@ -640,7 +651,16 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 				continue;
 			}
 		}
-		if (Q_min(now, soon) >= margin)
+		// (making for a lane's point closer to this crate than the margin: the berth no wider than that point's own room - held at the
+		// margin's edge with the point past it, a runner stood pushing: toronto's maze lane at -822 1316, 10.1 off #129 for minutes, T25)
+		float kMargin = margin;
+		if (haveTarget)
+		{
+			float tc = LsBoxDist2D(target, k.lo, k.hi) - 16.0f;
+			if (tc < kMargin && (target - o).Make2D().IsLengthLessThan(160.0f))
+				kMargin = Q_max(0.5f, tc - 0.5f);
+		}
+		if (Q_min(now, soon) >= kMargin)
 			continue;
 		// (trace: which crate a runner that isn't moving is kept off - toronto's maze mouth, keys toward a lane point taken out, N1/N2)
 		if (cv_bot_ls_trace.value > 0.0f && v.IsLengthLessThan(20.0f))
@@ -651,7 +671,7 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			{
 				s_berthNoteAt[bi] = gpGlobals->time;
 				me->LsTraceNote(UTIL_VarArgs("drace: berth from #%d (%.0f %.0f .. %.0f %.0f) now %.1f soon %.1f margin %.1f room %.1f skill %.2f aggro %.2f",
-					int(&k - &s_lsCrates[0]), k.lo.x, k.lo.y, k.hi.x, k.hi.y, now, soon, margin, room, me->LsSkill(), me->LsAggro()));
+					int(&k - &s_lsCrates[0]), k.lo.x, k.lo.y, k.hi.x, k.hi.y, now, soon, kMargin, room, me->LsSkill(), me->LsAggro()));
 			}
 		}
 		// (the part of the move toward it goes; right at it, a step away as well)
@@ -662,9 +682,9 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 			wy += toward * away.y;
 			changed = true;
 		}
-		if (now < margin)
+		if (now < kMargin)
 		{
-			float push = 250.0f * Q_min(1.0f, (margin - now) / Q_max(1.0f, margin));
+			float push = 250.0f * Q_min(1.0f, (kMargin - now) / Q_max(1.0f, kMargin));
 			// (coming at it fast: brake against the run, not only stop pushing)
 			float closing = -(v.x * away.x + v.y * away.y);
 			if (closing > 60.0f)

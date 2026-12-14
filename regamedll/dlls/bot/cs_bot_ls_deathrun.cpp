@@ -317,6 +317,88 @@ static bool DeadlyAt(const std::vector<Box> &boxes, const Vector &floor)
 
 static bool DraceBlastByDrop(const Vector &mid);
 
+// (Death Race) floors that break at a touch or under a body - a func_breakable with the touch or pressure flag that isn't a crate,
+// flat and wide enough to stand on: toronto's slab in its big room's corner by the column (-1344..-1248, 1024..1120) breaks when a
+// body lands on it or an HE goes off near it, and then the corner is a hole over the pit (T25's column cluster came after a runner
+// took the speed crate standing on it; Q1's after "floor gone"). People keep off such a floor: a floor that isn't to be trusted
+static std::vector<int> s_touchFloors;
+static float s_touchFloorsAt = -99.0f;
+static const std::vector<int> &DraceTouchFloors()
+{
+	if (gpGlobals->time >= s_touchFloorsAt && gpGlobals->time - s_touchFloorsAt < 5.0f)
+		return s_touchFloors;
+	s_touchFloorsAt = gpGlobals->time;
+	s_touchFloors.clear();
+	if (!LsDraceOn())
+		return s_touchFloors;
+	for (CBaseEntity *pB = nullptr; (pB = UTIL_FindEntityByClassname(pB, "func_breakable")) != nullptr;)
+	{
+		if (pB->pev->takedamage == DAMAGE_NO || LsDraceCrateEnt(pB->pev) || !(pB->pev->spawnflags & (SF_BREAK_TOUCH | SF_BREAK_PRESSURE))
+			|| (pB->pev->spawnflags & SF_BREAK_TRIGGER_ONLY))
+			continue;
+		Vector bsz = pB->pev->absmax - pB->pev->absmin;
+		if (bsz.z > 48.0f || bsz.x < 32.0f || bsz.y < 32.0f)
+			continue;
+		s_touchFloors.push_back(pB->entindex());
+	}
+	return s_touchFloors;
+}
+
+static bool DraceTouchFloorLive(int ei, Vector *lo = nullptr, Vector *hi = nullptr)
+{
+	edict_t *e = INDEXENT(ei);
+	if (!e || e->free || e->v.solid != SOLID_BSP || (e->v.effects & EF_NODRAW))
+		return false;
+	if (lo)
+		*lo = e->v.absmin;
+	if (hi)
+		*hi = e->v.absmax;
+	return true;
+}
+
+// (a standing spot, its floor at z: on one of them - any of a body's hull over it, pad past its sides)
+static bool DraceOnTouchFloor(float x, float y, float z, float pad)
+{
+	Vector lo, hi;
+	for (int ei : DraceTouchFloors())
+		if (DraceTouchFloorLive(ei, &lo, &hi) && x > lo.x - pad && x < hi.x + pad && y > lo.y - pad && y < hi.y + pad && z > lo.z - 4.0f && z < hi.z + 4.0f)
+			return true;
+	return false;
+}
+
+// (the share of an area's floor over a live one - the path's cost: round it when there's a way)
+float LsDrTouchFloorShare(const CNavArea *A)
+{
+	if (!A || !LsDraceOn())
+		return 0.0f;
+	const Extent *e = A->GetExtent();
+	float sx = Q_max(1.0f, e->hi.x - e->lo.x), sy = Q_max(1.0f, e->hi.y - e->lo.y), share = 0.0f;
+	Vector lo, hi;
+	for (int ei : DraceTouchFloors())
+	{
+		if (!DraceTouchFloorLive(ei, &lo, &hi) || e->hi.z < lo.z - 8.0f || e->lo.z > hi.z + 8.0f)
+			continue;
+		float ox = Q_max(0.0f, Q_min(e->hi.x, hi.x) - Q_max(e->lo.x, lo.x)), oy = Q_max(0.0f, Q_min(e->hi.y, hi.y) - Q_max(e->lo.y, lo.y));
+		share += ox * oy / (sx * sy);
+	}
+	return Q_min(1.0f, share);
+}
+
+// (an HE going off at mid would break one: a hole in somebody's way)
+static bool DraceBlastBreaksFloor(const Vector &mid)
+{
+	Vector lo, hi;
+	for (int ei : DraceTouchFloors())
+	{
+		if (!DraceTouchFloorLive(ei, &lo, &hi))
+			continue;
+		Vector c(Q_max(lo.x, Q_min(mid.x, hi.x)), Q_max(lo.y, Q_min(mid.y, hi.y)), Q_max(lo.z, Q_min(mid.z, hi.z)));
+		if ((c - mid).IsLengthLessThan(360.0f))
+			return true;
+	}
+	return false;
+}
+
 static bool InBoxes(const std::vector<Box> &boxes, const Vector &p, float pad = 0.0f)
 {
 	for (const Box &b : boxes)
@@ -5128,6 +5210,60 @@ static int DraceSwimLanes()
 					at = far;
 				}
 				sq.pts.push_back(to);
+				// (not between two banks a dry walk joins about as short: toronto's west bank areas 323 and 325, a step apart round 324, had
+				// a swim through the crates' gaps between them - a runner out on the bank took it back into the pool and died on #62, Q1)
+				{
+					float swimLen = 0.0f;
+					for (size_t t = 1; t < sq.pts.size(); t++)
+						swimLen += (sq.pts[t] - sq.pts[t - 1]).Make2D().Length();
+					float limit = swimLen * 1.5f + 96.0f;
+					auto wetArea = [&](const CNavArea *X) {
+						const Vector *c = X->GetCenter();
+						return c->x > wlo.x && c->x < whi.x && c->y > wlo.y && c->y < whi.y && c->z < whi.z;
+					};
+					std::map<const CNavArea *, float> best;
+					std::vector<std::pair<float, const CNavArea *>> open;
+					best[s_areas[A.area]] = 0.0f;
+					open.push_back(std::make_pair(0.0f, s_areas[A.area]));
+					bool dry = false;
+					while (!open.empty() && !dry)
+					{
+						size_t m = 0;
+						for (size_t t = 1; t < open.size(); t++)
+							if (open[t].first < open[m].first)
+								m = t;
+						std::pair<float, const CNavArea *> cur = open[m];
+						open.erase(open.begin() + m);
+						if (cur.first > best[cur.second])
+							continue;
+						if (cur.second == s_areas[B.area])
+						{
+							dry = true;
+							break;
+						}
+						for (int d = 0; d < NUM_DIRECTIONS; d++)
+							for (int k = 0; k < cur.second->GetAdjacentCount((NavDirType)d); k++)
+							{
+								const CNavArea *X = cur.second->GetAdjacentArea((NavDirType)d, k);
+								if (!X || wetArea(X) || Q_fabs(X->GetCenter()->z - cur.second->GetCenter()->z) > JumpCrouchHeight)
+									continue;
+								float nd = cur.first + (*X->GetCenter() - *cur.second->GetCenter()).Make2D().Length();
+								if (nd > limit)
+									continue;
+								auto it = best.find(X);
+								if (it != best.end() && it->second <= nd)
+									continue;
+								best[X] = nd;
+								open.push_back(std::make_pair(nd, X));
+							}
+					}
+					if (dry)
+					{
+						if (cv_bot_ls_trace.value >= 2.0f)
+							CONSOLE_ECHO("ls_drace swim: area %d -> %d, a dry walk joins them\n", s_areas[A.area]->GetID(), s_areas[B.area]->GetID());
+						continue;
+					}
+				}
 				sq.room = 64.0f;
 				for (size_t t = 1; t + 2 < sq.pts.size(); t++)
 				{
@@ -9203,7 +9339,9 @@ static Vector DraceCrateApproach(int c, const Vector &from, bool *onFloor)
 		if (!GroundBelow(Vector(q.x, q.y, lo.z + 24.0f), 24.0f + 48.0f, &gz, &gn) || gz < lo.z - 40.0f || gn.z < 0.7f)
 			return false;
 		int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
-		return w != CONTENTS_SLIME && w != CONTENTS_LAVA && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+		// (nor a floor that breaks at a touch: toronto's speed crate sits on the slab in its column corner - the runner that took it
+		// stood on the slab, it broke, and the corner was a hole over the pit for the rest of the round, T25)
+		return w != CONTENTS_SLIME && w != CONTENTS_LAVA && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz)) && !DraceOnTouchFloor(q.x, q.y, gz, 16.0f);
 	};
 	if (onFloor)
 		*onFloor = true;
@@ -10595,7 +10733,7 @@ int CCSBot::LsDraceRunTick()
 			}
 			// (or from where it stands, with no floor behind it to back off onto - jailbreak_b2's first flight: its HE holder stood 115
 			// from the landing's crate the round long, neither throwing nor picked to walk in, and the wall never opened)
-			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && (d >= 200.0f || (d >= 110.0f && now - r.heNoRoomAt < 1.0f)) && !DraceMateNear(this, mid, 110.0f) && !DraceBlastByDrop(mid))
+			else if (!rideCol && HasNamedPlayerItem("weapon_hegrenade") && (d >= 200.0f || (d >= 110.0f && now - r.heNoRoomAt < 1.0f)) && !DraceMateNear(this, mid, 110.0f) && !DraceBlastByDrop(mid) && !DraceBlastBreaksFloor(mid))
 			{
 				// (no gun: an HE at them, from back off)
 				CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
@@ -14632,6 +14770,21 @@ bool LsDrArmedDrop(int idx, Vector *land)
 	return true;
 }
 
+bool LsDrWaterLane(CCSBot *bot)
+{
+	using namespace LsDr;
+	if (!LsDraceOn() || !bot || bot->m_iTeam != CT)
+		return false;
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return false;
+	const Runner &r = s_run[idx];
+	if (r.sqLink < 0 || size_t(r.sqLink) >= s_squeezes.size() || gpGlobals->time - r.armedAt > 0.5f)
+		return false;
+	const Squeeze &q = s_squeezes[r.sqLink];
+	return (q.swim || q.dive) && (bot->pev->waterlevel >= 1 || !(bot->pev->flags & FL_ONGROUND));
+}
+
 bool LsDrSwimming(int idx)
 {
 	using namespace LsDr;
@@ -16579,7 +16732,17 @@ void CCSBot::LsDrFloorPortalPoint(const CNavArea *from, const CNavArea *to, NavD
 	auto stands = [&](float x, float y, float z) -> bool {
 		TraceResult tr;
 		Vector top(x, y, z + HalfHumanHeight + 18.0f), bot(x, y, z + HalfHumanHeight - StepHeight - 2.0f);
+		// (a floor that breaks at a touch isn't one to stand on: the world's floor beside it, toronto's column corner)
+		std::vector<edict_t *> off;
+		for (int ei : DraceTouchFloors())
+			if (DraceTouchFloorLive(ei))
+			{
+				off.push_back(INDEXENT(ei));
+				INDEXENT(ei)->v.solid = SOLID_NOT;
+			}
 		UTIL_TraceHull(top, bot, ignore_monsters, human_hull, nullptr, &tr);
+		for (edict_t *e : off)
+			e->v.solid = SOLID_BSP;
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
 			return false;
 		// (and no more than a step up from the floor it comes from: abo's finish beam rises past the area beside it, and the point
@@ -16674,6 +16837,19 @@ bool LsDrLaneLink(const CNavArea *from, const CNavArea *to)
 	}
 	int ia = Index(from), ib = Index(to);
 	return ia >= 0 && ib >= 0 && s_lanes.count(std::make_pair(ia, ib)) > 0;
+}
+
+// (Death Race) where a runner on a lane steers now - the lane's point it makes for (LsDraceDrive: no berth from a crate wider than that
+// point's own room from it)
+bool LsDrLaneTarget(int idx, Vector *at)
+{
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return false;
+	const Runner &r = s_run[idx];
+	if (r.sqLink < 0 || size_t(r.sqLink) >= s_squeezes.size() || gpGlobals->time - r.armedAt > 0.4f || !r.tele || s_navLoads != g_lsNavLoads)
+		return false;
+	*at = r.landing;
+	return true;
 }
 
 float LsDrSqueezeRoom(int idx)

@@ -1673,7 +1673,13 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	// of its path and cannot progress, but also moves around
 	// enough that it never becomes "stuck"
 	const float giveUpDuration = 5.0f; // 4.0f
-	if (didFall || gpGlobals->time - m_areaEnteredTimestamp > giveUpDuration)
+	// (Loner-Strike: Death Race - swimming or diving one of its lanes there's no area underfoot to enter and the lane's last point is up
+	// on the bank: neither is giving up. toronto's swimmers had the pool floor marked bad on the way across or at the climb out, the lane
+	// dropped, and the stock walk's keys took them onto the crates under the surface - all three pool deaths in Q1)
+	bool lsLane = LsDrWaterLane(this);
+	if (lsLane)
+		m_areaEnteredTimestamp = gpGlobals->time;
+	if (!lsLane && (didFall || gpGlobals->time - m_areaEnteredTimestamp > giveUpDuration))
 	{
 		if (didFall)
 		{

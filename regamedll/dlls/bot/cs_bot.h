@@ -2378,6 +2378,7 @@ bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 bool LsDrGaveUpNotBad(CCSBot *bot, const Vector &goal);	// (Death Race: frozen, held, or a body in the way - no bad area)
 bool LsDrSwimming(int idx);	// (Death Race: swimming a lane - LsDrDriveKeys has its keys)
+bool LsDrWaterLane(class CCSBot *bot);	// (Death Race: on a swim or dive lane in the water or climbing out of it - the stock give-up waits)
 float LsDraceHeldAt(int idx);
 const char *LsDrWaitWhy(CCSBot *bot);	// (Death Race: what a runner stands still for on purpose now, or null)
 bool LsDrFast(CBasePlayer *bot);	// (Death Race: a command a frame near a slime jump's lip)
