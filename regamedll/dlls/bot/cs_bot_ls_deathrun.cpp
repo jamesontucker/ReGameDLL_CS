@@ -11470,9 +11470,16 @@ void CCSBot::LsDrPathTick()
 			B->GetClosestPointOnArea(&pev->origin, &pb);
 			float dA = (pa - pev->origin).Make2D().Length(), dB = (pb - pev->origin).Make2D().Length();
 			float feet = GetFeetZ();
+			// (Death Race: standing inside another area's floor, near A only when right by it - toronto's runner on the floor south of
+			// its acid, 36 from the bank the first pad's hop starts from, armed that hop from there, ran at the acid's lip on a slant,
+			// was refused 8 from it and slid in; two such deaths in P1)
+			float nearA = 40.0f;
+			if (LsDraceOn() && m_lastKnownArea && m_lastKnownArea != A && m_lastKnownArea != B && m_lastKnownArea->IsOverlapping(&pev->origin)
+				&& Q_fabs(m_lastKnownArea->GetZ(&pev->origin) - feet) < StepHeight)
+				nearA = 8.0f;
 			if (dB < 40.0f && dB <= dA && Q_fabs(pb.z - feet) < StepHeight)
 				onB = true, onA = false;
-			else if (dA < 40.0f && dA < dB && Q_fabs(pa.z - feet) < StepHeight)
+			else if (dA < nearA && dA < dB && Q_fabs(pa.z - feet) < StepHeight)
 				onA = true;
 		}
 		if (onB)
