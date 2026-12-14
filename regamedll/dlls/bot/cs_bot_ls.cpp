@@ -5599,7 +5599,8 @@ void CCSBot::LsCrouchWalk()
 	if (!LsFight() || LsSolo() || !LsExposureReady() || IsAttacking() || IsHurrying() || LsRushing() || LsOpeningOn() || IsNotMoving() || IsSafe() || GetTimeSinceLastSawEnemy() < 3.0f
 		|| TheCSBots()->IsBombPlanted() || IsCarryingBomb() || IsUsingLadder() || !m_lastKnownArea || LsStyle() == LS_STYLE_RUSHER || !LsKnows(LSK_EXPOSURE)
 		// (bot_ls_human 4: half the bots have the habit - crouch toggles with nobody near: people 2-5 a minute, bots 6-11)
-		|| (LsHuman(LSH_POSTURE) && LsTrait(711) >= 0.5f))
+		|| (LsHuman(LSH_POSTURE) && LsTrait(711) >= 0.5f)
+		|| (LsDraceOn() && m_iTeam == CT))	// (Loner-Strike, Death Race: a runner on the course hides from nobody - crouched up to calle's duck-jump at 83 u/s, it walked into the crate, b126)
 	{
 		stop();
 		return;

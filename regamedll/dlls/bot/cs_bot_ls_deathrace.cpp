@@ -624,17 +624,36 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		Vector2D away;
 		float now = LsBoxDist2D(o, k.lo, k.hi, &away) - 16.0f;
 		float soon = LsBoxDist2D(ahead, k.lo, k.hi) - 16.0f;
-		// (now and then one misjudged - a weak runner's, a reckless one's, never a top player's: no berth from it and a drift
-		// its way at the runner's own pace, and it may be the one that kills him. The user's call, 2026-12-12: some break a death
-		// crate. It was a 140 shove whatever the pace: toronto's swimmers at 20-50 were thrown onto the pool's crates, two of
-		// them top players (M6) - a drift at a swimmer's pace is a swimmer's misjudge)
+		// (by its corner, going on past its side: the room that counts is across the way it goes - kept off the side it passes, not pushed back
+		// from the corner. Two runners at calle's channel slalom under the hatch, passing the first crate's corner a unit off its side, were held
+		// back from the corner diagonally and the whole queue stood there for the round, C156/C157, b158)
+		{
+			float cx = Q_max(k.lo.x, Q_min(o.x, k.hi.x)), cy = Q_max(k.lo.y, Q_min(o.y, k.hi.y));
+			float dx = o.x - cx, dy = o.y - cy;
+			float mv = Q_max(Q_fabs(wx), Q_fabs(wy));
+			if (Q_fabs(dx) > 0.5f && Q_fabs(dy) > 0.5f && mv > 20.0f)
+			{
+				// (moving along y past its x-side, or along x past its y-side - and away from or alongside it the other way)
+				if (Q_fabs(wy) > 2.0f * Q_fabs(wx) && Q_fabs(dx) >= 16.0f - 0.5f)
+				{
+					away = Vector2D(dx > 0.0f ? 1.0f : -1.0f, 0.0f);
+					now = Q_fabs(dx) - 16.0f;
+					soon = Q_max(soon, now);
+				}
+				else if (Q_fabs(wx) > 2.0f * Q_fabs(wy) && Q_fabs(dy) >= 16.0f - 0.5f)
+				{
+					away = Vector2D(0.0f, dy > 0.0f ? 1.0f : -1.0f);
+					now = Q_fabs(dy) - 16.0f;
+					soon = Q_max(soon, now);
+				}
+			}
+		}
+		// (now and then one misjudged - this runner's one slip a round near death crates, LsDrSlipDue: no berth from it, a drift its way, and
+		// it may be the one that kills him. The user's call, 2026-12-12: some break a death crate)
 		{
 			int ci = int(&k - &s_lsCrates[0]);
-			int seed = int(CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f);
-			unsigned int h = unsigned(bot->entindex() * 2654435761u) ^ unsigned(ci * 40503u) ^ unsigned(seed * 9973u);
-			h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-			float roll = float(h % 100000u) / 100000.0f;
-			if (roll < LsDraceMisjudgeP(me, 0.75f))
+			int LsDrSlipCrate(int idx, CCSBot *me, int near, float dist);
+			if (LsDrSlipCrate(bot->entindex(), me, ci, now) == ci)
 			{
 				if (now < 24.0f)
 				{
@@ -648,9 +667,21 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 				continue;
 			}
 		}
+		// (a wall, or another crate, close the other way: the berth is half the gap - kept centred between them, not held off the crate
+		// into the wall. calle's channel under the hatch passes its first slalom crate in a gap 13 wider than a body: with the full margin
+		// every runner stood north of it for the round, C152b/C156, b157)
+		float mk = margin;
+		if (now < margin)
+		{
+			TraceResult tw;
+			float look = margin - now + 2.0f;
+			UTIL_TraceHull(o, o + Vector(away.x, away.y, 0.0f) * look, ignore_monsters, human_hull, bot->edict(), &tw);
+			if (!tw.fStartSolid && tw.flFraction < 1.0f)
+				mk = Q_max(0.5f, Q_min(margin, 0.5f * (now + look * tw.flFraction)));
+		}
 		// (making for a lane's point closer to this crate than the margin: the berth no wider than that point's own room - held at the
 		// margin's edge with the point past it, a runner stood pushing: toronto's maze lane at -822 1316, 10.1 off #129 for minutes, T25)
-		float kMargin = margin;
+		float kMargin = mk;	// (b157's wall half-gap, capped by the lane point's room)
 		if (haveTarget)
 		{
 			float tc = LsBoxDist2D(target, k.lo, k.hi) - 16.0f;
@@ -671,6 +702,7 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 					int(&k - &s_lsCrates[0]), k.lo.x, k.lo.y, k.hi.x, k.hi.y, now, soon, kMargin, room, me->LsSkill(), me->LsAggro()));
 			}
 		}
+		float margin = kMargin;
 		// (the part of the move toward it goes; right at it, a step away as well)
 		float toward = -(wx * away.x + wy * away.y);
 		if (toward > 0.0f)
