@@ -1155,9 +1155,7 @@ void CCSBot::LsDocCollapse()
 			if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsAlive() || pPlayer->m_iTeam != TERRORIST)
 				continue;
 			float dist = float((pPlayer->pev->origin - pev->origin).Length());
-			// (running at him: steps he can hear - bot_ls_human 1024: steps the game played)
-			bool steps = LsHearsGuess() ? LsStepHeard(pPlayer, 0.6f) : pPlayer->pev->velocity.Length2D() > 150.0f;
-			if ((dist < 2000.0f && IsVisible(pPlayer)) || (dist < 800.0f && steps))
+			if ((dist < 2000.0f && IsVisible(pPlayer)) || (dist < 800.0f && pPlayer->pev->velocity.Length2D() > 150.0f))
 				on++;
 		}
 		if (on >= 3)

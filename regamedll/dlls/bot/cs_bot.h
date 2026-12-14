@@ -1285,7 +1285,6 @@ public:
 	float LsHumanBurstDelay(float range);			// bot_ls_human 1: the wait after this shot (0 = the burst goes on)
 	bool LsHuman(int bit) const;					// bot_ls_human: that switch on for this bot (its side, bot_ls_human_side)
 	bool LsHearsStep(CBaseEntity *pEntity) const;	// bot_ls_human 1024/2048: this footstep is one it hears
-	bool LsHearsGuess() const;						// bot_ls_human 1024: its "running at it" guesses go by played steps
 	float LsHumanPro() const;						// bot_ls_human: how far toward the pro end (0 up to skill 70, 1 at 95+)
 	float LsHumanTop() const;						// bot_ls_human: the very top only (0 up to skill 85, 1 at 95+): duel speed, sure trades
 	float LsHumanEcon();							// bot_ls_human 256: money discipline (0 forces like a pub, 1 saves like a pro): skill and personality
@@ -2358,7 +2357,6 @@ void LsStepDispatch();						// bot_ls_human 2048: played steps with no stock one
 float LsStepDispatchVolume();				// ...the volume of the one going out now (0: a stock footstep)
 float LsStepRange(float fvol);				// ...how far that carries, against the stock footstep range
 bool LsStepHeard(CBasePlayer *pPlayer, float secs);	// ...a step of theirs played in the last secs
-bool LsHearingFair();						// ...the switch on and the mode classic (team-wide reads)
 // bot_ls_doctrine switches (cs_bot_ls_doctrine.cpp)
 enum { LSD_CTSAVE = 1, LSD_TPOST = 2, LSD_ECONADE = 4, LSD_DEADLINE = 8, LSD_POPFLASH = 16, LSD_INFOHE = 32, LSD_WALLBANG = 64, LSD_SPAWNCALL = 128, LSD_COLLAPSE = 256, LSD_EXITKILL = 512, LSD_FAKEDEFUSE = 1024, LSD_RETAKEECO = 2048, LSD_RETAKESPLIT = 4096, LSD_RETAKEGROUP = 8192 };
 bool LsDoctrineOn(int bit);						// that switch on, in a bomb game
