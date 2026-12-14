@@ -512,8 +512,13 @@ bool CCSBot::LsLstReload()
 	if (LsLstDefend(4) && IsUsingPistol() && pMain && !IsPrimaryWeaponEmpty() && !swapped && !(newer && now - m_lsLstSwapAt < 3.5f))
 	{
 		float nearest = LsLstNearest(pev->origin);
-		bool back = pMain->m_iClip > 0 ? nearest > (newer ? 420.0f : 260.0f) : (nearest > (newer ? 650.0f : 500.0f) || IsActiveWeaponClipEmpty());
-		if (!back && !newer && pMain->m_iClip <= 0 && nearest > 340.0f)
+		// (with the main gun's clip dry: back to reload it once the nearest is a reload's walk off, sooner with the one
+		// beside it firing, or with the pistol itself running low - the gate runs had the pistol out a quarter to a third
+		// of the wave time still, nearly always with the main gun's rounds in reserve and a creature 300-500 off)
+		CBasePlayerWeapon *pGun = GetActiveWeapon();
+		bool sideLow = IsActiveWeaponClipEmpty() || (pGun && pGun->m_iClip <= 3);
+		bool back = pMain->m_iClip > 0 ? nearest > (newer ? 420.0f : 260.0f) : (nearest > (newer ? 560.0f : 400.0f) || sideLow);
+		if (!back && !newer && pMain->m_iClip <= 0 && nearest > 300.0f)
 		{
 			bool mateReloading;
 			back = LsLstCovered(this, &mateReloading) && !mateReloading;

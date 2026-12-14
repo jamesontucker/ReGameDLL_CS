@@ -56,7 +56,7 @@ cvar_t ls_creature_frags     = { "ls_creature_frags", "0", 0, 0.0f, nullptr };		
 // wave hunters' styles (LsCreatureStyle): 0 off (all plain), 1 picked at spawn by the shares in ls_creature_style_mix
 // ("pushers lurkers flankers", percent of the spreading hunters; the rest plain - see PickStyle)
 cvar_t ls_creature_styles    = { "ls_creature_styles", "1", 0, 1.0f, nullptr };
-cvar_t ls_creature_style_mix = { "ls_creature_style_mix", "18 10 6", 0, 0.0f, nullptr };	// (Last Stand sets it by difficulty)
+cvar_t ls_creature_style_mix = { "ls_creature_style_mix", "12 6 4", 0, 0.0f, nullptr };	// (Last Stand sets it by difficulty)
 cvar_t ls_creature_style_log = { "ls_creature_style_log", "0", 0, 0.0f, nullptr };	// (tests) 1: styles picked and lurkers' ambushes to the log
 
 cvar_t ls_watchdog           = { "ls_watchdog", "10", 0, 10.0f, nullptr };
@@ -4479,7 +4479,7 @@ void CLsCreature::PickStyle()
 	}
 	if (!m_spread)
 		return;
-	float push = 18.0f, lurk = 10.0f, flank = 6.0f;
+	float push = 12.0f, lurk = 6.0f, flank = 4.0f;
 	sscanf(ls_creature_style_mix.string, "%f %f %f", &push, &lurk, &flank);
 	if (t->attack == LSA_RANGED)
 		push = lurk = 0.0f;
