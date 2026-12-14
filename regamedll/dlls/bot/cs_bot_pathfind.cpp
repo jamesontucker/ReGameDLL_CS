@@ -71,6 +71,13 @@ bool CCSBot::ComputePathPositions()
 
 			// we need to walk out of "from" area, so keep Z where we can reach it
 			to->pos.z = from->area->GetZ(&to->pos);
+			if (LsZeOn() && cv_bot_ls_trace.value > 1.0f && to->area->GetZ(&to->pos) < to->pos.z - 60.0f)
+			{
+				char note[160];
+				Q_snprintf(note, sizeof(note), "ze pathdown: %d -> %d how %d at %.0f %.0f %.0f to z %.0f back %d", from->area->GetID(), to->area->GetID(), int(to->how),
+					to->pos.x, to->pos.y, to->pos.z, to->area->GetZ(&to->pos), int(to->area->IsConnected(from->area, NUM_DIRECTIONS)));
+				LsTraceNote(note);
+			}
 
 			// if this is a "jump down" connection, we must insert an additional point on the path
 			if (to->area->IsConnected(from->area, NUM_DIRECTIONS) == false)
@@ -113,6 +120,13 @@ bool CCSBot::ComputePathPositions()
 
 					// put this one at the bottom of the fall
 					m_path[i].pos.z = to->area->GetZ(&m_path[i].pos);
+					if (LsZeOn() && cv_bot_ls_trace.value > 1.0f)
+					{
+						char note[160];
+						Q_snprintf(note, sizeof(note), "ze pathdrop: %d -> %d how %d top %.0f %.0f %.0f bottom %.0f %.0f %.0f hole %d", from->area->GetID(), to->area->GetID(), int(to->how),
+							to->pos.x, to->pos.y, to->pos.z, m_path[i].pos.x, m_path[i].pos.y, m_path[i].pos.z, int(overHole));
+						LsTraceNote(note);
+					}
 				}
 			}
 		}
