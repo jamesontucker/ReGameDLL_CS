@@ -32,7 +32,7 @@ bool LsZeWalksThrough(CBasePlayer *p);	// cs_bot_ls_ze.cpp
 
 
 // Determine actual path positions bot will move between along the path
-bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, Vector *top);	// (cs_bot_ls_ze.cpp)
+bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, const Vector &near, Vector *top);	// (cs_bot_ls_ze.cpp)
 
 bool CCSBot::ComputePathPositions()
 {
@@ -92,7 +92,7 @@ bool CCSBot::ComputePathPositions()
 				// (Loner-Strike, Zombie Escape: down through a hole in the floor - the area below under this one - the point
 				// over the hole itself, where a body falls through; the push past the edge is only more floor there)
 				Vector hole;
-				bool overHole = LsZeOn() && LsZeHoleDrop(from->area, to->area, &hole);
+				bool overHole = LsZeOn() && LsZeHoleDrop(from->area, to->area, to->pos, &hole);
 				if (overHole)
 				{
 					to->pos.x = hole.x - pushDist * dir.x;

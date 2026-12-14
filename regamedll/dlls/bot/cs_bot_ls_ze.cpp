@@ -5019,7 +5019,7 @@ bool LsZeRideGo(int mover)
 // (bot_ls_ze_off 512: the stock push). Kept per pair of areas: what's found for 3 s, till the nav changes
 struct ZeHole { int nav = -1; float at = -100.0f; bool found = false; Vector spot; };
 static std::map<std::pair<const CNavArea *, const CNavArea *>, ZeHole> s_zeHoles;
-bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, Vector *top)
+bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, const Vector &near, Vector *top)
 {
 	if (!s_zeOn || (LsZeOff() & 512) || !from || !to)
 		return false;
@@ -5043,26 +5043,42 @@ bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, Vector *top)
 	h.nav = g_lsNavLoads;
 	h.at = now;
 	h.found = false;
-	// (a standing body put there just above the floor's height falls 40 and more: no floor under it)
-	float sx = 0.0f, sy = 0.0f;
-	int n = 0;
-	const float step = 8.0f;
-	for (float x = lox + 16.0f; x <= hix - 16.0f + 0.1f && n < 400; x += step)
-		for (float y = loy + 16.0f; y <= hiy - 16.0f + 0.1f; y += step)
+	// (looked for a little past the area's own edges too, still over the area below - the hole needn't sit inside the
+	// area the nav links down from: the pump room's hatch straddles two of them. A standing body put there just above
+	// the floor's height falls 40 and more: no floor under it)
+	const float reach = 48.0f, step = 8.0f;
+	float slox = Q_max(a->lo.x - reach, b->lo.x), shix = Q_min(a->hi.x + reach, b->hi.x);
+	float sloy = Q_max(a->lo.y - reach, b->lo.y), shiy = Q_min(a->hi.y + reach, b->hi.y);
+	// (a small floor over a wide room below only: a big area over a big one is a ledge, the stock push - and no stalls)
+	if ((shix - slox) * (shiy - sloy) > 900.0f * step * step)
+		return false;
+	std::vector<Vector> holes;
+	for (float x = slox; x <= shix + 0.1f && holes.size() < 400; x += step)
+		for (float y = sloy; y <= shiy + 0.1f; y += step)
 		{
-			Vector p(x, y, from->GetZ(&mid));
 			TraceResult tr;
-			UTIL_TraceHull(Vector(x, y, p.z + HalfHumanHeight + 2.0f), Vector(x, y, p.z + HalfHumanHeight - 40.0f), ignore_monsters, human_hull, nullptr, &tr);
-			if (tr.fStartSolid || tr.flFraction < 1.0f)
-				continue;
-			sx += x;
-			sy += y;
+			UTIL_TraceHull(Vector(x, y, fromZ + HalfHumanHeight + 2.0f), Vector(x, y, fromZ + HalfHumanHeight - 40.0f), ignore_monsters, human_hull, nullptr, &tr);
+			if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+				holes.push_back(Vector(x, y, fromZ));
+		}
+	if (holes.empty())
+		return false;
+	// (the hole nearest the way in, and its middle: the spots of it within 32 of that one)
+	size_t best = 0;
+	for (size_t k = 1; k < holes.size(); k++)
+		if ((holes[k] - near).Make2D().Length() < (holes[best] - near).Make2D().Length())
+			best = k;
+	Vector sum(0, 0, 0);
+	int n = 0;
+	for (const Vector &v : holes)
+		if ((v - holes[best]).Make2D().IsLengthLessThan(32.0f))
+		{
+			sum = sum + v;
 			n++;
 		}
-	if (!n)
-		return false;
 	h.found = true;
-	h.spot = Vector(sx / n, sy / n, fromZ);
+	h.spot = sum * (1.0f / float(n));
+	h.spot.z = fromZ;
 	*top = h.spot;
 	return true;
 }
