@@ -10461,7 +10461,11 @@ int CCSBot::LsDraceRunTick()
 						// nobody waits at the mouth: toronto's lane queue stands far from its big room's wall)
 						bool farMouth;
 						{
-							const CrateLink &ML = s_crateLinks[link];
+							// (the mouth of the wall it waits at itself, when it waits at one: so every runner picks the same one - judged against
+							// this link's mouth, simple's two holes in one row picked each other's waiter, neither the one picked, and nobody went
+							// in for five minutes, a154)
+							int ml = (LsDraceOn() && o.wallLink >= 0 && size_t(o.wallLink) < s_crateLinks.size() && now - o.wallSeenAt < 4.0f) ? o.wallLink : link;
+							const CrateLink &ML = s_crateLinks[ml];
 							float pf = p->pev->origin.z - ((p->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
 							farMouth = (p->pev->origin - ML.a).Make2D().IsLengthGreaterThan(220.0f) || Q_fabs(pf - ML.a.z) > 40.0f;
 						}
