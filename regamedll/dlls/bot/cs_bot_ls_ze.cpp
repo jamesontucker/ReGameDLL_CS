@@ -5410,6 +5410,11 @@ void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	// below 50 for a turn, shot toronto's swimmers 70 past their pool's corner into a crate)
 	if (LsDrSwimming(bot->entindex()))
 		return;
+	// (nor diving to a hole in a pool's floor: its keys are LsDrDriveKeys', down - this ran after them and held the jump key, and abo's
+	// divers stayed at the surface over the hole, X15)
+	bool LsDrDiving(int idx);
+	if (LsDrDiving(bot->entindex()))
+		return;
 	CCSBot *me = static_cast<CCSBot *>(bot);
 	Vector want;
 	bool have = false;

@@ -61,7 +61,7 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
 cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
-// (bot_ls_drcmd "x0 y0 x1 y1": Death Race tests - every command a runner inside that box sends, as a "drc" line: where, how fast, water,
+// (bot_ls_drcmd "x0 y0 x1 y1 ...", up to three boxes: Death Race tests - every command a runner inside that box sends, as a "drc" line: where, how fast, water,
 // the keys after each drive, its lane and look - to see a swimmer's drift a command at a time)
 cvar_t cv_bot_ls_drcmd = { "bot_ls_drcmd", "", FCVAR_SERVER, 0.0f, nullptr };
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
@@ -14796,6 +14796,36 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 		*forward = wish.x * c + wish.y * sn;
 		*strafe = wish.x * sn - wish.y * c;
 	}
+	// (Death Race: a dive to a hole in a pool's floor - over the hole at the depth it swims, then straight down it: the keys from the velocity
+	// it wants less the one it has, in the view's own frame (in water the forward key goes the way the eyes point, down too), no jump key.
+	// "No keys, a body sinks" sank at 60 at best: the stock walk's keys held it level, the swim-up's jump key held it at the surface, and
+	// abo's divers circled over their hole for minutes, X15's 32 real stucks of 38)
+	if (LsDraceOn() && bot->m_iTeam == CT && bot->pev->waterlevel >= 1 && LsDrDiving(idx) && r.sqLink >= 0 && size_t(r.sqLink) < s_squeezes.size()
+		&& s_squeezes[r.sqLink].pts.size() >= 4)
+	{
+		const Squeeze &q = s_squeezes[r.sqLink];
+		Vector o = bot->pev->origin;
+		Vector2D off = (q.pts[2] - o).Make2D();
+		float d = off.Length();
+		Vector want(0, 0, 0);
+		if (d > 10.0f)
+		{
+			// (across to over it at the depth it's at - a little under the surface on the way, not up into the air)
+			float pace = Q_min(120.0f, d * 2.5f + 20.0f);
+			want = Vector(off.x / d * pace, off.y / d * pace, d < 48.0f ? -60.0f : (bot->pev->waterlevel < 3 ? -30.0f : 0.0f));
+		}
+		else
+			want = Vector(off.x * 3.0f, off.y * 3.0f, -180.0f);	// (over it: down, held on its middle)
+		Vector err = want - bot->pev->velocity;
+		Vector fw, rt, up;
+		UTIL_MakeVectorsPrivate(bot->pev->v_angle, fw, rt, up);
+		float fm = DotProduct(err, fw) * 2.5f, sm = DotProduct(err, rt) * 2.5f;
+		*forward = Q_max(-250.0f, Q_min(250.0f, fm));
+		*strafe = Q_max(-250.0f, Q_min(250.0f, sm));
+		*buttons &= ~(IN_JUMP | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_DUCK);
+		if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+		if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
+	}
 	// (Death Race: rounding a hole in the nav - the leg to the spot was found floor for the body's box all along: the keys straight along it,
 	// not the stock walk's or its stuck wiggle's. Wiggling, the keys pointed over the pit, the edge guard held them, and toronto's runner at its
 	// big room's column corner stood there with a queue behind it for minutes, N1/N2; no stuck jump there either)
@@ -16278,11 +16308,13 @@ void LsDrCommand()
 
 void CCSBot::LsDrCmdWatch(float yaw, float forward, float side, unsigned short buttons, int msec)
 {
-	float x0, y0, x1, y1;
-	if (sscanf(cv_bot_ls_drcmd.string, "%f %f %f %f", &x0, &y0, &x1, &y1) != 4)
-		return;
+	float b[12];
+	int nb = sscanf(cv_bot_ls_drcmd.string, "%f %f %f %f %f %f %f %f %f %f %f %f", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9], &b[10], &b[11]) / 4;
 	const Vector &o = pev->origin;
-	if (o.x < Q_min(x0, x1) || o.x > Q_max(x0, x1) || o.y < Q_min(y0, y1) || o.y > Q_max(y0, y1))
+	bool in = false;
+	for (int k = 0; k < nb && !in; k++)
+		in = o.x >= Q_min(b[4 * k], b[4 * k + 2]) && o.x <= Q_max(b[4 * k], b[4 * k + 2]) && o.y >= Q_min(b[4 * k + 1], b[4 * k + 3]) && o.y <= Q_max(b[4 * k + 1], b[4 * k + 3]);
+	if (!in)
 		return;
 	int idx = entindex();
 	const Runner &r = s_run[idx];
