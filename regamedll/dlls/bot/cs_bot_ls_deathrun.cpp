@@ -10428,6 +10428,8 @@ int LsDraceRideSpot(CCSBot *bot, const CNavArea *from, const CNavArea *to, Vecto
 	return -1;
 }
 
+static bool DraceWalkTo(const Vector &from, const Vector &spot);	// (below: a straight walk with floor all along, none deadly)
+
 int CCSBot::LsDraceRunTick()
 {
 	int idx = entindex();
@@ -11691,7 +11693,8 @@ int CCSBot::LsDraceRunTick()
 		}
 		if (f.surf || f.leap)
 			continue;
-		if ((pev->origin - f.spot).Make2D().IsLengthLessThan(int(b) == s_finishPick ? 300.0f : 160.0f) && Q_fabs(pev->origin.z - HalfHumanHeight - f.spot.z) < 90.0f)
+		if ((pev->origin - f.spot).Make2D().IsLengthLessThan(int(b) == s_finishPick ? 300.0f : 160.0f) && Q_fabs(pev->origin.z - HalfHumanHeight - f.spot.z) < 90.0f
+			&& DraceWalkTo(pev->origin, f.spot))
 		{
 			LsWhy("drace: presses the finish");
 			return LsDracePress(pBtn, f.spot) ? 1 : 0;
@@ -13119,6 +13122,27 @@ static bool DraceStandOk(const Vector2D &q, float feetRef, float *gzOut)
 		return false;
 	if (gzOut)
 		*gzOut = gz;
+	return true;
+}
+
+// (Death Race) a straight walk from a body to a floor spot has floor all along it, none deadly: the finish button pressed by walking up
+// to it only so - seaside's button stands on a platform in 100-damage water, 230 from the dock's end; runners on the dock walked
+// straight at it off the edge into the water instead of taking the course's jump, four a round, S9
+static bool DraceWalkTo(const Vector &from, const Vector &spot)
+{
+	Vector2D d = (spot - from).Make2D();
+	float len = d.Length();
+	if (len < 24.0f)
+		return true;
+	d = d / len;
+	float feet = from.z - HalfHumanHeight;
+	for (float t = 16.0f; t < len - 8.0f; t += 16.0f)
+	{
+		float gz;
+		if (!DraceStandOk(from.Make2D() + d * t, feet, &gz))
+			return false;
+		feet = gz;
+	}
 	return true;
 }
 
