@@ -131,6 +131,10 @@ bool CCSBot::Jump(bool mustJump)
 				UTIL_TraceLine(q, q - Vector(0, 0, 400.0f), ignore_monsters, ENT(pev), &tr);
 				if (tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecEndPos.z < GetFeetZ() - StepHeight && LsDrDeadlySpot(tr.vecEndPos))
 					return false;
+				// (nor toward a drop deeper than the look - toronto's big room pit, 700 down: the look-ahead jump at 255 on its top walkway
+				// went over, N8)
+				if (tr.flFraction >= 1.0f && !tr.fStartSolid)
+					return false;
 			}
 		}
 	}
