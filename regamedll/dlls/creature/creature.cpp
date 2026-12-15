@@ -47,11 +47,12 @@ cvar_t ls_creature_budget    = { "ls_creature_budget", "40", 0, 40.0f, nullptr }
 cvar_t ls_creature_debug     = { "ls_creature_debug", "0", 0, 0.0f, nullptr };
 cvar_t ls_creature_last      = { "ls_creature_last", "0", 0, 0.0f, nullptr };		// the last one spawned (entity index), for plugins
 cvar_t ls_creature_alive     = { "ls_creature_alive", "0", 0, 0.0f, nullptr };		// how many are alive (all providers)
-cvar_t ls_creature_ver       = { "ls_creature_ver", "4", 0, 4.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack; 4: hates class:, ls_creature class
+cvar_t ls_creature_ver       = { "ls_creature_ver", "5", 0, 5.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack; 4: hates class:, ls_creature class; 5: fliers (movement = fly), projectiles, ls_creature info
 cvar_t ls_creature_reserve   = { "ls_creature_reserve", "40 60", 0, 0.0f, nullptr };	// model and sound slots creatures always leave free
 cvar_t ls_creature_sounds    = { "ls_creature_sounds", "2", 0, 2.0f, nullptr };		// sounds of each kind a type keeps (idle, alert, ...)
 cvar_t ls_creature_skipped   = { "ls_creature_skipped", "", 0, 0.0f, nullptr };		// types left out this map for want of precache room
 cvar_t ls_creature_precache_late = { "ls_creature_precache_late", "1", 0, 1.0f, nullptr };	// precache at ServerActivate (the real count)
+cvar_t ls_creature_q         = { "ls_creature_q", "", 0, 0.0f, nullptr };		// ls_creature info's answer (plugins: ls_cmd, read right after)
 cvar_t ls_creature_frags     = { "ls_creature_frags", "0", 0, 0.0f, nullptr };		// 1 = kills add the type's frags to the score (counts toward mp_fraglimit)
 // wave hunters' styles (LsCreatureStyle): 0 off (all plain), 1 picked at spawn by the shares in ls_creature_style_mix
 // ("pushers lurkers flankers", percent of the spreading hunters; the rest plain - see PickStyle)
@@ -884,6 +885,8 @@ void LsCreatures_RegisterCVars()
 	CVAR_REGISTER(&ls_creature_styles);
 	CVAR_REGISTER(&ls_creature_style_mix);
 	CVAR_REGISTER(&ls_creature_style_log);
+	CVAR_REGISTER(&ls_creature_flylog);
+	CVAR_REGISTER(&ls_creature_q);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -971,8 +974,8 @@ static const char *s_categoryNames[LSC_CATEGORY_COUNT] = { "infected", "alien", 
 static const char *s_behaviourNames[LSB_COUNT] = { "idle", "wander", "patrol", "guard", "chase", "flee" };
 static const char *s_attackNames[] = { "none", "melee", "ranged", "shockwave" };
 static const char *s_targetingNames[] = { "nearest", "weakest", "attacker", "random" };
-static const char *s_animKeys[LSAN_COUNT] = { "anim_idle", "anim_walk", "anim_run", "anim_attack", "anim_flinch", "anim_die" };
-static const char *s_soundKeys[LSS_COUNT] = { "snd_idle", "snd_alert", "snd_attack", "snd_hit", "snd_miss", "snd_pain", "snd_die" };
+static const char *s_animKeys[LSAN_COUNT] = { "anim_idle", "anim_walk", "anim_run", "anim_attack", "anim_flinch", "anim_die", "anim_roost" };
+static const char *s_soundKeys[LSS_COUNT] = { "snd_idle", "snd_alert", "snd_attack", "snd_hit", "snd_miss", "snd_pain", "snd_die", "snd_fly" };
 
 static int LsNameIndex(const char *value, const char **names, int count, int fallback)
 {
@@ -1137,6 +1140,16 @@ static void LsTypeDefaults(LsCreatureType *t, const char *name)
 	t->tierSkin[0] = t->tierSkin[1] = -1;
 	t->tierBody[0] = t->tierBody[1] = -1;
 	t->tierHealth[0] = t->tierHealth[1] = 1.0f;
+	t->fly = false;
+	t->cruiseHeight = 128.0f;
+	t->hoverMin = t->hoverMax = 0.0f;
+	t->roost = false;
+	t->flockMin = t->flockMax = 1;
+	t->projectile = false;
+	t->projectileSpeed = 600.0f;
+	t->projectileSprite[0] = '\0';	// ("" = sprites/xspark4.spr)
+	t->volley = 1;
+	t->headDamage = 0.0f;			// (0 = the model's own: Half-Life's hitgroups, head x3)
 }
 
 // (into the build list: see s_build)
@@ -1220,6 +1233,8 @@ static void LsBuiltinTypes()
 	t->fleeHealth = 0.3f;
 	t->bloodColor = BLOOD_COLOR_YELLOW;
 	Q_strlcpy(t->models, "models/bullsquid.mdl models/hostage.mdl");
+	Q_strlcpy(t->projectileSprite, "sprites/bigspit.spr");	// (projectile = 1: a glob you can see coming; off as built)
+	t->projectileSpeed = 700.0f;
 	t->hullMin = Vector(-16, -16, 0);		// (the engine moves anything wider than 36 as a 64x64x64 box: stuck in doors)
 	t->hullMax = Vector(16, 16, 36);
 	t->fallbackGlowColor = Vector(120, 200, 40);
@@ -1556,6 +1571,97 @@ static void LsBuiltinTypes()
 	Q_strlcpy(t->sound[LSS_HIT], "gonarch/gon_step1.wav | weapons/knife_hit1.wav");
 	Q_strlcpy(t->sound[LSS_PAIN], "gonarch/gon_pain2.wav gonarch/gon_pain4.wav gonarch/gon_pain5.wav | player/pl_pain2.wav");
 	Q_strlcpy(t->sound[LSS_DIE], "gonarch/gon_die1.wav | player/die1.wav");
+
+	// fliers (creature_fly.cpp). Half-Life's own models only: with no model the type isn't loaded and
+	// a wave's stand-in (a spitter, a runner) comes instead - a floating hostage would be silly
+	t = LsAddType("controller");
+	Q_strlcpy(t->display, "Controller");
+	t->category = LSC_ALIEN;
+	t->health = 140.0f;
+	t->speed = 260.0f;
+	t->walkSpeed = 140.0f;
+	t->detectRadius = 1600.0f;
+	t->detectFov = 240.0f;
+	t->attack = LSA_RANGED;			// three slow energy balls a volley, dodgeable
+	t->damage = 12.0f;
+	t->attackRange = 1100.0f;
+	t->attackRate = 0.45f;
+	t->attackDelay = 0.7f;
+	t->spread = 2.0f;
+	t->volley = 3;
+	t->projectile = true;
+	t->projectileSpeed = 520.0f;
+	Q_strlcpy(t->projectileSprite, "sprites/xspark4.spr");
+	t->fly = true;
+	t->cruiseHeight = 192.0f;
+	t->hoverMin = 300.0f;			// keeps 300-700 from its target
+	t->hoverMax = 700.0f;
+	t->headDamage = 2.0f;			// (its hitboxes have no groups: a hit by the head bone)
+	t->behaviour = LSB_CHASE;
+	t->frags = 2;
+	t->bloodColor = BLOOD_COLOR_YELLOW;
+	Q_strlcpy(t->models, "models/controller.mdl");
+	Q_strlcpy(t->anim[LSAN_IDLE], "float");
+	Q_strlcpy(t->anim[LSAN_WALK], "forward");
+	Q_strlcpy(t->anim[LSAN_RUN], "forward");
+	Q_strlcpy(t->anim[LSAN_ATTACK], "attack1");
+	Q_strlcpy(t->anim[LSAN_DIE], "die1");
+	t->hullMin = Vector(-16, -16, -8);		// (72 tall: the standing player hull)
+	t->hullMax = Vector(16, 16, 64);
+	t->fallbackGlow = false;
+	for (int s = 0; s < LSS_COUNT; s++)
+		t->sound[s][0] = '\0';
+	Q_strlcpy(t->sound[LSS_IDLE], "controller/con_idle1.wav controller/con_idle2.wav controller/con_idle3.wav controller/con_idle4.wav controller/con_idle5.wav");
+	Q_strlcpy(t->sound[LSS_ALERT], "controller/con_alert1.wav controller/con_alert2.wav controller/con_alert3.wav");
+	Q_strlcpy(t->sound[LSS_ATTACK], "controller/con_attack1.wav controller/con_attack2.wav controller/con_attack3.wav");
+	Q_strlcpy(t->sound[LSS_HIT], "weapons/electro4.wav weapons/electro5.wav");
+	Q_strlcpy(t->sound[LSS_PAIN], "controller/con_pain1.wav controller/con_pain2.wav controller/con_pain3.wav | player/pl_pain2.wav");
+	Q_strlcpy(t->sound[LSS_DIE], "controller/con_die1.wav controller/con_die2.wav | player/die1.wav");
+
+	// (Half-Life shipped the model but cut the monster: its sequences are a hang from the ceiling
+	// - Land_ceiling, then the IDLE fidgets - Flying_cycler, Hover, Attack_claw, fall_cycler and
+	// Death_fall_simple; it has no sounds of its own, so a bird's and a bite)
+	t = LsAddType("stukabat");
+	Q_strlcpy(t->display, "Stukabat");
+	t->category = LSC_ALIEN;
+	t->health = 40.0f;
+	t->speed = 420.0f;
+	t->walkSpeed = 220.0f;
+	t->detectRadius = 1400.0f;
+	t->detectFov = 300.0f;
+	t->hearScale = 1.5f;
+	t->attack = LSA_MELEE;			// a swoop and a bite on the way through
+	t->damage = 10.0f;
+	t->attackRange = 64.0f;
+	t->attackRate = 1.1f;
+	t->attackDelay = 0.2f;
+	t->fly = true;
+	t->cruiseHeight = 128.0f;
+	t->roost = true;
+	t->flockMin = 3;
+	t->flockMax = 5;
+	t->behaviour = LSB_CHASE;
+	t->corpseTime = 5.0f;
+	t->bloodColor = BLOOD_COLOR_YELLOW;
+	Q_strlcpy(t->models, "models/stukabat.mdl");
+	Q_strlcpy(t->anim[LSAN_IDLE], "Hover");
+	Q_strlcpy(t->anim[LSAN_WALK], "Flying_cycler");
+	Q_strlcpy(t->anim[LSAN_RUN], "Flying_cycler");
+	Q_strlcpy(t->anim[LSAN_ATTACK], "Attack_claw");
+	Q_strlcpy(t->anim[LSAN_DIE], "Death_fall_simple");
+	t->hullMin = Vector(-16, -16, -4);		// (36 tall: the crouched player hull)
+	t->hullMax = Vector(16, 16, 32);
+	t->fallbackGlow = false;
+	for (int s = 0; s < LSS_COUNT; s++)
+		t->sound[s][0] = '\0';
+	Q_strlcpy(t->sound[LSS_IDLE], "boid/boid_idle1.wav boid/boid_idle2.wav boid/boid_idle3.wav");
+	Q_strlcpy(t->sound[LSS_ALERT], "boid/boid_alert1.wav boid/boid_alert2.wav");
+	Q_strlcpy(t->sound[LSS_ATTACK], "headcrab/hc_attack1.wav headcrab/hc_attack2.wav");
+	Q_strlcpy(t->sound[LSS_HIT], "bullchicken/bc_bite2.wav bullchicken/bc_bite3.wav | weapons/knife_hit1.wav");
+	Q_strlcpy(t->sound[LSS_MISS], "weapons/cbar_miss1.wav | weapons/knife_slash1.wav");
+	Q_strlcpy(t->sound[LSS_PAIN], "headcrab/hc_pain1.wav headcrab/hc_pain2.wav | player/pl_pain2.wav");
+	Q_strlcpy(t->sound[LSS_DIE], "headcrab/hc_die1.wav headcrab/hc_die2.wav | player/die1.wav");
+	Q_strlcpy(t->sound[LSS_FLY], "weapons/cbar_miss1.wav | weapons/knife_slash1.wav");
 }
 
 // Picks the first group of a "a b | c d" list that has a file present (sounds), keeps up to max
@@ -1651,7 +1757,7 @@ static void LsSetTypeKey(LsCreatureType *t, const char *key, const char *value)
 	else if (!Q_strnicmp(key, "say_", 4))
 	{
 		// say_idle = HG_IDLE: a sentence group for that kind of sound
-		static const char *kinds[LSS_COUNT] = { "idle", "alert", "attack", "hit", "miss", "pain", "die" };
+		static const char *kinds[LSS_COUNT] = { "idle", "alert", "attack", "hit", "miss", "pain", "die", "fly" };
 		for (int k = 0; k < LSS_COUNT; k++)
 			if (!Q_stricmp(key + 4, kinds[k]))
 				Q_strlcpy(t->say[k], value);
@@ -1660,6 +1766,52 @@ static void LsSetTypeKey(LsCreatureType *t, const char *key, const char *value)
 	else if (!Q_stricmp(key, "hops")) t->hops = LsNum(value, 0.0f, 1.0f, t->hops);
 	else if (!Q_stricmp(key, "flank")) t->flank = Q_atoi(value) != 0;
 	else if (!Q_stricmp(key, "friendly")) t->friendly = Q_atoi(value) != 0;
+	else if (!Q_stricmp(key, "movement")) t->fly = !Q_stricmp(value, "fly") || !Q_stricmp(value, "flies") || !Q_stricmp(value, "1");
+	else if (!Q_stricmp(key, "cruise_height")) t->cruiseHeight = LsNum(value, 32.0f, 1024.0f, t->cruiseHeight);
+	else if (!Q_stricmp(key, "hover_range"))
+	{
+		// "300 700" (or one number: that far, give or take a fifth); "0 0" = it closes in to attack_range
+		float a = t->hoverMin, b = t->hoverMax;
+		int n = sscanf(value, "%f %f", &a, &b);
+		if (n == 1)
+		{
+			b = a * 1.2f;
+			a = a * 0.8f;
+		}
+		if (n >= 1 && LsFinite(a) && LsFinite(b))
+		{
+			a = clamp(a, 0.0f, 4096.0f);
+			b = clamp(b, 0.0f, 4096.0f);
+			t->hoverMin = Q_min(a, b);
+			t->hoverMax = Q_max(a, b);
+		}
+	}
+	else if (!Q_stricmp(key, "roost")) t->roost = Q_atoi(value) != 0;
+	else if (!Q_stricmp(key, "flock"))
+	{
+		// "3 5" (or "3-5", or one number)
+		int a = t->flockMin, b = t->flockMax;
+		int n = Q_strchr(value, '-') ? sscanf(value, "%d-%d", &a, &b) : sscanf(value, "%d %d", &a, &b);
+		if (n == 1)
+			b = a;
+		if (n >= 1)
+		{
+			a = clamp(a, 1, 8);
+			b = clamp(b, 1, 8);
+			t->flockMin = Q_min(a, b);
+			t->flockMax = Q_max(a, b);
+		}
+	}
+	else if (!Q_stricmp(key, "projectile")) t->projectile = Q_atoi(value) != 0;
+	else if (!Q_stricmp(key, "projectile_speed")) t->projectileSpeed = LsNum(value, 50.0f, 3000.0f, t->projectileSpeed);
+	else if (!Q_stricmp(key, "projectile_sprite"))
+	{
+		// (a sprite file: sprites/<name>.spr)
+		if (!Q_strnicmp(value, "sprites/", 8) && Q_strlen(value) < sizeof(t->projectileSprite) && !Q_strstr(value, ".."))
+			Q_strlcpy(t->projectileSprite, value);
+	}
+	else if (!Q_stricmp(key, "volley")) t->volley = clamp(Q_atoi(value), 1, 8);
+	else if (!Q_stricmp(key, "head_damage")) t->headDamage = LsNum(value, 0.0f, 10.0f, t->headDamage);
 	else if (!Q_stricmp(key, "enrage_below")) t->enrageBelow = LsNum(value, 0.0f, 0.95f, t->enrageBelow);
 	else if (!Q_stricmp(key, "enrage_speed")) t->enrageSpeed = LsNum(value, 1.0f, 3.0f, t->enrageSpeed);
 	else if (!Q_stricmp(key, "enrage_damage")) t->enrageDamage = LsNum(value, 1.0f, 5.0f, t->enrageDamage);
@@ -1887,6 +2039,9 @@ static void LsLoadTypes()
 		t->usingFallback = keep.usingFallback;
 		t->iszName = keep.iszName;
 		t->iszModel = keep.iszModel;
+		t->projectileIndex = keep.projectileIndex;
+		t->iszProjectile = keep.iszProjectile;
+		Q_strlcpy(t->projectileSprite, keep.projectileSprite);
 		Q_strlcpy(t->models, keep.models);
 		Q_strlcpy(t->model, keep.model);
 		t->hullMin = keep.hullMin;
@@ -1953,6 +2108,7 @@ static const LsKnownModel s_knownModels[] =
 	{ "models/big_mom.mdl", 111544, 0xddd12460u, 20 },
 	{ "models/w_squeak.mdl", 12360, 0x1437f971u, 4 },
 	{ "models/controller.mdl", 187652, 0xff9d759cu, 19 },
+	{ "models/stukabat.mdl", 205936, 0x19ffad97u, 24 },
 	{ "models/barnacle.mdl", 41752, 0x94c9ecf3u, 7 },
 	{ "models/baby_headcrab.mdl", 36024, 0x52698e53u, 13 },
 	{ "models/miniturret.mdl", 13876, 0x179014a3u, 6 },
@@ -2077,6 +2233,9 @@ bool LsCreaturePrecacheType(int index)
 	if (g_bServerActive && !s_precacheOpen)
 		return false;
 
+	t->projectileIndex = 0;
+	t->iszProjectile = 0;
+
 	// the first model that's there (Half-Life's own when the install has them)
 	char buf[256];
 	Q_strlcpy(buf, t->models);
@@ -2118,7 +2277,8 @@ bool LsCreaturePrecacheType(int index)
 	LsReserve(&reserveModels, &reserveSounds);
 
 	// room for its model (and the zap's sprite)? Else the type stays out
-	int modelsNeeded = 1 + ((t->shotFx == 1 && !s_zapSprite) ? 1 : 0) + ((t->attack == LSA_SHOCKWAVE && !s_waveSprite) ? 1 : 0);
+	int modelsNeeded = 1 + ((t->shotFx == 1 && !s_zapSprite) ? 1 : 0) + ((t->attack == LSA_SHOCKWAVE && !s_waveSprite) ? 1 : 0)
+		+ ((t->projectile && t->attack == LSA_RANGED) ? 1 : 0);
 	if (s_modelHigh + modelsNeeded > LS_MAX_MODELS - reserveModels)
 	{
 		LsNoteSkipped(t, "left out: no room for its model");
@@ -2135,7 +2295,7 @@ bool LsCreaturePrecacheType(int index)
 
 	// short of sound slots: the lesser kinds go first (idle chatter, the alert, a miss...), the
 	// attack last; a creature without sounds is still a creature
-	static const int dropOrder[LSS_COUNT] = { LSS_IDLE, LSS_ALERT, LSS_MISS, LSS_HIT, LSS_PAIN, LSS_DIE, LSS_ATTACK };
+	static const int dropOrder[LSS_COUNT] = { LSS_FLY, LSS_IDLE, LSS_ALERT, LSS_MISS, LSS_HIT, LSS_PAIN, LSS_DIE, LSS_ATTACK };
 	auto newSounds = [&]() {
 		int n = 0;
 		for (int k = 0; k < LSS_COUNT; k++)
@@ -2192,6 +2352,21 @@ bool LsCreaturePrecacheType(int index)
 	{
 		s_waveSprite = LsPrecacheModel("sprites/shockwave.spr");
 		s_precachedModels++;
+	}
+
+	// (its projectile's sprite: Half-Life's, in valve/ - a server without the file fires the old way,
+	// a hit the moment it's made)
+	if (t->projectile && t->attack == LSA_RANGED)
+	{
+		const char *sprite = t->projectileSprite[0] ? t->projectileSprite : "sprites/xspark4.spr";
+		if (g_pFileSystem->FileExists(sprite))
+		{
+			t->iszProjectile = ALLOC_STRING(sprite);
+			t->projectileIndex = LsPrecacheModel(STRING(t->iszProjectile));
+			s_precachedModels++;
+		}
+		else
+			CONSOLE_ECHO("ls_creature: '%s' has no %s: its shots hit at once, as without projectile\n", t->name, sprite);
 	}
 
 	if (ls_creature_debug.value > 0.0f)
@@ -2293,6 +2468,7 @@ static float s_nextAliveCount = 0.0f;
 
 void LsCreaturesServerActivate()
 {
+	LsFlyStatsReset();
 	LsPrecacheLate();
 	s_mapRunning = true;
 	Q_memset(&s_adapt, 0, sizeof(s_adapt));
@@ -2920,7 +3096,8 @@ void CLsCreature::Setup()
 
 	pev->origin = m_spawnOrigin;
 	pev->angles = m_spawnAngles;
-	pev->movetype = t->moves ? MOVETYPE_STEP : MOVETYPE_TOSS;
+	pev->movetype = t->fly ? MOVETYPE_FLY : t->moves ? MOVETYPE_STEP : MOVETYPE_TOSS;
+	pev->flags &= ~FL_FLY;
 	pev->solid = SOLID_SLIDEBOX;
 	pev->takedamage = DAMAGE_AIM;
 	pev->flags |= FL_MONSTER;
@@ -3014,17 +3191,28 @@ void CLsCreature::Setup()
 
 	m_improv->OnReset();
 	m_improv->SetSpeeds(m_walkSpeed, m_runSpeed);
+	m_roosting = false;
 
-	// (a spot inside a player or a wall - a wave spawner's random point - moves to a free one nearby)
-	if (!FreeSpot(pev->origin))
+	if (t->fly)
 	{
-		Vector spot = pev->origin;
-		if (FindFreeSpot(&spot))
-			UTIL_SetOrigin(pev, spot);
+		// a flier: MOVETYPE_FLY, its own mover, no drop to the floor (creature_fly.cpp)
+		FlySetup();
 	}
+	else
+	{
+		m_improv->SetFly(false);
 
-	if (t->moves)
-		DROP_TO_FLOOR(edict());
+		// (a spot inside a player or a wall - a wave spawner's random point - moves to a free one nearby)
+		if (!FreeSpot(pev->origin))
+		{
+			Vector spot = pev->origin;
+			if (FindFreeSpot(&spot))
+				UTIL_SetOrigin(pev, spot);
+		}
+
+		if (t->moves)
+			DROP_TO_FLOOR(edict());
+	}
 
 	m_progressPos = pev->origin;
 	ResolveAnims();
@@ -3046,6 +3234,12 @@ void CLsCreature::ComeBack()
 
 	UTIL_TraceHull(m_spawnOrigin + Vector(0, 0, 2), m_spawnOrigin + Vector(0, 0, 3), dont_ignore_monsters,
 		(t->hullMax.z > 40.0f) ? human_hull : head_hull, edict(), &tr);
+	if (t->fly)
+	{
+		// (a flier's spot is in the air: its own hull there)
+		Vector c = m_spawnOrigin + Vector(0, 0, (t->hullMin.z + t->hullMax.z) * 0.5f);
+		UTIL_TraceHull(c, c, dont_ignore_monsters, (t->hullMax.z - t->hullMin.z > 36.5f) ? human_hull : head_hull, edict(), &tr);
+	}
 	if (tr.fStartSolid || tr.fAllSolid)
 	{
 		m_deadAt = gpGlobals->time - m_respawn + 1.0f;
@@ -3097,6 +3291,17 @@ int LsCreatureShouldCollide(edict_t *pentTouched, edict_t *pentOther)
 		return 0;
 	if (!s_listLive || !pentTouched || !pentOther)
 		return 1;
+
+	// (a creature's ball and a creature of its own side: through each other)
+	bool ballA = FClassnameIs(pentTouched, "ls_creature_ball"), ballB = FClassnameIs(pentOther, "ls_creature_ball");
+	if (ballA || ballB)
+	{
+		edict_t *pBall = ballA ? pentTouched : pentOther;
+		edict_t *pThing = ballA ? pentOther : pentTouched;
+		if (FClassnameIs(pThing, "ls_creature_ball") || (FClassnameIs(pThing, "ls_creature") && pThing->v.team == pBall->v.team))
+			return 0;
+		return 1;
+	}
 
 	if (!(pentTouched->v.flags & FL_MONSTER) || !(pentOther->v.flags & FL_MONSTER))
 		return 1;
@@ -3335,6 +3540,7 @@ int CLsCreature::PickSequence(int anim)
 		{ ACT_MELEE_ATTACK1, ACT_MELEE_ATTACK2, ACT_RANGE_ATTACK1 },
 		{ ACT_SMALL_FLINCH, ACT_BIG_FLINCH, ACT_FLINCH_CHEST },
 		{ ACT_DIESIMPLE, ACT_DIEFORWARD, ACT_DIEBACKWARD },
+		{ ACT_IDLE, ACT_IDLE, ACT_IDLE },
 	};
 	static const int rangedActs[3] = { ACT_RANGE_ATTACK1, ACT_RANGE_ATTACK2, ACT_MELEE_ATTACK1 };
 	const int *list = (anim == LSAN_ATTACK && (t->attack == LSA_RANGED || t->attack == LSA_SHOCKWAVE)) ? rangedActs : acts[anim];
@@ -3345,7 +3551,7 @@ int CLsCreature::PickSequence(int anim)
 	// (player models: sequences by name)
 	if (seq < 0)
 	{
-		static const char *names[LSAN_COUNT] = { "idle1", "walk", "run", "ref_shoot_knife", "gutshot", "death1" };
+		static const char *names[LSAN_COUNT] = { "idle1", "walk", "run", "ref_shoot_knife", "gutshot", "death1", "idle1" };
 		seq = LookupSequence(names[anim]);
 	}
 
@@ -3376,8 +3582,9 @@ void CLsCreature::ResolveAnims()
 	pev->sequence = keep;
 
 	if (ls_creature_debug.value > 3.0f)
-		CONSOLE_ECHO("ls_creature: %s#%d idle %d walk %d (%.0f) run %d (%.0f)%s\n", GetType()->name, entindex(), m_seq[LSAN_IDLE],
-			m_seq[LSAN_WALK], m_seqGround[LSAN_WALK], m_seq[LSAN_RUN], m_seqGround[LSAN_RUN], m_hasRun ? "" : " (no run: walk sped up)");
+		CONSOLE_ECHO("ls_creature: %s#%d idle %d %s walk %d %s (%.0f) run %d %s (%.0f)%s\n", GetType()->name, entindex(), m_seq[LSAN_IDLE], LsSequenceName(this, m_seq[LSAN_IDLE]),
+			m_seq[LSAN_WALK], LsSequenceName(this, m_seq[LSAN_WALK]), m_seqGround[LSAN_WALK], m_seq[LSAN_RUN], LsSequenceName(this, m_seq[LSAN_RUN]),
+			m_seqGround[LSAN_RUN], m_hasRun ? "" : " (no run: walk sped up)");
 }
 
 // How it looks: the type's tint (or the stand-in's: a hostage tinted green reads as "zombie"),
@@ -3470,10 +3677,16 @@ void CLsCreature::SetAnim(int anim, bool restart)
 	ResetSequenceInfo();
 	m_anim = anim;
 
+	if (GetType()->fly)
+	{
+		static const char *what[LSAN_COUNT] = { "idle", "walk", "run", "attack", "flinch", "die", "roost" };
+		FlyLog("seq %s %d %s", what[anim], seq, LsSequenceName(this, seq));
+	}
+
 	if (ls_creature_debug.value > 3.0f)
 	{
-		static const char *names[LSAN_COUNT] = { "idle", "walk", "run", "attack", "flinch", "die" };
-		CONSOLE_ECHO("ls_creature: %s#%d %s -> sequence %d\n", GetType()->name, entindex(), names[anim], seq);
+		static const char *names[LSAN_COUNT] = { "idle", "walk", "run", "attack", "flinch", "die", "roost" };
+		CONSOLE_ECHO("ls_creature: %s#%d %s -> sequence %d %s\n", GetType()->name, entindex(), names[anim], seq, LsSequenceName(this, seq));
 	}
 }
 
@@ -3482,6 +3695,12 @@ void CLsCreature::UpdateAnimation()
 	const LsCreatureType *t = GetType();
 	if (m_mode == MODE_DEAD || !t)
 		return;
+
+	if (t->fly)
+	{
+		UpdateFlyAnimation();
+		return;
+	}
 
 	float now = gpGlobals->time;
 	float speed = m_improv->GetActualVelocity().Make2D().Length();
@@ -3704,6 +3923,10 @@ void CLsCreature::Notice(CBaseEntity *pOther, bool alert)
 	m_targetLastSeen = pOther->pev->origin;
 	m_targetSeenAt = gpGlobals->time;
 	m_noticing = nullptr;
+
+	// (hanging from its roost: it lets go)
+	if (m_roosting)
+		FlyNoticed();
 
 	if (m_mode != MODE_ATTACK && m_mode != MODE_FLEE)
 		m_mode = MODE_CHASE;
@@ -4016,6 +4239,17 @@ void CLsCreature::TraceAttack(entvars_t *pevAttacker, float flDamage, Vector vec
 	if (pev->takedamage == DAMAGE_NO)
 		return;
 
+	// a type's own head damage (head_damage): a head hit by the model's hitgroups (the base makes it x3:
+	// scaled to the type's), or by its head bone for a model whose hitboxes have no groups
+	const LsCreatureType *t = GetType();
+	if (t && t->headDamage > 0.0f)
+	{
+		if (ptr->iHitgroup == HITGROUP_HEAD)
+			flDamage *= t->headDamage / 3.0f;
+		else if (ptr->iHitgroup == HITGROUP_GENERIC && HeadHit(ptr))
+			flDamage *= t->headDamage;
+	}
+
 	// (the base does hit groups - head x3 - and the blood)
 	CBaseMonster::TraceAttack(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
 }
@@ -4116,9 +4350,12 @@ void CLsCreature::Killed(entvars_t *pevAttacker, int iGib)
 	SetAnim(LSAN_DIE, true);
 	pev->framerate = 1.0f;
 	PlaySound(LSS_DIE);
+	m_volleyLeft = 0;
 
 	// the killer's reward and the log line plugins can read (register_logevent)
 	CBaseEntity *pKiller = pevAttacker ? CBaseEntity::Instance(pevAttacker) : nullptr;
+	if (t && t->fly)
+		FlyKilled(pKiller);
 	// (killed by a bought turret: the player who placed it gets the kill)
 	CLsCreature *pByCreature = LsNativeOf(pKiller);
 	if (pByCreature && pByCreature->m_friendly && pByCreature->m_ownerIndex > 0)
@@ -4470,7 +4707,8 @@ void CLsCreature::PickStyle()
 	m_packWaitUntil = 0.0f;
 	m_packDone = 0.0f;
 	const LsCreatureType *t = GetType();
-	if (!t || !t->moves || m_friendly || ls_creature_styles.value <= 0.0f)
+	// (a flier keeps its own flying: lurk spots and flanking ways are ground ones)
+	if (!t || !t->moves || t->fly || m_friendly || ls_creature_styles.value <= 0.0f)
 		return;
 	if (m_keyStyle > LSY_AUTO + 1)
 	{
@@ -4875,8 +5113,9 @@ void CLsCreature::StartAttack()
 	m_attackStart = gpGlobals->time;
 	m_attackLanded = false;
 
-	// (planted for the swing from its first frame, not sliding into it)
-	if (t->moves)
+	// (planted for the swing from its first frame, not sliding into it; a flier's swoop goes on, and
+	// its mover eases it to a hover for a volley)
+	if (t->moves && !t->fly)
 	{
 		m_improv->Stop();
 		pev->velocity.x = pev->velocity.y = 0.0f;
@@ -4909,16 +5148,32 @@ void CLsCreature::LandAttack()
 	if (!pTarget || !IsHostileTo(pTarget))
 		return;
 
+	if (t->fly && !m_flyEngaged)
+	{
+		m_flyEngaged = true;
+		float after = gpGlobals->time - m_flySpawnAt;
+		LsFlyNoteEngaged(after);
+		FlyLog("engage %.1f", after);
+	}
+
 	Vector eyes = pev->origin + pev->view_ofs;
 	Vector body = pTarget->pev->origin + pTarget->pev->view_ofs * 0.6f;
 
 	if (t->attack == LSA_MELEE)
 	{
-		// (still in reach and in front: a step back in time dodges it)
+		// (still in reach and in front: a step back in time dodges it; a flier's reach is in 3D, from
+		// its middle to their body)
 		float dist = Dist2D(pTarget);
+		bool reach = dist <= t->attackRange * 1.25f && Q_fabs(pTarget->pev->origin.z - pev->origin.z) < 64.0f;
+		if (t->fly)
+		{
+			Vector mid = pev->origin + Vector(0, 0, (pev->mins.z + pev->maxs.z) * 0.5f);
+			eyes = mid;
+			reach = (body - mid).Length() <= t->attackRange * 1.5f;
+		}
 		TraceResult tr;
 		UTIL_TraceLine(eyes, body, ignore_monsters, ENT(pev), &tr);
-		if (dist <= t->attackRange * 1.25f && Q_fabs(pTarget->pev->origin.z - pev->origin.z) < 64.0f && tr.flFraction == 1.0f)
+		if (reach && tr.flFraction == 1.0f)
 		{
 			pTarget->TakeDamage(pev, pev, m_damage, DMG_SLASH);
 			pTarget->pev->punchangle.x = RANDOM_FLOAT(-6.0f, 6.0f);
@@ -4927,6 +5182,13 @@ void CLsCreature::LandAttack()
 		}
 		else
 			PlaySound(LSS_MISS);
+		return;
+	}
+
+	if (t->attack == LSA_RANGED && t->projectileIndex)
+	{
+		// a ball with travel time (projectile = 1): seen coming, dodgeable
+		FireProjectile(pTarget);
 		return;
 	}
 
@@ -5165,6 +5427,12 @@ void CLsCreature::UpdateAttack()
 	{
 		LandAttack();
 		m_nextAttack = m_attackStart + 1.0f / (t->attackRate * m_animScale);
+		// (a volley: the rest of its shots a fifth of a second apart)
+		if (t->attack == LSA_RANGED && t->volley > 1)
+		{
+			m_volleyLeft = t->volley - 1;
+			m_volleyAt = now + 0.2f;
+		}
 	}
 
 	if (m_attackLanded && now >= m_nextAttack - 0.05f)
@@ -5293,6 +5561,10 @@ void CLsCreature::CreatureThinkBody()
 
 	m_nextFullThink = now + 0.1f;
 
+	// (the rest of a volley, any ranged type with volley > 1)
+	if (m_volleyLeft > 0)
+		FlyVolley();
+
 	if (now >= m_nextSense)
 	{
 		m_nextSense = now + RANDOM_FLOAT(0.2f, 0.3f);
@@ -5307,16 +5579,23 @@ void CLsCreature::CreatureThinkBody()
 		return;
 	}
 
-	UpdateStuck();
-
-	switch (m_mode)
+	if (t->fly)
 	{
-	case MODE_HOME: UpdateHome(); break;
-	case MODE_CHASE: UpdateChase(); break;
-	case MODE_ATTACK: UpdateAttack(); break;
-	case MODE_SEARCH: UpdateSearch(); break;
-	case MODE_FLEE: UpdateFlee(); break;
-	default: break;
+		FlyThink();
+	}
+	else
+	{
+		UpdateStuck();
+
+		switch (m_mode)
+		{
+		case MODE_HOME: UpdateHome(); break;
+		case MODE_CHASE: UpdateChase(); break;
+		case MODE_ATTACK: UpdateAttack(); break;
+		case MODE_SEARCH: UpdateSearch(); break;
+		case MODE_FLEE: UpdateFlee(); break;
+		default: break;
+		}
 	}
 
 	UpdateAnimation();
@@ -5802,6 +6081,34 @@ void LsCreature_f()
 		return;
 	}
 
+	// info <type>: what a plugin needs to know of a type, in cvar ls_creature_q (ls_cmd: read right after)
+	// "known=1 fly=1 roost=1 flock=3-5 ready=1" (ready: precached this map); "known=0" for none
+	if (!Q_stricmp(cmd, "info"))
+	{
+		int index = LsCreatureTypeIndex(CMD_ARGV(2));
+		const LsCreatureType *t = LsCreatureTypeAt(index);
+		char q[128];
+		if (!t)
+			Q_strlcpy(q, "known=0");
+		else
+			Q_snprintf(q, sizeof(q), "known=1 fly=%d roost=%d flock=%d-%d ready=%d projectile=%d", t->fly ? 1 : 0, t->roost ? 1 : 0,
+				t->flockMin, t->flockMax, t->precached ? 1 : 0, t->projectileIndex ? 1 : 0);
+		CVAR_SET_STRING("ls_creature_q", q);
+		if (!LsCmdDirect())
+			CONSOLE_ECHO("ls_creature info %s: %s\n", CMD_ARGV(2), q);
+		return;
+	}
+
+	// stats [reset]: fliers and projectiles this map (the ship numbers come from these)
+	if (!Q_stricmp(cmd, "stats"))
+	{
+		if (!Q_stricmp(CMD_ARGV(2), "reset"))
+			LsFlyStatsReset();
+		LsFlyStatsPrint();
+		CONSOLE_ECHO("ls_creature: %d walkers sent back to an earlier spot when stuck\n", s_stuckTeleports);
+		return;
+	}
+
 	if (!Q_stricmp(cmd, "reload"))
 	{
 		LsLoadTypes();
@@ -5815,8 +6122,8 @@ void LsCreature_f()
 		for (int i = 0; i < s_typeCount; i++)
 		{
 			const LsCreatureType *t = &s_types[i];
-			CONSOLE_ECHO("%-12s %-10s hp %4.0f speed %3.0f %s %.0f dmg @ %.0f  %s  %s%s\n", t->name, s_categoryNames[t->category],
-				t->health, t->speed, s_attackNames[t->attack], t->damage, t->attackRange, s_behaviourNames[t->behaviour],
+			CONSOLE_ECHO("%-12s %-10s hp %4.0f speed %3.0f %s %.0f dmg @ %.0f  %s%s  %s%s\n", t->name, s_categoryNames[t->category],
+				t->health, t->speed, s_attackNames[t->attack], t->damage, t->attackRange, s_behaviourNames[t->behaviour], t->fly ? "  flies" : "",
 				t->precached ? t->model : "(not precached)", t->precached && t->usingFallback ? " (stand-in)" : "");
 		}
 		return;
@@ -5839,9 +6146,9 @@ void LsCreature_f()
 			if (c->IsAlive())
 				alive++;
 
-			CONSOLE_ECHO("#%-4d %-8s %-12s %s hp %4.0f  %s  at %.0f %.0f %.0f%s%s\n", ENTINDEX(ENT(pevC)), c->Provider(),
+			CONSOLE_ECHO("#%-4d %-8s %-12s %s hp %4.0f  %s%s  at %.0f %.0f %.0f%s%s\n", ENTINDEX(ENT(pevC)), c->Provider(),
 				t ? t->name : STRING(pevC->classname), c->IsAlive() ? "alive" : "dead ", c->Health(),
-				s_behaviourNames[clamp(c->GetBehaviour(), 0, LSB_COUNT - 1)], pevC->origin.x, pevC->origin.y, pevC->origin.z,
+				s_behaviourNames[clamp(c->GetBehaviour(), 0, LSB_COUNT - 1)], (t && t->fly) ? " flies" : "", pevC->origin.x, pevC->origin.y, pevC->origin.z,
 				pTarget ? " -> " : "", pTarget ? STRING(pTarget->pev->netname) : "");
 		}
 
@@ -5870,5 +6177,7 @@ void LsCreature_f()
 		"ls_creature behave <entity|all|type> <idle|wander|patrol|guard|chase|flee> [x y z]\n"
 		"ls_creature adopt <classname> [type]\n"
 		"ls_creature class <player index> [class name]\n"
+		"ls_creature info <type>   (to cvar ls_creature_q)\n"
+		"ls_creature stats [reset]\n"
 		"ls_creature list | types | reload\n");
 }

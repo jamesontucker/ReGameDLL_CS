@@ -1707,6 +1707,9 @@ void CCSBot::LsLstNades()
 		if (!pevC || (pevC->origin - pev->origin).IsLengthGreaterThan(1500.0f))
 			continue;
 		const LsCreatureType *t = pCreature->Type();
+		// (not a flier: a grenade doesn't go up to one, and the pack it's over isn't where it is)
+		if (t && t->fly)
+			continue;
 		float hp = pCreature->Health();
 		list[count].pos = pevC->origin;
 		list[count].vel = pevC->velocity;

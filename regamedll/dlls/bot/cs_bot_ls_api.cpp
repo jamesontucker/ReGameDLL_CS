@@ -517,6 +517,12 @@ static bool Refuse(KeyValueData *pkvd, const char *why)
 }
 }
 
+// inside an ls_cmd call now (a command's answer goes to its cvar, not the console)
+bool LsCmdDirect()
+{
+	return LsDirect::s_in;
+}
+
 bool LsDirectKeyValue(KeyValueData *pkvd)
 {
 	using namespace LsDirect;

@@ -366,6 +366,7 @@ set(GAMEDLL_SRCS
 	"dlls/hostage/states/hostage_retreat.cpp"
 	"dlls/creature/creature.cpp"
 	"dlls/creature/creature_improv.cpp"
+	"dlls/creature/creature_fly.cpp"
 )
 
 set(UNITTESTS_SRCS
