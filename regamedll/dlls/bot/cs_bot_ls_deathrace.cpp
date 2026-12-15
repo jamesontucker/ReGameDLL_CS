@@ -498,7 +498,13 @@ float LsDraceMisjudgeP(CCSBot *me, float scale)
 {
 	float sk = me->LsSkill(), ag = me->LsAggro();
 	float t = Q_max(0.0f, Q_min(1.0f, (0.92f - sk) / 0.92f));
-	return scale * (0.016f + 0.006f * ag) * t * t;
+	// (c13: steeper - mostly the weak and the reckless. On c12 five of eight slips on toronto were mid-skill runners (0.40-0.65), and its
+	// crate deaths outran its other deaths in a mixed lobby (F9: 0.8 against 0.2 a round). The cube keeps a rookie's slip about as it was
+	// (0.2: 0.076 -> 0.056 a round) and more than halves a solid player's (0.5: 0.026 -> 0.011); calm to reckless is 1 to 2.6 now (was 1.4), the
+	// middle as before; drtest3 8192 off)
+	if (int(cv_bot_ls_drtest3.value) & 8192)
+		return scale * (0.016f + 0.006f * ag) * t * t;
+	return scale * (0.010f + 0.016f * ag) * t * t * t;
 }
 
 // (Death Race) a misjudge acting: a trace note, once a crate (or lane) a few seconds, with the runner's skill
