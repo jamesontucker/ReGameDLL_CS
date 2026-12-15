@@ -12446,7 +12446,11 @@ int CCSBot::LsDraceRunTick()
 							continue;
 						// (not one holding a gun or an HE for it: that one's opening it the other way, and never walks in - picked, it left
 						// toronto's left-corridor wall shut the round out with three runners waiting on it)
-						if (!rideCol && (LsDraceGunReady(p) || p->HasNamedPlayerItem("weapon_hegrenade")))
+						// (an HE it can't throw there doesn't count - a blast that would throw someone off a drop or break a floor: toronto's big room
+						// wall (#106) is beside the pit, the runner at its mouth held an HE it never threw, was never picked for holding it, and the
+						// picks behind it in the lane never got past it: the round ran out, G16a214, and one in four to six rounds before)
+						bool heUsable = p->HasNamedPlayerItem("weapon_hegrenade") && (!LsDraceOn() || (!DraceBlastByDrop(mid) && !DraceBlastBreaksFloor(mid)));
+						if (!rideCol && (LsDraceGunReady(p) || heUsable))
 							continue;
 						// (nor one picked before this round that came back alive: it never asks again - picked again and again, toronto's
 						// big room wall stood shut five minutes with two runners waiting at it)
