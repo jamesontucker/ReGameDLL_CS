@@ -546,6 +546,12 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 	bool LsDrSacrificing(int idx);
 	if (LsDrSacrificing(bot->entindex()))
 		return;	// (walking into one on purpose, to open a wall nobody else can)
+	// (and on its way to the wall's mouth for it: the mouth stands right by the crates - toronto's big room wall (#106): every pick stood at
+	// -1470 911, the berth holding it 28 off the crate and off the mouth, never "in", and the round ran out with all four picks used,
+	// F9 on a207/a208; drtest3 256 off)
+	bool LsDrSacrificeActive(int idx);
+	if (!(int(cv_bot_ls_drtest3.value) & 256) && LsDrSacrificeActive(bot->entindex()))
+		return;
 	bool LsDrMisjudging(int idx);
 	if (LsDrMisjudging(bot->entindex()))
 		return;	// (a lane's corner cut toward one, misjudged)
