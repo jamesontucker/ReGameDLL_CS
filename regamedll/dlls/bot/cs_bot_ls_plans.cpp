@@ -1,7 +1,8 @@
 /*
 *
 *   Loner-Strike: Tactics (maps/<map>.lsp) - plans people make for a map, that the bots carry out
-*   (with none: maps/<map>.<bot_ls_plans_fallback>.lsp when that's set - the app's era playbooks for the top bot styles)
+*   (with none: maps/<map>.<bot_ls_plans_fallback>.lsp when that's set - the app's era playbooks for the top bot styles;
+*   a file of the person's with only /savethrow throws in it plays that book too, with their throws)
 *   (bot_ls_plans_file <name>: maps/<map>.<name>.lsp instead, read only - Career's per-night file)
 *   (the app's Tactics page; docs/notes/Tactics.md). No file, or bot_ls_plans 0: the bots play as
 *   they always did.
@@ -323,6 +324,7 @@ struct LsPlans
 	static float RoundTime() { return TheCSBots() ? TheCSBots()->GetElapsedRoundTime() : 0.0f; }
 
 	static bool ReadFile(std::string *out);
+	static bool ReadOwn(std::string *out);
 	static bool WriteFile(const std::string &text);
 	static void Parse(const std::string &text);
 	static void Load();
@@ -631,15 +633,35 @@ static int ZoneAt(const Vector &at)
 // passed over at once after that, said once
 // (by its nav area: a stop on a box top the mesh doesn't join up had banned the sites' reachable stops round it,
 // 90 units off, and dust2's A was left empty in every CT plan that held it)
+// (the areas are the loaded nav's: a reload - the same map again, or its nav rebuilt - makes new ones, and an
+// old pointer could now be any area)
 static std::vector<const CNavArea *> s_noWay;
+static int s_noWayNavLoads = -1;
+
+static void NoWayFresh()
+{
+	if (s_noWayNavLoads != g_lsNavLoads)
+	{
+		s_noWay.clear();
+		s_noWayNavLoads = g_lsNavLoads;
+	}
+}
 
 static bool NoWay(const Vector &at)
 {
+	NoWayFresh();
 	const CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at);
 	for (const CNavArea *v : s_noWay)
 		if (v == area)
 			return true;
 	return false;
+}
+
+static void NoWayAdd(const CNavArea *area)
+{
+	NoWayFresh();
+	if (area && std::find(s_noWay.begin(), s_noWay.end(), area) == s_noWay.end())
+		s_noWay.push_back(area);
 }
 
 static Vector OnNav(const Vector &at)
@@ -862,22 +884,10 @@ static void OtherFile(char *out, size_t size)
 	out[n] = '\0';
 }
 
-bool P::ReadFile(std::string *out)
+static bool LoadText(const char *rel, std::string *out)
 {
-	char rel[128], other[40];
-	OtherFile(other, sizeof(other));
-	if (other[0])
-		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), other);
-	else
-		Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
 	int len = 0;
 	byte *data = LOAD_FILE_FOR_ME(rel, &len);
-	const char *fb = cv_bot_ls_plans_fallback.string;
-	if (!data && fb && fb[0] && Q_strlen(fb) < 32 && !Q_strchr(fb, '/') && !Q_strchr(fb, '\\') && !Q_strchr(fb, '.'))
-	{
-		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), fb);
-		data = LOAD_FILE_FOR_ME(rel, &len);
-	}
 	if (!data)
 		return false;
 	out->assign((const char *)data, (size_t)Q_max(0, Q_min(len, MAX_FILE)));
@@ -885,6 +895,89 @@ bool P::ReadFile(std::string *out)
 	size_t nul = out->find('\0');
 	if (nul != std::string::npos)
 		out->resize(nul);
+	return true;
+}
+
+// The line's first word ("" for a blank line or a comment)
+static std::string FirstWord(const std::string &text, size_t pos, size_t end)
+{
+	size_t s = text.find_first_not_of(" \t\r", pos);
+	if (s == std::string::npos || s >= end || text.compare(s, 2, "//") == 0)
+		return "";
+	size_t e = text.find_first_of(" \t\r\n", s);
+	return text.substr(s, (e == std::string::npos || e > end ? end : e) - s);
+}
+
+// A file with plans or a playbook in it (not only the saved throws of /savethrow)
+static bool HasPlans(const std::string &text)
+{
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		size_t end = nl == std::string::npos ? text.size() : nl;
+		std::string w = FirstWord(text, pos, end);
+		if (w == "plan" || w == "book")
+			return true;
+		pos = end + 1;
+	}
+	return false;
+}
+
+// The map's own file, maps/<map>.lsp: the person's (the app's Tactics page; /savethrow and /delthrow write it)
+bool P::ReadOwn(std::string *out)
+{
+	char rel[128];
+	Q_snprintf(rel, sizeof(rel), "maps/%s.lsp", STRING(gpGlobals->mapname));
+	return LoadText(rel, out);
+}
+
+// The plans in play: bot_ls_plans_file's, else the map's own file, else the fallback book. A file of the
+// person's with no plans in it - only throws saved with /savethrow - doesn't turn the book off: its throws
+// are played with the book's plans (the book's lines after them; a throw id both have is the person's)
+bool P::ReadFile(std::string *out)
+{
+	char rel[128], other[40];
+	OtherFile(other, sizeof(other));
+	if (other[0])
+	{
+		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), other);
+		return LoadText(rel, out);
+	}
+	bool own = ReadOwn(out);
+	if (own && HasPlans(*out))
+		return true;
+	const char *fb = cv_bot_ls_plans_fallback.string;
+	std::string book;
+	if (!fb || !fb[0] || Q_strlen(fb) >= 32 || Q_strchr(fb, '/') || Q_strchr(fb, '\\') || Q_strchr(fb, '.'))
+		return own;
+	Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), fb);
+	if (!LoadText(rel, &book))
+		return own;
+	if (!own)
+	{
+		*out = book;
+		return true;
+	}
+	// (the book's body after the person's throws: its own "lsp" line left out; not a tactics file, not used)
+	size_t pos = 0;
+	while (pos < book.size())
+	{
+		size_t nl = book.find('\n', pos);
+		size_t end = nl == std::string::npos ? book.size() : nl;
+		std::string w = FirstWord(book, pos, end);
+		pos = end + 1;
+		if (w.empty())
+			continue;
+		if (w != "lsp")
+			return true;
+		break;
+	}
+	if (pos >= book.size())
+		return true;
+	if (!out->empty() && (*out)[out->size() - 1] != '\n')
+		*out += "\n";
+	out->append(book, pos, std::string::npos);
 	return true;
 }
 
@@ -1728,8 +1821,7 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 					at.x, at.y, at.z, bestAt.x, bestAt.y, bestAt.z);
 				continue;
 			}
-			if (area)
-				s_noWay.push_back(area);
+			NoWayAdd(area);
 			Note("unreachable team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f (%s)", TeamName(team), p.name.c_str(), g, k, at.x, at.y, at.z,
 				far ? "off the nav" : "no way from the spawn");
 		}
@@ -4098,7 +4190,7 @@ bool P::Drive(CCSBot *me, Bot *b)
 					auto way = [&](CNavArea *a) { return a && to && (a == to || NavAreaBuildPath(a, to, &on, cost)); };
 					if (to && !way(from) && !way(home))
 					{
-						s_noWay.push_back(to);
+						NoWayAdd(to);
 						noWay = true;
 					}
 				}
@@ -5070,7 +5162,28 @@ static std::string Rest(int from, int to = 99)
 	return out;
 }
 
-// savethrow <player> [name]: their last throw, kept in the map's file
+// A throw line with this id in the text (the map's own file: one of the person's saved throws)
+static bool HasThrowLine(const std::string &text, int id)
+{
+	char tag[32];
+	Q_snprintf(tag, sizeof(tag), " id=%d ", id);
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		size_t end = nl == std::string::npos ? text.size() : nl + 1;
+		std::string line = text.substr(pos, end - pos);
+		pos = end;
+		size_t s = line.find_first_not_of(" \t");
+		size_t nm = line.find(" name="), tg = line.find(tag);
+		if (s != std::string::npos && line.compare(s, 6, "throw ") == 0 && tg != std::string::npos && (nm == std::string::npos || tg < nm))
+			return true;
+	}
+	return false;
+}
+
+// savethrow <player> [name]: their last throw, kept in the map's own file (a fallback book in play isn't
+// copied into it: the file holds the person's throws, and the book plays on with them - ReadFile)
 void P::CmdSave()
 {
 	int i = Q_atoi(CMD_ARGV(2));
@@ -5087,15 +5200,20 @@ void P::CmdSave()
 		return;
 	}
 	std::string text;
-	bool there = ReadFile(&text);
+	bool there = ReadOwn(&text);
 	if (there && (int)text.size() >= MAX_FILE - 1024)
 	{
 		Answer("savethrow full");
 		return;
 	}
-	if (there)
-		Load();
-	if ((int)s_throws.size() >= MAX_THROWS)
+	// (the throws loaded now: the person's and any of the book's, so the new id is unique among them; the
+	// full and name checks count only the person's own)
+	Load();
+	int ownThrows = 0;
+	for (const Throw &t : s_throws)
+		if (there && HasThrowLine(text, t.id))
+			ownThrows++;
+	if (ownThrows >= MAX_THROWS)
 	{
 		Answer("savethrow full");
 		return;
@@ -5133,7 +5251,7 @@ void P::CmdSave()
 	}
 	for (const Throw &t : s_throws)
 	{
-		if (Plain(t.name.c_str()) == Plain(name.c_str()))
+		if (there && Plain(t.name.c_str()) == Plain(name.c_str()) && HasThrowLine(text, t.id))
 		{
 			Answer("savethrow taken %s", name.c_str());
 			return;
@@ -5164,21 +5282,28 @@ void P::CmdSave()
 	Answer("savethrow ok %s", name.c_str());
 }
 
+// delthrow <name>: one of the person's saved throws out of the map's own file (a book's throws aren't theirs)
 void P::CmdDelete()
 {
 	std::string want = Plain(Rest(2).c_str());
+	std::string text, out;
+	if (!ReadOwn(&text))
+	{
+		Answer("delthrow none");
+		return;
+	}
+	Load();
 	int id = 0;
 	std::string name;
 	for (const Throw &t : s_throws)
 	{
-		if (Plain(t.name.c_str()) == want)
+		if (Plain(t.name.c_str()) == want && HasThrowLine(text, t.id))
 		{
 			id = t.id;
 			name = t.name;
 		}
 	}
-	std::string text, out;
-	if (!id || !ReadFile(&text))
+	if (!id)
 	{
 		Answer("delthrow none");
 		return;
