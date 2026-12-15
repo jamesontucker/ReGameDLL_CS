@@ -15574,7 +15574,34 @@ void CCSBot::LsDrPathTick()
 		{
 			Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
 			float lat = Q_fabs(rel.x * d.y - rel.y * d.x);
-			if (lat > (crateLand ? 8.0f : 24.0f))	// (beside death crates, closer in line: toronto's walkway landing has 15 to spare)
+			// (beside death crates: within 8 of the line on the crates' side, 24 on the other - toronto's walkway landing has 15 to spare toward
+			// #40/#41 and the whole floor of area 41 the other way. Within 8 both ways, two runners stood 16 either side of the spot in line,
+			// each in the other's way, and five behind them, the round out: H10 on a218)
+			float latMax = 24.0f;
+			if (crateLand)
+			{
+				Vector2D sd(-d.y, d.x);
+				float best = 1e9f, side = 0.0f;
+				for (int c = 0; c < LsDraceCrateCount(); c++)
+				{
+					if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
+						continue;
+					Vector klo, khi;
+					LsDraceCrateBox(c, &klo, &khi);
+					if (klo.z > land.z + HumanHeight || khi.z < land.z - 4.0f)
+						continue;
+					Vector2D np(Q_max(klo.x, Q_min(land.x, khi.x)), Q_max(klo.y, Q_min(land.y, khi.y)));
+					float dist = (np - land.Make2D()).Length();
+					if (dist < best)
+					{
+						best = dist;
+						side = DotProduct(np - land.Make2D(), sd);
+					}
+				}
+				float toward = side >= 0.0f ? DotProduct(rel, sd) : -DotProduct(rel, sd);
+				latMax = toward > 0.0f ? 8.0f : 24.0f;
+			}
+			if (lat > latMax)
 			{
 				// (64 behind the takeoff, or nearer it where that's off the floor: toronto's start walkway is narrower than 64 behind its
 				// drop's takeoffs, and runners off the line stood at its lip with no way in line, M12)
