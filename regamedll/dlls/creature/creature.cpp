@@ -3240,9 +3240,16 @@ bool CLsCreature::SpawnSpotFree()
 		(t->hullMax.z > 40.0f) ? human_hull : head_hull, edict(), &tr);
 	if (t->fly)
 	{
-		// (a flier's spot is in the air: its own hull there)
+		// (a flier's spot is in the air: its own hull there. Blocked by the world itself - a spot by a wall or under a
+		// ceiling - it isn't waited on: FlySetup moves it to the free air next to it, as at its first spawn; only somebody
+		// there is)
 		Vector c = m_spawnOrigin + Vector(0, 0, (t->hullMin.z + t->hullMax.z) * 0.5f);
-		UTIL_TraceHull(c, c, dont_ignore_monsters, (t->hullMax.z - t->hullMin.z > 36.5f) ? human_hull : head_hull, edict(), &tr);
+		int hull = (t->hullMax.z - t->hullMin.z > 36.5f) ? human_hull : head_hull;
+		UTIL_TraceHull(c, c, dont_ignore_monsters, hull, edict(), &tr);
+		if (!tr.fStartSolid && !tr.fAllSolid)
+			return true;
+		UTIL_TraceHull(c, c, ignore_monsters, hull, edict(), &tr);
+		return tr.fStartSolid || tr.fAllSolid;
 	}
 	return !tr.fStartSolid && !tr.fAllSolid;
 }
