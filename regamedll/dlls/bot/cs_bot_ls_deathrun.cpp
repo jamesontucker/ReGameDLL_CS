@@ -16342,8 +16342,14 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		if (!Dr2Off(524288) && !LsDraceOn() && r.gapArmed && gpGlobals->time - r.armedAt < 1.0f
 			&& (r.hopSpeed > 0.0f || r.edge - DotProduct(bot->pev->origin.Make2D(), r.gapDir) > -4.0f))
 			return;
+		// (going for it at a gap it stood at too long; Death Race: still not off a lip down onto a death crate - toronto's runner held at its
+		// start walkway's lip went for it, the hop refused, and slid off onto crate #40 below, F9; drtest3 1073741824 off)
 		if (gpGlobals->time < r.goForItUntil)
-			return;	// (going for it at a gap it stood at too long)
+		{
+			if (!LsDraceOn() || Dr3Off(1073741824))
+				return;
+			deathOnly = true;
+		}
 		if (gpGlobals->time < r.chainUntil)
 			return;	// (hopping on over the next hole)
 		if (gpGlobals->time < r.holeGoUntil)
@@ -18711,6 +18717,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 					&& ((landRefused && s_hopWhy && (!Q_strcmp(s_hopWhy, "one in the air before it") || !Q_strcmp(s_hopWhy, "someone on the landing")))
 						|| (toEdge > 0.0f && DraceLandingBusy(bot, r, toEdge))))
 					LsDraceHeld(idx, "hop turn");
+				// (and a drop held for the death crates on its way down - toronto's start walkway over the lane's crates, its wall not yet opened:
+				// waiting for them to go, for the waits line; F9's runner there read as real stuck; drtest3 1073741824 off with the guard's hold)
+				else if (LsDraceOn() && !Dr3Off(1073741824) && toEdge < stopIn + 64.0f && toEdge > -20.0f && now - r.crateWayAt < 1.0f)
+					LsDraceHeld(idx, "crates");
 			}
 		}
 	}

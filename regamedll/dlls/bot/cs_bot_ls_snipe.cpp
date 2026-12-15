@@ -808,6 +808,11 @@ void CCSBot::LsUnstackTick()
 				continue;
 			if (inBrush && LsDrDeadlySpot(tr.vecEndPos))
 				continue;
+			// (Death Race: never set down on or by a death crate, nor over a hurt - toronto's runners stacked in the queue under its start
+			// walkway were put 36-108 aside onto the death crates #40/#41 beside it, the one crate death a round there (V1, V2, F9 - a top-skill
+			// runner among them); drtest3 536870912 off)
+			if (!inBrush && LsDraceOn() && !(int(cv_bot_ls_drtest3.value) & 536870912) && LsDrDeadlySpot(tr.vecEndPos))
+				continue;
 			UTIL_SetOrigin(pev, to);
 			ResetStuckMonitor();
 			LsWhy("out of a stack");
