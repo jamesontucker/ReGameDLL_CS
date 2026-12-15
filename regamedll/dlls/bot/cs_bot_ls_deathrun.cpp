@@ -10493,7 +10493,32 @@ static Vector DraceCrateApproach(int c, const Vector &from, bool *onFloor)
 		int w = LsDraceWater(Vector(q.x, q.y, gz + 2.0f));
 		// (nor a floor that breaks at a touch: toronto's speed crate sits on the slab in its column corner - the runner that took it
 		// stood on the slab, it broke, and the corner was a hole over the pit for the rest of the round, T25)
-		return w != CONTENTS_SLIME && w != CONTENTS_LAVA && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz)) && !DraceOnTouchFloor(q.x, q.y, gz, 16.0f);
+		if (w == CONTENTS_SLIME || w == CONTENTS_LAVA || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)) || DraceOnTouchFloor(q.x, q.y, gz, 16.0f))
+			return false;
+		// (nor a belt carrying toward a drop or a hurt within 96: seaside's beach belt by -500 1450 carries 80 north-west onto the slope
+		// into the sea, and runners slowing to take the freeze crate on it were carried over, three in W3; drtest3 268435456 off)
+		if (!Dr3Off(268435456))
+		{
+			TraceResult tr;
+			UTIL_TraceLine(Vector(q.x, q.y, gz + 8.0f), Vector(q.x, q.y, gz - 8.0f), ignore_monsters, nullptr, &tr);
+			if (tr.pHit && !FNullEnt(tr.pHit) && FClassnameIs(VARS(tr.pHit), "func_conveyor") && VARS(tr.pHit)->speed > 1.0f)
+			{
+				Vector2D push = VARS(tr.pHit)->movedir.Make2D();
+				if (push.IsLengthGreaterThan(0.1f))
+				{
+					push = push.Normalize();
+					for (float k = 32.0f; k <= 96.0f; k += 32.0f)
+					{
+						float bz;
+						Vector bn;
+						Vector b(q.x + push.x * k, q.y + push.y * k, gz + 24.0f);
+						if (!GroundBelow(b, 24.0f + 48.0f, &bz, &bn) || bn.z < 0.7f || DeadlyAt(s_hurts, Vector(b.x, b.y, bz)))
+							return false;
+					}
+				}
+			}
+		}
+		return true;
 	};
 	if (onFloor)
 		*onFloor = true;
@@ -16740,6 +16765,33 @@ static bool DraceHopLands(CBasePlayer *bot, const Runner &r)
 			s_hopAt = Vector(down.x, down.y, r.landing.z);
 			return false;
 		}
+		// (onto a narrow landing - no floor, or a hurt, 20 to a side of its line - the body's middle comes down over its floor: seaside's
+		// dock has a curb 8-16 wide along its north edge over the 100-damage sea, and runners hopped onto it 35-53 degrees off the line
+		// and came down past it in the water, three in a round, W3. Refused, the runner backs off and lines up; drtest3 67108864 off)
+		if (LsDraceOn() && !Dr3Off(67108864) && !r.climb && !r.hurdle && !r.slimeJump)
+		{
+			Vector2D sd(-r.gapDir.y, r.gapDir.x);
+			bool narrow = false;
+			for (float sgn = -1.0f; sgn <= 1.0f && !narrow; sgn += 2.0f)
+			{
+				float gz;
+				Vector gn;
+				Vector q(r.landing.x + sd.x * 20.0f * sgn, r.landing.y + sd.y * 20.0f * sgn, r.landing.z + 24.0f);
+				narrow = !GroundBelow(q, 48.0f, &gz, &gn) || Q_fabs(gz - r.landing.z) > StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+			}
+			if (narrow)
+			{
+				float gz;
+				Vector gn;
+				Vector q(down.x, down.y, r.landing.z + 24.0f);
+				if (!GroundBelow(q, 48.0f, &gz, &gn) || Q_fabs(gz - r.landing.z) > StepHeight + 2.0f || DeadlyAt(s_hurts, Vector(q.x, q.y, gz)))
+				{
+					s_hopWhy = "off a narrow landing";
+					s_hopAt = Vector(down.x, down.y, r.landing.z);
+					return false;
+				}
+			}
+		}
 	}
 	// (nor through a death crate on the way down: toronto's start walkway runs 64 over the tops of the death crates in the lane
 	// below it - jumped off for the floor between two of them, the body came down on one's top, two a round)
@@ -17133,6 +17185,28 @@ void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *
 				near = LsDraceNearDeath(Vector(bot->pev->origin.x + dir.x * a, bot->pev->origin.y + dir.y * a, feet), 2.0f);
 			if (near)
 				*buttons &= ~IN_JUMP;
+		}
+	}
+	// (Death Race: on a conveyor, the keys lean against its push - where it means to go, less the belt's carry, as a person walks a belt:
+	// seaside's beach belt by -500 1450 carries 80 north-west toward its drop into the sea; runners on the course across it were held at
+	// the edge by the guard or carried over it, two real stucks and three deaths in W3; drtest3 134217728 off)
+	if (LsDraceOn() && !Dr3Off(134217728) && bot->m_iTeam == CT && bot->IsBot() && bot->IsAlive() && (bot->pev->flags & FL_ONGROUND)
+		&& bot->pev->groundentity && !FNullEnt(bot->pev->groundentity) && FClassnameIs(VARS(bot->pev->groundentity), "func_conveyor"))
+	{
+		Vector2D base = bot->pev->basevelocity.Make2D();
+		if (base.IsLengthGreaterThan(10.0f))
+		{
+			float yaw = bot->pev->v_angle.y * float(M_PI / 180.0), c = cosf(yaw), sn = sinf(yaw);
+			Vector2D w(*forward * c + *strafe * sn, *forward * sn - *strafe * c);
+			Vector2D w2 = w - base;
+			float cap = Q_max(1.0f, bot->pev->maxspeed), l = w2.Length();
+			if (l > cap)
+				w2 = w2 * (cap / l);
+			*forward = w2.x * c + w2.y * sn;
+			*strafe = w2.x * sn - w2.y * c;
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
+			if (*forward > 1.0f) *buttons |= IN_FORWARD; else if (*forward < -1.0f) *buttons |= IN_BACK;
+			if (*strafe > 1.0f) *buttons |= IN_MOVERIGHT; else if (*strafe < -1.0f) *buttons |= IN_MOVELEFT;
 		}
 	}
 	LsDrEdgeGuard(bot, forward, strafe, buttons);
@@ -18432,6 +18506,36 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						Q_snprintf(note, sizeof(note), "drace: hop not taken (%s), %.0f u/s along, %.0f to the edge, would land %.0f %.0f, for %.0f %.0f %.0f", s_hopWhy, speed, toEdge,
 							s_hopAt.x, s_hopAt.y, r.landing.x, r.landing.y, r.landing.z);
 						me->LsTraceNote(note);
+					}
+				}
+				// (Death Race: up onto a narrow ledge - no floor or a hurt 20 to a side of the landing - only moving along the jump's line, within
+				// 20 degrees: seaside's dock curb (8-16 wide, 11 up, the 100-damage sea past it) was jumped onto 45 degrees off the line from the
+				// dock's corner, and the runners came down past it in the water, four in W4. Refused, it stops and comes at it again on the line;
+				// drtest3 67108864 off, with the narrow landing in DraceHopLands)
+				if (LsDraceOn() && !Dr3Off(67108864) && paced && r.climb && !r.hurdle && !r.slimeJump)
+				{
+					Vector2D vv = bot->pev->velocity.Make2D();
+					if (vv.IsLengthGreaterThan(40.0f) && DotProduct(vv.Normalize(), r.gapDir) < 0.94f)
+					{
+						Vector2D sd(-r.gapDir.y, r.gapDir.x);
+						bool narrow = false;
+						for (float sgn = -1.0f; sgn <= 1.0f && !narrow; sgn += 2.0f)
+						{
+							float gz;
+							Vector gn;
+							Vector q(r.landing.x + sd.x * 20.0f * sgn, r.landing.y + sd.y * 20.0f * sgn, r.landing.z + 24.0f);
+							narrow = !GroundBelow(q, 48.0f, &gz, &gn) || Q_fabs(gz - r.landing.z) > StepHeight || DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+						}
+						if (narrow)
+						{
+							paced = false;
+							landRefused = true;
+							if (cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
+							{
+								r.edgeNoteAt = now;
+								me->LsTraceNote(UTIL_VarArgs("drace: climb not taken (slanted onto a narrow ledge), moving %.0f deg off its line", acosf(Q_max(-1.0f, Q_min(1.0f, DotProduct(vv.Normalize(), r.gapDir)))) * 180.0f / float(M_PI)));
+							}
+						}
 					}
 				}
 				// (Death Race: a duck-jump over death crates judged by its flight from where it is, at the pace and the way it runs - calle's deck
