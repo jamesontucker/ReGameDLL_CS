@@ -15563,11 +15563,18 @@ void CCSBot::LsDrPathTick()
 			if (smallLand && DotProduct(pev->velocity.Make2D(), d) > 80.0f)
 				smallLand = false;
 		}
+		// (Death Race: a drop or hop whose landing is beside death crates - in line first on any takeoff floor, not steered at the landing on a
+		// slant from wherever it was armed: toronto's start walkway drop lands 15 off crates #40/#41, and runners armed from the walkway's middle
+		// ran at the landing, met the lip 20-30 east of the takeoff, right over the crates, and went off it - both crate deaths of H10 on a217)
+		bool crateLand = LsDraceOn() && !climb && onA && !smallLand && land.z < GetFeetZ() - 40.0f && LsDraceNearDeath(land, 24.0f)
+			&& DotProduct(pev->velocity.Make2D(), d) < 80.0f;
+		if (crateLand)
+			smallLand = true;
 		if (LsDraceOn() && !climb && (!onA || smallLand))
 		{
 			Vector2D rel = pev->origin.Make2D() - takeoff.Make2D();
 			float lat = Q_fabs(rel.x * d.y - rel.y * d.x);
-			if (lat > 24.0f)
+			if (lat > (crateLand ? 8.0f : 24.0f))	// (beside death crates, closer in line: toronto's walkway landing has 15 to spare)
 			{
 				// (64 behind the takeoff, or nearer it where that's off the floor: toronto's start walkway is narrower than 64 behind its
 				// drop's takeoffs, and runners off the line stood at its lip with no way in line, M12)
