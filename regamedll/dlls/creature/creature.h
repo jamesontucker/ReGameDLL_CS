@@ -566,6 +566,7 @@ private:
 
 	void Setup();					// from the type and the keys, at spawn and at each respawn
 	void ComeBack();
+	bool SpawnSpotFree();			// its spawn spot clear for it (nobody there; a flier's own hull in the air)
 	void UpdateSenses();
 	void UpdateHome();
 	void UpdateChase();

@@ -3193,6 +3193,11 @@ void CLsCreature::Setup()
 	m_improv->SetSpeeds(m_walkSpeed, m_runSpeed);
 	m_roosting = false;
 
+	// (the head bone is looked up again on the first hit: its model may be new. The entity's memory starts
+	// zeroed, and 0 would mean "the root bone", so a walker set it here too - FlySetup does for a flier)
+	m_headBone = -2;
+	m_dirResolved = false;
+
 	if (t->fly)
 	{
 		// a flier: MOVETYPE_FLY, its own mover, no drop to the floor (creature_fly.cpp)
@@ -3224,13 +3229,12 @@ void CLsCreature::Setup()
 	pev->nextthink = gpGlobals->time + RANDOM_FLOAT(0.05f, 0.2f);
 }
 
-void CLsCreature::ComeBack()
+bool CLsCreature::SpawnSpotFree()
 {
-	// (somebody standing on the spot: wait a moment rather than spawn inside them)
 	TraceResult tr;
 	const LsCreatureType *t = GetType();
 	if (!t)
-		return;
+		return false;
 
 	UTIL_TraceHull(m_spawnOrigin + Vector(0, 0, 2), m_spawnOrigin + Vector(0, 0, 3), dont_ignore_monsters,
 		(t->hullMax.z > 40.0f) ? human_hull : head_hull, edict(), &tr);
@@ -3240,7 +3244,16 @@ void CLsCreature::ComeBack()
 		Vector c = m_spawnOrigin + Vector(0, 0, (t->hullMin.z + t->hullMax.z) * 0.5f);
 		UTIL_TraceHull(c, c, dont_ignore_monsters, (t->hullMax.z - t->hullMin.z > 36.5f) ? human_hull : head_hull, edict(), &tr);
 	}
-	if (tr.fStartSolid || tr.fAllSolid)
+	return !tr.fStartSolid && !tr.fAllSolid;
+}
+
+void CLsCreature::ComeBack()
+{
+	if (!GetType())
+		return;
+
+	// (somebody standing on the spot: wait a moment rather than spawn inside them)
+	if (!SpawnSpotFree())
 	{
 		m_deadAt = gpGlobals->time - m_respawn + 1.0f;
 		return;
@@ -5185,9 +5198,10 @@ void CLsCreature::LandAttack()
 		return;
 	}
 
-	if (t->attack == LSA_RANGED && t->projectileIndex)
+	if (t->attack == LSA_RANGED && t->projectile && t->projectileIndex)
 	{
-		// a ball with travel time (projectile = 1): seen coming, dodgeable
+		// a ball with travel time (projectile = 1): seen coming, dodgeable (the sprite stays precached
+		// across a reload; projectile = 0 applied live stops the balls at once)
 		FireProjectile(pTarget);
 		return;
 	}
@@ -6092,7 +6106,7 @@ void LsCreature_f()
 			Q_strlcpy(q, "known=0");
 		else
 			Q_snprintf(q, sizeof(q), "known=1 fly=%d roost=%d flock=%d-%d ready=%d projectile=%d", t->fly ? 1 : 0, t->roost ? 1 : 0,
-				t->flockMin, t->flockMax, t->precached ? 1 : 0, t->projectileIndex ? 1 : 0);
+				t->flockMin, t->flockMax, t->precached ? 1 : 0, (t->projectile && t->projectileIndex) ? 1 : 0);
 		CVAR_SET_STRING("ls_creature_q", q);
 		if (!LsCmdDirect())
 			CONSOLE_ECHO("ls_creature info %s: %s\n", CMD_ARGV(2), q);
@@ -6112,7 +6126,7 @@ void LsCreature_f()
 	if (!Q_stricmp(cmd, "reload"))
 	{
 		LsLoadTypes();
-		CONSOLE_ECHO("ls_creature: %d types (%s); new models and sounds wait for the next map\n", s_typeCount, ls_creature_file.string);
+		CONSOLE_ECHO("ls_creature: %d types (%s); new models, sounds and turning projectile on wait for the next map\n", s_typeCount, ls_creature_file.string);
 		return;
 	}
 

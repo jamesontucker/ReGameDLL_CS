@@ -49,6 +49,7 @@ static struct LsFlyStats
 	int engaged20;			// ...within 20 s of spawning
 	int escapes;			// no headway: off to a free spot
 	int removed;			// stuck 20 s: removed
+	int sentHome;			// stuck 20 s, one that comes back (the map's, persistent or respawning): sent home
 	int solidChecks;		// hull traces at the origin (once a second each)
 	int solidStarts;		// ...that started inside something
 	int died;
@@ -75,8 +76,8 @@ void LsFlyNoteEngaged(float after)
 
 void LsFlyStatsPrint()
 {
-	CONSOLE_ECHO("ls_creature fliers: %d spawned, %d engaged (%d within 20 s), %d died (%d to players), %d escapes, %d removed stuck\n",
-		s_fly.spawned, s_fly.engaged, s_fly.engaged20, s_fly.died, s_fly.diedToPlayers, s_fly.escapes, s_fly.removed);
+	CONSOLE_ECHO("ls_creature fliers: %d spawned, %d engaged (%d within 20 s), %d died (%d to players), %d escapes, %d removed stuck, %d sent home stuck\n",
+		s_fly.spawned, s_fly.engaged, s_fly.engaged20, s_fly.died, s_fly.diedToPlayers, s_fly.escapes, s_fly.removed, s_fly.sentHome);
 	CONSOLE_ECHO("ls_creature fliers: hull checks %d, started solid %d\n", s_fly.solidChecks, s_fly.solidStarts);
 	CONSOLE_ECHO("ls_creature projectiles: %d fired, %d hit (%.0f%%); at a moving target %d, hit %d (%.0f%%); %d refused; %d in flight at most (now %d)\n",
 		s_fly.fired, s_fly.hits, s_fly.fired ? 100.0f * s_fly.hits / s_fly.fired : 0.0f, s_fly.strafeShots, s_fly.strafeHits,
@@ -740,7 +741,7 @@ void CLsCreature::FlyVolley()
 void CLsCreature::FireProjectile(CBaseEntity *pTarget)
 {
 	const LsCreatureType *t = GetType();
-	if (!pTarget || !t->projectileIndex)
+	if (!pTarget || !t->projectile || !t->projectileIndex)
 		return;
 
 	Vector from = pev->origin + pev->view_ofs - Vector(0, 0, 10.0f);
@@ -1241,7 +1242,8 @@ void CLsCreature::UpdateFlyAttack()
 }
 
 // Once a second: trying to get somewhere and getting nowhere. 3 s (and every 3 s after): off to a
-// free spot in the air it can fly straight to, then a fresh route. 20 s: removed (and counted)
+// free spot in the air it can fly straight to, then a fresh route. 20 s: one that comes back (the map's,
+// persistent or respawning) is sent home, the rest removed (and counted)
 void CLsCreature::UpdateFlyStuck()
 {
 	float now = gpGlobals->time;
@@ -1268,6 +1270,23 @@ void CLsCreature::UpdateFlyStuck()
 
 	if (m_flyStuckSecs >= 20)
 	{
+		// (one the map defines, or that respawns, stays one of the map's: back to its spawn spot as at a
+		// respawn, rather than gone for every later round. Its spot taken: again in a few seconds)
+		if (m_fromMap || m_persist || m_respawn > 0.0f)
+		{
+			if (!SpawnSpotFree())
+			{
+				m_flyStuckSecs = 17;
+				return;
+			}
+			s_fly.sentHome++;
+			FlyLog("sent home %.0f %.0f %.0f", pev->origin.x, pev->origin.y, pev->origin.z);
+			CONSOLE_ECHO("ls_creature: %s#%d stuck 20 s at %.0f %.0f %.0f: sent home\n", GetType()->name, entindex(), pev->origin.x, pev->origin.y, pev->origin.z);
+			UTIL_LogPrintf("World triggered \"ls_creature_stuck\" (creature \"%s\") (entity \"%d\")\n", GetType()->name, entindex());
+			Setup();
+			return;
+		}
+
 		s_fly.removed++;
 		FlyLog("removed %.0f %.0f %.0f", pev->origin.x, pev->origin.y, pev->origin.z);
 		CONSOLE_ECHO("ls_creature: %s#%d stuck 20 s at %.0f %.0f %.0f: removed\n", GetType()->name, entindex(), pev->origin.x, pev->origin.y, pev->origin.z);
