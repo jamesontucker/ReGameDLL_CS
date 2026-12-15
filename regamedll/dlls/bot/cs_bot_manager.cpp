@@ -148,6 +148,9 @@ void CCSBotManager::StartFrame()
 	CBotManager::StartFrame();
 	MonitorBotCVars();
 
+	// (Loner-Strike: the step sounds played since the last frame with no stock footstep, to the bots; bot_ls_human 2048)
+	LsStepDispatch();
+
 	// (Loner-Strike: the map's sightlines, worked out a little at a time)
 	if (UTIL_BotsInGame() > 0)
 		LsSightStep();
@@ -1853,6 +1856,8 @@ void CCSBotManager::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEnti
 {
 	LS_PROF("OnEvent");
 	LsPlansEvent(event, pEntity, pOther);	// Loner-Strike: Tactics
+	if (event == EVENT_PLAYER_FOOTSTEP)
+		LsStockStep(pEntity);	// Loner-Strike: bot_ls_human 2048
 	switch (event)
 	{
 	case EVENT_BOMB_PLANTED:
