@@ -5011,6 +5011,85 @@ bool LsZeRideGo(int mover)
 	return true;
 }
 
+// A drop through a hole in the floor - the area dropped to lies under the one it's dropped from (a shot-out hatch): where a
+// body falls through, found by hull traces over where the two areas overlap, nearest the middle of the hole. The stock jump
+// down pushes the path's point 25 past the area's edge, which for a hole under the area is just more floor:
+// ze_armyescape_b10_v2's crawlspace over the pump room (a 40-unit hatch, *26, inside three bigger areas linked down to the
+// pool) had the humans walking about on the floor round it for up to 200 s each, one in now and then by chance
+// (bot_ls_ze_off 512: the stock push). Kept per pair of areas: what's found for 3 s, till the nav changes
+struct ZeHole { int nav = -1; float at = -100.0f; bool found = false; Vector spot; };
+static std::map<std::pair<const CNavArea *, const CNavArea *>, ZeHole> s_zeHoles;
+bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, const Vector &near, Vector *top)
+{
+	if (!s_zeOn || (LsZeOff() & 512) || !from || !to)
+		return false;
+	const Extent *a = from->GetExtent(), *b = to->GetExtent();
+	float lox = Q_max(a->lo.x, b->lo.x), hix = Q_min(a->hi.x, b->hi.x);
+	float loy = Q_max(a->lo.y, b->lo.y), hiy = Q_min(a->hi.y, b->hi.y);
+	if (hix - lox < 16.0f || hiy - loy < 16.0f)
+		return false;	// (not under it: a drop off its edge, the stock way)
+	Vector mid((lox + hix) * 0.5f, (loy + hiy) * 0.5f, 0.0f);
+	float fromZ = from->GetZ(&mid), toZ = to->GetZ(&mid);
+	if (fromZ - toZ < 40.0f)
+		return false;
+	// (only where the stock push lands on floor: off a ledge, past its edge is already air - kept as it was)
+	{
+		TraceResult tr;
+		UTIL_TraceHull(Vector(near.x, near.y, fromZ + HalfHumanHeight + 2.0f), Vector(near.x, near.y, fromZ + HalfHumanHeight - 40.0f), ignore_monsters, human_hull, nullptr, &tr);
+		if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+			return false;
+	}
+	ZeHole &h = s_zeHoles[std::make_pair(from, to)];
+	float now = gpGlobals->time;
+	if (h.nav == g_lsNavLoads && now >= h.at && now - h.at < 3.0f)
+	{
+		if (h.found)
+			*top = h.spot;
+		return h.found;
+	}
+	h.nav = g_lsNavLoads;
+	h.at = now;
+	h.found = false;
+	// (looked for a little past the area's own edges too, still over the area below - the hole needn't sit inside the
+	// area the nav links down from: the pump room's hatch straddles two of them. A standing body put there just above
+	// the floor's height falls 40 and more: no floor under it)
+	const float reach = 48.0f, step = 8.0f;
+	float slox = Q_max(a->lo.x - reach, b->lo.x), shix = Q_min(a->hi.x + reach, b->hi.x);
+	float sloy = Q_max(a->lo.y - reach, b->lo.y), shiy = Q_min(a->hi.y + reach, b->hi.y);
+	// (a small floor over a wide room below only: a big area over a big one is a ledge, the stock push - and no stalls)
+	if ((shix - slox) * (shiy - sloy) > 900.0f * step * step)
+		return false;
+	std::vector<Vector> holes;
+	for (float x = slox; x <= shix + 0.1f && holes.size() < 400; x += step)
+		for (float y = sloy; y <= shiy + 0.1f; y += step)
+		{
+			TraceResult tr;
+			UTIL_TraceHull(Vector(x, y, fromZ + HalfHumanHeight + 2.0f), Vector(x, y, fromZ + HalfHumanHeight - 40.0f), ignore_monsters, human_hull, nullptr, &tr);
+			if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+				holes.push_back(Vector(x, y, fromZ));
+		}
+	if (holes.empty())
+		return false;
+	// (the hole nearest the way in, and its middle: the spots of it within 32 of that one)
+	size_t best = 0;
+	for (size_t k = 1; k < holes.size(); k++)
+		if ((holes[k] - near).Make2D().Length() < (holes[best] - near).Make2D().Length())
+			best = k;
+	Vector sum(0, 0, 0);
+	int n = 0;
+	for (const Vector &v : holes)
+		if ((v - holes[best]).Make2D().IsLengthLessThan(32.0f))
+		{
+			sum = sum + v;
+			n++;
+		}
+	h.found = true;
+	h.spot = sum * (1.0f / float(n));
+	h.spot.z = fromZ;
+	*top = h.spot;
+	return true;
+}
+
 // Where the ride that's the escape is got on
 bool LsZeEscapeAt(Vector *at)
 {

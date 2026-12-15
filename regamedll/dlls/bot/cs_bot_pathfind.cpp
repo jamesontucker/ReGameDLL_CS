@@ -32,6 +32,8 @@ bool LsZeWalksThrough(CBasePlayer *p);	// cs_bot_ls_ze.cpp
 
 
 // Determine actual path positions bot will move between along the path
+bool LsZeHoleDrop(const CNavArea *from, const CNavArea *to, const Vector &near, Vector *top);	// (cs_bot_ls_ze.cpp)
+
 bool CCSBot::ComputePathPositions()
 {
 	if (m_pathLength == 0)
@@ -72,6 +74,13 @@ bool CCSBot::ComputePathPositions()
 
 			// we need to walk out of "from" area, so keep Z where we can reach it
 			to->pos.z = from->area->GetZ(&to->pos);
+			if (LsZeOn() && cv_bot_ls_trace.value > 1.0f && to->area->GetZ(&to->pos) < to->pos.z - 60.0f)
+			{
+				char note[160];
+				Q_snprintf(note, sizeof(note), "ze pathdown: %d -> %d how %d at %.0f %.0f %.0f to z %.0f back %d", from->area->GetID(), to->area->GetID(), int(to->how),
+					to->pos.x, to->pos.y, to->pos.z, to->area->GetZ(&to->pos), int(to->area->IsConnected(from->area, NUM_DIRECTIONS)));
+				LsTraceNote(note);
+			}
 
 			// if this is a "jump down" connection, we must insert an additional point on the path
 			if (to->area->IsConnected(from->area, NUM_DIRECTIONS) == false)
@@ -83,6 +92,17 @@ bool CCSBot::ComputePathPositions()
 
 				// shift top of "jump down" out a bit to "get over the ledge"
 				const float pushDist = 25.0f; // 75.0f;
+				// (Loner-Strike, Zombie Escape: down through a hole in the floor - the area below under this one - the point
+				// over the hole itself, where a body falls through; the push past the edge is only more floor there)
+				Vector hole;
+				Vector pushed(to->pos.x + pushDist * dir.x, to->pos.y + pushDist * dir.y, to->pos.z);
+				bool overHole = LsZeOn() && LsZeHoleDrop(from->area, to->area, pushed, &hole);
+				if (overHole)
+				{
+					to->pos.x = hole.x - pushDist * dir.x;
+					to->pos.y = hole.y - pushDist * dir.y;
+					to->pos.z = from->area->GetZ(&hole);
+				}
 				to->pos.x += pushDist * dir.x;
 				to->pos.y += pushDist * dir.y;
 
@@ -99,11 +119,18 @@ bool CCSBot::ComputePathPositions()
 					// move index ahead into the new node we just duplicated
 					i++;
 
-					m_path[i].pos.x = to->pos.x + pushDist * dir.x;
-					m_path[i].pos.y = to->pos.y + pushDist * dir.y;
+					m_path[i].pos.x = to->pos.x + (overHole ? 0.0f : pushDist * dir.x);
+					m_path[i].pos.y = to->pos.y + (overHole ? 0.0f : pushDist * dir.y);
 
 					// put this one at the bottom of the fall
 					m_path[i].pos.z = to->area->GetZ(&m_path[i].pos);
+					if (LsZeOn() && cv_bot_ls_trace.value > 1.0f)
+					{
+						char note[160];
+						Q_snprintf(note, sizeof(note), "ze pathdrop: %d -> %d how %d top %.0f %.0f %.0f bottom %.0f %.0f %.0f hole %d", from->area->GetID(), to->area->GetID(), int(to->how),
+							to->pos.x, to->pos.y, to->pos.z, m_path[i].pos.x, m_path[i].pos.y, m_path[i].pos.z, int(overHole));
+						LsTraceNote(note);
+					}
 				}
 			}
 		}
