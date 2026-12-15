@@ -13194,6 +13194,11 @@ static float LsDrFloorPatience(const CNavArea *area)
 	const FloorLog &f = s_floorLog[i];
 	if (f.breaks)
 		return 2.0f;	// (a broken floor doesn't come back this round: no waiting for it)
+	// (Death Race: a floor never seen there, that doesn't move or break - static floor the look misses at the area's point: no 8 s wait
+	// for it to come. seaside's runners at 1500 -1300 waited "for the floor" of area 860 (2047 -> 860) on every arrival, a cluster of
+	// real stucks when the field came together, F9; drtest3 256 off)
+	if (LsDraceOn() && !Dr3Off(256) && !f.moves && f.there < -900.0f)
+		return 2.0f;
 	if (f.cycle > 0.0f)
 		return Q_min(30.0f, 1.3f * f.cycle + 1.0f);
 	return 8.0f;

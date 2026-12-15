@@ -28,6 +28,7 @@
 cvar_t cv_bot_ls_deathrace = { "bot_ls_deathrace", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 extern cvar_t cv_bot_ls_trace;
+extern cvar_t cv_bot_ls_drtest3;	// (cs_bot_ls_deathrun.cpp: test bits, 256 the berth's 4 s repath off)
 
 // the crates, as Deathrace_Crates.sma names them (its order, LsCrateKind in cs_bot.h), and how often a player gets each a round
 static const char *s_lsCrateName[LSC_KINDS] = { "speedcrate", "hecrate", "uzicrate", "shieldcrate", "godmodecrate", "gravitycrate",
@@ -713,6 +714,33 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		float margin = kMargin;
 		// (the part of the move toward it goes; right at it, a step away as well)
 		float toward = -(wx * away.x + wy * away.y);
+		// (held off it 4 s at one spot, the way on past it: the next area out of its paths a while and a new path - seaside's mine field
+		// (#17, #21 by 330..375 -960..-1030) held runners at the berth's edge with the course's point past it, a cluster of real stucks
+		// whenever the field arrived together, F9. Not while it waits on purpose - a lane's queue, a wall, a hop's turn; drtest3 256 off)
+		if (toward > 0.0f && v.IsLengthLessThan(20.0f) && !(int(cv_bot_ls_drtest3.value) & 256) && !LsDrWaitWhy(me))
+		{
+			static float s_berthSince[MAX_CLIENTS + 1];
+			static Vector2D s_berthAt[MAX_CLIENTS + 1];
+			static float s_berthSeen[MAX_CLIENTS + 1];
+			int bi = bot->entindex();
+			float t = gpGlobals->time;
+			if (bi >= 1 && bi <= MAX_CLIENTS)
+			{
+				if (t - s_berthSeen[bi] > 1.0f || t < s_berthSeen[bi] || (o.Make2D() - s_berthAt[bi]).IsLengthGreaterThan(24.0f))
+				{
+					s_berthSince[bi] = t;
+					s_berthAt[bi] = o.Make2D();
+				}
+				s_berthSeen[bi] = t;
+				if (t - s_berthSince[bi] > 4.0f && me->GetLastKnownArea())
+				{
+					s_berthSince[bi] = t;
+					me->LsDrAvoidAhead();
+					if (cv_bot_ls_trace.value > 0.0f)
+						me->LsTraceNote(UTIL_VarArgs("drace: held off death crate #%d 4 s: another way", int(&k - &s_lsCrates[0])));
+				}
+			}
+		}
 		if (toward > 0.0f)
 		{
 			wx += toward * away.x;
