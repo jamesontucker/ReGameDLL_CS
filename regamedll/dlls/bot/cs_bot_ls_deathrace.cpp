@@ -812,27 +812,6 @@ void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned shor
 		wy = -v.y / vl * 120.0f;
 		changed = true;
 	}
-	// (on or onto a floor that breaks when run into: under the pace that breaks it - LsDrTouchFloorCap)
-	{
-		bool LsDrTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap);
-		float tcap;
-		if (!swim && LsDrTouchFloorCap(bot, Vector2D(wx, wy), &tcap))
-		{
-			float wl = sqrtf(wx * wx + wy * wy), sp = v.Length();
-			if (wl > tcap)
-			{
-				wx *= tcap / wl;
-				wy *= tcap / wl;
-				changed = true;
-			}
-			if (sp > tcap - 10.0f)
-			{
-				wx -= v.x / sp * 150.0f;
-				wy -= v.y / sp * 150.0f;
-				changed = true;
-			}
-		}
-	}
 	if (!changed)
 		return;
 	float len = sqrtf(wx * wx + wy * wy);

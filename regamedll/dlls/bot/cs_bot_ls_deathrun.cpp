@@ -458,37 +458,6 @@ static bool DraceOnTouchFloor(float x, float y, float z, float pad)
 	return false;
 }
 
-// (Death Race: the pace a body keeps on or onto a floor that breaks when run into - SF_BREAK_TOUCH takes the toucher's speed / 100 as
-// damage: toronto's slab in the big room's corner (health 1) breaks under anyone at 100 u/s. A runner took the speed crate standing on it
-// at a run in G16 round 3, the slab went with him, and ten runners stood at the hole by the column the rest of the round. As a person
-// crosses rotten boards: slowly. Here, ahead along the move and the keys)
-static bool DraceTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
-{
-	if (!LsDraceOn() || Dr2Off(67108864) || !(bot->pev->flags & FL_ONGROUND))
-		return false;
-	const std::vector<int> &tf = DraceTouchFloors();
-	if (tf.empty())
-		return false;
-	float feet = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
-	Vector2D o = bot->pev->origin.Make2D(), v = bot->pev->velocity.Make2D();
-	Vector2D pts[3] = { o, o + v * 0.3f, o + (keys.IsLengthGreaterThan(1.0f) ? keys.Normalize() * 40.0f : Vector2D(0, 0)) };
-	float best = 1e9f;
-	Vector lo, hi;
-	for (int ei : tf)
-	{
-		edict_t *e = INDEXENT(ei);
-		if (!DraceTouchFloorLive(ei, &lo, &hi) || !(e->v.spawnflags & SF_BREAK_TOUCH) || hi.z < feet - 8.0f || lo.z > feet + 8.0f)
-			continue;
-		for (const Vector2D &q : pts)
-			if (q.x > lo.x - 16.0f && q.x < hi.x + 16.0f && q.y > lo.y - 16.0f && q.y < hi.y + 16.0f)
-				best = Q_min(best, Q_max(30.0f, e->v.health * 100.0f - 20.0f));
-	}
-	if (best > 1e8f)
-		return false;
-	*cap = best;
-	return true;
-}
-
 // (the share of an area's floor over a live one - the path's cost: round it when there's a way)
 static float DraceTouchFloorShare(const CNavArea *A)
 {
@@ -19905,11 +19874,6 @@ void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short 
 // lane cuts a corner. The user's call, 2026-12-12: some break a death crate. It was a roll for every crate passed and every lane, tuned on
 // simple (76 death crates, 9 lanes): on calle (234 crates, 161 lanes) a weak runner met one nearly every round and crate deaths were
 // most of the deaths there, b130
-bool LsDrTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
-{
-	return LsDr::DraceTouchFloorCap(bot, keys, cap);
-}
-
 bool LsDrSlipDue(int idx, CCSBot *me)
 {
 	using namespace LsDr;
