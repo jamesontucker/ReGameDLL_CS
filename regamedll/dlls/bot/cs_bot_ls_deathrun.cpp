@@ -458,6 +458,37 @@ static bool DraceOnTouchFloor(float x, float y, float z, float pad)
 	return false;
 }
 
+// (Death Race: the pace a body keeps on or onto a floor that breaks when run into - SF_BREAK_TOUCH takes the toucher's speed / 100 as
+// damage: toronto's slab in the big room's corner (health 1) breaks under anyone at 100 u/s. A runner took the speed crate standing on it
+// at a run in G16 round 3, the slab went with him, and ten runners stood at the hole by the column the rest of the round. As a person
+// crosses rotten boards: slowly. Here, ahead along the move and the keys)
+bool LsDrTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
+{
+	if (!LsDraceOn() || !(bot->pev->flags & FL_ONGROUND))
+		return false;
+	const std::vector<int> &tf = DraceTouchFloors();
+	if (tf.empty())
+		return false;
+	float feet = bot->pev->origin.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+	Vector2D o = bot->pev->origin.Make2D(), v = bot->pev->velocity.Make2D();
+	Vector2D pts[3] = { o, o + v * 0.3f, o + (keys.IsLengthGreaterThan(1.0f) ? keys.Normalize() * 40.0f : Vector2D(0, 0)) };
+	float best = 1e9f;
+	Vector lo, hi;
+	for (int ei : tf)
+	{
+		edict_t *e = INDEXENT(ei);
+		if (!DraceTouchFloorLive(ei, &lo, &hi) || !(e->v.spawnflags & SF_BREAK_TOUCH) || hi.z < feet - 8.0f || lo.z > feet + 8.0f)
+			continue;
+		for (const Vector2D &q : pts)
+			if (q.x > lo.x - 16.0f && q.x < hi.x + 16.0f && q.y > lo.y - 16.0f && q.y < hi.y + 16.0f)
+				best = Q_min(best, Q_max(30.0f, e->v.health * 100.0f - 20.0f));
+	}
+	if (best > 1e8f)
+		return false;
+	*cap = best;
+	return true;
+}
+
 // (the share of an area's floor over a live one - the path's cost: round it when there's a way)
 static float DraceTouchFloorShare(const CNavArea *A)
 {
@@ -8438,6 +8469,8 @@ struct Runner
 	float millUntil = 0.0f, millNext = 0.0f;
 	Vector millTo;
 	float guardSince = -1.0f, guardSeenAt = -9.0f, guardOffUntil = 0.0f;	// (held at an edge: since when, and let go after too long)
+	float deathLipSince = -1.0f, deathLipSeen = -99.0f;	// (Death Race: held now and then at one lip over death crates)
+	Vector2D deathLipAt;
 	float hopRefusedAt = -9.0f;	// (Death Race: the armed hop last refused by its landing)
 	float offLineSince = -1.0f, offLineAt = -9.0f;	// (Death Race: stood off a jump's line with no floor to it - since when)
 	float guardHeldAt = -9.0f;		// (bot_ls_drframes: the edge guard held it back this frame)
@@ -13223,7 +13256,7 @@ static bool LsDrFloorThere(const CNavArea *area, const Vector &nearPos, float st
 // when it was last there, when it went, the longest it's been seen gone before it came back, and
 // whether it was seen moving. A wait lasts as long as the evidence says it comes back: its own
 // cycle (and a bit), 8 s for a floor never seen to move or return - then it's gone: another way
-struct FloorLog { float there = -999.0f, goneSince = -1.0f, cycle = 0.0f; bool moves = false, breaks = false; };
+struct FloorLog { float there = -999.0f, goneSince = -1.0f, cycle = 0.0f, walked = -999.0f; bool moves = false, breaks = false; };
 static std::vector<FloorLog> s_floorLog;
 
 static void LsDrFloorSeen(const CNavArea *area, bool there, bool moving = false, bool breaks = false)
@@ -13251,6 +13284,29 @@ static void LsDrFloorSeen(const CNavArea *area, bool there, bool moving = false,
 	}
 	else if (f.goneSince < 0.0f)
 		f.goneSince = now;
+}
+
+// (Death Race: a runner stood on this area's floor at its height lately - it's there, whatever the look finds: seaside's area 860 (25 across, in
+// the pillar field by 1500 -1360) is floor the look never sees, and runners that came down beside it on 859 "waited for the floor" the round out,
+// G16, while the field walked over it)
+static void LsDrFloorWalkedMark(CBasePlayer *p, const CNavArea *area)
+{
+	int i = Index(area);
+	if (i < 0 || !(p->pev->flags & FL_ONGROUND) || p->pev->waterlevel >= 2)
+		return;
+	if (s_floorLog.size() != s_areas.size())
+		s_floorLog.assign(s_areas.size(), FloorLog());
+	float feet = p->pev->origin.z - ((p->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
+	if (area->IsOverlapping(&p->pev->origin) && Q_fabs(area->GetZ(&p->pev->origin) - feet) < 10.0f)
+		s_floorLog[i].walked = gpGlobals->time;
+}
+
+static bool LsDrFloorWalked(const CNavArea *area)
+{
+	int i = Index(area);
+	// (only a floor the look has never found there, that isn't seen to move or break: a floor it sees come and go is the look's business)
+	return LsDraceOn() && i >= 0 && size_t(i) < s_floorLog.size() && s_floorLog[i].there < -900.0f && !s_floorLog[i].moves && !s_floorLog[i].breaks
+		&& s_floorLog[i].walked <= gpGlobals->time && gpGlobals->time - s_floorLog[i].walked < 30.0f;
 }
 
 static float LsDrFloorPatience(const CNavArea *area)
@@ -13540,6 +13596,8 @@ void CCSBot::LsDrPathTick()
 	Runner &r = s_run[idx];
 	float now = gpGlobals->time;
 	r.pathTickAt = now;
+	if (LsDraceOn() && m_lastKnownArea)
+		LsDrFloorWalkedMark(this, m_lastKnownArea);
 	if (!LsDrJumps() || m_pathLength < 2)
 	{
 		r.gapArmed = false;
@@ -16184,6 +16242,8 @@ void CCSBot::LsDrPathTick()
 		LsDrFloorSeen(B, there, there && LsDrFloorMoving(B), there && LsDrFloorBreakable(B));
 		if (there && !LsDrFloorThere(B, m_path[i].pos, 0.4f))
 			there = false;
+		if (!there && LsDrFloorWalked(B) && !LsDrFloorBroke(B))
+			there = true;	// (stood on lately: it's there)
 		if (!there)
 		{
 			// a gap it can jump (a trap floor gone, a broken stretch): the next floor further along
@@ -16773,6 +16833,27 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 				rg.guardAt = bot->pev->origin.Make2D();
 			}
 			rg.guardSeenAt = t;
+			// (a jump armed or not, held now and then over 8 s at one lip right over death crates - pushing at it, standing, pushing again: the way
+			// it's set on doesn't go from here. 16 runners on toronto's start walkway stood at its lip 60-120 east of the drop's takeoff, over
+			// #40/#41, "going for it" and held again, 10-20 s each, four to eight real stucks a round in G16, till the stock bad-area let one go
+			// round by 289 -> 390)
+			if (deathBelow)
+			{
+				if (t - rg.deathLipSeen > 5.0f || (bot->pev->origin.Make2D() - rg.deathLipAt).IsLengthGreaterThan(32.0f))
+				{
+					rg.deathLipSince = t;
+					rg.deathLipAt = bot->pev->origin.Make2D();
+				}
+				rg.deathLipSeen = t;
+				if (t - rg.deathLipSince > 8.0f && static_cast<CCSBot *>(bot)->GetLastKnownArea())
+				{
+					rg.deathLipSince = t;
+					rg.guardSince = t;
+					static_cast<CCSBot *>(bot)->LsDrAvoidAhead();
+					if (cv_bot_ls_trace.value > 0.0f)
+						static_cast<CCSBot *>(bot)->LsTraceNote("drace: held at a lip over death crates 8 s: another way");
+				}
+			}
 			if (!(rg.gapArmed && t - rg.armedAt < 1.0f) && t - rg.guardSince > 4.0f && static_cast<CCSBot *>(bot)->GetLastKnownArea())
 			{
 				rg.guardSince = t;
