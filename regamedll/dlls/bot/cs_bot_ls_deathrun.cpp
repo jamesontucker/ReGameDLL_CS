@@ -2690,6 +2690,35 @@ struct Squeeze { int from, to; std::vector<Vector> pts; float room = 0.0f; bool 
 static std::vector<Squeeze> s_squeezes;
 static std::vector<char> s_crateFloor;	// (Death Race: index -> an area down in a pool with death crates under its surface)
 static int s_sqGen = 0;	// (bumped each time the lanes are made again)
+static std::vector<float> s_sqMoveAt;	// (Death Race: when a runner last went on a point along each lane)
+static int s_sqMoveGen = -1;
+static float &SqMoveAt(int sq)
+{
+	if (s_sqMoveGen != s_sqGen || s_sqMoveAt.size() != s_squeezes.size())
+	{
+		s_sqMoveGen = s_sqGen;
+		s_sqMoveAt.assign(s_squeezes.size(), -99.0f);
+	}
+	static float s_none = -99.0f;
+	if (sq < 0 || size_t(sq) >= s_sqMoveAt.size())
+		return s_none;
+	return s_sqMoveAt[sq];
+}
+// (a runner on along a lane: that lane, and the others through the same mouth the same way, are moving)
+static void SqMoved(int sq, float now)
+{
+	SqMoveAt(sq) = now;
+	if (sq < 0 || size_t(sq) >= s_squeezes.size() || s_squeezes[sq].pts.size() < 2)
+		return;
+	const Squeeze &q = s_squeezes[sq];
+	for (size_t k = 0; k < s_squeezes.size(); k++)
+	{
+		const Squeeze &q2 = s_squeezes[k];
+		if (int(k) != sq && q2.pts.size() >= 2 && (q2.pts[0] - q.pts[0]).Make2D().IsLengthLessThan(24.0f)
+			&& DotProduct((q2.pts.back() - q2.pts[0]).Make2D(), (q.pts.back() - q.pts[0]).Make2D()) > 0.0f)
+			s_sqMoveAt[k] = now;
+	}
+}
 struct PushLink { int from, to; Vector at, land; };	// a push that throws you from one floor onto another (walked into at at)
 static std::vector<PushLink> s_pushes;
 struct LadderLink { int from, to; Vector foot, top, lo, hi; };	// (Death Race) a func_ladder the nav has no ladder for: foot area to top area
@@ -14175,6 +14204,8 @@ void CCSBot::LsDrPathTick()
 					if (!at)
 						break;
 					r.sqAt++;
+					if (LsDraceOn())
+						SqMoved(sq, now);
 				}
 				// (one at a time down a lane: one further along it, close, goes first - two in a lane push each other
 				// into the crates)
@@ -14304,7 +14335,12 @@ void CCSBot::LsDrPathTick()
 					if (r.laneHeldSince <= 0.0f || now - r.laneHeldAt > 0.6f)
 						r.laneHeldSince = now;
 					r.laneHeldAt = now;
-					if (now - r.laneHeldSince > 4.0f + 3.0f * float(idx % 3))
+					// (Death Race: only a knot - nobody gone on along the lane for 3 s. Broken out of a queue that moves, several at a time went for
+					// simple's first gap together with 16 runners and stood there two abreast; drtest3 4096 off with the shared mouth)
+					bool knot = !LsDraceOn() || Dr3Off(4096) || now - SqMoveAt(sq) > 3.0f;
+					if (!knot)
+						r.laneHeldSince = Q_max(r.laneHeldSince, now - (4.0f + 3.0f * float(idx % 3)));	// (its turn to shoulder through comes as the knot forms)
+					if (knot && now - r.laneHeldSince > 4.0f + 3.0f * float(idx % 3))
 					{
 						queue = false;
 						if (now - r.laneHeldSince > 6.0f + 3.0f * float(idx % 3))
