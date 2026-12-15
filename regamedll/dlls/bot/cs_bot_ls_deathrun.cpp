@@ -18727,7 +18727,10 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						float feet0 = bot->pev->origin.z - HalfHumanHeight;
 						float dzl = r.landing.z - feet0;
 						float disc0 = 268.3f * 268.3f - 1600.0f * dzl;
-						if (toHit > toLand + 8.0f && toLand > 24.0f && disc0 > 0.0f)
+						// (a landing close in under a high lip too - seaside's 416 ledge drops 127 to a landing 20 out: at 150-216 u/s the flight came
+						// down 150 past it "in something", the cap never set (it wanted 24 out), and the runner came back at a run again and again, three
+						// real stucks in F9)
+						if (toHit > toLand + 8.0f && toLand > 4.0f && disc0 > 0.0f)
 						{
 							float tAir0 = (268.3f + sqrtf(disc0)) / 800.0f;
 							r.capPace = Q_max(70.0f, Q_min(240.0f, (toLand + 8.0f) / tAir0));
