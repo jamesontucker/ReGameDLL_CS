@@ -1165,7 +1165,8 @@ void CCSBot::LsBuyEco()
 {
 	CBasePlayerItem *pPistol = m_rgpPlayerItems[PISTOL_SLOT];
 	bool stockPistol = !pPistol || pPistol->m_iId == WEAPON_GLOCK18 || pPistol->m_iId == WEAPON_USP;
-	if (TheCSBots()->AllowPistols() && stockPistol && m_iAccount >= 1400 && LsTrait(46) < (LsMatch() ? 0.25f : 0.45f))
+	// (a custom pistol the mode sells, if it's to this bot's taste, in the Deagle's place: cs_bot_ls_weapons.cpp)
+	if (TheCSBots()->AllowPistols() && stockPistol && m_iAccount >= 1400 && LsTrait(46) < (LsMatch() ? 0.25f : 0.45f) && !LsBuyCustomPistol(m_iAccount - 700))
 		ClientCommand("deagle");
 	if (TheCSBots()->AllowPistols() && LsAmmoMinded(this))
 		ClientCommand("secammo");
@@ -1589,6 +1590,9 @@ bool CCSBot::LsBuyPistolRound()
 			ClientCommand("secammo");
 		return false;					// the usual: a vest
 	}
+	// a custom pistol the mode sells, if it's to this bot's taste, instead of a stock one (cs_bot_ls_weapons.cpp)
+	if (TheCSBots()->AllowPistols() && LsBuyCustomPistol(m_iAccount))
+		return true;
 	// (buys it can pay for: cs_bot_ls_tactics.cpp)
 	if (cv_bot_ls_pistol_buy.value > 0.0f)
 	{
