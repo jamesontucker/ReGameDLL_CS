@@ -12352,6 +12352,11 @@ int CCSBot::LsDraceRunTick()
 						// big room wall stood shut five minutes with two runners waiting at it)
 						if (o.sacrificeUntil > RoundStart() && o.sacrificeUntil > now - 30.0f)	// (again after half a minute: once each, six runners at toronto's maze all came back and nobody was left to go)
 							continue;
+						// (Death Race: only one standing at a wall now, its own wall wait running - only that wait starts its walk in. A runner held
+						// in the lane on the way kept the wall's wait counting and was picked, and never went: toronto's big room wall (#106) stood
+						// shut the round out twice, everyone picking the runner in the lane behind them, F9a201/F9; drtest3 1073741824 off)
+						if (LsDraceOn() && !Dr3Off(1073741824) && now - o.wallSeenAt > 1.5f)
+							continue;
 						// (one waiting at the wall's mouth, on its floor, first: from there the walk in reaches the crate - jailbreak_b2's pick
 						// on the flight below the landing never got to it. One further off walks there along the course, picked only when
 						// nobody waits at the mouth: toronto's lane queue stands far from its big room's wall)
@@ -12372,6 +12377,25 @@ int CCSBot::LsDraceRunTick()
 						// front of it; it stood there till its time ran out, and the next pick was the back one again. At one wall "out of
 						// the race anyway" means nothing - they're all stopped there)
 						float behindBy = DraceToEnd(p);
+						// (Death Race: the front is the one nearest the wall's crates themselves, not the one furthest along the course - at
+						// toronto's big room wall (#106) the lane's area reads further along than the corner by the crate where the first
+						// waiters stand, the pick was the runner in the lane behind them, it never got past their bodies, and every round
+						// there that stalled ran out of time, F9; drtest3 1073741824 off)
+						if (LsDraceOn() && !Dr3Off(1073741824))
+						{
+							float near = 1e9f;
+							for (int cc : s_crateLinks[link].crates)
+							{
+								if (LsDraceCrateKind(cc) != LSC_DEATH || !LsDraceCrateLive(cc))
+									continue;
+								Vector lo, hi;
+								LsDraceCrateBox(cc, &lo, &hi);
+								float ox = Q_max(0.0f, Q_max(lo.x - p->pev->origin.x, p->pev->origin.x - hi.x)), oy = Q_max(0.0f, Q_max(lo.y - p->pev->origin.y, p->pev->origin.y - hi.y));
+								near = Q_min(near, sqrtf(ox * ox + oy * oy));
+							}
+							if (near < 1e8f)
+								behindBy = near;
+						}
 						int key = (farMouth ? 1000000000 : 0) + (LsDraceOn() ? int(Q_max(0.0f, behindBy) / 24.0f) : int(-Q_max(0.0f, behindBy) / 50.0f)) * 100000 + LsDracePicks(c) * 10000 + int(p->pev->health) * 10 + (c * 131 + seed * 17) % 10;
 						if (key < pickKey)
 						{
