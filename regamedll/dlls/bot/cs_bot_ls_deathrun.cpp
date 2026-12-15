@@ -13350,6 +13350,10 @@ static bool DraceBlastByDrop(const Vector &mid)
 			Vector n;
 			if (!GroundBelow(q, 200.0f, &z, &n) || DeadlyAt(s_hurts, Vector(q.x, q.y, z)))
 				return true;
+			// (or a drop down onto death crates: toronto's start walkway stands 56 over the lane's crates #40/#41 - an HE from its lip at the
+			// wall below threw the thrower off onto #40, F9 on a204; drtest3 1073741824 off)
+			if (!Dr3Off(1073741824) && z < p->pev->origin.z - HalfHumanHeight - 24.0f && LsDraceNearDeath(Vector(q.x, q.y, z), 8.0f))
+				return true;
 		}
 	}
 	return false;
