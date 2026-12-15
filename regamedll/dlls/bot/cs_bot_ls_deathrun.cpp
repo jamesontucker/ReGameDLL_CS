@@ -464,7 +464,7 @@ static bool DraceOnTouchFloor(float x, float y, float z, float pad)
 // crosses rotten boards: slowly. Here, ahead along the move and the keys)
 static bool DraceTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
 {
-	if (!LsDraceOn() || !(bot->pev->flags & FL_ONGROUND))
+	if (!LsDraceOn() || Dr2Off(67108864) || !(bot->pev->flags & FL_ONGROUND))
 		return false;
 	const std::vector<int> &tf = DraceTouchFloors();
 	if (tf.empty())
