@@ -1115,9 +1115,14 @@ static void EdgeJumps(const Vector &p0, const std::function<bool(const Vector &)
 // A gap link's jump as the edge search finds it, where the jump the areas' edges give isn't made at any pace: from the lip of a
 // small floor, at a slant round what stands in the way (deathrun_death's block onto the ledge past the crusher's foot). Worked
 // out once a link and nav; none: the areas' own jump, as before
-struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; bool tuck; };
+struct LinkJump { int from, to; bool has; Vector takeoff, land; Vector2D d; float pace; bool tuck; float retryAt = 0.0f; };	// (retryAt: Death Race, a "none"
+// found while a door by the link stood shut - looked at again from then on)
 static std::vector<LinkJump> s_linkJumps;	// the runtime's answer per link (its own jump's check, then the edge search's)
 static std::vector<LinkJump> s_edgeDone;	// the edge search's per link, done ahead or asked for
+// (Death Race: the gap links with no jump at all - neither the areas' own made at any pace nor one the edge search found: dear in the
+// path, LsDrLinkCost (with LinkJumpRisk; drtest3 4194304 off both). Left as they were, the runtime armed the areas' edges anyway and runners
+// went off at a jump nobody makes)
+static std::set<std::pair<int, int>> s_noJump;
 static int s_linkJumpsFor = -1;
 
 // (the edge search a piece at a time, never inside a bot's think: LsDrLinkStep runs it under a frame budget - the links runners
@@ -1135,6 +1140,7 @@ struct LinkJob
 	bool spotsMade = false;
 	std::vector<LinkSpot> spots;
 	int spot = 0, dir = 0, pace = -1;	// (pace -1: that way not looked along yet)
+	std::vector<LinkSpot> looked;	// (Death Race: this pass's spots and the ways out of them looked along already, from any seed)
 	bool runup = false;
 	LinkJump lj;
 	double ms = 0.0;
@@ -1163,6 +1169,7 @@ static void LinkCacheFresh()
 		return;
 	s_linkJumps.clear();
 	s_edgeDone.clear();
+	s_noJump.clear();
 	s_linkJobs.clear();
 	s_linkAhead.clear();
 	s_linkAheadNext = 0;
@@ -1186,6 +1193,44 @@ static LinkJob *FindJob(int from, int to)
 	return nullptr;
 }
 
+// (Death Race: how near a link's known jump - the edge search's or a hurt hop's, exact from its lip - is to the most a running jump
+// carries at a run (250, its lip reach, its tuck): the path's extra for a jump with little to spare. A person takes the easy jump
+// when there is one - seaside's finish dock: from its root the edge search's jump to the platform is 184 (21 to spare), and V2/W1's
+// runners who took it came down short in the 100-damage water; from the dock's end it's 100)
+static float LinkJumpRisk(const CNavArea *A, const CNavArea *B, bool overDeath)
+{
+	const LinkJump *l = FindLink(s_linkJumps, A->GetID(), B->GetID());
+	if (!l || !l->has)
+	{
+		const LinkJump *e = FindLink(s_edgeDone, A->GetID(), B->GetID());
+		if (e && e->has)
+			l = e;
+	}
+	float len, dz;
+	if (l && l->has)
+	{
+		len = (l->land - l->takeoff).Make2D().Length();
+		dz = l->land.z - l->takeoff.z - (l->tuck ? 18.0f : 0.0f);
+	}
+	else if (overDeath)
+	{
+		// (not worked out yet, or the areas' own: from the areas' nearest points, tucked - over a hurt or a hole only; a jump onto floor
+		// below risks nothing much. seaside's dock root has a dozen gap links to the platform 200 on, most never searched before a
+		// runner took one, W2)
+		Vector bc = *B->GetCenter(), pa, pb;
+		A->GetClosestPointOnArea(&bc, &pa);
+		B->GetClosestPointOnArea(&pa, &pb);
+		len = (pb - pa).Make2D().Length();
+		dz = pb.z - pa.z - 18.0f;
+	}
+	else
+		return 0.0f;
+	float disc = 268.3f * 268.3f - 1600.0f * dz;
+	float reach = disc > 0.0f ? 250.0f * (268.3f + sqrtf(disc)) / 800.0f + 22.0f : 0.0f;
+	float spare = reach - len;
+	return spare < 60.0f ? Q_min(5000.0f, 3.0f * (60.0f - spare) * (60.0f - spare)) : 0.0f;
+}
+
 // The jump the areas' own edges give, at any pace (cheap: six jump checks) - made, no edge search wanted
 static bool LinkOwnJump(const CNavArea *A, const CNavArea *B, const Vector &takeoff, const Vector2D &d, float *paceMade = nullptr)
 {
@@ -1204,6 +1249,17 @@ static bool LinkOwnJump(const CNavArea *A, const CNavArea *B, const Vector &take
 			Vector c;
 			B->GetClosestPointOnArea(&l2, &c);
 			if (l2.z < c.z - StepHeight)
+				made = false;
+		}
+		// (Death Race: a landing on the far area, or floor at its height just short of it - not on a floor on the way. seaside's finish
+		// dock: area 2354 at the dock's root has a gap link to the platform (1223) 200 on, and a hop at 130 from its edge came down on the
+		// dock's own planks 48 on - "made", so the runtime armed a 224 jump at walking pace from the dock's root; the runners hopped onto
+		// the planks, walked on at the platform and off the dock's end into the 100-damage water, most of V2's other deaths)
+		if (made && LsDraceOn())
+		{
+			Vector at = l2 + Vector(0, 0, 8.0f), c;
+			B->GetClosestPointOnArea(&l2, &c);
+			if (TheNavAreaGrid.GetNavArea(&at) != B && !((l2 - c).Make2D().IsLengthLessThan(40.0f) && Q_fabs(l2.z - c.z) < StepHeight))
 				made = false;
 		}
 		if (made)
@@ -1255,6 +1311,20 @@ static bool LinkAccept(const LinkJob &j, const Vector &land)
 	return (land - c).Make2D().IsLengthLessThan(40.0f) && Q_fabs(land.z - c.z) < StepHeight;
 }
 
+// (Death Race: a door - func_door or func_door_rotating - not open all the way within 64 of the box round the two areas)
+static bool DraceDoorShutBy(const CNavArea *A, const CNavArea *B)
+{
+	const Extent *ea = A->GetExtent(), *eb = B->GetExtent();
+	Vector lo(Q_min(ea->lo.x, eb->lo.x) - 64.0f, Q_min(ea->lo.y, eb->lo.y) - 64.0f, Q_min(Q_min(ea->lo.z, ea->hi.z), Q_min(eb->lo.z, eb->hi.z)) - 64.0f);
+	Vector hi(Q_max(ea->hi.x, eb->hi.x) + 64.0f, Q_max(ea->hi.y, eb->hi.y) + 64.0f, Q_max(Q_max(ea->lo.z, ea->hi.z), Q_max(eb->lo.z, eb->hi.z)) + 128.0f);
+	for (const char *cls : { "func_door", "func_door_rotating" })
+		for (CBaseEntity *pD = nullptr; (pD = UTIL_FindEntityByClassname(pD, cls)) != nullptr;)
+			if (static_cast<CBaseToggle *>(pD)->m_toggle_state != TS_AT_TOP && pD->pev->absmax.x >= lo.x && pD->pev->absmin.x <= hi.x
+				&& pD->pev->absmax.y >= lo.y && pD->pev->absmin.y <= hi.y && pD->pev->absmax.z >= lo.z && pD->pev->absmin.z <= hi.z)
+				return true;
+	return false;
+}
+
 static void LinkJobFinish(LinkJob &j)
 {
 	j.stage = 2;
@@ -1266,7 +1336,14 @@ static void LinkJobFinish(LinkJob &j)
 		CONSOLE_ECHO("Loner-Strike: deathrun link #%d -> #%d: %s %.0f %.0f %.0f -> %.0f %.0f %.0f pace %.0f%s (edge search %.0f ms over %d frames, %.1f s)\n",
 			j.lj.from, j.lj.to, j.lj.has ? "edge jump" : "no edge jump either", j.lj.takeoff.x, j.lj.takeoff.y, j.lj.takeoff.z,
 			j.lj.land.x, j.lj.land.y, j.lj.land.z, j.lj.pace, j.lj.tuck ? " tucked" : "", j.ms, j.frames, gpGlobals->time - j.startedAt);
+	// (Death Race: no jump found while a door by the link is shut - its arc may meet the door, not the jump: seaside's start, the links out
+	// through its start door were searched during the 15 s countdown and came out "none" for the rest of the map once the search ran fast,
+	// W2. Looked at again 5 s on, and no dear "no jump" in the path meanwhile)
+	if (!j.lj.has && LsDraceOn() && DraceDoorShutBy(j.A, j.B))
+		j.lj.retryAt = gpGlobals->time + 5.0f;
 	s_edgeDone.push_back(j.lj);
+	if (!j.lj.has && j.lj.retryAt <= 0.0f)
+		s_noJump.insert(std::make_pair(j.lj.from, j.lj.to));
 }
 
 // (the end of a seed: the next one, the next pass, or done - the nearest four seeds all looked at for the shortest: starwars'
@@ -1287,6 +1364,7 @@ static void LinkSeedDone(LinkJob &j)
 	{
 		j.seed = 0;
 		j.seedsTried = 0;
+		j.looked.clear();
 		return;
 	}
 	LinkJobFinish(j);
@@ -1411,6 +1489,31 @@ static void LinkJobPiece(LinkJob &j)
 					j.spots.push_back(LinkSpot{ t, dirs });
 			}
 		}
+		// (Death Race: a spot another seed's walk out already gave, the ways out of it already looked along not again - the same spot, way
+		// and pace come to the same jump; seaside's many small areas had its edge searches at 5-10 s of the server's time, runners "sizing up
+		// the jump" 15 s at a time, W1)
+		if (LsDraceOn() && !Dr3Off(8388608))
+		{
+			std::vector<LinkSpot> fresh;
+			for (LinkSpot sp : j.spots)
+			{
+				bool seen = false;
+				for (LinkSpot &lk : j.looked)
+					if ((lk.t - sp.t).Make2D().IsLengthLessThan(2.0f) && Q_fabs(lk.t.z - sp.t.z) < 1.0f)
+					{
+						unsigned int had = lk.dirs;
+						lk.dirs |= sp.dirs;
+						sp.dirs &= ~had;
+						seen = true;
+						break;
+					}
+				if (!seen)
+					j.looked.push_back(sp);
+				if (sp.dirs)
+					fresh.push_back(sp);
+			}
+			j.spots.swap(fresh);
+		}
 		j.spotsMade = true;
 		j.spot = 0;
 		j.dir = 0;
@@ -1449,6 +1552,26 @@ static void LinkJobPiece(LinkJob &j)
 	Vector2D d(cosf(b), sinf(b));
 	if (j.pace < 0)
 	{
+		// (Death Race: a way whose jumps can't come down on the far area or within 40 of it - the landings looked at lie 24-225 along it:
+		// on, unlooked; most of the 32 ways out of a spot point away from it; drtest3 8388608 off, with the spots below)
+		if (LsDraceOn() && !Dr3Off(8388608))
+		{
+			const Extent *eb = B->GetExtent();
+			bool near = false;
+			for (float L = 24.0f; L <= 9.0f * GenerationStepSize + 8.1f && !near; L += 8.0f)
+			{
+				float px = sp.t.x + d.x * L, py = sp.t.y + d.y * L;
+				float ox = Q_max(0.0f, Q_max(eb->lo.x - px, px - eb->hi.x)), oy = Q_max(0.0f, Q_max(eb->lo.y - py, py - eb->hi.y));
+				near = ox * ox + oy * oy < 48.0f * 48.0f;
+			}
+			if (!near)
+			{
+				j.dir++;
+				s_lipReach = false;
+				s_arcPad = 0.0f;
+				return;
+			}
+		}
 		// (a way with no landing along it at all: on; else its run-up, then the paces)
 		if (!AnyLandingAlong(sp.t, d))
 			j.dir++;
@@ -1519,7 +1642,14 @@ static const LinkJump *LsDrLinkJump(const CNavArea *A, const CNavArea *B, const 
 	if (pending)
 		*pending = false;
 	if (const LinkJump *l = FindLink(s_linkJumps, A->GetID(), B->GetID()))
-		return l->has ? l : nullptr;
+	{
+		if (!(l->retryAt > 0.0f && gpGlobals->time > l->retryAt))
+			return l->has ? l : nullptr;
+		// (a "none" found while a door by it was shut: looked at again)
+		auto same = [&](const LinkJump &x) { return x.from == A->GetID() && x.to == B->GetID(); };
+		s_linkJumps.erase(std::remove_if(s_linkJumps.begin(), s_linkJumps.end(), same), s_linkJumps.end());
+		s_edgeDone.erase(std::remove_if(s_edgeDone.begin(), s_edgeDone.end(), same), s_edgeDone.end());
+	}
 	s_learnHurts = hurts;
 	LinkJump lj;
 	lj.from = A->GetID();
@@ -9174,11 +9304,16 @@ static float LsDrLinkCostBase(const CNavArea *area, const CNavArea *fromArea)
 	// across its pool read as a 275 jump over no floor, and no way)
 	if (LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapTooFar(fromArea, area))
 		return -1.0f;
+	// (Death Race: no jump makes it - neither the areas' own nor the edge search's: only with no other way. seaside's finish dock root
+	// 2354 -> the platform 1223, 200 on past the dock's planks: the way is along the planks to the dock's end and the jump from there)
+	int noJump = (LsDraceOn() && !Dr3Off(4194304) && !LsDrLaneLink(fromArea, area) && s_noJump.count(std::make_pair(fromArea->GetID(), area->GetID()))) ? 1 : 0;
 	// (Death Race: a jump over a pit or a hurt is a risk a person takes only when there's no way round - toronto's corner jump from its
 	// top walkway into the big room's middle column, over the 700-deep pit, beat the walk round its end; five died on it in M1)
-	if (LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapOverDeath(fromArea, area))
-		return 1500.0f + 250.0f + 2.0f * sep + DraceClimbExtra(fromArea, area);
-	return 250.0f + 2.0f * sep + DraceClimbExtra(fromArea, area);
+	bool overDeath = LsDraceOn() && !LsDrLaneLink(fromArea, area) && DraceGapOverDeath(fromArea, area);
+	float risk = LsDraceOn() && !Dr3Off(4194304) && !LsDrLaneLink(fromArea, area) ? LinkJumpRisk(fromArea, area, overDeath) : 0.0f;
+	if (overDeath)
+		return 1500.0f + 250.0f + 2.0f * sep + DraceClimbExtra(fromArea, area) + noJump * DRACE_WALL_COST + risk;
+	return 250.0f + 2.0f * sep + DraceClimbExtra(fromArea, area) + noJump * DRACE_WALL_COST + risk;
 }
 
 float LsDrAreaCost(const CNavArea *area)
@@ -16318,7 +16453,11 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 		if (below && !burns && !offPath && !DeadlyAt(s_hurts, Vector(q.x, q.y, z2)) && bot->pev->origin.z - HalfHumanHeight - z2 < (LsDraceOn() ? 210.0f : 200.0f))	// (Death Race: no fall damage under 210, b163)
 			continue;	// (a drop onto floor that holds: as before)
 		// (Death Race: a drop into deep water hurts nothing - abo's ledge over its pool held every runner at its edge)
-		if (below && !burns && LsDraceOn())
+		// (not water a hurt fills: seaside's sea is a func_water with a 100-damage trigger_hurt through it - runners in a crate fight on its
+		// finish dock, the gap drive off, strafed off the dock's end "into deep water" unheld and died, a third of W1's dock deaths;
+		// drtest3 33554432 off)
+		bool hurtWater = LsDraceOn() && !Dr3Off(33554432) && below && DeadlyAt(s_hurts, Vector(q.x, q.y, z2));
+		if (below && !burns && LsDraceOn() && !hurtWater)
 		{
 			int deep = 0;
 			for (float wz = z2 + 8.0f; wz < bot->pev->origin.z - HalfHumanHeight; wz += 16.0f)
@@ -16357,6 +16496,28 @@ static void LsDrEdgeGuard(CBasePlayer *bot, float *forward, float *strafe, unsig
 				rg.guardOffUntil = t + 3.0f;
 				rg.guardRepaths = 0;
 				return;
+			}
+		}
+		// (Death Race: held at the same lip 4 s with no jump armed - the way on goes over this edge with nothing to jump to: the next area
+		// out of its paths a while and a new path; never let go. seaside's runners stood "held at an edge" with the stock jump let go
+		// again and again after a hop came down on the floor beside its landing (1514 -1406) and on the dock's planks, 10 s and more, W1;
+		// still held this frame; drtest3 2097152 off)
+		if (LsDraceOn() && !Dr3Off(2097152))
+		{
+			Runner &rg = s_run[bot->entindex()];
+			float t = gpGlobals->time;
+			if (t - rg.guardSeenAt > 1.0f || (bot->pev->origin.Make2D() - rg.guardAt).IsLengthGreaterThan(32.0f))
+			{
+				rg.guardSince = t;
+				rg.guardAt = bot->pev->origin.Make2D();
+			}
+			rg.guardSeenAt = t;
+			if (!(rg.gapArmed && t - rg.armedAt < 1.0f) && t - rg.guardSince > 4.0f && static_cast<CCSBot *>(bot)->GetLastKnownArea())
+			{
+				rg.guardSince = t;
+				static_cast<CCSBot *>(bot)->LsDrAvoidAhead();
+				if (cv_bot_ls_trace.value > 0.0f)
+					static_cast<CCSBot *>(bot)->LsTraceNote("drace: held at an edge 4 s with no jump: another way");
 			}
 		}
 		// (a stray jump that way that does land - floor under where its pace carries the body, not deadly - goes: a stock jump over a
@@ -18008,6 +18169,44 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 			wish = (r.landing.Make2D() - o);
 			float len = wish.Length();
 			wish = len > 1.0f ? wish / len : r.gapDir;
+			// (Death Race: off a long lip onto a wide floor, straight out from where it is - the jump's line moved over to the runner, when
+			// the floor straight ahead at the landing's height is as good a landing: no death crate, no hurt, floor past it too. seaside's
+			// ledge at 416 2400-2600 drops 126 onto the beach; a runner that came to the lip 54 north of the line ran at the landing on a
+			// slant along the lip, its jump judged "in something" (the wall south), backed off and came again, 10 s and more, W1; drtest3
+			// 16777216 off)
+			bool straightOut = false;
+			if (LsDraceOn() && !Dr3Off(16777216) && !r.climb && !r.slimeJump && !r.hurdle && r.sqLink < 0 && !r.tele)
+			{
+				Vector2D rel = o - r.landing.Make2D();
+				float lat = rel.x * r.gapDir.y - rel.y * r.gapDir.x, alongL = DotProduct(r.landing.Make2D() - o, r.gapDir);
+				if (Q_fabs(lat) > 8.0f && Q_fabs(lat) < 96.0f && alongL > 16.0f)
+				{
+					bool wide = true;
+					for (float extra : { 0.0f, 40.0f })
+					{
+						Vector2D q = o + r.gapDir * (alongL + extra);
+						float gz;
+						Vector gn;
+						wide = wide && GroundBelow(Vector(q.x, q.y, r.landing.z + 24.0f), 48.0f, &gz, &gn) && gn.z >= 0.7f && Q_fabs(gz - r.landing.z) < StepHeight
+							&& !DeadlyAt(s_hurts, Vector(q.x, q.y, gz)) && !LsDraceNearDeath(Vector(q.x, q.y, gz), 48.0f);
+						Vector2D ql = r.landing.Make2D() + r.gapDir * extra;
+						wide = wide && GroundBelow(Vector(ql.x, ql.y, r.landing.z + 24.0f), 48.0f, &gz, &gn) && Q_fabs(gz - r.landing.z) < StepHeight && !DeadlyAt(s_hurts, Vector(ql.x, ql.y, gz));
+					}
+					// (and floor all the way across from the line to there at the landing's height: the same floor, not a ledge beside it)
+					for (float t = 0.0f; t <= 1.0f && wide; t += 0.125f)
+					{
+						Vector2D q = r.landing.Make2D() + (o + r.gapDir * alongL - r.landing.Make2D()) * t;
+						float gz;
+						Vector gn;
+						wide = GroundBelow(Vector(q.x, q.y, r.landing.z + 24.0f), 48.0f, &gz, &gn) && Q_fabs(gz - r.landing.z) < StepHeight && !DeadlyAt(s_hurts, Vector(q.x, q.y, gz));
+					}
+					if (wide)
+					{
+						wish = r.gapDir;
+						straightOut = true;
+					}
+				}
+			}
 			// (onto the jump's own line while there's room before the edge, as a person squares up: come in on a slant from a
 			// wide floor - deathrun_death's start, its spawn far off to the side of the narrow takeoff strip - the speed along
 			// the jump fell short of the pace, the runner held off at the strip's edge and ran on off the floor beyond it, or
@@ -18018,7 +18217,7 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 				float toEdgeNow = r.edge - DotProduct(o, r.gapDir);
 				// (an edge jump's line to within 3: deathrun_death's jump past resting crusher 2 has a hand's width either side, and
 				// runners 5 units off it took off into the crusher's corner; drtest2 16 off)
-				if (Q_fabs(lat) > (r.tightLine ? 3.0f : 16.0f) && toEdgeNow > (r.tightLine ? 8.0f : 24.0f) && !r.climb)
+				if (Q_fabs(lat) > (r.tightLine ? 3.0f : 16.0f) && toEdgeNow > (r.tightLine ? 8.0f : 24.0f) && !r.climb && !straightOut)
 				{
 					float ahead = DotProduct(o, r.gapDir) + Q_min(48.0f, Q_max(r.tightLine ? 4.0f : 0.0f, toEdgeNow - 16.0f));
 					Vector2D onLine = r.landing.Make2D() + r.gapDir * (ahead - DotProduct(r.landing.Make2D(), r.gapDir));
