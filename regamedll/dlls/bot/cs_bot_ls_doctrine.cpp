@@ -13,6 +13,11 @@
 *                    256 CT collapse / fall-back   512 exit-kill saves
 *                   1024 fake-defuse tap       2048 retake vs eco
 *                   4096 retake split by ways in   8192 retake regroup
+*                  16384 exit-kill spots (real ones)   32768 retake vs eco: two angles, then wallbang
+*                  65536 fake-defuse gate (skill, personality, not every round)
+*                 131072 timed split / one-lane smoke + flash   262144 dust2 B retake call
+*                    (16384-262144: the era demos' retakes and saves, from cs_bot_ls_retake_data.h - see the section
+*                    at the end of this file)
 *                    (A/B 2026-12-10: all four together made the CTs worse, T win 70% -> 77% over 120 rounds with
 *                    no plans; split to find which)
 *
@@ -71,8 +76,13 @@
 
 // (default: every switch that passed its own A/B and the combined one - dust2, no plans, $800, 120 rounds an arm,
 // T win: combined 12221 68% vs 72% off; left out: 2 T post-plant (T -6), 64 early wallbang (CT -6), 4096 retake
-// split (CT -12))
-cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "12221", FCVAR_SERVER, 0.0f, nullptr };
+// split (CT -12). 2026-12-13/14, the demos' retakes (vs 12221, same protocol, controls pooled: dust2 2 arms, inferno 3,
+// nuke 3, train 1; CT side, round wins): in 16384 exit-kill spots (dust2 +0.5, nuke +1.6; inferno -5.4 over 240 r so
+// inferno has no spots in the table and keeps 512's), 32768 retake vs eco (dust2 +3.9, inferno +0.7, nuke +0.7), 131072
+// timed split (dust2 -0.4 over 240 r, inferno -1.9, nuke +1.6, train +3.3); all three together (192445): dust2 +4.8,
+// inferno +6.2, nuke -2.6 over 240 r. Left out: 65536 fake-defuse gate (inferno -10.7 over 240 r - noise, it touched 4
+// rounds - but over the line), 262144 dust2 B call (dust2 -5.3 over 240 r))
+cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "192445", FCVAR_SERVER, 0.0f, nullptr };
 
 void LsDoctrineRegister()
 {
@@ -185,6 +195,11 @@ struct LsDocTeam
 	bool groupGo = false;
 };
 static LsDocTeam s_docTeam[2];
+
+static bool LsRtControls(CCSBot *me);		// (the retake section at the end of this file)
+static float LsRtFakeOdds(CCSBot *me);
+static void LsRtFaked(CCSBot *me);
+static void LsRtLog(CBasePlayer *who, const char *what, const char *fmt, ...);
 
 static LsDocTeam &LsDocTeamOf(int team)
 {
@@ -574,6 +589,7 @@ void CCSBot::LsDoctrineTick()
 		LsDocFakeDefuse();
 		LsDocRetakeSplit();
 		LsDocRetakeGroup();
+		LsRtTick();
 	}
 }
 
@@ -662,6 +678,8 @@ bool CCSBot::LsDoctrineNades()
 		return false;
 	if (LsDoctrineOn(LSD_INFOHE) && !TheCSBots()->IsBombPlanted() && LsHasNade(WEAPON_HEGRENADE) && LsDocInfoHe())
 		return true;
+	if (m_iTeam == CT && TheCSBots()->IsBombPlanted() && LsDoctrineOn(LSD_ECORETAKE | LSD_SPLITSYNC | LSD_D2BCALL) && LsRtNades())
+		return true;
 	if (m_iTeam == CT && TheCSBots()->IsBombPlanted() && LsDoctrineOn(LSD_RETAKEECO | LSD_RETAKESPLIT | LSD_RETAKEGROUP) && LsDocRetakeNades())
 		return true;
 	return false;
@@ -679,7 +697,8 @@ bool CCSBot::LsDocRetakeNades()
 	float dist = float((bomb - pev->origin).Length());
 
 	// against an eco: HEs onto the bomb, where they sit, before going in - one after another, from each way in
-	if (!d.retakeHe && LsHasNade(WEAPON_HEGRENADE) && LsDoctrineNoSave(this) && dist > 450.0f && dist < 1300.0f && now - t.retakeHeAt > 1.5f)
+	// (switch 32768's two angles instead, when on)
+	if (!d.retakeHe && !LsDoctrineOn(LSD_ECORETAKE) && LsHasNade(WEAPON_HEGRENADE) && LsDoctrineNoSave(this) && dist > 450.0f && dist < 1300.0f && now - t.retakeHeAt > 1.5f)
 	{
 		d.retakeHe = true;
 		Vector toMe = pev->origin - bomb;
@@ -694,12 +713,15 @@ bool CCSBot::LsDocRetakeNades()
 				m_lsNadeBurst = burst;
 				LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(1.0f, 2.0f));
 				LsTraceNote("doctrine: retake vs eco, an HE onto the bomb first");
+				LsRtLog(this, "ecohe_old", nullptr);
 				return true;
 			}
 		}
 	}
 
 	// the regroup's go: its flash in first
+	if (d.groupFlash && LsRtControls(this))
+		d.groupFlash = false;
 	if (d.groupFlash)
 	{
 		d.groupFlash = false;
@@ -1219,6 +1241,9 @@ void CCSBot::LsDocCollapse()
 // without crossing the site; each saver another one. True: that's where it saves (false: the usual save)
 bool CCSBot::LsDoctrineExitKill()
 {
+	// (16384: a real save spot of the site first)
+	if (LsDoctrineOn(LSD_EXITSPOTS) && LsRtExit())
+		return true;
 	if (!LsDoctrineOn(LSD_EXITKILL))
 		return false;
 	LsDocBot &d = LsDocOf(this);
@@ -1272,6 +1297,7 @@ bool CCSBot::LsDoctrineExitKill()
 		t.exitSavers++;
 		Hide(area, LsTimeLeft() + 30.0f, 350.0f, true);
 		LsWhy("doctrine: saving on the Ts' way out (exit kill)");
+		LsRtLog(this, "exit_old", "at=%.0f,%.0f", d.exitSpot.x, d.exitSpot.y);
 		return true;
 	}
 	return false;
@@ -1312,18 +1338,27 @@ void CCSBot::LsDocFakeDefuse()
 	if (GetFriendsRemaining() > 0 || GetEnemiesRemaining() == 0 || IsEnemyVisible() || GetTimeSinceLastSawEnemy() < 3.0f
 		|| TheCSBots()->GetBombTimeLeft() < (m_bHasDefuser ? 5.0f : 10.0f) + 10.0f)
 		return;
-	if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.75f : 0.2f + 0.5f * LsSkill()))
+	// (65536: only one who knows the trick, by who he is, not round after round)
+	bool gated = LsDoctrineOn(LSD_FAKEGATE);
+	float odds = gated ? LsRtFakeOdds(this) : (LsMatch() ? 0.75f : 0.2f + 0.5f * LsSkill());
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= odds)
+	{
+		LsRtLog(this, "fake_skip", "odds=%.2f gate=%d ts=%d", odds, int(gated), GetEnemiesRemaining());
 		return;
+	}
 	d.fake = 1;
 	d.fakeAt = now;
 	d.fakeFor = RANDOM_FLOAT(0.4f, 0.8f);
+	LsRtFaked(this);
 	LsTraceNote("doctrine: fake defuse tap");
+	LsRtLog(this, "fake_tap", "odds=%.2f gate=%d ts=%d skill=%.2f", odds, int(gated), GetEnemiesRemaining(), LsSkill());
 }
 
 // A retake: at the site's edge, a short wait for a second CT, then in together
 void CCSBot::LsDocRetakeGroup()
 {
-	if (!LsDoctrineOn(LSD_RETAKEGROUP) || !TheCSBots()->IsBombPlanted())
+	// (the timed split or the dust2 B call has this round's retake: it waits at the ways' stacks instead)
+	if (!LsDoctrineOn(LSD_RETAKEGROUP) || !TheCSBots()->IsBombPlanted() || LsRtSplitsHere())
 		return;
 	LsDocBot &d = LsDocOf(this);
 	bool holding = LsPuppetActive() && FStrEq(m_lsPuppet.holdTag, "ld");
@@ -1366,6 +1401,7 @@ void CCSBot::LsDocRetakeGroup()
 		{
 			d.groupWaited = true;
 			LsWhy("doctrine: retake - waiting at the site's edge for a second");
+			LsRtLog(this, "group_wait", nullptr);
 		}
 		return;
 	}
@@ -1376,4 +1412,919 @@ void CCSBot::LsDocRetakeGroup()
 	Hurry(4.0f);
 	if (d.groupWaited)
 		LsWhy("doctrine: retake - in together");
+}
+
+// ---- retakes and saves the way the era's teams played them (16384-262144) ----------------------------------------
+//
+// From the real era demos (tactics-research DEMOS-ANALYSIS, 18k rounds; tools/retake_mine.py + retake_table.py make
+// cs_bot_ls_retake_data.h): where retaking CTs came in from and stacked, where their flashes popped and smokes went,
+// where they put HEs against eco Ts, where the Ts sat after the plant, where saving CTs stood at the blast and whom they
+// shot from there. Maps without a table use what the nav says (the ways in read off it, the Ts' way out).
+//
+//  16384 exit-kill spots: a saving CT takes one of the real save spots of that site - out of the blast, reached without
+//        crossing the site, its own - and watches the way the Ts were shot from there (dust2: the AWP in T spawn on
+//        the B tunnels); else switch 512's spot
+//  32768 retake vs eco: the CTs with HEs stop just out of sight, wait a moment for a second one on another side, and put
+//        them onto the Ts' post-plant spots from both angles together, then a burst through the cover they sit
+//        behind, then in (in place of switch 2048's HE onto the bomb)
+//  65536 fake-defuse gate: switch 1024's tap only by a player who knows the trick (skill), more by the patient and
+//        tricky, hardly by rushers, and not round after round (the Ts learn it)
+// 131072 timed split: on a site with two or more ways in, the retaking CTs share the real ways out, each goes to its
+//        way's stack spot, they wait for each other (a few seconds at most, less on the clock), then go together:
+//        a flash from each way popping as they come round, a smoke on the post-plant lane now and then; a one-lane
+//        site: the lane smoked, all at the one stack, one big flash, in together
+// 262144 dust2 B call: mid through the window with a flash, spawn through B doors, at once (its own call: on with the
+//        switch even when 131072 is off)
+
+struct LsRtPt
+{
+	const char *map;
+	char site, kind;
+	int n;
+	float x, y, z;
+	const char *label;
+};
+#include "cs_bot_ls_retake_data.h"
+
+static Vector LsRtVec(const LsRtPt *p)
+{
+	return Vector(p->x, p->y, p->z);
+}
+
+// The table's site letter for each of this map's bomb sites (0: not in the table), once a map
+static char s_rtMap[64] = "";
+static char s_rtSite[CCSBotManager::MAX_ZONES];
+
+static char LsRtSiteOf(int zone)
+{
+	if (zone < 0 || zone >= CCSBotManager::MAX_ZONES || zone >= TheCSBots()->GetZoneCount())
+		return 0;
+	if (Q_strcmp(s_rtMap, STRING(gpGlobals->mapname)) != 0)
+	{
+		Q_strlcpy(s_rtMap, STRING(gpGlobals->mapname));
+		for (int z = 0; z < CCSBotManager::MAX_ZONES; z++)
+		{
+			s_rtSite[z] = 0;
+			if (z >= TheCSBots()->GetZoneCount())
+				continue;
+			const Vector &c = TheCSBots()->GetZone(z)->m_center;
+			float best = 1300.0f;
+			for (const LsRtPt &p : s_rtPts)
+			{
+				if (p.kind != 'C' || Q_stricmp(p.map, s_rtMap) != 0)
+					continue;
+				float d = float((Vector(p.x, p.y, p.z) - c).Length2D());
+				if (d < best)
+				{
+					best = d;
+					s_rtSite[z] = p.site;
+				}
+			}
+		}
+	}
+	return s_rtSite[zone];
+}
+
+// The table's points of one kind for a site, in the table's order (most rounds first)
+static int LsRtPoints(int zone, char kind, const LsRtPt **out, int max)
+{
+	char site = LsRtSiteOf(zone);
+	int n = 0;
+	if (!site)
+		return 0;
+	for (const LsRtPt &p : s_rtPts)
+	{
+		if (n < max && p.kind == kind && p.site == site && Q_stricmp(p.map, s_rtMap) == 0)
+			out[n++] = &p;
+	}
+	return n;
+}
+
+// A behavior line in the server log (the A/B counts): LS_RT <what> <who> <detail>
+static void LsRtLog(CBasePlayer *who, const char *what, const char *fmt = nullptr, ...)
+{
+	char detail[200] = "";
+	if (fmt)
+	{
+		va_list ap;
+		va_start(ap, fmt);
+		Q_vsnprintf(detail, sizeof(detail), fmt, ap);
+		va_end(ap);
+	}
+	UTIL_LogPrintf("LS_RT %s \"%s\" %s\n", what, who ? STRING(who->pev->netname) : "-", detail);
+}
+
+// What a CT has done of these this round
+struct LsRtBot
+{
+	int round = -1;
+	int exit = 0;				// exit-kill spot: 0 not looked at, 1 going there / holding it, 2 none in the table
+	Vector exitAt, exitLook;
+	bool exitThere = false, exitLooks = false;
+	float exitFrags = 0.0f;
+	int eco = 0;				// eco HEs: 0 not looked at, 1 ready (waiting for the go), 2 throw now, 3 thrown, 4 none
+	Vector ecoTarget;
+	float ecoAt = 0.0f, ecoBangFrom = 0.0f;
+	int ecoBangs = 0;
+	int way = -1;				// the timed split: its way in
+	int phase = 0;				// 0 not looked at, 1 to the stack spot, 2 there, 3 going in soon, 4 in (left to the brain), 5 no part
+	float phaseAt = 0.0f, goIn = 0.0f, moveAt = 0.0f;
+	bool flashNow = false, smokeNow = false;
+};
+static LsRtBot s_rtBot[MAX_CLIENTS + 1];
+
+static LsRtBot &LsRtOf(CBasePlayer *me)
+{
+	int i = me->entindex();
+	if (i < 0 || i > MAX_CLIENTS)
+		i = 0;
+	LsRtBot &d = s_rtBot[i];
+	if (d.round != LsRoundSerial())
+	{
+		d = LsRtBot();
+		d.round = LsRoundSerial();
+	}
+	return d;
+}
+
+// ... and the CTs as a team
+struct LsRtTeam
+{
+	int round = -1;
+	bool plantLogged = false;
+	Vector exitTaken[8];
+	int exitN = 0;
+	// eco HEs
+	int ecoReady = 0;
+	float ecoFirst = 0.0f, ecoGoAt = 0.0f;
+	bool ecoGo = false;
+	Vector ecoFrom[6], ecoAt[6];
+	// the timed split
+	bool waysDone = false, call = false, oneLane = false;
+	int zone = -1, nWays = 0;
+	Vector stage[4], entry[4], flash[4], smoke;
+	bool hasSmoke = false;
+	const char *label[4] = {};
+	int assigned[4] = {};
+	bool flashed[4] = {};
+	bool smoked = false;
+	float firstThere = 0.0f, goAt = 0.0f, checkAt = 0.0f;
+	bool go = false;
+};
+static LsRtTeam s_rtTeam;
+
+static LsRtTeam &LsRtTeamNow()
+{
+	if (s_rtTeam.round != LsRoundSerial())
+	{
+		s_rtTeam = LsRtTeam();
+		s_rtTeam.round = LsRoundSerial();
+	}
+	return s_rtTeam;
+}
+
+static int LsRtNear(const LsRtPt **pts, int n, const Vector &to)
+{
+	int best = -1;
+	float bd = 1e9f;
+	for (int i = 0; i < n; i++)
+	{
+		float d = float((LsRtVec(pts[i]) - to).Length2D());
+		if (d < bd)
+		{
+			bd = d;
+			best = i;
+		}
+	}
+	return best;
+}
+
+// On the nav, near enough to stand on
+static CNavArea *LsRtArea(const Vector &p)
+{
+	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&p);
+	if (!a)
+		return nullptr;
+	Vector c;
+	a->GetClosestPointOnArea(&p, &c);
+	return (c - p).Length2D() < 200.0f && fabsf(c.z - p.z) < 120.0f ? a : nullptr;
+}
+
+// ---- 16384 exit-kill spots ----
+
+// A saving CT (from LsDoctrineExitKill): 1 at / on its way to a real save spot, 0 none fits (the generic spot may try)
+int CCSBot::LsRtExit()
+{
+	LsRtBot &d = LsRtOf(this);
+	if (d.exit == 2)
+		return 0;
+	if (d.exit == 1)
+	{
+		if (!d.exitThere && (d.exitAt - pev->origin).IsLengthLessThan(120.0f))
+		{
+			d.exitThere = true;
+			d.exitFrags = pev->frags;
+			LsRtLog(this, "exit_there", "at=%.0f,%.0f", d.exitAt.x, d.exitAt.y);
+		}
+		// (there: eyes on the Ts' way out; on its way or pushed off it: back there)
+		if (d.exitThere && d.exitLooks && !IsAttacking() && !IsEnemyVisible())
+			SetLookAt("Loner-Strike: exit kill", &d.exitLook, PRIORITY_MEDIUM, 1.5f);
+		if (!IsHiding() && !IsMovingTo())
+			Hide(&d.exitAt, LsTimeLeft() + 30.0f, true);
+		if (d.exitThere && pev->frags > d.exitFrags)
+		{
+			LsRtLog(this, "exit_kill", "frags=%.0f", pev->frags - d.exitFrags);
+			d.exitFrags = pev->frags;
+		}
+		return 1;
+	}
+	d.exit = 2;
+	Vector bomb;
+	if (!LsPlantedBomb(&bomb))
+		return 0;
+	// (knowing where to save for the exit kill is a player who knows the map: nearly every good one, a newer one now
+	// and then - the rest just hide out of the blast)
+	if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.95f : 0.2f + 0.75f * LsSkill()))
+		return 0;
+	int zone = LsDocZoneOf(bomb, 1500.0f);
+	const LsRtPt *spots[8], *looks[8];
+	int ns = LsRtPoints(zone, 'E', spots, 8), nl = LsRtPoints(zone, 'L', looks, 8);
+	CNavArea *mine = GetLastKnownArea();
+	if (!ns || !mine)
+		return 0;
+	const LsDocLane *lane = LsDocLaneTo(0, zone);
+	int nlane = lane ? lane->n : 0;
+	LsRtTeam &t = LsRtTeamNow();
+	bool sniper = LsGunClass(this) == LSG_SNIPER;
+	float left = TheCSBots()->GetBombTimeLeft();
+	int best = -1;
+	float bestScore = -1e9f;
+	Vector bestLook;
+	bool bestLooks = false;
+	TraceResult tr;
+	for (int i = 0; i < ns; i++)
+	{
+		Vector at = LsRtVec(spots[i]);
+		// (out of the blast's reach, not a teammate's, on the nav)
+		if ((at - bomb).IsLengthLessThan(1750.0f))
+			continue;
+		bool taken = false;
+		for (int k = 0; k < t.exitN && !taken; k++)
+			taken = (t.exitTaken[k] - at).IsLengthLessThan(450.0f);
+		CNavArea *area = LsRtArea(at);
+		if (taken || !area)
+			continue;
+		// the way there keeps clear of the bomb (not through the site, not past the Ts on it)
+		float walk = 0.0f;
+		if (area != mine)
+		{
+			ShortestPathCost cost;
+			if (!NavAreaBuildPath(mine, area, &at, cost))
+				continue;
+			bool clear = true;
+			for (CNavArea *a = area; a && clear; a = a->GetParent())
+			{
+				clear = (*a->GetCenter() - bomb).IsLengthGreaterThan(800.0f);
+				if (a->GetParent())
+					walk += float((*a->GetCenter() - *a->GetParent()->GetCenter()).Length());
+			}
+			if (!clear)
+				continue;
+		}
+		// what it watches from there: where saving CTs shot Ts from such spots, else the Ts' way between the site and
+		// their spawn (out of the blast), in its sight
+		Vector eye = at + Vector(0, 0, 28.0f), look;
+		bool sees = false;
+		float sightLen = 0.0f;
+		for (int k = 0; k < nl + nlane && !sees; k++)
+		{
+			Vector p = (k < nl ? LsRtVec(looks[k]) : lane->p[k - nl] + Vector(0, 0, 36.0f)) + Vector(0, 0, 20.0f);
+			if (k >= nl && (p - bomb).IsLengthLessThan(1750.0f))
+				continue;
+			float len = float((p - eye).Length());
+			if (len < 250.0f || len > 3500.0f)
+				continue;
+			UTIL_TraceLine(eye, p, ignore_monsters, ignore_glass, nullptr, &tr);
+			if (tr.flFraction >= 1.0f)
+			{
+				sees = true;
+				look = p;
+				sightLen = len;
+			}
+		}
+		// (the real ones first, a short walk, there before it's over; an AWP wants a long look)
+		float score = 300.0f * logf(1.0f + float(spots[i]->n)) - walk * 0.6f + (sees ? 350.0f : 0.0f)
+			+ (sniper && sightLen > 900.0f ? 400.0f : 0.0f) - (walk / 240.0f > left + 6.0f ? 600.0f : 0.0f);
+		if (score > bestScore)
+		{
+			bestScore = score;
+			best = i;
+			bestLook = look;
+			bestLooks = sees;
+		}
+	}
+	if (best < 0)
+		return 0;
+	d.exit = 1;
+	d.exitAt = LsRtVec(spots[best]);
+	d.exitLook = bestLook;
+	d.exitLooks = bestLooks;
+	if (t.exitN < 8)
+		t.exitTaken[t.exitN++] = d.exitAt;
+	Hide(&d.exitAt, LsTimeLeft() + 30.0f, true);
+	LsWhy("doctrine: saving at a real exit-kill spot");
+	LsRtLog(this, "exit_spot", "site=%c spot=%s n=%d looks=%d awp=%d", LsRtSiteOf(zone), spots[best]->label, spots[best]->n, int(bestLooks), int(sniper));
+	return 1;
+}
+
+// ---- 32768 retake vs eco ----
+
+void CCSBot::LsRtEco()
+{
+	LsRtBot &d = LsRtOf(this);
+	if (d.eco >= 2 || !LsDoctrineOn(LSD_ECORETAKE) || !LsDocTEco())
+		return;
+	Vector bomb;
+	if (!LsPlantedBomb(&bomb))
+		return;
+	LsRtTeam &t = LsRtTeamNow();
+	float now = gpGlobals->time;
+	float dist = float((bomb - pev->origin).Length());
+	if (d.eco == 0)
+	{
+		if (!LsRetakeRush() || !LsHasNade(WEAPON_HEGRENADE) || dist > 1400.0f || dist < 450.0f || IsAttacking() || IsEnemyVisible())
+			return;
+		d.eco = 4;
+		// (a player who uses grenades: nearly every good one; a newer one now and then)
+		float chance = LsMatch() ? 0.9f : 0.3f + 0.6f * LsSkill();
+		if (RANDOM_FLOAT(0.0f, 1.0f) >= chance)
+			return;
+		// the Ts' post-plant spots round this bomb: where real CTs put HEs against eco Ts, then where Ts sat; one the
+		// team hasn't covered, not in its own sight (they hide behind something), that it can reach with a throw
+		int zone = LsDocZoneOf(bomb, 1500.0f);
+		const LsRtPt *he[8], *th[8];
+		int nh = LsRtPoints(zone, 'H', he, 8), nt = LsRtPoints(zone, 'T', th, 8);
+		Vector cand[16];
+		int nc = 0;
+		for (int i = 0; i < nh && nc < 16; i++)
+			cand[nc++] = LsRtVec(he[i]);
+		for (int i = 0; i < nt && nc < 16; i++)
+			cand[nc++] = LsRtVec(th[i]);
+		if (!nc)
+		{
+			// (no table: round the bomb on the side away from it - where Ts holding it from cover would be)
+			Vector away = bomb - pev->origin;
+			away.z = 0.0f;
+			away.NormalizeInPlace();
+			cand[nc++] = bomb + Vector(0, 0, 20.0f);
+			cand[nc++] = bomb + away * 250.0f + Vector(0, 0, 20.0f);
+		}
+		Vector eye = GetEyePosition(), aim, burst;
+		TraceResult tr;
+		for (int pass = 0; pass < 2; pass++)
+		{
+			for (int i = 0; i < nc; i++)
+			{
+				Vector c = cand[i];
+				if ((c - bomb).IsLengthGreaterThan(1000.0f))
+					continue;
+				bool covered = false;
+				for (int k = 0; k < t.ecoReady && k < 6 && !covered; k++)
+					covered = (t.ecoAt[k] - c).IsLengthLessThan(250.0f);
+				if (covered && pass == 0)
+					continue;
+				UTIL_TraceLine(eye, c + Vector(0, 0, 30.0f), ignore_monsters, ENT(pev), &tr);
+				if (tr.flFraction >= 1.0f && pass == 0)
+					continue;
+				if (!LsPlanThrow(WEAPON_HEGRENADE, c, 260.0f, &aim, &burst) || !LsHeSafe(this, burst))
+					continue;
+				d.eco = 1;
+				d.ecoTarget = c;
+				d.ecoAt = now;
+				if (t.ecoReady < 6)
+				{
+					t.ecoFrom[t.ecoReady] = pev->origin;
+					t.ecoAt[t.ecoReady] = c;
+				}
+				if (!t.ecoReady++)
+					t.ecoFirst = now;
+				LsWhy("doctrine: retake vs eco - HE ready, waiting for a second angle");
+				pass = 2;
+				break;
+			}
+		}
+		return;
+	}
+	// ready: the go - two from different sides (45 degrees apart round the bomb), or the first has waited long enough,
+	// or nobody else with an HE is coming, or the clock
+	if (d.eco == 1)
+	{
+		if (!t.ecoGo)
+		{
+			bool angles = false;
+			for (int a = 0; a < t.ecoReady && a < 6 && !angles; a++)
+				for (int b = a + 1; b < t.ecoReady && b < 6 && !angles; b++)
+				{
+					Vector u = t.ecoFrom[a] - bomb, v = t.ecoFrom[b] - bomb;
+					u.z = v.z = 0.0f;
+					u.NormalizeInPlace();
+					v.NormalizeInPlace();
+					angles = DotProduct(u, v) < 0.71f;
+				}
+			int others = 0;
+			LsForTeammates(this, [&](CBasePlayer *pPlayer) {
+				CCSBot *pBot = pPlayer->IsBot() ? static_cast<CCSBot *>(pPlayer) : nullptr;
+				if (pBot && LsRtOf(pBot).eco == 0 && pBot->LsHasNade(WEAPON_HEGRENADE) && (pPlayer->pev->origin - bomb).IsLengthLessThan(2200.0f))
+					others++;
+			});
+			float takes = m_bHasDefuser ? 5.0f : 10.0f;
+			bool clock = TheCSBots()->GetBombTimeLeft() < dist / 230.0f + takes + 9.0f;
+			// (the newer players don't wait for anyone)
+			bool waits = LsMatch() || LsTeamwork() > 0.3f || LsSkill() > 0.45f;
+			if (angles || (t.ecoReady >= 2 && now - t.ecoFirst > 1.5f) || now - t.ecoFirst > 3.0f || (others == 0 && t.ecoReady == 1) || clock || !waits)
+			{
+				t.ecoGo = true;
+				t.ecoGoAt = now;
+				LsRtLog(this, "eco_go", "ready=%d angles=%d waited=%.1f", t.ecoReady, int(angles), now - t.ecoFirst);
+			}
+		}
+		if (!t.ecoGo)
+		{
+			// (out of sight already: standing there; anything showing up ends it)
+			m_lsPuppet.any = true;
+			m_lsPuppet.holdUntil = now + 0.6f;
+			Q_strlcpy(m_lsPuppet.holdTag, "rt");
+			return;
+		}
+		d.eco = 2;
+		m_lsPuppet.holdUntil = 0.0f;
+	}
+}
+
+// ---- 131072 timed split, 262144 dust2 B call ----
+
+// The site's ways for this round's retake (worked out once a round, at the first CT who needs them)
+static void LsRtWays(LsRtTeam &t, int zone, const Vector &bomb)
+{
+	t.waysDone = true;
+	t.zone = zone;
+	t.nWays = 0;
+	t.call = LsDoctrineOn(LSD_D2BCALL) && FStrEq(STRING(gpGlobals->mapname), "de_dust2") && LsRtSiteOf(zone) == 'B';
+	if (!t.call && !LsDoctrineOn(LSD_SPLITSYNC))
+		return;
+	const LsRtPt *w[8], *s[8], *f[8], *m[4];
+	int nf = LsRtPoints(zone, 'F', f, 8), nm = LsRtPoints(zone, 'M', m, 4);
+	auto add = [&](const Vector &entry, const Vector &stage, const char *label) {
+		if (t.nWays >= 4 || (stage - bomb).IsLengthLessThan(450.0f) || !LsRtArea(stage))
+			return;
+		for (int k = 0; k < t.nWays; k++)
+			if ((t.stage[k] - stage).IsLengthLessThan(250.0f))
+				return;
+		int k = t.nWays++;
+		t.entry[k] = entry;
+		t.stage[k] = stage;
+		t.label[k] = label;
+		// its flash: a real retake flash's pop on its side of the bomb
+		t.flash[k] = bomb + Vector(0, 0, 60.0f);
+		Vector side = entry - bomb;
+		side.z = 0.0f;
+		side.NormalizeInPlace();
+		float bestDot = 0.2f;
+		for (int i = 0; i < nf; i++)
+		{
+			Vector p = LsRtVec(f[i]) - bomb;
+			p.z = 0.0f;
+			float len = p.NormalizeInPlace();
+			if (len > 900.0f)
+				continue;
+			float dot = DotProduct(p, side) + (len < 150.0f ? 0.5f : 0.0f);
+			if (dot > bestDot)
+			{
+				bestDot = dot;
+				t.flash[k] = LsRtVec(f[i]);
+			}
+		}
+	};
+	if (t.call)
+	{
+		// mid's window and spawn's B doors, each with its own flash; and the tunnels for one on the Ts' side
+		const LsRtPt *cf[4];
+		int n = LsRtPoints(zone, 'w', w, 4), nf2 = LsRtPoints(zone, 'f', cf, 4);
+		for (int i = 0; i < n; i++)
+		{
+			add(LsRtVec(w[i]), LsRtVec(w[i]), w[i]->label);
+			for (int k = 0; k < nf2; k++)
+				if (FStrEq(cf[k]->label, w[i]->label) && t.nWays && FStrEq(t.label[t.nWays - 1], w[i]->label))
+					t.flash[t.nWays - 1] = LsRtVec(cf[k]);
+		}
+		int nw = LsRtPoints(zone, 'W', w, 4);
+		LsRtPoints(zone, 'S', s, 4);
+		for (int i = 0; i < nw; i++)
+			if (FStrEq(w[i]->label, "bplat"))
+				add(LsRtVec(w[i]), LsRtVec(s[i]), w[i]->label);
+	}
+	else
+	{
+		int nw = LsRtPoints(zone, 'W', w, 4);
+		LsRtPoints(zone, 'S', s, 4);
+		for (int i = 0; i < nw; i++)
+			add(LsRtVec(w[i]), LsRtVec(s[i]), w[i]->label);
+		if (!nw)
+		{
+			// (no table: the ways in the nav shows - the stack spot a little back out along each)
+			const LsDocWays *ways = LsDocWaysInto(zone);
+			for (int i = 0; ways && i < ways->n; i++)
+			{
+				Vector out = ways->p[i] - bomb;
+				out.z = 0.0f;
+				out.NormalizeInPlace();
+				Vector st = ways->p[i] + out * 120.0f;
+				add(ways->p[i], LsRtArea(st) ? st : ways->p[i], "nav");
+			}
+		}
+	}
+	t.oneLane = t.nWays == 1;
+	// the post-plant lane's smoke: a real retake smoke, else (one lane) halfway down it
+	if (nm)
+	{
+		t.smoke = LsRtVec(m[0]);
+		t.hasSmoke = true;
+	}
+	else if (t.oneLane)
+	{
+		Vector in = bomb - t.entry[0];
+		float len = in.NormalizeInPlace();
+		t.smoke = t.entry[0] + in * Q_min(350.0f, 0.5f * len) + Vector(0, 0, 20.0f);
+		t.hasSmoke = true;
+	}
+}
+
+void CCSBot::LsRtSplit()
+{
+	LsRtBot &d = LsRtOf(this);
+	if (d.phase >= 4)
+		return;
+	Vector bomb;
+	if (!LsPlantedBomb(&bomb))
+		return;
+	LsRtTeam &t = LsRtTeamNow();
+	float now = gpGlobals->time;
+	int zone = LsDocZoneOf(bomb, 1500.0f);
+	if (!t.waysDone)
+		LsRtWays(t, zone, bomb);
+	if (!t.nWays || (!t.call && !LsDoctrineOn(LSD_SPLITSYNC)))
+	{
+		d.phase = 5;
+		return;
+	}
+	float dist = float((bomb - pev->origin).Length());
+
+	// its way: the nearest stack spot the others haven't filled, not one it gets to through the site
+	if (d.phase == 0)
+	{
+		if (!LsRetakeRush() || !LsFree() || IsHiding() || m_lsSaving)
+			return;
+		d.phase = 5;
+		if (dist < 750.0f)
+			return;		// (in already)
+		// (playing the call - its way, its stack, the wait - is a team player's habit: a match team nearly always, a
+		// pub one by how much they play for the team and how good they are; the rest just run at the bomb)
+		if (RANDOM_FLOAT(0.0f, 1.0f) >= (LsMatch() ? 0.95f : Q_min(0.95f, 0.25f + 0.45f * LsTeamwork() + 0.3f * LsSkill())))
+		{
+			LsRtLog(this, t.call ? "d2b_skip" : "split_skip", "teamwork=%.2f skill=%.2f", LsTeamwork(), LsSkill());
+			return;
+		}
+		int best = -1;
+		float bestScore = 1e9f;
+		for (int k = 0; k < t.nWays; k++)
+		{
+			float walk = LsDocWalk(pev->origin, t.stage[k]);
+			if (walk < 0.0f || !LsDocWayClear(this, t.stage[k], bomb, 420.0f))
+				continue;
+			float score = walk + 900.0f * float(t.assigned[k]);
+			if (score < bestScore)
+			{
+				bestScore = score;
+				best = k;
+			}
+		}
+		if (best < 0)
+			return;
+		d.way = best;
+		d.phase = 1;
+		d.phaseAt = now;
+		t.assigned[best]++;
+		LsMoveToRoute(&t.stage[best], FASTEST_ROUTE);
+		Hurry(3.0f);
+		d.moveAt = now;
+		LsWhy(t.call ? "doctrine: B retake call - to our way" : "doctrine: retake split - to our way's stack");
+		LsRtLog(this, t.call ? "d2b_way" : "split_way", "way=%s n=%d of %d lane1=%d walk=%.0f", t.label[best] ? t.label[best] : "?", t.assigned[best], t.nWays, int(t.oneLane), bestScore - 900.0f * float(t.assigned[best] - 1));
+		return;
+	}
+
+	// the team's go: everyone on a way at his stack, or most of them and a short wait, or the wait's up, or the clock,
+	// or a fight at a stack (checked by whoever thinks first)
+	if (!t.go && now >= t.checkAt)
+	{
+		t.checkAt = now + 0.2f;
+		int going = 0, there = 0;
+		bool fight = false, kit = false;
+		float far = 0.0f;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+			if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsAlive() || pPlayer->m_iTeam != CT || !pPlayer->IsBot())
+				continue;
+			CCSBot *pBot = static_cast<CCSBot *>(pPlayer);
+			LsRtBot &o = LsRtOf(pBot);
+			// (one not on a way yet who will be - retaking, not saving, not in already - counts as coming)
+			if (o.phase == 1 || o.phase == 2 || (o.phase == 0 && !pBot->m_lsSaving && pBot->LsRetakeRush()
+				&& (bomb - pPlayer->pev->origin).IsLengthGreaterThan(750.0f)))
+				going++;
+			if (o.phase == 2)
+			{
+				there++;
+				fight |= pBot->IsAttacking() || pBot->GetTimeSinceAttacked() < 1.0f;
+				kit |= pPlayer->m_bHasDefuser;
+				far = Q_max(far, float((bomb - pPlayer->pev->origin).Length()));
+			}
+		}
+		if (there > 0)
+		{
+			if (t.firstThere <= 0.0f)
+				t.firstThere = now;
+			float waited = now - t.firstThere;
+			float need = far / 230.0f + (kit ? 5.0f : 10.0f) + 5.0f;
+			float maxWait = Q_max(0.0f, Q_min(7.0f, TheCSBots()->GetBombTimeLeft() - need));
+			if (there >= going || (there >= 2 && there >= going - 1 && waited > 2.5f) || waited >= maxWait || fight)
+			{
+				t.go = true;
+				t.goAt = now;
+				int used = 0;
+				for (int k = 0; k < t.nWays; k++)
+					used += t.assigned[k] > 0;
+				LsRtLog(this, t.call ? "d2b_go" : "split_go", "there=%d of %d ways=%d waited=%.1f fight=%d lane1=%d", there, going, used, waited, int(fight), int(t.oneLane));
+			}
+		}
+	}
+
+	if (d.phase == 1)
+	{
+		if (t.go)
+		{
+			// (late: in from where it is, it's on its way)
+			d.phase = 3;
+			d.goIn = now;
+		}
+		else if ((t.stage[d.way] - pev->origin).IsLengthLessThan(140.0f) || (!IsMovingTo() && (t.stage[d.way] - pev->origin).IsLengthLessThan(220.0f)))
+		{
+			d.phase = 2;
+			d.phaseAt = now;
+			// (a one-lane site: the first there smokes the lane off while the rest come)
+			if (t.hasSmoke && !t.smoked && LsHasNade(WEAPON_SMOKEGRENADE))
+			{
+				float chance = LsMatch() ? (t.oneLane ? 0.7f : 0.35f) : (0.15f + 0.5f * LsSkill()) * (t.oneLane ? 1.0f : 0.5f);
+				t.smoked = true;
+				if (RANDOM_FLOAT(0.0f, 1.0f) < chance)
+					d.smokeNow = true;
+			}
+		}
+		else if (now - d.phaseAt > 25.0f)
+		{
+			d.phase = 4;	// (never got there: the brain's own retake)
+			return;
+		}
+		else if (!IsMovingTo() && !IsAttacking() && LsFree() && !IsHiding() && now - d.moveAt > 1.0f)
+		{
+			LsMoveToRoute(&t.stage[d.way], FASTEST_ROUTE);
+			d.moveAt = now;
+		}
+	}
+	if (d.phase == 2)
+	{
+		if (!t.go)
+		{
+			// standing at the stack, eyes down the way in (a shot, a sound close by: the fight takes over)
+			m_lsPuppet.any = true;
+			m_lsPuppet.holdUntil = now + 0.6f;
+			Q_strlcpy(m_lsPuppet.holdTag, "rt");
+			Vector look = ((t.entry[d.way] - t.stage[d.way]).IsLengthGreaterThan(100.0f) ? t.entry[d.way] : bomb) + Vector(0, 0, 30.0f);
+			if (!IsAttacking())
+				SetLookAt("Loner-Strike: retake stack", &look, PRIORITY_MEDIUM, 0.8f);
+			return;
+		}
+		d.phase = 3;
+		// the way's flash, by its first one with a flash; the rest go in as it pops
+		if (!t.flashed[d.way] && LsHasNade(WEAPON_FLASHBANG))
+		{
+			t.flashed[d.way] = true;
+			d.flashNow = true;
+			d.goIn = now + 0.35f;
+		}
+		else
+			d.goIn = now + (t.flashed[d.way] ? RANDOM_FLOAT(0.7f, 1.1f) : RANDOM_FLOAT(0.0f, 0.3f));
+	}
+	// (a flash it couldn't get away - a fight, no throw from here: in anyway)
+	if (d.phase == 3 && d.flashNow && now > d.goIn + 1.5f)
+		d.flashNow = false;
+	if (d.phase == 3 && now >= d.goIn && !d.flashNow)
+	{
+		d.phase = 4;
+		if (FStrEq(m_lsPuppet.holdTag, "rt"))
+			m_lsPuppet.holdUntil = 0.0f;
+		if (!IsAttacking() && !IsDefusingBomb())
+		{
+			LsMoveToRoute(&bomb, FASTEST_ROUTE);
+			Hurry(5.0f);
+		}
+		LsWhy(t.call ? "doctrine: B retake call - in together" : "doctrine: retake split - in together");
+	}
+}
+
+// The CTs' look at these each doctrine tick (LsDoctrineTick)
+void CCSBot::LsRtTick()
+{
+	if (!TheCSBots()->IsBombPlanted())
+		return;
+	LsRtTeam &t = LsRtTeamNow();
+	if (!t.plantLogged && LsDoctrineMode() && cv_bot_ls_doctrine.value > 0.0f)
+	{
+		Vector bomb;
+		if (LsPlantedBomb(&bomb))
+		{
+			t.plantLogged = true;
+			int cts = 0, ts = 0;
+			for (int i = 1; i <= gpGlobals->maxClients; i++)
+			{
+				CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+				if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsAlive())
+					continue;
+				if (pPlayer->m_iTeam == CT)
+					cts++;
+				else if (pPlayer->m_iTeam == TERRORIST)
+					ts++;
+			}
+			int zone = LsDocZoneOf(bomb, 1500.0f);
+			LsRtLog(nullptr, "plant", "site=%c zone=%d cts=%d ts=%d teco=%d left=%.0f", LsRtSiteOf(zone) ? LsRtSiteOf(zone) : '?', zone, cts, ts,
+				int(LsDocTeamOf(CT).ecoKnown == 2), TheCSBots()->GetBombTimeLeft());
+		}
+	}
+	if (!LsDoctrineOn(LSD_ECORETAKE | LSD_SPLITSYNC | LSD_D2BCALL) || m_lsSaving)
+		return;
+	LsRtEco();
+	LsRtBot &d = LsRtOf(this);
+	// (an HE it couldn't get away on the go: let it be)
+	if (d.eco == 2 && gpGlobals->time - LsRtTeamNow().ecoGoAt > 3.0f)
+		d.eco = 3;
+	// after the HEs: a burst through the cover they sit behind (the gun goes through it), once or twice, then in
+	float now = gpGlobals->time;
+	if (d.eco == 3 && d.ecoBangs < 2 && now >= d.ecoBangFrom && now - d.ecoBangFrom < 5.0f && !IsAttacking() && !IsEnemyVisible()
+		&& !LsNadeBusy() && LsBangGun(GetActiveWeapon()) && now >= m_lsBangUntil)
+	{
+		Vector bomb;
+		int zone = LsPlantedBomb(&bomb) ? LsDocZoneOf(bomb, 1500.0f) : -1;
+		const LsRtPt *th[8];
+		int nt = LsRtPoints(zone, 'T', th, 8);
+		bool banged = false;
+		for (int i = 0; i < nt + 1 && !banged; i++)
+		{
+			Vector at = i < nt ? LsRtVec(th[i]) : d.ecoTarget + Vector(0, 0, 20.0f);
+			if (i < nt && (at - bomb).IsLengthGreaterThan(1000.0f))
+				continue;
+			banged = LsBangThrough(at + Vector(0, 0, 10.0f));
+		}
+		d.ecoBangs = banged ? d.ecoBangs + 1 : 2;
+		d.ecoBangFrom = now + 1.2f;
+		if (banged)
+			LsRtLog(this, "eco_bang", "n=%d", d.ecoBangs);
+	}
+	if (!LsDoctrineOn(LSD_ECORETAKE) || !LsDocTEco() || d.eco >= 3 || d.eco == 0)
+		LsRtSplit();
+}
+
+// The timed split or the dust2 B call has this round's retake (the brain's own split and the regroup stand aside)
+bool LsRtSplitsHere()
+{
+	if (!TheCSBots() || !TheCSBots()->IsBombPlanted())
+		return false;
+	if (LsDoctrineOn(LSD_SPLITSYNC))
+		return true;
+	Vector bomb;
+	return LsDoctrineOn(LSD_D2BCALL) && FStrEq(STRING(gpGlobals->mapname), "de_dust2") && LsPlantedBomb(&bomb)
+		&& LsRtSiteOf(LsDocZoneOf(bomb, 1500.0f)) == 'B';
+}
+
+static bool LsRtControls(CCSBot *me)
+{
+	LsRtBot &d = LsRtOf(me);
+	return (d.phase >= 1 && d.phase <= 3) || d.eco == 1 || d.eco == 2;
+}
+
+// Its throws (from LsDoctrineNades): the eco HE on the go, a way's flash at the split's go, the lane's smoke
+bool CCSBot::LsRtNades()
+{
+	LsRtBot &d = LsRtOf(this);
+	LsRtTeam &t = LsRtTeamNow();
+	float now = gpGlobals->time;
+	Vector bomb, aim, burst;
+	if (!LsPlantedBomb(&bomb))
+		return false;
+	if (d.eco == 2)
+	{
+		d.eco = 3;
+		if (LsPlanThrow(WEAPON_HEGRENADE, d.ecoTarget, 280.0f, &aim, &burst) && LsHeSafe(this, burst))
+		{
+			m_lsNadeBurst = burst;
+			LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(1.0f, 1.8f));
+			d.ecoBangFrom = now + 1.2f;
+			LsTraceNote("doctrine: retake vs eco - HE onto their spot, with the other angle");
+			LsRtLog(this, "eco_he", "at=%.0f,%.0f after=%.1f", d.ecoTarget.x, d.ecoTarget.y, now - t.ecoGoAt);
+			return true;
+		}
+	}
+	if (d.smokeNow)
+	{
+		d.smokeNow = false;
+		if (!TheCSBots()->IsInsideSmokeCloud(&t.smoke) && LsPlanThrow(WEAPON_SMOKEGRENADE, t.smoke, 260.0f, &aim, &burst))
+		{
+			m_lsNadeBurst = burst;
+			LsNadeStart(WEAPON_SMOKEGRENADE, aim, RANDOM_FLOAT(0.8f, 1.5f));
+			LsTraceNote("doctrine: retake - the post-plant lane smoked off");
+			LsRtLog(this, t.call ? "d2b_smoke" : "split_smoke", "lane1=%d", int(t.oneLane));
+			return true;
+		}
+	}
+	if (d.flashNow)
+	{
+		d.flashNow = false;
+		Vector target = d.way >= 0 ? t.flash[d.way] : bomb + Vector(0, 0, 60.0f);
+		if (LsPlanThrow(WEAPON_FLASHBANG, target, 320.0f, &aim, &burst) && LsFlashSafe(burst, false))
+		{
+			m_lsNadeBurst = burst;
+			LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(0.4f, 0.8f));
+			LsTraceNote("doctrine: retake - our way's flash, in as it pops");
+			LsRtLog(this, t.call ? "d2b_flash" : "split_flash", "way=%s", d.way >= 0 && t.label[d.way] ? t.label[d.way] : "?");
+			return true;
+		}
+	}
+	return false;
+}
+
+// ---- 65536 fake-defuse gate ----
+
+// (the last round each CT, and the team, faked it: the Ts remember a few rounds)
+static int s_rtFakeRound[MAX_CLIENTS + 1];
+static int s_rtFakeTeamRound = -100;
+static char s_rtFakeMap[64] = "";
+
+// The odds the last CT taps the defuse to draw the hidden Ts (switch 1024's moment): a player who knows the trick
+// (none below a decent skill), the patient and tricky more, rushers hardly, the objective-minded less; not round
+// after round
+static float LsRtFakeOdds(CCSBot *me)
+{
+	if (Q_strcmp(s_rtFakeMap, STRING(gpGlobals->mapname)) != 0)
+	{
+		Q_strlcpy(s_rtFakeMap, STRING(gpGlobals->mapname));
+		for (int i = 0; i <= MAX_CLIENTS; i++)
+			s_rtFakeRound[i] = -100;
+		s_rtFakeTeamRound = -100;
+	}
+	float skill = me->LsSkill();
+	if (!LsMatch() && skill < 0.4f)
+		return 0.0f;
+	float odds = LsMatch() ? 0.6f : 0.15f + 0.55f * Q_min(1.0f, (skill - 0.4f) / 0.6f);
+	switch (me->LsStyle())
+	{
+	case LS_STYLE_RUSHER:
+	case LS_STYLE_KNIFER:
+		odds *= 0.25f;
+		break;
+	case LS_STYLE_OBJECTIVE:
+		odds *= 0.6f;
+		break;
+	case LS_STYLE_CAREFUL:
+	case LS_STYLE_LURKER:
+	case LS_STYLE_NINJA:
+	case LS_STYLE_CAMPER:
+		odds *= 1.3f;
+		break;
+	default:
+		break;
+	}
+	odds *= 1.15f - 0.4f * me->LsAggro();
+	int i = me->entindex();
+	int round = LsRoundSerial();
+	if (i >= 0 && i <= MAX_CLIENTS && round - s_rtFakeRound[i] <= 4)
+		odds *= 0.25f;
+	if (round - s_rtFakeTeamRound <= 2)
+		odds *= 0.5f;
+	return Q_min(0.85f, odds);
+}
+
+static void LsRtFaked(CCSBot *me)
+{
+	int i = me->entindex();
+	if (i >= 0 && i <= MAX_CLIENTS)
+		s_rtFakeRound[i] = LsRoundSerial();
+	s_rtFakeTeamRound = LsRoundSerial();
 }
