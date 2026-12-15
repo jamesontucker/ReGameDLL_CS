@@ -462,7 +462,7 @@ static bool DraceOnTouchFloor(float x, float y, float z, float pad)
 // damage: toronto's slab in the big room's corner (health 1) breaks under anyone at 100 u/s. A runner took the speed crate standing on it
 // at a run in G16 round 3, the slab went with him, and ten runners stood at the hole by the column the rest of the round. As a person
 // crosses rotten boards: slowly. Here, ahead along the move and the keys)
-bool LsDrTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
+static bool DraceTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
 {
 	if (!LsDraceOn() || !(bot->pev->flags & FL_ONGROUND))
 		return false;
@@ -19901,6 +19901,11 @@ void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short 
 // lane cuts a corner. The user's call, 2026-12-12: some break a death crate. It was a roll for every crate passed and every lane, tuned on
 // simple (76 death crates, 9 lanes): on calle (234 crates, 161 lanes) a weak runner met one nearly every round and crate deaths were
 // most of the deaths there, b130
+bool LsDrTouchFloorCap(CBasePlayer *bot, const Vector2D &keys, float *cap)
+{
+	return LsDr::DraceTouchFloorCap(bot, keys, cap);
+}
+
 bool LsDrSlipDue(int idx, CCSBot *me)
 {
 	using namespace LsDr;
