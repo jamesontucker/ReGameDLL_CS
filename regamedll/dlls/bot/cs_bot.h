@@ -2512,7 +2512,10 @@ void LsAirStep();
 bool LsAirKnife(CCSBot *me);
 void LsAirLinksClear();
 bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land);
-int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d);
+int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d, bool made = false);	// (made: the caller links it in the nav)
+struct LsAirMadeLink { int from, to; bool course; };
+void LsAirLinksMade(std::vector<LsAirMadeLink> *out);
+bool LsAirLongHas(int from, int to);
 bool LsAirCantLink(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea);
 int LsAirLink(CCSBot *bot, const CNavArea *A, const CNavArea *B, const Vector &p, const Vector2D &d);
 bool LsAirJumpTo(CBasePlayer *bot, const Vector &edge, const Vector &land, float depth, float runup);

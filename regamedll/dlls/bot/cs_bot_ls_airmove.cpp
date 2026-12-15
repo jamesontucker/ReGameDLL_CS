@@ -704,6 +704,8 @@ static bool Measure(const Vector &p, const Vector2D &d, GapInfo *g)
 // What the path's jumps came to
 struct Link { int from, to; GapInfo g; bool course; float askedAt[MAX_CLIENTS + 1]; bool can[MAX_CLIENTS + 1]; };
 static std::vector<Link> s_long;		// links only a strafe or a long jump makes (made at map start)
+static std::vector<Link> s_linked;		// (the ones this process linked in the nav itself, this nav load's: s_linkedFor)
+static int s_linkedFor = -1;
 struct Fail { int to = -1, n = 0, drops = 0; float at = -99.0f, askAt = -99.0f, off = -99.0f, dropAt = -99.0f, seen = -99.0f; };
 static Fail s_fail[MAX_CLIENTS + 1];
 static std::vector<char> s_longFrom;	// (by area id: has one of those links)
@@ -784,14 +786,46 @@ static void Note(CCSBot *me, int idx, bool ok)
 
 // A nav's links that only a strafe or a long jump makes: cleared when the nav's links are worked out, then one for
 // each gap found. True: a long one (none of today's jumps makes it, the best hands do), kept
+// (worked out again on the same nav - Death Race's course built again once the rides' links are read - the links made
+// last time are in the nav already, and a scan finds them linked: they're kept as they were made)
 void LsAirLinksClear()
 {
 	s_long.clear();
 	s_longFrom.clear();
+	if (s_linkedFor != g_lsNavLoads)
+	{
+		s_linked.clear();
+		s_linkedFor = g_lsNavLoads;
+	}
+	for (const Link &l : s_linked)
+	{
+		s_long.push_back(l);
+		for (float &t : s_long.back().askedAt)
+			t = -99.0f;
+		if (size_t(l.from) >= s_longFrom.size())
+			s_longFrom.resize(l.from + 1, 0);
+		s_longFrom[l.from] = 1;
+	}
 	s_longFor = g_lsNavLoads;
 	s_anyTeam = false;
 	for (Fail &f : s_fail)
 		f = Fail();
+}
+
+// The links kept from the last time on this nav (LsAirLinksClear): their areas' ids, and whether each is a course link
+void LsAirLinksMade(std::vector<LsAirMadeLink> *out)
+{
+	out->clear();
+	if (s_linkedFor != g_lsNavLoads)
+		return;
+	for (const Link &l : s_linked)
+		out->push_back(LsAirMadeLink{ l.from, l.to, l.course });
+}
+
+// One of those links already (made, or kept from the last time on this nav)
+bool LsAirLongHas(int from, int to)
+{
+	return LongLink(from, to) != nullptr;
 }
 
 bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land)
@@ -816,7 +850,7 @@ bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land)
 
 // 0: not kept (no clear gap there); 1: kept, the best hands' only; 2: kept, and an average runner makes it too - a part of
 // the course (deathrun's course is worked out over it: a map built for that jump goes on past it)
-int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d)
+int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d, bool made)
 {
 	Link l;
 	l.from = from;
@@ -831,6 +865,16 @@ int LsAirLongAdd(int from, int to, const Vector &p, const Vector2D &d)
 	if (size_t(from) >= s_longFrom.size())
 		s_longFrom.resize(from + 1, 0);
 	s_longFrom[from] = 1;
+	// (linked in the nav by the caller: remembered for a rebuild on this nav)
+	if (made)
+	{
+		if (s_linkedFor != g_lsNavLoads)
+		{
+			s_linked.clear();
+			s_linkedFor = g_lsNavLoads;
+		}
+		s_linked.push_back(l);
+	}
 	return l.course ? 2 : 1;
 }
 
@@ -1533,11 +1577,22 @@ void LsAirStep()
 					continue;
 				Vector at = land + Vector(0, 0, 8.0f);
 				CNavArea *dest = TheNavAreaGrid.GetNavArea(&at);
-				if (!dest || dest == area || dest == lastTo || area->IsConnected(dest, NUM_DIRECTIONS) || Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
+				if (!dest || dest == area || dest == lastTo || Q_fabs(dest->GetZ(&at) - land.z) > 24.0f)
 					continue;
+				if (area->IsConnected(dest, NUM_DIRECTIONS))
+				{
+					// (linked already - in the nav file, learned with the strafe jumps on, or made on this nav before: still only for
+					// those who make it, where the areas are apart and today's running jump falls short - as deathrun's)
+					const Extent *f = dest->GetExtent();
+					float sep = Q_max(Q_max(f->lo.x - e->hi.x, e->lo.x - f->hi.x), Q_max(f->lo.y - e->hi.y, e->lo.y - f->hi.y));
+					if (sep > 10.0f && (land - p).Make2D().Length() > 210.0f && !LsAirLongHas(area->GetID(), dest->GetID()))
+						LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+					lastTo = dest;
+					continue;
+				}
 				// (kept first: a link the path search can't look up would be anyone's)
 				size_t had = s_long.size();
-				LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+				LsAirLongAdd(area->GetID(), dest->GetID(), p, dv, true);
 				if (s_long.size() > had)
 					area->ConnectTo(dest, (NavDirType)dir);
 				lastTo = dest;

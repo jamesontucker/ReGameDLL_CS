@@ -2649,6 +2649,8 @@ static std::vector<Tele> s_teles;
 static std::vector<DoorLink> s_doorLinks;
 static Vector s_endLook;					// (runners waiting at the course end look there)
 static std::set<std::pair<unsigned int, unsigned int>> s_crouchLinks;	// (area pairs walked crouched)
+static std::set<std::pair<unsigned int, unsigned int>> s_crouchMade;	// (the ones linked in the nav here, this nav load's: a build again on it finds them linked)
+static int s_crouchMadeFor = -1;
 static int s_pressOwner[160];			// (the runner a door's button is left to, by trap, and when it last was)
 static float s_pressOwnerAt[160];
 static std::set<std::pair<unsigned int, unsigned int>> s_runJumps;	// (area pairs a running jump links: not strafe-only)
@@ -3005,7 +3007,9 @@ static bool DoorPieceOf(CBaseEntity *pDoor, CBaseEntity *p)
 	return true;
 }
 
-struct DoorGapSeen { float at = -1.0f; int side = 0; bool open = false, duck = false; Vector through; };
+// (this frame's answer per link: a slot holds one link at a time - two doors 64 apart share it - and the room
+// it found, so a second runner at the same door this frame gets that door's own)
+struct DoorGapSeen { float at = -1.0f; int link = -1, side = 0; bool open = false, duck = false; float room = -1.0f; Vector through; };
 static DoorGapSeen s_doorGap[64];
 static float s_doorGapRoom = 64.0f;	// (Death Race) room each side of the last DoorGap's way through (its free run's half width)
 static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
@@ -3040,13 +3044,17 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 	int ax = size.x < size.y ? 0 : 1, wx = 1 - ax;
 	int side = from[ax] < mid[ax] ? -1 : 1;
 	DoorGapSeen &seen = s_doorGap[link & 63];
-	if (seen.at == gpGlobals->time && seen.side == side)
+	if (seen.at == gpGlobals->time && seen.link == link && seen.side == side)
 	{
 		*through = seen.through;
 		*duck = seen.duck;
+		if (seen.room >= 0.0f)
+			s_doorGapRoom = seen.room;
 		return seen.open;
 	}
 	seen.at = gpGlobals->time;
+	seen.link = link;
+	seen.room = -1.0f;
 	seen.side = side;
 	seen.open = false;
 	seen.duck = false;
@@ -3102,7 +3110,7 @@ static bool DoorGap(int link, const Vector &from, Vector *through, bool *duck)
 			}
 			if (bestHi >= bestLo)
 			{
-				s_doorGapRoom = (bestHi - bestLo) * 0.5f;
+				s_doorGapRoom = seen.room = (bestHi - bestLo) * 0.5f;
 				best[wx] = (bestLo + bestHi) * 0.5f;
 				best[ax] = mid[ax] - side * (half + 32.0f);
 				best.z = fz + HalfHumanHeight;
@@ -3759,6 +3767,12 @@ static void RepairLinks(size_t n, const char *who)
 	// ducking: dojo's way on from under its log is a 50-unit crawl under the log's housing (ceiling ~44 over the floor)
 	// up onto the ledge beyond; the learner left it out, the course stopped under the log
 	{
+		if (s_crouchMadeFor != g_lsNavLoads)
+		{
+			s_crouchMade.clear();
+			s_crouchMadeFor = g_lsNavLoads;
+		}
+		s_crouchLinks.insert(s_crouchMade.begin(), s_crouchMade.end());
 		int made = 0;
 		for (size_t i = 0; i < n && made < 200; i++)
 		{
@@ -3788,6 +3802,7 @@ static void RepairLinks(size_t n, const char *who)
 					if (j >= 0)
 						s_out[i].push_back(j);
 					s_crouchLinks.insert(std::make_pair(area->GetID(), dest->GetID()));
+					s_crouchMade.insert(std::make_pair(area->GetID(), dest->GetID()));
 					lastTo = dest;
 					made++;
 				}
@@ -3800,6 +3815,17 @@ static void RepairLinks(size_t n, const char *who)
 	// wider ones, a strafe or a long jump's (cs_bot_ls_airmove.cpp): for the bots who can make them
 	LsAirLinksClear();
 	{
+		// (built again on the same nav - Death Race, once the rides' links are read: the ones made last time are linked
+		// already, kept as they were by LsAirLinksClear, and out of the course's own links unless they were course links)
+		std::vector<LsAirMadeLink> kept;
+		LsAirLinksMade(&kept);
+		for (const LsAirMadeLink &m : kept)
+		{
+			int a = (m.from >= 0 && size_t(m.from) < s_idx.size()) ? s_idx[m.from] : -1;
+			int b = (m.to >= 0 && size_t(m.to) < s_idx.size()) ? s_idx[m.to] : -1;
+			if (a >= 0 && b >= 0 && !m.course)
+				s_out[a].erase(std::remove(s_out[a].begin(), s_out[a].end(), b), s_out[a].end());
+		}
 		int made = 0;
 		for (size_t i = 0; i < n && made < 400; i++)
 		{
@@ -3835,7 +3861,7 @@ static void RepairLinks(size_t n, const char *who)
 					if (area->IsConnected(dest, NUM_DIRECTIONS))
 					{
 						// (linked already - learned with the strafe jumps on: still only for those who make it)
-						if (LsDrSeparated(area, dest) && (land - p).Make2D().Length() > 210.0f)
+						if (LsDrSeparated(area, dest) && (land - p).Make2D().Length() > 210.0f && !LsAirLongHas(area->GetID(), dest->GetID()))
 							LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
 						lastTo = dest;
 						continue;
@@ -3843,7 +3869,7 @@ static void RepairLinks(size_t n, const char *who)
 					// (in the course's own links, s_out, only when an average runner makes it: then the map's built for that
 					// jump and the course goes on past it - dojo's stops short of it without, its runners going back and forth)
 					area->ConnectTo(dest, (NavDirType)dir);
-					if (LsAirLongAdd(area->GetID(), dest->GetID(), p, dv) == 2)
+					if (LsAirLongAdd(area->GetID(), dest->GetID(), p, dv, true) == 2)
 					{
 						int j = Index(dest);
 						if (j >= 0)

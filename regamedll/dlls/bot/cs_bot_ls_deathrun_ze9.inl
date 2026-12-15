@@ -707,6 +707,17 @@ static void Z9RepairLinks(size_t n, const char *who)
 	// wider ones, a strafe or a long jump's (cs_bot_ls_airmove.cpp): for the bots who can make them
 	LsAirLinksClear();
 	{
+		// (worked out again on the same nav: the ones made last time are linked already, kept as they were by LsAirLinksClear,
+		// and out of the course's own links - Z9s_out never has them)
+		std::vector<LsAirMadeLink> kept;
+		LsAirLinksMade(&kept);
+		for (const LsAirMadeLink &m : kept)
+		{
+			int a = (m.from >= 0 && size_t(m.from) < Z9s_idx.size()) ? Z9s_idx[m.from] : -1;
+			int b = (m.to >= 0 && size_t(m.to) < Z9s_idx.size()) ? Z9s_idx[m.to] : -1;
+			if (a >= 0 && b >= 0)
+				Z9s_out[a].erase(std::remove(Z9s_out[a].begin(), Z9s_out[a].end(), b), Z9s_out[a].end());
+		}
 		int made = 0;
 		for (size_t i = 0; i < n && made < 400; i++)
 		{
@@ -736,14 +747,14 @@ static void Z9RepairLinks(size_t n, const char *who)
 					if (area->IsConnected(dest, NUM_DIRECTIONS))
 					{
 						// (linked already - learned with the strafe jumps on: still only for those who make it)
-						if (Z9LsDrSeparated(area, dest) && (land - p).Make2D().Length() > 210.0f)
+						if (Z9LsDrSeparated(area, dest) && (land - p).Make2D().Length() > 210.0f && !LsAirLongHas(area->GetID(), dest->GetID()))
 							LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
 						lastTo = dest;
 						continue;
 					}
 					// (not in the course's own links, Z9s_out: where the course goes is worked out without them)
 					area->ConnectTo(dest, (NavDirType)dir);
-					LsAirLongAdd(area->GetID(), dest->GetID(), p, dv);
+					LsAirLongAdd(area->GetID(), dest->GetID(), p, dv, true);
 					lastTo = dest;
 					made++;
 				}
