@@ -526,6 +526,14 @@ void CCSBot::LsNadeUpdate()
 			LsWhy("zp: too close for the throw: the gun");
 			return;
 		}
+		// (Last Stand: a creature nearly on it, or its planned burst come within the blast of its own feet - the gun again)
+		if (LsLastStand() && !m_isWaitingToTossGrenade && !m_lsNadeAsked && m_lsNadeId == WEAPON_HEGRENADE
+			&& ((m_lsNadeBurst - pev->origin).IsLengthLessThan(380.0f) || LsModeEnemyWithin(260.0f)))
+		{
+			LsNadeStop();
+			LsWhy("last stand: too close for the HE: the gun");
+			return;
+		}
 		// (walking while it gets it out, as people slow to throw - not backing off from zombies)
 		if (!(LsZpOn() && !LsZpZombie()))
 			Walk();
@@ -1714,7 +1722,7 @@ void CCSBot::LsLstNades()
 	for (int i = 0; i < count; i++)
 	{
 		float dist = (list[i].pos - pev->origin).Length();
-		if (dist < 350.0f || dist > 1250.0f)
+		if (dist < 460.0f || dist > 1250.0f)
 			continue;
 		float weight = 0.0f;
 		Vector sum(0, 0, 0), vel(0, 0, 0);
@@ -1755,8 +1763,17 @@ void CCSBot::LsLstNades()
 	Vector aim, burst;
 	if (!LsPlanThrow(WEAPON_HEGRENADE, target, 180.0f, &aim, &burst))
 		return;
-	if ((burst - pev->origin).IsLengthLessThan(300.0f) || !LsHeSafe(this, burst))
+	// (an HE's blast reaches 350: the burst well clear of its own feet - at 300 the bots' own grenades were 4-11 of
+	// their downs a stand, "down by a player" in the log: the bunch walks on toward it while the pin comes out, a bounce
+	// off a barricade lands it shorter; and clear of the defenders beside it, friendly fire or not)
+	if ((burst - pev->origin).IsLengthLessThan(420.0f) || !LsHeSafe(this, burst))
 		return;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (pPlayer && pPlayer != this && pPlayer->IsAlive() && pPlayer->m_iTeam == m_iTeam && (pPlayer->pev->origin - burst).IsLengthLessThan(380.0f))
+			return;
+	}
 
 	s_lsLstHeAt = now;
 	m_lsNadeBurst = burst;

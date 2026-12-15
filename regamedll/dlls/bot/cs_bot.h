@@ -2093,6 +2093,11 @@ private:
 	float m_lsModeCoverAt = 0.0f;					// next "hurt: to cover" allowed
 	Vector m_lsModeBackFrom;						// backing off from a creature close up...
 	float m_lsModeBackUntil = 0.0f;					// ...till then
+	float m_lsLstWanderAt = 0.0f, m_lsLstWanderUntil = 0.0f;	// Last Stand lanes: a look round from its gate
+	float m_lsLstGlanceAt = 0.0f, m_lsLstGlanceUntil = 0.0f;	// ...a look back at it mid-fight
+	float m_lsLstSideUntil = 0.0f;					// backing off: the side step's way kept till then
+	float m_lsLstSwapAt = -100.0f;					// Last Stand: its last swap between the pistol and the main gun
+	bool m_lsLstSideLeft = false;
 	float m_lsModePushUntil = 0.0f;					// out pushing (or tagging along) till then: the station waits
 	float m_lsModePushAt = 0.0f;					// next push roll
 	bool LsModeShootTick();							// a mode enemy (a creature) in sight: shoot it (true: it is)
@@ -2171,6 +2176,11 @@ public:
 	bool LsZpFacing(CBasePlayer *pEnemy);			// a human with that zombie close: it never turns its back on it
 	bool LsZpReload();								// ReloadCheck, a human: staggered with its partners (true: decided here)
 	bool LsLstReload();								// ReloadCheck, Last Stand: staggered with the defenders near by (true: decided here)
+	bool LsModeFiringAt() const;					// shooting a mode enemy (a creature) now, a clear line to it
+	bool LsModeEnemyWithin(float range) const;		// a live mode enemy (a creature) that close
+	void LsLstLaneIdle();							// Last Stand: nothing in sight, eyes on its own gate (bot_ls_lst_defend 2)
+	bool LsLstGlance(CBaseEntity *pTarget);			// ...mid-fight, a look back at it now and then (true: glancing now)
+	void LsLstBackStep();							// ...backing off a creature as it shoots: a clear step, inside its post (bot_ls_lst_defend 1)
 	void LsLstNades();								// Last Stand: an HE into a pack of creatures (cs_bot_ls_nades.cpp)
 	bool LsZpNades();								// LsNadeUpdate, a human: frost, fire and flares at the holdout (true: its call)
 	// Loner-Strike Zombie Escape (cs_bot_ls_ze.cpp, ls_mode ze): the humans' run for the escape
@@ -2551,7 +2561,7 @@ bool LsZeBoostCosts();
 void LsZeBadLink(const CNavArea *from, const CNavArea *to);	// a climb nobody makes: out of the paths for two minutes
 bool LsZeBoosting(CBasePlayer *bot);
 // Loner-Strike: Zombie Escape's moves for every mode (bot/cs_bot_ls_stuck.cpp). Mode bits for the per-mode switches:
-enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128 };
+enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128, LSK_LST = 256 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
 extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend;
@@ -2632,6 +2642,7 @@ int LsMapLean();						// +1 a long map (rifles, AWPs), -1 a close one (SMGs, sho
 void LsExposurePoint(const CNavArea *area, int point, Vector *out);	// one of 9 across it (the outer ones by its edges), on the floor
 bool LsMatch();
 bool LsSolo();
+extern cvar_t cv_bot_ls_lst_defend;					// Last Stand defenders: 1 keep off, 2 lanes, 4 reloads (cs_bot_ls_modes.cpp)
 bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): its defenders' extras
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
@@ -2707,7 +2718,7 @@ bool LsModeCosts();						// any avoid, block or zone set (path costs to add)
 bool LsModeNoBuy();						// a mode said there's nothing to buy (ls_mode nobuy 1)
 float LsModeAreaCost(const CNavArea *area, unsigned int insideMask, int team);	// 1 plain, more inside an avoid or outside the zone, -1 never
 bool LsModeLinkOpen(const CNavArea *area, const CNavArea *fromArea, int team);	// false: built walls shut the way from one area into the next
-bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team);	// true: the walk crosses a blocked door's box
+bool LsModeBlockCrossed(const CNavArea *area, const CNavArea *fromArea, unsigned int insideMask, int team, const Vector *botAt = nullptr);	// true: the walk crosses a blocked door's box
 void LsModeWallPoint(const CNavArea *from, const CNavArea *to, NavDirType dir, int team, Vector *pos);	// a path point moved into the walls' gap
 
 // Loner-Strike plugin API (cs_bot_ls_api.cpp): a plugin's per-bot overrides
@@ -3395,7 +3406,7 @@ public:
 				if (!ladder && !LsModeLinkOpen(area, fromArea, m_lsModeTeam))
 					return -1.0f;
 				// (nor across a blocked door: a shut cell door between two areas)
-				if (!ladder && LsModeBlockCrossed(area, fromArea, m_lsModeInside, m_lsModeTeam))
+				if (!ladder && LsModeBlockCrossed(area, fromArea, m_lsModeInside, m_lsModeTeam, m_lsModeInside ? &m_bot->pev->origin : nullptr))
 					return -1.0f;
 				dist *= modeCost;
 			}
