@@ -351,18 +351,12 @@ void BuyState::OnUpdate(CCSBot *me)
 			if (me->LsBuyCustomWeapon())
 				return;
 		}
-		if (m_prefIndex < 9999)
-		{
-			for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
-			{
-				const LsCustomWeapon *lsc = LsCustomWeaponOf(me->m_rgpPlayerItems[slot]);
-				if (lsc && (slot == PRIMARY_WEAPON_SLOT || lsc->cls == 0))
-				{
-					m_prefIndex = 9999;
-					break;
-				}
-			}
-		}
+		// (a custom primary it holds: its favorites aren't bought over it. A custom pistol only keeps
+		// its pistol favorites out: the walk below passes those over)
+		if (m_prefIndex < 9999 && LsCustomWeaponOf(me->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]))
+			m_prefIndex = 9999;
+		const LsCustomWeapon *lsCustomPistol = LsCustomWeaponOf(me->m_rgpPlayerItems[PISTOL_SLOT]);
+		const bool lsKeepPistol = lsCustomPistol && lsCustomPistol->cls == 0;
 
 		bool isPreferredAllDisallowed = true;
 
@@ -391,6 +385,18 @@ void BuyState::OnUpdate(CCSBot *me)
 			}
 
 			int weaponPreference = me->GetProfile()->GetWeaponPreference(m_prefIndex);
+
+			// Loner-Strike: a custom pistol it holds stays: a pistol favorite would buy over it (the next one)
+			if (lsKeepPistol && weaponPreference != WEAPON_SHIELDGUN)
+			{
+				const char *alias = WeaponIDToAlias(weaponPreference);
+				if (alias && GetWeaponType(alias) == PISTOL)
+				{
+					m_prefIndex++;
+					m_prefRetries = 0;
+					return;
+				}
+			}
 
 			// Loner-Strike: the map's feel, for players who know it: on a close map a sniper
 			// rifle is often passed over, on a long one an SMG or a shotgun (the next favourite

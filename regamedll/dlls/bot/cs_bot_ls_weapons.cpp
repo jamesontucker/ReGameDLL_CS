@@ -373,10 +373,8 @@ bool CCSBot::LsBuyCustomWeapon()
 {
 	if (!s_lswCount || cv_bot_ls_custom_weapons.value <= 0.0f)
 		return false;
-	// already holds one to fight with, or a primary it kept from last round: keeps it
-	for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
-		if (LsCustomWeaponOf(m_rgpPlayerItems[slot]) && !LsCustomNotAGun(m_rgpPlayerItems[slot]))
-			return false;
+	// a primary it kept from last round (its own or a custom one): keeps it. (A custom pistol it holds
+	// doesn't stand in for a primary: it still buys one)
 	if (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT])
 		return false;
 	// its favorite's kind
