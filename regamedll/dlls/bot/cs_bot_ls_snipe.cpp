@@ -765,6 +765,16 @@ void CCSBot::LsUnstackTick()
 		if (g && !FNullEnt(g) && g != INDEXENT(0) && (VARS(g)->flags & FL_CLIENT))
 			in = true;
 	}
+	// (Death Race: on another runner's head by a death crate - come down off it now, on a safe spot, not slid off onto the crate: toronto's
+	// runners dropping off its start walkway onto the heads of the queue below slid off onto crates #40/#41, F9; drtest3 536870912 off)
+	bool headByDeath = false;
+	if (!in && IsAlive() && LsDraceOn() && !(int(cv_bot_ls_drtest3.value) & 536870912))
+	{
+		edict_t *g = pev->groundentity;
+		if (g && !FNullEnt(g) && g != INDEXENT(0) && (VARS(g)->flags & FL_CLIENT)
+			&& LsDraceNearDeath(Vector(pev->origin.x, pev->origin.y, VARS(g)->absmin.z), 48.0f))
+			in = headByDeath = true;
+	}
 	// (deathrun: getting nowhere inside a brush - a trap's turning door swept it off the course and shut on it: temple's rotate1 left
 	// runners inside it on the ledge west of the corridor for a minute and more, every key going nowhere; drtest3 64 off)
 	bool inBrush = false;
@@ -783,7 +793,7 @@ void CCSBot::LsUnstackTick()
 	if (c.inSince <= 0.0f || c.inSince > now)
 		c.inSince = now + 0.001f;
 	// (one at a time: the lower one may be walking off already)
-	if (now - c.inSince < 0.4f + 0.05f * entindex())
+	if (now - c.inSince < 0.4f + 0.05f * entindex() && !headByDeath)
 		return;
 	c.inSince = 0.0f;
 	int hull = (pev->flags & FL_DUCKING) ? head_hull : human_hull;
