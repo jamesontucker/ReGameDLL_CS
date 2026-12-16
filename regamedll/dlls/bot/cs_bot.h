@@ -2632,6 +2632,7 @@ enum { LSMAP_OBJECTIVE, LSMAP_AIM, LSMAP_FY, LSMAP_AWP, LSMAP_KNIFE, LSMAP_OTHER
 int LsMapKind();
 extern int g_lsNavLoads;					// navs loaded so far (a same-name reload is a new nav)
 void LsSightNavGone();						// the nav's areas are about to be freed: the map knowledge lets go of them (cs_bot_ls.cpp)
+void LsNavFileNote();						// the map's .nav just loaded or saved: its size and time on disk, for the knowledge's saves (cs_bot_ls.cpp)
 void LsNavBreakableOpened(CBaseEntity *pBreak);	// a breakable broke: a way through it in the nav (cs_bot_ls.cpp)
 void LsNavBreakableShut(CBaseEntity *pBreak);	// ...and it's back (a new round): the way gone again
 void LsNavBreakLinksClear();				// the nav's going away: forget those links (DestroyNavigationMap)

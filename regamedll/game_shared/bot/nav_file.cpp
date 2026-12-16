@@ -677,6 +677,7 @@ bool SaveNavigationMap(const char *filename)
 #endif
 
 	_close(fd);
+	LsNavFileNote();	// (Loner-Strike: the brain's own nav on disk now - not a change under its knowledge)
 	return true;
 }
 
@@ -965,5 +966,6 @@ NavErrorType LoadNavigationMap()
 	// Set up all the ladders
 	BuildLadders();
 	g_lsNavLoads++;	// (Loner-Strike: a new nav, even for the same map: its knowledge starts over)
+	LsNavFileNote();	// (Loner-Strike: and how it is on disk - a nav put there later isn't this one)
 	return NAV_OK;
 }

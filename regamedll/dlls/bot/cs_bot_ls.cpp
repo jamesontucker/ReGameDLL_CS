@@ -58,6 +58,8 @@
 int g_lsNavLoads = 0;	// navs loaded so far (nav_file.cpp counts them)
 #include <cmath>
 #include <cstdio>
+#include <sys/types.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <chrono>
 #else
@@ -4540,8 +4542,113 @@ void Path(char *out, size_t len)
 	Q_snprintf(out, len, "%s/maps/%s.lsv", gd, s_know.map);
 }
 
+void KnowLog(const char *what);
+
+// A file as it is on disk: there or not, its size and modified time, and (Linux) which file. Any difference is a change - an older
+// time too: the app keeps the source's modified time when it copies a nav pack in, often older than the file it replaced (S-035)
+struct FileStamp
+{
+	bool there;
+	long long size, mtime;		// (mtime in 100 ns on Windows, ns on Linux)
+	unsigned long long file;
+	bool operator!=(const FileStamp &o) const
+	{
+		return there != o.there || (there && (size != o.size || mtime != o.mtime || file != o.file));
+	}
+};
+
+FileStamp StampOf(const char *path)
+{
+	FileStamp s = {};
+#ifdef _WIN32
+	WIN32_FILE_ATTRIBUTE_DATA fa;
+	if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa))
+	{
+		s.there = true;
+		s.size = (long long)(((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
+		s.mtime = (long long)(((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime);
+	}
+#else
+	// (stat64: the 32-bit stat fails with EOVERFLOW on a file system with 64-bit inode numbers - read as "not there" both times, a
+	// replaced file would never show)
+	struct stat64 st;
+	if (stat64(path, &st) == 0)
+	{
+		s.there = true;
+		s.size = (long long)st.st_size;
+		s.mtime = (long long)st.st_mtim.tv_sec * 1000000000LL + (long long)st.st_mtim.tv_nsec;
+		s.file = (unsigned long long)st.st_ino;
+	}
+#endif
+	return s;
+}
+
+void NavPath(char *out, size_t len, const char *map)
+{
+	char gd[64]{};
+	GET_GAME_DIR(gd);
+	Q_snprintf(out, len, "%s/maps/%s.nav", gd, map);
+}
+
+// The map's .nav on disk as it was when the nav in use was loaded (or the brain saved it), and its .lsv as this knowledge last
+// read or wrote it. The app pushes a nav pack into a running server's maps folder with each nav's own .lsv beside it (and an .lsv
+// alone where the nav is the same). This knowledge is for the nav loaded before that: saved over the pack's, it put back partial
+// knowledge for the old nav, and the pack's never came again (S-035). Not there before and there now counts as changed too
+struct
+{
+	int navLoads = -1;
+	char map[64] = {};
+	FileStamp at = {};
+} s_navFile;
+struct
+{
+	bool known = false;
+	FileStamp at = {};
+} s_lsvFile;
+bool s_savesOff = false;	// (told once, then nothing saved for this nav)
+
+void LsvStampNow()
+{
+	char path[MAX_OSPATH];
+	Path(path, sizeof(path));
+	s_lsvFile.at = StampOf(path);
+	s_lsvFile.known = true;
+}
+
+// Something else put a .nav or an .lsv for this map on disk since: nothing saved over what came with it
+bool SavesOff()
+{
+	if (s_savesOff)
+		return true;
+	const char *why = nullptr;
+	char path[MAX_OSPATH];
+	// (no stamp for this nav: not known, as before)
+	if (s_navFile.navLoads == s_know.navLoads && Q_stricmp(s_navFile.map, s_know.map) == 0)
+	{
+		NavPath(path, sizeof(path), s_know.map);
+		if (StampOf(path) != s_navFile.at)
+			why = "the map's .nav changed on disk since it was loaded";
+	}
+	if (!why && s_lsvFile.known)
+	{
+		Path(path, sizeof(path));
+		if (StampOf(path) != s_lsvFile.at)
+			why = "its .lsv was put there by something else since";
+	}
+	if (!why)
+		return false;
+	s_savesOff = true;
+	char line[256];
+	Q_snprintf(line, sizeof(line), "%s: %s - this visit's map knowledge isn't saved over it", s_know.map, why);
+	CONSOLE_ECHO("Loner-Strike: map knowledge for %s\n", line);
+	KnowLog(line);
+	return true;
+}
+
 void Save()
 {
+	if (SavesOff())
+		return;
 	char path[MAX_OSPATH], tmp[MAX_OSPATH];
 	Path(path, sizeof(path));
 	Q_snprintf(tmp, sizeof(tmp), "%s.part", path);
@@ -4565,6 +4672,7 @@ void Save()
 	remove(path);
 	if (rename(tmp, path) != 0)
 		remove(tmp);
+	LsvStampNow();	// (its own write: not something else's)
 }
 
 // What's saved for this map, if it's for this nav: done, or how far it got
@@ -4711,8 +4819,12 @@ void Reset()
 	s_know.traces = 0;
 	s_know.startedAt = gpGlobals->time;
 	s_know.lastSave = LsNowMs();
+	s_savesOff = false;
+	s_lsvFile.known = false;
 	if (s_know.count < 2)
 		return;
+	// (the .lsv as it is when read: one put there after by something else isn't saved over - S-035)
+	LsvStampNow();
 	if (Load())
 	{
 		if (s_know.stage > STAGE_PAIRS)
@@ -4907,6 +5019,19 @@ void LsSightStep()
 bool LsSightReady()
 {
 	return s_know.ready;
+}
+
+// The map's .nav was just loaded, or saved by the brain itself (nav_file.cpp): how it is on disk now, so a nav put there later is told
+// apart and its knowledge isn't saved over (S-035)
+void LsNavFileNote()
+{
+	if (!gpGlobals->mapname)
+		return;
+	char path[MAX_OSPATH];
+	s_navFile.navLoads = g_lsNavLoads;
+	Q_strlcpy(s_navFile.map, STRING(gpGlobals->mapname));
+	NavPath(path, sizeof(path), s_navFile.map);
+	s_navFile.at = StampOf(path);
 }
 
 // The nav's areas are about to be freed (DestroyNavigationMap: a new map, or the same map's nav loaded again - the end
