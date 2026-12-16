@@ -233,6 +233,18 @@ static float LsBoxDist2D(const Vector &p, const Vector &lo, const Vector &hi, Ve
 	return d;
 }
 
+// A player standing at this floor spot would be within pad of this crate, a live death crate (feet to head): the one
+// rule for LsDraceNearDeath and LsDraceNearDeathSide; *dist how far, the way the hull meets it
+static bool LsDeathCrateNear(const LsCrate &c, const Vector &floor, float pad, float *dist = nullptr)
+{
+	if (c.kind != LSC_DEATH || c.lo.z > floor.z + HumanHeight + pad || c.hi.z < floor.z - pad || !LsCrateAlive(c))
+		return false;
+	float d = LsBoxDist2D(floor, c.lo, c.hi);
+	if (dist)
+		*dist = d;
+	return d < 16.0f + pad;
+}
+
 // A player standing at this floor spot would be within pad of a live death crate (feet to head)
 bool LsDraceNearDeath(const Vector &floor, float pad)
 {
@@ -240,13 +252,32 @@ bool LsDraceNearDeath(const Vector &floor, float pad)
 		return false;
 	LsCratesRead();
 	for (const LsCrate &c : s_lsCrates)
-	{
-		if (c.kind != LSC_DEATH || c.lo.z > floor.z + HumanHeight + pad || c.hi.z < floor.z - pad || !LsCrateAlive(c))
-			continue;
-		if (LsBoxDist2D(floor, c.lo, c.hi) < 16.0f + pad)
+		if (LsDeathCrateNear(c, floor, pad))
 			return true;
-	}
 	return false;
+}
+
+// LsDraceNearDeath, and which way the crate is: *nearest the point of the nearest such crate's box nearest the spot (2D). The same
+// crates as LsDraceNearDeath, so a rule switched on by one can't take its side from another - Death Race's in-line drop took the side
+// from crates level with the landing only, and with death crates a little below it, from a farther crate or none (S-037)
+bool LsDraceNearDeathSide(const Vector &floor, float pad, Vector2D *nearest)
+{
+	if (!LsDraceMap())
+		return false;
+	LsCratesRead();
+	float best = 1e9f;
+	bool any = false;
+	for (const LsCrate &c : s_lsCrates)
+	{
+		float d;
+		if (!LsDeathCrateNear(c, floor, pad, &d) || d >= best)
+			continue;
+		best = d;
+		any = true;
+		if (nearest)
+			*nearest = Vector2D(Q_max(c.lo.x, Q_min(floor.x, c.hi.x)), Q_max(c.lo.y, Q_min(floor.y, c.hi.y)));
+	}
+	return any;
 }
 
 // ---- nav learning ----------------------------------------------------------------------------

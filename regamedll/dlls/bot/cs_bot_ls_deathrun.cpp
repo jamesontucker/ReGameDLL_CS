@@ -15566,8 +15566,11 @@ void CCSBot::LsDrPathTick()
 		// (Death Race: a drop or hop whose landing is beside death crates - in line first on any takeoff floor, not steered at the landing on a
 		// slant from wherever it was armed: toronto's start walkway drop lands 15 off crates #40/#41, and runners armed from the walkway's middle
 		// ran at the landing, met the lip 20-30 east of the takeoff, right over the crates, and went off it - both crate deaths of H10 on a217)
-		bool crateLand = LsDraceOn() && !climb && onA && !smallLand && land.z < GetFeetZ() - 40.0f && LsDraceNearDeath(land, 24.0f)
-			&& DotProduct(pev->velocity.Make2D(), d) < 80.0f;
+		// (the crate's side from the very crate that switched this on - LsDraceNearDeathSide, the same 24 pad feet to head and 40 off: the
+		// side was taken from crates level with the landing only, and with the death crates a little below it, from a farther one, S-037)
+		Vector2D crateAt = land.Make2D();
+		bool crateLand = LsDraceOn() && !climb && onA && !smallLand && land.z < GetFeetZ() - 40.0f
+			&& DotProduct(pev->velocity.Make2D(), d) < 80.0f && LsDraceNearDeathSide(land, 24.0f, &crateAt);
 		if (crateLand)
 			smallLand = true;
 		if (LsDraceOn() && !climb && (!onA || smallLand))
@@ -15577,29 +15580,18 @@ void CCSBot::LsDrPathTick()
 			// (beside death crates: within 8 of the line on the crates' side, 24 on the other - toronto's walkway landing has 15 to spare toward
 			// #40/#41 and the whole floor of area 41 the other way. Within 8 both ways, two runners stood 16 either side of the spot in line,
 			// each in the other's way, and five behind them, the round out: H10 on a218)
+			// (a crate straight ahead or behind on the line itself, no side to it: 24 both ways - neither side is nearer it, and 8 both ways
+			// is a218's jam)
 			float latMax = 24.0f;
 			if (crateLand)
 			{
 				Vector2D sd(-d.y, d.x);
-				float best = 1e9f, side = 0.0f;
-				for (int c = 0; c < LsDraceCrateCount(); c++)
+				float side = DotProduct(crateAt - land.Make2D(), sd);
+				if (Q_fabs(side) >= 1.0f)
 				{
-					if (LsDraceCrateKind(c) != LSC_DEATH || !LsDraceCrateLive(c))
-						continue;
-					Vector klo, khi;
-					LsDraceCrateBox(c, &klo, &khi);
-					if (klo.z > land.z + HumanHeight || khi.z < land.z - 4.0f)
-						continue;
-					Vector2D np(Q_max(klo.x, Q_min(land.x, khi.x)), Q_max(klo.y, Q_min(land.y, khi.y)));
-					float dist = (np - land.Make2D()).Length();
-					if (dist < best)
-					{
-						best = dist;
-						side = DotProduct(np - land.Make2D(), sd);
-					}
+					float toward = side > 0.0f ? DotProduct(rel, sd) : -DotProduct(rel, sd);
+					latMax = toward > 0.0f ? 8.0f : 24.0f;
 				}
-				float toward = side >= 0.0f ? DotProduct(rel, sd) : -DotProduct(rel, sd);
-				latMax = toward > 0.0f ? 8.0f : 24.0f;
 			}
 			if (lat > latMax)
 			{

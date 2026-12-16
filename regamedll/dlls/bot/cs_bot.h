@@ -2478,6 +2478,7 @@ bool LsDraceNoNode(const Vector &floor);
 int LsDraceLearnBoxes();
 void LsDraceLearnBox(int i, Vector *lo, Vector *hi);
 bool LsDraceNearDeath(const Vector &floor, float pad);
+bool LsDraceNearDeathSide(const Vector &floor, float pad, Vector2D *nearest);
 int LsDraceCrateCount();
 int LsDraceCrateKind(int i);
 bool LsDraceCrateLive(int i);
