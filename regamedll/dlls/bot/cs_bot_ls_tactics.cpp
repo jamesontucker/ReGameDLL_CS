@@ -46,9 +46,9 @@ void CCSBot::LsPistolCombo()
 {
 	bool ct = m_iTeam == CT;
 	bool pistols = TheCSBots()->AllowPistols(), nades = TheCSBots()->AllowGrenades();
-	// (one that isn't the Glock or the USP - handed out, kept: no other)
+	// (one that isn't the Glock or the USP - handed out, kept: no other; a custom pistol too, on the Glock or the USP or not, S-038)
 	CBasePlayerItem *pPistol = m_rgpPlayerItems[PISTOL_SLOT];
-	if (pPistol && pPistol->m_iId != WEAPON_GLOCK18 && pPistol->m_iId != WEAPON_USP)
+	if ((pPistol && pPistol->m_iId != WEAPON_GLOCK18 && pPistol->m_iId != WEAPON_USP) || LsKeptCustomPistol(this))
 		pistols = false;
 	bool kits = ct && TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB && !m_bHasDefuser;
 	int style = LsStyle();

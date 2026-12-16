@@ -95,6 +95,17 @@ const LsCustomWeapon *LsCustomWeaponOf(const CBasePlayerItem *pItem)
 	return &s_lsw[w];
 }
 
+// The custom pistol (a pistol-class custom weapon) in its pistol slot: it keeps it, so no buy puts a stock pistol over it - its
+// pistol favorites, the random pistol, a save round's or a force's Deagle, the pistol round's pistols. A custom pistol is built on a
+// stock one and carries its id: on the USP or the Glock it read as the default pistol and was bought over (S-038)
+const LsCustomWeapon *LsKeptCustomPistol(const CBasePlayer *pPlayer)
+{
+	if (!pPlayer)
+		return nullptr;
+	const LsCustomWeapon *c = LsCustomWeaponOf(pPlayer->m_rgpPlayerItems[PISTOL_SLOT]);
+	return (c && c->cls == 0) ? c : nullptr;
+}
+
 const LsCustomWeapon *LsHeldCustomWeapon(const CBasePlayer *pPlayer)
 {
 	if (!pPlayer || !s_lswCount)

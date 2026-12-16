@@ -111,7 +111,8 @@ void BuyState::OnEnter(CCSBot *me)
 		if (pSecondary)
 		{
 			// if we have our default pistol, think about buying a different one
-			if (HasDefaultPistol(me))
+			// (Loner-Strike: a custom pistol built on it isn't the default pistol, S-038)
+			if (HasDefaultPistol(me) && !LsCustomWeaponOf(pSecondary))
 			{
 				// if everything other than pistols is disallowed, buy a pistol
 				if (!TheCSBots()->AllowShotguns()
@@ -140,6 +141,10 @@ void BuyState::OnEnter(CCSBot *me)
 			m_buyPistol = true;
 		}
 	}
+
+	// Loner-Strike: a custom pistol it keeps: never the random pistol over it
+	if (LsKeptCustomPistol(me))
+		m_buyPistol = false;
 
 	// Loner-Strike: save, force or the usual buy this round (cs_bot_ls_nades.cpp)
 	me->LsPlanBuy();
@@ -355,8 +360,7 @@ void BuyState::OnUpdate(CCSBot *me)
 		// its pistol favorites out: the walk below passes those over)
 		if (m_prefIndex < 9999 && LsCustomWeaponOf(me->m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]))
 			m_prefIndex = 9999;
-		const LsCustomWeapon *lsCustomPistol = LsCustomWeaponOf(me->m_rgpPlayerItems[PISTOL_SLOT]);
-		const bool lsKeepPistol = lsCustomPistol && lsCustomPistol->cls == 0;
+		const bool lsKeepPistol = LsKeptCustomPistol(me) != nullptr;
 
 		bool isPreferredAllDisallowed = true;
 
@@ -583,6 +587,9 @@ void BuyState::OnUpdate(CCSBot *me)
 #endif
 			)
 			{
+				// (Loner-Strike: nor over a custom pistol bought this round: LsBuyCustomWeapon runs after OnEnter)
+				if (m_buyPistol && LsKeptCustomPistol(me))
+					m_buyPistol = false;
 				if (m_buyPistol)
 				{
 #ifdef REGAMEDLL_FIXES

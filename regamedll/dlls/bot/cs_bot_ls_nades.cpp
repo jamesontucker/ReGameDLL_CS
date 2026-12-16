@@ -1172,7 +1172,8 @@ static bool LsAmmoMinded(const CCSBot *me)
 void CCSBot::LsBuyEco()
 {
 	CBasePlayerItem *pPistol = m_rgpPlayerItems[PISTOL_SLOT];
-	bool stockPistol = !pPistol || pPistol->m_iId == WEAPON_GLOCK18 || pPistol->m_iId == WEAPON_USP;
+	// (a custom weapon built on the Glock or the USP isn't the stock one: kept, no Deagle over it - S-038)
+	bool stockPistol = !pPistol || ((pPistol->m_iId == WEAPON_GLOCK18 || pPistol->m_iId == WEAPON_USP) && !LsCustomWeaponOf(pPistol));
 	// (a custom pistol the mode sells, if it's to this bot's taste, in the Deagle's place: cs_bot_ls_weapons.cpp)
 	if (TheCSBots()->AllowPistols() && stockPistol && m_iAccount >= 1400 && LsTrait(46) < (LsMatch() ? 0.25f : 0.45f) && !LsBuyCustomPistol(m_iAccount - 700))
 		ClientCommand("deagle");
@@ -1210,7 +1211,16 @@ void CCSBot::LsBuyForce()
 					rifle = true;
 			if (!rifle)
 			{
-				if (m_iAccount >= 650 + 650 && TheCSBots()->AllowPistols())
+				// (a custom pistol it keeps: armor only, its pistol stays - S-038)
+				if (LsKeptCustomPistol(this))
+				{
+					if (m_iAccount >= 650)
+					{
+						ClientCommand("vest");
+						PrintIfWatched("Force buy: armor, its own pistol kept.\n");
+					}
+				}
+				else if (m_iAccount >= 650 + 650 && TheCSBots()->AllowPistols())
 				{
 					ClientCommand("vest");
 					ClientCommand("deagle");
@@ -1601,20 +1611,22 @@ bool CCSBot::LsBuyPistolRound()
 	// a custom pistol the mode sells, if it's to this bot's taste, instead of a stock one (cs_bot_ls_weapons.cpp)
 	if (TheCSBots()->AllowPistols() && LsBuyCustomPistol(m_iAccount))
 		return true;
+	// (a custom pistol it already holds is kept: no stock pistol over it, S-038)
+	bool pistols = TheCSBots()->AllowPistols() && !LsKeptCustomPistol(this);
 	// (buys it can pay for: cs_bot_ls_tactics.cpp)
 	if (cv_bot_ls_pistol_buy.value > 0.0f)
 	{
 		LsPistolCombo();
 		return true;
 	}
-	if (t < 0.55f && TheCSBots()->AllowPistols())
+	if (t < 0.55f && pistols)
 	{
 		// (a Deagle comes with one magazine: the money left goes on more, as people do)
 		ClientCommand("deagle");
 		if (LsAmmoMinded(this))
 			ClientCommand("secammo");
 	}
-	else if (t < 0.7f && TheCSBots()->AllowPistols())
+	else if (t < 0.7f && pistols)
 	{
 		ClientCommand(ct ? "fn57" : "p228");
 		if (spare)

@@ -2708,6 +2708,7 @@ void LsWeaponsRegister();
 void LsWeaponsReset();
 void LsWeaponCommand();					// ls_weapon
 const LsCustomWeapon *LsCustomWeaponOf(const CBasePlayerItem *pItem);
+const LsCustomWeapon *LsKeptCustomPistol(const CBasePlayer *pPlayer);	// a custom pistol it holds: no stock pistol bought over it
 const LsCustomWeapon *LsHeldCustomWeapon(const CBasePlayer *pPlayer);
 const LsCustomWeapon *LsCustomWeaponAt(int i);
 float LsCustomWeaponDps(const LsCustomWeapon *c, float range);
