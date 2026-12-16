@@ -95,15 +95,15 @@ const LsCustomWeapon *LsCustomWeaponOf(const CBasePlayerItem *pItem)
 	return &s_lsw[w];
 }
 
-// The custom pistol (a pistol-class custom weapon) in its pistol slot: it keeps it, so no buy puts a stock pistol over it - its
-// pistol favorites, the random pistol, a save round's or a force's Deagle, the pistol round's pistols. A custom pistol is built on a
-// stock one and carries its id: on the USP or the Glock it read as the default pistol and was bought over (S-038)
+// The custom weapon in its pistol slot, whatever its class (a Weapon Studio SMG on the Glock sits there too): it keeps it, so no buy
+// puts a stock pistol over it - its pistol favorites, the random pistol, a save round's or a force's Deagle, the pistol round's
+// pistols, another custom pistol. The one rule for every buy path. A custom weapon is built on a stock one and carries its id: on
+// the USP or the Glock it read as the default pistol and was bought over (S-038); by class only, an SMG-class one still was (T-016)
 const LsCustomWeapon *LsKeptCustomPistol(const CBasePlayer *pPlayer)
 {
 	if (!pPlayer)
 		return nullptr;
-	const LsCustomWeapon *c = LsCustomWeaponOf(pPlayer->m_rgpPlayerItems[PISTOL_SLOT]);
-	return (c && c->cls == 0) ? c : nullptr;
+	return LsCustomWeaponOf(pPlayer->m_rgpPlayerItems[PISTOL_SLOT]);
 }
 
 const LsCustomWeapon *LsHeldCustomWeapon(const CBasePlayer *pPlayer)
@@ -395,11 +395,15 @@ bool CCSBot::LsBuyCustomWeapon()
 	int keep = LsSkill() > 0.5f ? 1000 : 650;	// armor and a grenade
 	int best = -1;
 	float bestScore = 0.0f;
+	const bool keptSide = LsKeptCustomPistol(this) != nullptr;
 	for (int i = 0; i < LSW_MAX; i++)
 	{
 		const LsCustomWeapon &c = s_lsw[i];
 		// (pistols are its pistol buys': LsBuyCustomPistol)
 		if (!c.used || !c.offered || (c.team && c.team != m_iTeam) || c.role != 0 || c.kind != 0 || c.cls == 0)
+			continue;
+		// (one on a pistol base goes in the pistol slot: not over the custom weapon it keeps there, T-016)
+		if (keptSide && LswClassOfId(c.baseId) == 0)
 			continue;
 		if (c.cost > money || (money - c.cost < keep && c.cost > 0))
 			continue;
@@ -423,7 +427,7 @@ bool CCSBot::LsBuyCustomPistol(int budget)
 {
 	if (!s_lswCount || cv_bot_ls_custom_weapons.value <= 0.0f)
 		return false;
-	if (LsCustomWeaponOf(m_rgpPlayerItems[PISTOL_SLOT]))
+	if (LsKeptCustomPistol(this))
 		return false;
 	int best = -1;
 	float bestScore = 0.0f;

@@ -111,8 +111,8 @@ void BuyState::OnEnter(CCSBot *me)
 		if (pSecondary)
 		{
 			// if we have our default pistol, think about buying a different one
-			// (Loner-Strike: a custom pistol built on it isn't the default pistol, S-038)
-			if (HasDefaultPistol(me) && !LsCustomWeaponOf(pSecondary))
+			// (Loner-Strike: a custom weapon built on it isn't the default pistol, S-038, T-016)
+			if (HasDefaultPistol(me) && !LsKeptCustomPistol(me))
 			{
 				// if everything other than pistols is disallowed, buy a pistol
 				if (!TheCSBots()->AllowShotguns()

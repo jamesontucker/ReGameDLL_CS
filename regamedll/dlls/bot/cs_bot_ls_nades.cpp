@@ -1172,8 +1172,8 @@ static bool LsAmmoMinded(const CCSBot *me)
 void CCSBot::LsBuyEco()
 {
 	CBasePlayerItem *pPistol = m_rgpPlayerItems[PISTOL_SLOT];
-	// (a custom weapon built on the Glock or the USP isn't the stock one: kept, no Deagle over it - S-038)
-	bool stockPistol = !pPistol || ((pPistol->m_iId == WEAPON_GLOCK18 || pPistol->m_iId == WEAPON_USP) && !LsCustomWeaponOf(pPistol));
+	// (a custom weapon built on the Glock or the USP isn't the stock one: kept, no Deagle over it - S-038, T-016)
+	bool stockPistol = !pPistol || ((pPistol->m_iId == WEAPON_GLOCK18 || pPistol->m_iId == WEAPON_USP) && !LsKeptCustomPistol(this));
 	// (a custom pistol the mode sells, if it's to this bot's taste, in the Deagle's place: cs_bot_ls_weapons.cpp)
 	if (TheCSBots()->AllowPistols() && stockPistol && m_iAccount >= 1400 && LsTrait(46) < (LsMatch() ? 0.25f : 0.45f) && !LsBuyCustomPistol(m_iAccount - 700))
 		ClientCommand("deagle");
