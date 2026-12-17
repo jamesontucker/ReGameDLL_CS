@@ -402,6 +402,8 @@ static float LsZpSpotScore(CNavArea *seed, float *radius, LsZpSpot *out = nullpt
 		bool covered = seen >= 350.0f, wayOut = outs > 0;
 		score += covered && wayOut ? 0.35f : (covered || wayOut) ? 0.1f : -0.2f;
 		raised = covered || wayOut;
+		if (!raised && size < 150.0f * 150.0f)
+			return -1.0f;	// (room for a few only counts up on something worth holding)
 	}
 	if (LsSightReady())
 	{
