@@ -444,11 +444,55 @@ static void LsZpFindSpots()
 	float *score = new float[n];
 	float *radius = new float[n];
 	CNavArea **areas = new CNavArea *[n];
+	// (only where people get to from the spawns by the nav's links a body takes - a jump up a crouch-jump high at most,
+	// ladders: deko2's best-scored holdout was a ledge whose only way in came from nowhere the spawns reach)
+	std::set<CNavArea *> reach;
+	{
+		std::vector<CNavArea *> todo;
+		for (const char *cls : { "info_player_start", "info_player_deathmatch" })
+			for (CBaseEntity *pS = nullptr; (pS = UTIL_FindEntityByClassname(pS, cls)) != nullptr;)
+			{
+				Vector o = pS->pev->origin;
+				CNavArea *x = TheNavAreaGrid.GetNearestNavArea(&o);
+				if (x && reach.insert(x).second)
+					todo.push_back(x);
+			}
+		while (!todo.empty())
+		{
+			CNavArea *x = todo.back();
+			todo.pop_back();
+			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+				for (int k = 0; k < x->GetAdjacentCount((NavDirType)dir); k++)
+				{
+					CNavArea *y = x->GetAdjacentArea((NavDirType)dir, k);
+					if (!y || reach.count(y))
+						continue;
+					Vector pa, pb;
+					x->GetClosestPointOnArea(y->GetCenter(), &pa);
+					y->GetClosestPointOnArea(&pa, &pb);
+					if (pb.z - pa.z > JumpCrouchHeight + 4.0f)
+						continue;
+					reach.insert(y);
+					todo.push_back(y);
+				}
+			for (int ld = 0; ld < 2; ld++)
+			{
+				const NavLadderList *ll = x->GetLadderList(ld ? LADDER_DOWN : LADDER_UP);
+				for (NavLadderList::const_iterator it = ll->begin(); it != ll->end(); it++)
+				{
+					CNavArea *ends[5] = { (*it)->m_topForwardArea, (*it)->m_topLeftArea, (*it)->m_topRightArea, (*it)->m_topBehindArea, (*it)->m_bottomArea };
+					for (CNavArea *y : ends)
+						if (y && reach.insert(y).second)
+							todo.push_back(y);
+				}
+			}
+		}
+	}
 	int i = 0;
 	for (auto area : TheNavAreaList)
 	{
 		areas[i] = area;
-		score[i] = (area->GetAttributes() & (NAV_JUMP | NAV_CROUCH)) ? -1.0f : LsZpSpotScore(area, &radius[i]);
+		score[i] = ((area->GetAttributes() & (NAV_JUMP | NAV_CROUCH)) || (!LsZeOn() && !reach.empty() && !reach.count(area))) ? -1.0f : LsZpSpotScore(area, &radius[i]);
 		// (a hold point in the map's hints: a holdout, and a good one - about the best a map's
 		// own gets; the pick still weighs how near it is and where the zombies are)
 		if (score[i] > -1.0f && LsHintHoldArea(area))
@@ -1203,7 +1247,10 @@ struct LsZpWay
 	int expanded = 0;
 	float stepAt = -100.0f;			// the search last worked on then (one nobody works on isn't live)
 };
-static LsZpWay s_zpWay[MAX_CLIENTS + 1];		// per human
+// (per human - a zombie's way up to him - then per holdout: a human's way up onto a raised one)
+const int LS_ZP_WAY_SPOT0 = MAX_CLIENTS + 1;
+const int LS_ZP_WAYS = LS_ZP_WAY_SPOT0 + LS_ZP_SPOTS;
+static LsZpWay s_zpWay[LS_ZP_WAYS];
 static float s_zpWayFrameAt = -1.0f;			// the frame the search budget is for...
 static int s_zpWayBudget = 0;					// ...and what's left of it
 const int LS_ZP_WAY_PER_FRAME = 48;				// body moves tried a frame (each a few hull traces)
@@ -1471,7 +1518,7 @@ static void LsZpWayStep(LsZpWay &w)
 // A way up to that human's feet: asked for (kept while he stays put; none to be had is asked again after a while)
 static void LsZpWayAsk(int h, const Vector &feet, CNavArea *from, bool grounded)
 {
-	if (h < 1 || h > MAX_CLIENTS)
+	if (h < 1 || h >= LS_ZP_WAYS)
 		return;
 	LsZpWay &w = s_zpWay[h];
 	float now = gpGlobals->time;
@@ -1496,7 +1543,7 @@ static Vector LsZpFeet(CBasePlayer *p)
 // A way up for that human that a zombie can take now (found, and not given up on by three)
 static const LsZpWay *LsZpWayFor(int h)
 {
-	if (h < 1 || h > MAX_CLIENTS)
+	if (h < 1 || h >= LS_ZP_WAYS)
 		return nullptr;
 	const LsZpWay &w = s_zpWay[h];
 	return (w.state == 2 && w.fails < 3 && !w.way.empty()) ? &w : nullptr;
@@ -1565,13 +1612,7 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 		return false;
 	}
 	LsZpWayAsk(h, tf, me->GetLastKnownArea(), (pT->pev->flags & FL_ONGROUND) || pT->IsOnLadder());
-	const LsZpWay *w = LsZpWayFor(h);
-	if (w && c.skipWay == w->at && now < c.skipUntil)
-	{
-		c.h = 0;
-		return false;
-	}
-	if (!w)
+	if (!LsZpWayFor(h))
 	{
 		static float s_noneNoteAt[MAX_CLIENTS + 1];
 		if (cv_bot_ls_trace.value > 0.0f && s_zpWay[h].state == 3 && now - s_noneNoteAt[mi] > 5.0f)
@@ -1585,6 +1626,30 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 		c.h = 0;
 		return false;
 	}
+	return LsZpClimbWay(h, STRING(pT->pev->netname), pT->pev->origin, fight);
+}
+
+// Up a way that's there (a zombie's to its human, a human's onto its raised holdout): to its foot by the nav, then step by
+// step - the moves are LsZpClimbDrive's (true: on it)
+bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fight)
+{
+	CCSBot *me = this;
+	int mi = me->entindex();
+	if (mi < 1 || mi > MAX_CLIENTS)
+		return false;
+	LsZpClimber &c = s_zpClimber[mi];
+	float now = gpGlobals->time;
+	const LsZpWay *w = LsZpWayFor(h);
+	if (w && c.skipWay == w->at && now < c.skipUntil)
+	{
+		c.h = 0;
+		return false;
+	}
+	if (!w)
+	{
+		c.h = 0;
+		return false;
+	}
 	// (its feet as the game has them - the drive crouches it, the bot's own crouch flag doesn't know)
 	float feet = me->pev->origin.z - ((me->pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
 	// (on it already: the drive climbs; given up on when a step isn't got onto in a few seconds)
@@ -1595,9 +1660,9 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 			c.h = 0;
 			return false;
 		}
-		// (another of the pack on the step it's going for: its turn next - waiting isn't being stuck)
+		// (another of its side on the step it's going for: its turn next - waiting isn't being stuck)
 		bool queued = false;
-		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZ) {
+		LsZpForSide(LsZpSide(mi), [&](CBasePlayer *pZ) {
 			if (pZ != me && (pZ->pev->origin - w->way[c.i]).IsLengthLessThan(48.0f))
 				queued = true;
 		});
@@ -1611,7 +1676,7 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 			if (cv_bot_ls_trace.value > 0.0f)
 			{
 				char note[128];
-				Q_snprintf(note, sizeof(note), "zp: stuck climbing to %s at step %d of %d", STRING(pT->pev->netname), c.i, int(w->way.size()));
+				Q_snprintf(note, sizeof(note), "zp: stuck climbing to %s at step %d of %d", who, c.i, int(w->way.size()));
 				me->LsTraceNote(note);
 			}
 			return false;
@@ -1622,7 +1687,7 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 			me->DestroyPath();
 			me->ClearMovement();
 		}
-		Vector look = pT->pev->origin;
+		Vector look = lookAt;
 		me->SetLookAt("Loner-Strike: zp climbing to them", &look, PRIORITY_HIGH, 0.5f);
 		me->LsWhy("zp: climbing up to them");
 		c.drivenAt = now;
@@ -1655,7 +1720,7 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 		if (cv_bot_ls_trace.value > 0.0f)
 		{
 			char note[400];
-			int n = Q_snprintf(note, sizeof(note), "zp: climbing to %s from step %d of %d:", STRING(pT->pev->netname), from, int(w->way.size()));
+			int n = Q_snprintf(note, sizeof(note), "zp: climbing to %s from step %d of %d:", who, from, int(w->way.size()));
 			for (int i = 0; i < int(w->way.size()) && i < 12 && n < int(sizeof(note)) - 32; i++)
 				n += Q_snprintf(note + n, sizeof(note) - n, " %.0f/%.0f/%.0f%s", w->way[i].x, w->way[i].y, w->way[i].z - HalfHumanHeight,
 					w->low[i] == 1 ? "c" : w->low[i] == 2 ? "L" : "");
@@ -1688,7 +1753,7 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 		if (cv_bot_ls_trace.value > 0.0f)
 		{
 			char note[128];
-			Q_snprintf(note, sizeof(note), "zp: can't get to the foot of the way up to %s", STRING(pT->pev->netname));
+			Q_snprintf(note, sizeof(note), "zp: can't get to the foot of the way up to %s", who);
 			me->LsTraceNote(note);
 		}
 		return false;
@@ -1726,9 +1791,11 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	const LsZpWay *w = LsZpWayFor(c.h);
 	float now = gpGlobals->time;
 	// (left off: its human gone, no longer a zombie itself, not on a step for a while - its think didn't keep it on)
-	CBasePlayer *pT = UTIL_PlayerByIndex(c.h);
-	if (!w || c.i >= int(w->way.size()) || !pT || !pT->IsAlive() || LsZpSide(c.h) != LS_ZP_HUMAN || LsZpSide(mi) != LS_ZP_ZOMBIE
-		|| now - c.stepAt > 5.5f || now - c.drivenAt > 0.35f)
+	// (a zombie's way: to a live human; a holdout's: a human's own)
+	bool toHuman = c.h <= MAX_CLIENTS;
+	CBasePlayer *pT = toHuman ? UTIL_PlayerByIndex(c.h) : nullptr;
+	if (!w || c.i >= int(w->way.size()) || (toHuman && (!pT || !pT->IsAlive() || LsZpSide(c.h) != LS_ZP_HUMAN || LsZpSide(mi) != LS_ZP_ZOMBIE))
+		|| (!toHuman && LsZpSide(mi) != LS_ZP_HUMAN) || now - c.stepAt > 5.5f || now - c.drivenAt > 0.35f)
 	{
 		c.h = 0;
 		return;
@@ -1826,11 +1893,10 @@ bool LsZpClimbing(CBasePlayer *bot)
 // (a new map, ls_mode reset: no way or climb left from the last)
 static void LsZpWaysReset()
 {
-	for (int i = 0; i <= MAX_CLIENTS; i++)
-	{
+	for (int i = 0; i < LS_ZP_WAYS; i++)
 		s_zpWay[i] = LsZpWay();
+	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_zpClimber[i] = LsZpClimber();
-	}
 }
 
 
@@ -2451,6 +2517,23 @@ void CCSBot::LsZpHumanTick()
 	float feetZ = pev->origin.z - ((pev->flags & FL_DUCKING) ? 18.0f : HalfHumanHeight);
 	m_lsZpHolding = dist < 1.6f * grp->r && (spot->raised ? Q_fabs(feetZ - spot->at.z) < 24.0f : Q_fabs(pev->origin.z - spot->at.z) < 150.0f) && !IsOnLadder();
 	m_lsZpLane = s_zpLaneOf[me];
+
+	// up onto a raised holdout the nav's way doesn't get it onto (a crouch-jump onto a narrow ledge the path follower
+	// misses: deko2's humans sent to theirs stood on the floor under them 85-95% of the time) - a body's way up, as the
+	// zombies climb; not in a fight, not with a zombie close
+	if (spot->raised && !m_lsZpHolding && !IsAttacking() && !IsOnLadder() && !LsZpZombieClose(300.0f) && dist < 700.0f
+		&& feetZ < spot->at.z - 24.0f && !LsZeOn())
+	{
+		int key = LS_ZP_WAY_SPOT0 + int(spot - s_zpSpot);
+		LsZpWayAsk(key, spot->at, GetLastKnownArea(), true);
+		Vector look = spot->at + Vector(0, 0, HalfHumanHeight);
+		if (LsZpClimbWay(key, "the holdout", look, false))
+		{
+			ForceRun(1.0f);
+			LsZpTraceHuman(spot);
+			return;
+		}
+	}
 
 	// (on its way there with zombies about: running - nobody walks across a zombie map)
 	if (anyZombie && !m_lsZpHolding && dist > grp->r && !IsAttacking())
