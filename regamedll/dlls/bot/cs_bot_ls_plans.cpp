@@ -2832,7 +2832,17 @@ bool P::Post(int team)
 		Bot *b = Of(bots[i]);
 		if (!b || b->phase == PH_OUT || s.plan.groups[b->group].post.empty())
 			continue;
-		const Stop &p = s.plan.groups[b->group].post[(size_t)b->slot % s.plan.groups[b->group].post.size()];
+		// (CTs: only the group's posts on the planted site's side - the site nearest the post is the one the bomb is at;
+		// a group with none goes straight to the retake. Each group used to walk to its own posts whichever site the
+		// bomb was at: B's anchors went to B with the bomb at A, and on piranesi and russka the CT books lost 83-94% of
+		// the planted rounds against 56-69% for plain CTs. The site not known: no posts)
+		std::vector<const Stop *> mine;
+		for (const Stop &q : s.plan.groups[b->group].post)
+			if (team != CT || (s_planted >= 0 && NearSite(q.at, 1e9f) == s_planted))
+				mine.push_back(&q);
+		if (mine.empty())
+			continue;
+		const Stop &p = *mine[(size_t)b->slot % mine.size()];
 		if ((p.at - bots[i]->pev->origin).IsLengthGreaterThan(team == CT ? 2600.0f : 2000.0f))
 			continue;
 		// (each spot a group of its own; more than four: shared)
