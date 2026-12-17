@@ -958,10 +958,21 @@ static void LsZpBaseUpkeep()
 				&& Q_fabs(pHuman->pev->origin.z - s.at.z) < 150.0f)
 				humans++;
 		});
-		if ((zombies >= 2 && zombies >= humans) || (zombies >= 1 && humans == 0))
+		// (and about to: a pack closing in on a few - more coming at it, a way off still, than the guns there can stop - is
+		// left before it's in, as players leave a camp they see is lost)
+		int coming = 0;
+		LsZpForSide(LS_ZP_ZOMBIE, [&](CBasePlayer *pZombie) {
+			float d = LsZpDist2D(pZombie->pev->origin, s.at);
+			if (d >= 1.3f * grp.r && d < 2.6f * grp.r + 200.0f && Q_fabs(pZombie->pev->origin.z - s.at.z) < 200.0f
+				&& DotProduct(pZombie->pev->velocity.Make2D(), LsZpDir2D(pZombie->pev->origin, s.at).Make2D()) > 100.0f)
+				coming++;
+		});
+		bool aboutTo = humans >= 1 && humans <= 2 && zombies + coming >= Q_max(3, 2 * humans + 1) && !LsZeOn();
+		if ((zombies >= 2 && zombies >= humans) || (zombies >= 1 && humans == 0) || aboutTo)
 		{
 			s_zpSpot[grp.base].fallen = true;
-			LsZpSetBase(g, LsZpPickSpot(mid, g, true), "fell", zombies, humans);
+			LsZpSetBase(g, LsZpPickSpot(mid, g, true), aboutTo && !(zombies >= 2 && zombies >= humans) && !(zombies >= 1 && humans == 0) ? "falling" : "fell",
+				zombies + coming, humans);
 		}
 	}
 	LsZpCountGroups();
@@ -1254,7 +1265,8 @@ struct LsZpWay
 };
 // (per human - a zombie's way up to him - then per holdout: a human's way up onto a raised one)
 const int LS_ZP_WAY_SPOT0 = MAX_CLIENTS + 1;
-const int LS_ZP_WAYS = LS_ZP_WAY_SPOT0 + LS_ZP_SPOTS;
+const int LS_ZP_WAY_ALT0 = LS_ZP_WAY_SPOT0 + LS_ZP_SPOTS;	// (then per human again: a second way up, from elsewhere)
+const int LS_ZP_WAYS = LS_ZP_WAY_ALT0 + MAX_CLIENTS + 1;
 static LsZpWay s_zpWay[LS_ZP_WAYS];
 static float s_zpWayFrameAt = -1.0f;			// the frame the search budget is for...
 static int s_zpWayBudget = 0;					// ...and what's left of it
@@ -1281,7 +1293,7 @@ static bool LsZpWayAt(const Vector &o, const Vector &goal)
 
 // (a new search: started from the nav floor round the human - every area near it the nav takes a zombie to, below him,
 // level with him a way off or above him, at its point nearest him)
-static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
+static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from, const Vector *avoid = nullptr)
 {
 	// (only from floor the nav takes a zombie to - from where the one asking is: the nav's own crate top or ledge it
 	// has no way up to is no start; and how far its walk there is, so a way starts where the zombies are, not on a ledge
@@ -1348,6 +1360,9 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
 	for (auto area : TheNavAreaList)
 	{
 		if (LsZpDist2D(*area->GetCenter(), goal) > 700.0f || (from && !reach.count(area)))
+			continue;
+		// (a second way: not from round the first one's foot)
+		if (avoid && LsZpDist2D(*area->GetCenter(), *avoid) < 220.0f && Q_fabs(area->GetCenter()->z - avoid->z + HalfHumanHeight) < 80.0f)
 			continue;
 		float walk = from ? reach[area] : 0.0f;
 		Vector cp;
@@ -1546,7 +1561,7 @@ static void LsZpWayStep(LsZpWay &w)
 }
 
 // A way up to that human's feet: asked for (kept while he stays put; none to be had is asked again after a while)
-static void LsZpWayAsk(int h, const Vector &feet, CNavArea *from, bool grounded)
+static void LsZpWayAsk(int h, const Vector &feet, CNavArea *from, bool grounded, const Vector *avoid = nullptr)
 {
 	if (h < 1 || h >= LS_ZP_WAYS)
 		return;
@@ -1561,7 +1576,7 @@ static void LsZpWayAsk(int h, const Vector &feet, CNavArea *from, bool grounded)
 	bool restart = (!same && !near) || (!same && w.state == 3) || (w.state == 3 && now - w.at > 20.0f)
 		|| (w.state == 2 && w.fails >= 3 && now - w.at > 20.0f);
 	if (grounded && restart && now - w.at > 1.0f)
-		LsZpWayStart(w, feet, from);
+		LsZpWayStart(w, feet, from, avoid);
 	LsZpWayStep(w);
 }
 
@@ -1614,6 +1629,7 @@ struct LsZpClimber
 	float drivenAt = -100.0f;		// its think kept it on the way then (the drive lets go a moment after)
 	int toFootFor = 0; float toFootSince = -1.0f; float toFootAt = -100.0f;	// on its way to a way's foot: whose, since, which search
 	float skipWay = -100.0f, skipUntil = 0.0f;	// a way whose foot it couldn't get to (which search), left till then
+	int lookFor = 0; float lookUntil = 0.0f;	// looking for a way up to that human till then (a moment before it goes)
 };
 static LsZpClimber s_zpClimber[MAX_CLIENTS + 1];
 
@@ -1639,9 +1655,42 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 	if (!c.need)
 	{
 		c.h = 0;
+		c.lookFor = 0;
 		return false;
 	}
-	LsZpWayAsk(h, tf, me->GetLastKnownArea(), (pT->pev->flags & FL_ONGROUND) || pT->IsOnLadder());
+	bool grounded = (pT->pev->flags & FL_ONGROUND) || pT->IsOnLadder();
+	LsZpWayAsk(h, tf, me->GetLastKnownArea(), grounded);
+	// (a moment to see how to get up there, as a person stands and looks for a way - the newer ones longer; on its way
+	// already, none)
+	if (c.lookFor != h)
+	{
+		c.lookFor = h;
+		c.lookUntil = now + RANDOM_FLOAT(0.3f, 1.0f) + 2.0f * (1.0f - LsSkill()) * RANDOM_FLOAT(0.3f, 1.0f);
+	}
+	if (now < c.lookUntil && c.h != h)
+	{
+		Vector look = pT->pev->origin;
+		SetLookAt("Loner-Strike: zp looking for a way up", &look, PRIORITY_MEDIUM, 0.5f);
+		LsWhy("zp: looking for a way up");
+		return false;
+	}
+	// (a pack spreads over the ways up: with two of it on the first already, a second way from elsewhere if there is one)
+	if (const LsZpWay *first = LsZpWayFor(h))
+	{
+		int on = 0;
+		for (int i = 1; i <= MAX_CLIENTS; i++)
+			if (i != mi && s_zpClimber[i].h == h && now - s_zpClimber[i].drivenAt < 1.0f)
+				on++;
+		int alt = LS_ZP_WAY_ALT0 + h;
+		bool useAlt = c.h == alt || (c.h != h && on >= 2);
+		if (useAlt)
+		{
+			Vector avoid = first->way.front();
+			LsZpWayAsk(alt, tf, me->GetLastKnownArea(), grounded, &avoid);
+			if (LsZpWayFor(alt) && LsZpClimbWay(alt, STRING(pT->pev->netname), pT->pev->origin, fight))
+				return true;
+		}
+	}
 	if (!LsZpWayFor(h))
 	{
 		static float s_noneNoteAt[MAX_CLIENTS + 1];
@@ -1836,9 +1885,10 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	float now = gpGlobals->time;
 	// (left off: its human gone, no longer a zombie itself, not on a step for a while - its think didn't keep it on)
 	// (a zombie's way: to a live human; a holdout's: a human's own)
-	bool toHuman = c.h <= MAX_CLIENTS;
-	CBasePlayer *pT = toHuman ? UTIL_PlayerByIndex(c.h) : nullptr;
-	if (!w || c.i >= int(w->way.size()) || (toHuman && (!pT || !pT->IsAlive() || LsZpSide(c.h) != LS_ZP_HUMAN || LsZpSide(mi) != LS_ZP_ZOMBIE))
+	bool toHuman = c.h <= MAX_CLIENTS || c.h >= LS_ZP_WAY_ALT0;
+	int hIdx = c.h >= LS_ZP_WAY_ALT0 ? c.h - LS_ZP_WAY_ALT0 : c.h;
+	CBasePlayer *pT = toHuman ? UTIL_PlayerByIndex(hIdx) : nullptr;
+	if (!w || c.i >= int(w->way.size()) || (toHuman && (!pT || !pT->IsAlive() || LsZpSide(hIdx) != LS_ZP_HUMAN || LsZpSide(mi) != LS_ZP_ZOMBIE))
 		|| (!toHuman && LsZpSide(mi) != LS_ZP_HUMAN) || now - c.stepAt > 5.5f || now - c.drivenAt > 0.35f)
 	{
 		c.h = 0;
