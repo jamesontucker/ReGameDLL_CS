@@ -361,6 +361,7 @@ static float LsZpSpotScore(CNavArea *seed, float *radius, LsZpSpot *out = nullpt
 	// how far it sees out along its ways in (from the middle, eye high): a camp shoots them coming
 	// down a corridor; one they come round a corner into from close gets a second of fire at
 	// each - the humans fired two seconds a round each, the zombies lost a tenth of their health
+	float seen = -1.0f;	// (how far down its ways in, on average: -1 none worked out)
 	{
 		float sight = 0.0f, weight = 0.0f;
 		Vector eye = *c + Vector(0, 0, 64.0f);
@@ -379,6 +380,7 @@ static float LsZpSpotScore(CNavArea *seed, float *radius, LsZpSpot *out = nullpt
 		if (weight > 0.0f)
 		{
 			sight /= weight;
+			seen = sight;
 			score += 0.6f * Q_min(1.0f, sight / 1000.0f) - (sight < 350.0f ? 0.3f : 0.0f);
 		}
 	}
@@ -393,8 +395,14 @@ static float LsZpSpotScore(CNavArea *seed, float *radius, LsZpSpot *out = nullpt
 	score += 0.05f * Q_min(cover, 5);
 	if (ladderTop)
 		score += 0.35f;
+	// (high ground as players pick it: the climb up in their sights, and somewhere to go when it's lost - a crate in a
+	// corner they can't see the way to, or with no drop off it, is a trap, however high)
 	if (raised)
-		score += 0.3f;
+	{
+		bool covered = seen >= 350.0f, wayOut = outs > 0;
+		score += covered && wayOut ? 0.35f : (covered || wayOut) ? 0.1f : -0.2f;
+		raised = covered || wayOut;
+	}
 	if (LsSightReady())
 	{
 		const LsAreaKnow *know = LsKnow(seed);
