@@ -1874,7 +1874,9 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 		UTIL_TraceHull(a, b, ignore_monsters, human_hull, bot->edict(), &tr);
 		atFace = tr.fStartSolid || tr.flFraction < 1.0f;
 	}
-	if (rise > StepHeight + 2.0f && ground && (d < 30.0f || atFace) && now - c.jumpAt > 0.5f)
+	// (from standing: a crouched body's jump is a tuck short - a 60-unit ledge on deko2 wasn't got onto from a crouch)
+	bool standing = !(bot->pev->flags & FL_DUCKING) || rise <= 40.0f;
+	if (rise > StepHeight + 2.0f && ground && standing && (d < 30.0f || atFace) && now - c.jumpAt > 0.5f)
 	{
 		*buttons |= IN_JUMP;
 		c.jumpAt = now;
