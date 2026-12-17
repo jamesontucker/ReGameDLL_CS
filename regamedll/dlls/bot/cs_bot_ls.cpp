@@ -205,6 +205,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_vcombat);	// (cs_bot_ls_ride.cpp: fights with and around vehicles, mounted guns)
 	CVAR_REGISTER(&cv_bot_ls_nav_drop);
 	CVAR_REGISTER(&cv_bot_ls_nav_boost);	// (cs_bot_ls_ze.cpp)
+	extern cvar_t cv_bot_ls_zp_climb;
+	CVAR_REGISTER(&cv_bot_ls_zp_climb);	// (cs_bot_ls_zombie.cpp)
 	CVAR_REGISTER(&cv_bot_ls_fire_log);
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)

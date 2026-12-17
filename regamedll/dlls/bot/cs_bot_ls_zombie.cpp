@@ -42,6 +42,9 @@ bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 #include <set>
 #include <map>
 
+// (the zombies' climbs: 1 Zombie Plague, 2 Zombie Escape too, 0 off)
+cvar_t cv_bot_ls_zp_climb = { "bot_ls_zp_climb", "1", FCVAR_SERVER, 0.0f, nullptr };
+static bool LsZpClimbsOn() { extern bool LsZeOn(); return cv_bot_ls_zp_climb.value >= (LsZeOn() ? 2.0f : 1.0f); }
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
 static float s_zpLeapCd[MAX_CLIENTS + 1];		// a leap every that many seconds (0 none)
@@ -1850,7 +1853,7 @@ bool CCSBot::LsZpClimbTo(CBasePlayer *pT, bool fight)
 	CCSBot *me = this;
 	int mi = me->entindex(), h = pT ? pT->entindex() : 0;
 	// (Zombie Escape's zombies have their own climbing on the escape's way - cs_bot_ls_ze.cpp - and its balance)
-	if (mi < 1 || mi > MAX_CLIENTS || h < 1 || h > MAX_CLIENTS || !pT->IsAlive() || LsZeOn())
+	if (mi < 1 || mi > MAX_CLIENTS || h < 1 || h > MAX_CLIENTS || !pT->IsAlive() || !LsZpClimbsOn())
 		return false;
 	LsZpClimber &c = s_zpClimber[mi];
 	float now = gpGlobals->time;
@@ -2271,7 +2274,7 @@ void CCSBot::LsZpZombieTick()
 			bool stalled = d3 < 600.0f && d3 > 96.0f && now - s_closestAt[me] > 10.0f && (offMesh || above) && !LsZpWayLive(chasing);
 			// (the nav's way not getting it closer: a body's way looked for first)
 			LsZpClimber &cl = s_zpClimber[me];
-			if (stalled && !LsZeOn() && (cl.forceFor != chasing || now > cl.forceUntil + 30.0f))
+			if (stalled && LsZpClimbsOn() && (cl.forceFor != chasing || now > cl.forceUntil + 30.0f))
 			{
 				cl.forceFor = chasing;
 				cl.forceUntil = now + 20.0f;
