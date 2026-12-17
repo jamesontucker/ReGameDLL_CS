@@ -1682,6 +1682,12 @@ bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fig
 		{
 			s_zpWay[h].fails++;
 			c.h = 0;
+			// (a human holds where it is a while rather than keep at a climb it missed: the holdout's floor is half a holdout)
+			if (LsZpSide(mi) == LS_ZP_HUMAN)
+			{
+				c.skipWay = w->at;
+				c.skipUntil = now + 30.0f;
+			}
 			if (cv_bot_ls_trace.value > 0.0f)
 			{
 				char note[128];
@@ -2540,13 +2546,15 @@ void CCSBot::LsZpHumanTick()
 	// up onto a raised holdout the nav's way doesn't get it onto (a crouch-jump onto a narrow ledge the path follower
 	// misses: deko2's humans sent to theirs stood on the floor under them 85-95% of the time) - a body's way up, as the
 	// zombies climb; not in a fight, not with a zombie close
-	if (spot->raised && !m_lsZpHolding && !IsAttacking() && !IsOnLadder() && !LsZpZombieClose(300.0f) && dist < 700.0f
+	if (spot->raised && !m_lsZpHolding && !IsAttacking() && !IsOnLadder() && !LsZpZombieClose(300.0f) && dist < 400.0f
 		&& feetZ < spot->at.z - 24.0f && !LsZeOn())
 	{
 		int key = LS_ZP_WAY_SPOT0 + int(spot - s_zpSpot);
 		LsZpWayAsk(key, spot->at, GetLastKnownArea(), true);
 		Vector look = spot->at + Vector(0, 0, HalfHumanHeight);
-		if (LsZpClimbWay(key, "the holdout", look, false))
+		// (a short climb only: a long one is a run round the zombies' side of things)
+		const LsZpWay *hw = LsZpWayFor(key);
+		if (hw && int(hw->way.size()) <= 12 && LsZpClimbWay(key, "the holdout", look, false))
 		{
 			ForceRun(1.0f);
 			LsZpTraceHuman(spot);
