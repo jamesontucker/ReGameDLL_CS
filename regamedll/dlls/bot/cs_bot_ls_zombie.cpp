@@ -1828,6 +1828,10 @@ static bool LsZpNeedsClimb(CCSBot *me, CBasePlayer *pT)
 	// (on the nav and not up from here: the nav's way does - the costly check only for one up on something)
 	if (tf.z - me->GetFeetZ() < 24.0f)
 		return false;
+	// (up on something close by: climbed with a body's own moves, as a person does - the path follower misses the
+	// crouch-jumps the nav now has up onto crates and ledges: zm_tehina's reaches fell from 98% to 50% on its new nav)
+	if (tf.z - me->GetFeetZ() > 40.0f && LsZpDist2D(tf, me->pev->origin) < 500.0f)
+		return true;
 	ShortestPathCost cost;
 	float d = NavAreaTravelDistance(mine, tA, cost);
 	float straight = (tf - Vector(me->pev->origin.x, me->pev->origin.y, me->GetFeetZ())).Length();
