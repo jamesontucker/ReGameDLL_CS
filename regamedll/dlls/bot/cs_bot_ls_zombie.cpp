@@ -40,6 +40,7 @@ bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 #include <vector>
 #include <algorithm>
 #include <set>
+#include <map>
 
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
@@ -1278,31 +1279,43 @@ static bool LsZpWayAt(const Vector &o, const Vector &goal)
 static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
 {
 	// (only from floor the nav takes a zombie to - from where the one asking is: the nav's own crate top or ledge it
-	// has no way up to is no start)
-	std::set<CNavArea *> reach;
+	// has no way up to is no start; and how far its walk there is, so a way starts where the zombies are, not on a ledge
+	// the nav reaches only the long way round: deko2's ways began 162 over the floor they stood on)
+	std::map<CNavArea *, float> reach;
 	if (from)
 	{
-		std::vector<CNavArea *> todo(1, from);
-		reach.insert(from);
-		while (!todo.empty())
+		std::vector<std::pair<float, CNavArea *>> heap(1, std::make_pair(-0.0f, from));
+		reach[from] = 0.0f;
+		while (!heap.empty())
 		{
-			CNavArea *x = todo.back();
-			todo.pop_back();
+			std::pop_heap(heap.begin(), heap.end());
+			float dx = -heap.back().first;
+			CNavArea *x = heap.back().second;
+			heap.pop_back();
+			if (dx > reach[x] + 0.5f)
+				continue;
+			auto visit = [&](CNavArea *y, float len) {
+				float d = dx + len;
+				auto it = reach.find(y);
+				if (it != reach.end() && it->second <= d)
+					return;
+				reach[y] = d;
+				heap.push_back(std::make_pair(-d, y));
+				std::push_heap(heap.begin(), heap.end());
+			};
 			for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
 				for (int k = 0; k < x->GetAdjacentCount((NavDirType)dir); k++)
 				{
 					CNavArea *y = x->GetAdjacentArea((NavDirType)dir, k);
-					if (!y || reach.count(y))
+					if (!y)
 						continue;
-					// (a link up more than a crouch-jump isn't a way a body goes, whatever the nav says: deko2's ways started
-					// on ledges 135-162 over the floor the zombies stood on)
+					// (a link up more than a crouch-jump isn't a way a body goes, whatever the nav says)
 					Vector pa, pb;
 					x->GetClosestPointOnArea(y->GetCenter(), &pa);
 					y->GetClosestPointOnArea(&pa, &pb);
 					if (pb.z - pa.z > JumpCrouchHeight + 4.0f)
 						continue;
-					reach.insert(y);
-					todo.push_back(y);
+					visit(y, (*y->GetCenter() - *x->GetCenter()).Length());
 				}
 			for (int ld = 0; ld < 2; ld++)
 			{
@@ -1311,25 +1324,19 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
 				{
 					CNavArea *ends[5] = { (*it)->m_topForwardArea, (*it)->m_topLeftArea, (*it)->m_topRightArea, (*it)->m_topBehindArea, (*it)->m_bottomArea };
 					for (CNavArea *y : ends)
-						if (y && reach.insert(y).second)
-							todo.push_back(y);
+						if (y)
+							visit(y, (*it)->m_length + 40.0f);
 				}
 			}
 		}
 	}
-	w = LsZpWay();
-	w.goal = goal;
-	w.at = gpGlobals->time;
-	w.state = 1;
-	for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
-		if (LsZpDist2D((pL->pev->absmin + pL->pev->absmax) * 0.5f, goal) < 1000.0f)
-			w.ladders.push_back(std::make_pair(pL->pev->absmin, pL->pev->absmax));
-	struct Seed { float d; Vector o; };
+	struct Seed { float d; Vector o; float walk; };
 	std::vector<Seed> seeds;
 	for (auto area : TheNavAreaList)
 	{
 		if (LsZpDist2D(*area->GetCenter(), goal) > 700.0f || (from && !reach.count(area)))
 			continue;
+		float walk = from ? reach[area] : 0.0f;
 		Vector cp;
 		area->GetClosestPointOnArea(&goal, &cp);
 		cp.z = area->GetZ(&cp);
@@ -1356,15 +1363,16 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
 		}
 		else if (tr.flFraction < 1.0f)
 			o = tr.vecEndPos;
-		seeds.push_back({ d2 + Q_fabs(cp.z - goal.z), o });
+		seeds.push_back({ d2 + Q_fabs(cp.z - goal.z), o, walk });
 	}
 	std::sort(seeds.begin(), seeds.end(), [](const Seed &a, const Seed &b) { return a.d < b.d; });
 	for (size_t i = 0; i < seeds.size() && i < 64; i++)
 	{
 		if (!w.seen.insert(LsZpWayKey(seeds[i].o)).second)
 			continue;
-		w.nodes.push_back({ seeds[i].o, -1, 0.0f, 0, Vector(0, 0, 0) });
-		w.open.push_back(std::make_pair(-LsZpWayGuess(seeds[i].o, goal), int(w.nodes.size()) - 1));
+		// (a seed's cost is the walk there from where the asking zombie is - the rest of the pack is mostly about too)
+		w.nodes.push_back({ seeds[i].o, -1, seeds[i].walk, 0, Vector(0, 0, 0) });
+		w.open.push_back(std::make_pair(-(seeds[i].walk + LsZpWayGuess(seeds[i].o, goal)), int(w.nodes.size()) - 1));
 		std::push_heap(w.open.begin(), w.open.end());
 	}
 	if (w.open.empty())
