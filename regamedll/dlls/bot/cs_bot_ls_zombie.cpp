@@ -1271,8 +1271,8 @@ static LsZpWay s_zpWay[LS_ZP_WAYS];
 static float s_zpWayFrameAt = -1.0f;			// the frame the search budget is for...
 static int s_zpWayBudget = 0;					// ...and what's left of it
 const int LS_ZP_WAY_PER_FRAME = 48;				// body moves tried a frame (each a few hull traces)
-const int LS_ZP_WAY_MAX = 2000;					// ...and in all, for one way
-const int LS_ZP_WAY_NODES = 16000;				// spots one search holds at most (each spot searched adds 12 at most)
+const int LS_ZP_WAY_MAX = 6000;					// ...and in all, for one way (zod_labtest's walkways: a stair run 300-400 up)
+const int LS_ZP_WAY_NODES = 48000;				// spots one search holds at most (each spot searched adds 12 at most)
 
 static long long LsZpWayKey(const Vector &o)
 {
@@ -1468,7 +1468,7 @@ static void LsZpWayStep(LsZpWay &w)
 		if (++w.expanded > LS_ZP_WAY_MAX)
 			break;
 		auto add = [&](const Vector &out, int kind, const Vector &lad = Vector(0, 0, 0)) -> bool {
-			if (int(w.nodes.size()) >= LS_ZP_WAY_NODES || LsZpDist2D(out, w.goal) > 900.0f || !w.seen.insert(LsZpWayKey(out)).second)
+			if (int(w.nodes.size()) >= LS_ZP_WAY_NODES || LsZpDist2D(out, w.goal) > 1400.0f || !w.seen.insert(LsZpWayKey(out)).second)
 				return false;
 			float rise = out.z - cur.o.z;
 			float g = cur.g + (out - cur.o).Length() + (rise > StepHeight && kind != 2 ? 24.0f : 0.0f) + (kind == 1 ? 12.0f : kind == 2 ? 40.0f : 0.0f);
