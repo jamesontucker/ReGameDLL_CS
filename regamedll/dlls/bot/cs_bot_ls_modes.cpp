@@ -3915,7 +3915,7 @@ bool CCSBot::LsModePickSpot(const Vector &center, float radius, Vector *out)
 	float bestScore = -1.0f;
 	float skill = LsSkill();
 	auto consider = [&](const Vector &pos, bool cover) {
-		if (LsModeDist2D(pos, center) > radius || Q_fabs(pos.z - center.z) > 250.0f)
+		if (LsModeDist2D(pos, center) > radius || Q_fabs(pos.z - center.z) > m_lsModeStationZ)
 			return;
 		if (LsModeDist2D(pos, pev->origin) < 96.0f || (m_lsModeSpotOn && LsModeDist2D(pos, m_lsModeSpot) < 64.0f))
 			return;
@@ -3936,7 +3936,7 @@ bool CCSBot::LsModePickSpot(const Vector &center, float radius, Vector *out)
 	for (auto area : TheNavAreaList)
 	{
 		const Vector *c = area->GetCenter();
-		if (LsModeDist2D(*c, center) > radius + 150.0f || Q_fabs(c->z - center.z) > 300.0f)
+		if (LsModeDist2D(*c, center) > radius + 150.0f || Q_fabs(c->z - center.z) > m_lsModeStationZ + 50.0f)
 			continue;
 		const HidingSpotList *spots = area->GetHidingSpotList();
 		for (auto spot : *spots)

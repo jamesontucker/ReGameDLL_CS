@@ -1993,6 +1993,7 @@ public:
 	};
 	enum { LS_MODE_GOALS = 4 };
 	void LsModeSetGoal(int kind, const Vector &at, float radius, int ent, int prio, float secs, float infl = -1.0f);
+	float m_lsModeStationZ = 250.0f;				// a station's spots within this height of its middle (Zombie Plague: a raised holdout's own level)
 	void LsModeClearGoals(int kind, int ent);		// kind 0 and ent 0: all of them
 	bool LsModeHasGoal() const;
 	void LsModeTick();								// each think after a person's order (cs_bot_update.cpp)
@@ -2168,6 +2169,7 @@ public:
 	void LsZpTick();								// each think after the mode's (cs_bot_update.cpp)
 	bool LsZpZombie() const;						// on the zombie side now
 	bool LsZpChase(CBasePlayer *pEnemy);			// attack state, a zombie: the run at them (true: done here)
+	bool LsZpClimbTo(CBasePlayer *pT, bool fight);	// a zombie: up the body's way to them where the nav doesn't go (true: on it)
 	float LsZpKeep(CBasePlayer *pEnemy);			// attack state, a human: the distance it keeps from that zombie (0 none)
 	bool LsZpBackOff(CBasePlayer *pEnemy);			// ...backing off to keep it (true: it moved)
 	bool LsZpLetsBe(CBasePlayer *pPlayer);			// someone in sight left be (flanking, running to hide)

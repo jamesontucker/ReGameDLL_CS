@@ -1546,6 +1546,9 @@ static CBasePlayer *ZeFocus()
 // player gets through either
 static bool s_floodBoost = false;	// (a teammate's boost - onto one crouched (92 up) or standing (128 up): tests, and learning with bot_ls_nav_boost)
 cvar_t cv_bot_ls_nav_boost = { "bot_ls_nav_boost", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (the highest a crouch-jump goes in the flood: 56; Zombie Plague's climbs ask for 61 - a jump's 45 and the 18 a tuck lifts the
+// feet make 63 for a player)
+float g_lsBodyFloodJumpUp = 56.0f;
 bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch)
 {
 	TraceResult tr;
@@ -1554,8 +1557,14 @@ bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *c
 		const int hull = pass ? head_hull : human_hull;
 		float half = pass ? 18.0f : HalfHumanHeight;
 		Vector a(from.x, from.y, from.z - HalfHumanHeight + half);	// (origin for this hull, feet where they were)
-		for (float up : { 0.0f, StepHeight, 56.0f, s_floodBoost ? 92.0f : 56.0f, s_floodBoost ? 128.0f : 56.0f })
+		float prevUp = -1.0f;
+		const float cj = g_lsBodyFloodJumpUp;
+		for (float up : { 0.0f, StepHeight, cj, s_floodBoost ? 92.0f : cj, s_floodBoost ? 128.0f : cj })
 		{
+			// (the same height again without a boost: the same answer - not traced twice more)
+			if (up == prevUp)
+				continue;
+			prevUp = up;
 			Vector a2 = a + Vector(0, 0, up);
 			if (up > 0.0f)
 			{
@@ -1792,7 +1801,7 @@ static bool ZeMapOnlyBetween(const Vector &p0, const Vector &p1)
 	return false;
 }
 
-void LsZeFloodLink(int maxCells)
+void LsZeFloodLink(int maxCells, bool allLinks)
 {
 	if (!TheCSBots())
 		return;
@@ -1942,6 +1951,29 @@ void LsZeFloodLink(int maxCells)
 		}
 	}
 	int shortcuts = 0;
+	// (all: every step a body takes that the nav doesn't link, shortcuts too - Zombie Plague's maps: the jump up onto a
+	// crate the nav reaches only round the back, the ledge the zombies stood under)
+	if (allLinks)
+		for (auto &cb : cands)
+		{
+			int ia = idx(cb.first), ib = idx(cb.second);
+			if (ia < 0 || ib < 0 || !in[ia] || cb.first->IsConnected(cb.second, NUM_DIRECTIONS))
+				continue;
+			// (one jump up at most: a path's link is jumped once - a climb in steps is the zombies' body way)
+			Vector pa, pb;
+			cb.first->GetClosestPointOnArea(cb.second->GetCenter(), &pa);
+			cb.second->GetClosestPointOnArea(&pa, &pb);
+			if (pb.z - pa.z > JumpCrouchHeight + 2.0f)
+				continue;
+			Vector c = *cb.second->GetCenter() - *cb.first->GetCenter();
+			cb.first->ConnectTo(cb.second, Q_fabs(c.x) > Q_fabs(c.y) ? (c.x > 0 ? EAST : WEST) : (c.y > 0 ? SOUTH : NORTH));
+			made++;
+			if (!in[ib])
+			{
+				in[ib] = 1;
+				spread(cb.second);
+			}
+		}
 	for (bool more = true; more;)
 	{
 		more = false;
@@ -3096,8 +3128,8 @@ void LsZeCommand()
 	}
 	if (FStrEq(what, "floodlink"))
 	{
-		void LsZeFloodLink(int maxCells);
-		LsZeFloodLink(CMD_ARGC() >= 4 ? Q_atoi(CMD_ARGV(3)) : 120000);
+		void LsZeFloodLink(int maxCells, bool all);
+		LsZeFloodLink(CMD_ARGC() >= 4 ? Q_atoi(CMD_ARGV(3)) : 120000, false);
 		return;
 	}
 	// (tests: a hop from one area to another, by id)
