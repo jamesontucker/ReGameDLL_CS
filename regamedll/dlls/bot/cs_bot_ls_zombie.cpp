@@ -305,12 +305,12 @@ static float LsZpSpotScore(CNavArea *seed, float *radius, LsZpSpot *out = nullpt
 				bool climb = !zeOld && in && step > StepHeight + 6.0f;
 				bool narrow = 2.0f * half <= 80.0f || (adj->GetAttributes() & (NAV_CROUCH | NAV_JUMP)) || climb;
 				addWay(portal, 2.0f * half, narrow, in);
-				// (raised only up a plain jump - a crouch-jump onto a ledge is one the human bots miss as often as not: deko2's
-				// 51-60 ledges had them under their holdouts 85-95% of the time)
+				// (raised up a jump or a crouch-jump a body makes - the human bots climb onto one by the body's way when the path
+				// follower misses it; higher than that is a boost: not a way in)
 				if (in)
 				{
 					insAll++;
-					insClimbed += (climb && step <= 46.0f) ? 1 : 0;
+					insClimbed += (climb && step <= JumpCrouchHeight + 2.0f) ? 1 : 0;
 				}
 			}
 		}
