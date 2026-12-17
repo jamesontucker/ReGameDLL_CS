@@ -970,6 +970,7 @@ static void LsZpBaseUpkeep()
 // ---- the command ----------------------------------------------------------------------------
 
 static void LsZpWaysReset();	// (the climbs: below)
+static void LsZpWaysStatus();
 void LsZpReset()
 {
 	LsZpWaysReset();
@@ -986,6 +987,7 @@ void LsZpReset()
 static void LsZpStatus()
 {
 	CONSOLE_ECHO("ls_mode zp: %s, last human %d, %d holdouts, %d groups\n", s_zpOn ? "on" : "off", s_zpLast, s_zpSpotCount, s_zpGroups);
+	LsZpWaysStatus();
 	for (int g = 0; g < s_zpGroups; g++)
 	{
 		const LsZpGroup &grp = s_zpGroup[g];
@@ -1258,6 +1260,7 @@ static float s_zpWayFrameAt = -1.0f;			// the frame the search budget is for...
 static int s_zpWayBudget = 0;					// ...and what's left of it
 const int LS_ZP_WAY_PER_FRAME = 48;				// body moves tried a frame (each a few hull traces)
 const int LS_ZP_WAY_MAX = 2000;					// ...and in all, for one way
+const int LS_ZP_WAY_NODES = 16000;				// spots one search holds at most (each spot searched adds 12 at most)
 
 static long long LsZpWayKey(const Vector &o)
 {
@@ -1332,6 +1335,14 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
 			}
 		}
 	}
+	// (a fresh search: everything from the last one dropped, and when it was asked for kept - a new one a second at most)
+	w = LsZpWay();
+	w.goal = goal;
+	w.at = gpGlobals->time;
+	w.state = 1;
+	for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
+		if (LsZpDist2D((pL->pev->absmin + pL->pev->absmax) * 0.5f, goal) < 1000.0f)
+			w.ladders.push_back(std::make_pair(pL->pev->absmin, pL->pev->absmax));
 	struct Seed { float d; Vector o; float walk; };
 	std::vector<Seed> seeds;
 	for (auto area : TheNavAreaList)
@@ -1442,7 +1453,7 @@ static void LsZpWayStep(LsZpWay &w)
 		if (++w.expanded > LS_ZP_WAY_MAX)
 			break;
 		auto add = [&](const Vector &out, int kind, const Vector &lad = Vector(0, 0, 0)) -> bool {
-			if (LsZpDist2D(out, w.goal) > 900.0f || !w.seen.insert(LsZpWayKey(out)).second)
+			if (int(w.nodes.size()) >= LS_ZP_WAY_NODES || LsZpDist2D(out, w.goal) > 900.0f || !w.seen.insert(LsZpWayKey(out)).second)
 				return false;
 			float rise = out.z - cur.o.z;
 			float g = cur.g + (out - cur.o).Length() + (rise > StepHeight && kind != 2 ? 24.0f : 0.0f) + (kind == 1 ? 12.0f : kind == 2 ? 40.0f : 0.0f);
@@ -1522,7 +1533,7 @@ static void LsZpWayStep(LsZpWay &w)
 			}
 		}
 	}
-	if (w.open.empty() || w.expanded > LS_ZP_WAY_MAX)
+	if (w.open.empty() || w.expanded > LS_ZP_WAY_MAX || int(w.nodes.size()) >= LS_ZP_WAY_NODES)
 	{
 		w.state = 3;
 		w.ladders.clear();
@@ -1923,6 +1934,26 @@ bool LsZpClimbing(CBasePlayer *bot)
 {
 	int mi = bot->entindex();
 	return s_zpOn && mi >= 1 && mi <= MAX_CLIENTS && s_zpClimber[mi].h > 0 && gpGlobals->time - s_zpClimber[mi].drivenAt < 0.35f;
+}
+
+// (ls_mode zp status: the climb searches - how many there are, the most spots any holds, ways found and given up)
+static void LsZpWaysStatus()
+{
+	int searching = 0, found = 0, none = 0;
+	size_t nodes = 0, open = 0, seen = 0, way = 0;
+	for (int i = 0; i < LS_ZP_WAYS; i++)
+	{
+		const LsZpWay &w = s_zpWay[i];
+		searching += w.state == 1;
+		found += w.state == 2;
+		none += w.state == 3;
+		nodes = Q_max(nodes, w.nodes.size());
+		open = Q_max(open, w.open.size());
+		seen = Q_max(seen, w.seen.size());
+		way = Q_max(way, w.way.size());
+	}
+	CONSOLE_ECHO("ls_mode zp ways: %d searching, %d found, %d none; most held: %d spots, %d open, %d seen, %d steps (cap %d)\n", searching, found, none,
+		int(nodes), int(open), int(seen), int(way), LS_ZP_WAY_NODES);
 }
 
 // (a new map, ls_mode reset: no way or climb left from the last)
