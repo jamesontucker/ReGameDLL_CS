@@ -1257,6 +1257,8 @@ struct LsZpWay
 	std::vector<Vector> lad;		// ...that ladder's middle at its foot
 	struct Node { Vector o; int parent; float g; char low; Vector lad; };
 	std::vector<std::pair<Vector, Vector>> ladders;	// the map's ladders (absmin, absmax), read at the start
+	struct Tele { Vector lo, hi, to; };
+	std::vector<Tele> teles;		// ...its teleports that send a body near him (trigger box, where it lands)
 	std::vector<Node> nodes;
 	std::vector<std::pair<float, int>> open;	// a min-heap on g + the guess left
 	std::set<long long> seen;
@@ -1283,6 +1285,20 @@ static long long LsZpWayKey(const Vector &o)
 static float LsZpWayGuess(const Vector &o, const Vector &goal)
 {
 	return LsZpDist2D(o, goal) + Q_fabs(o.z - HalfHumanHeight - goal.z);
+}
+
+// (with the map's teleports: the cheaper of straight there and into a teleport's box, then from where it lands - so the
+// search heads for a teleporter when the way up is through one: zod_labtest's walkways)
+template <typename W>
+static float LsZpWayGuessT(const W &w, const Vector &o)
+{
+	float g = LsZpWayGuess(o, w.goal);
+	for (auto &t : w.teles)
+	{
+		Vector c(Q_max(t.lo.x, Q_min(o.x, t.hi.x)), Q_max(t.lo.y, Q_min(o.y, t.hi.y)), Q_max(t.lo.z, Q_min(o.z, t.hi.z)));
+		g = Q_min(g, (c - o).Length() + LsZpWayGuess(t.to, w.goal));
+	}
+	return g;
 }
 
 // (there: at the human's own level, beside him - a knife's reach; his own spot is taken by him)
@@ -1353,8 +1369,22 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from, const V
 	w.at = gpGlobals->time;
 	w.state = 1;
 	for (CBaseEntity *pL = nullptr; (pL = UTIL_FindEntityByClassname(pL, "func_ladder")) != nullptr;)
-		if (LsZpDist2D((pL->pev->absmin + pL->pev->absmax) * 0.5f, goal) < 1000.0f)
+		if (LsZpDist2D((pL->pev->absmin + pL->pev->absmax) * 0.5f, goal) < 2000.0f)
 			w.ladders.push_back(std::make_pair(pL->pev->absmin, pL->pev->absmax));
+	for (CBaseEntity *pT = nullptr; (pT = UTIL_FindEntityByClassname(pT, "trigger_teleport")) != nullptr;)
+	{
+		if (pT->pev->solid == SOLID_NOT && (pT->pev->effects & EF_NODRAW) && FStringNull(pT->pev->target))
+			continue;
+		CBaseEntity *pD = FStringNull(pT->pev->target) ? nullptr : UTIL_FindEntityByTargetname(nullptr, STRING(pT->pev->target));
+		if (!pD)
+			continue;
+		TraceResult tr;
+		Vector d = pD->pev->origin;
+		UTIL_TraceHull(d + Vector(0, 0, 8), d - Vector(0, 0, 300), ignore_monsters, human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || LsZpDist2D(tr.vecEndPos, goal) > 1400.0f)
+			continue;
+		w.teles.push_back({ pT->pev->absmin, pT->pev->absmax, tr.vecEndPos });
+	}
 	struct Seed { float d; Vector o; float walk; };
 	std::vector<Seed> seeds;
 	for (auto area : TheNavAreaList)
@@ -1400,7 +1430,7 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from, const V
 			continue;
 		// (a seed's cost is the walk there from where the asking zombie is - the rest of the pack is mostly about too)
 		w.nodes.push_back({ seeds[i].o, -1, seeds[i].walk, 0, Vector(0, 0, 0) });
-		w.open.push_back(std::make_pair(-(seeds[i].walk + LsZpWayGuess(seeds[i].o, goal)), int(w.nodes.size()) - 1));
+		w.open.push_back(std::make_pair(-(seeds[i].walk + LsZpWayGuessT(w, seeds[i].o)), int(w.nodes.size()) - 1));
 		std::push_heap(w.open.begin(), w.open.end());
 	}
 	if (w.open.empty())
@@ -1468,10 +1498,13 @@ static void LsZpWayStep(LsZpWay &w)
 		if (++w.expanded > LS_ZP_WAY_MAX)
 			break;
 		auto add = [&](const Vector &out, int kind, const Vector &lad = Vector(0, 0, 0)) -> bool {
-			if (int(w.nodes.size()) >= LS_ZP_WAY_NODES || LsZpDist2D(out, w.goal) > 1400.0f || !w.seen.insert(LsZpWayKey(out)).second)
+			bool inReach = LsZpDist2D(out, w.goal) <= 1400.0f;
+			for (size_t t = 0; t < w.teles.size() && !inReach; t++)
+				inReach = LsZpDist2D(out, (w.teles[t].lo + w.teles[t].hi) * 0.5f) < 2400.0f;
+			if (int(w.nodes.size()) >= LS_ZP_WAY_NODES || !inReach || !w.seen.insert(LsZpWayKey(out)).second)
 				return false;
 			float rise = out.z - cur.o.z;
-			float g = cur.g + (out - cur.o).Length() + (rise > StepHeight && kind != 2 ? 24.0f : 0.0f) + (kind == 1 ? 12.0f : kind == 2 ? 40.0f : 0.0f);
+			float g = cur.g + (kind == 3 ? 32.0f : (out - cur.o).Length()) + (rise > StepHeight && kind < 2 ? 24.0f : 0.0f) + (kind == 1 ? 12.0f : kind == 2 ? 40.0f : 0.0f);
 			w.nodes.push_back({ out, ip, g, char(kind), lad });
 			int n = int(w.nodes.size()) - 1;
 			if (LsZpWayAt(out, w.goal))
@@ -1479,7 +1512,7 @@ static void LsZpWayStep(LsZpWay &w)
 				LsZpWayDone(w, n);
 				return true;
 			}
-			w.open.push_back(std::make_pair(-(g + LsZpWayGuess(out, w.goal)), n));
+			w.open.push_back(std::make_pair(-(g + LsZpWayGuessT(w, out)), n));
 			std::push_heap(w.open.begin(), w.open.end());
 			return false;
 		};
@@ -1526,6 +1559,15 @@ static void LsZpWayStep(LsZpWay &w)
 					}
 				}
 			}
+		}
+		// (in a teleport's box: where it lands - the next step; the drive walks it in)
+		for (auto &t : w.teles)
+		{
+			if (cur.o.x < t.lo.x - 16.0f || cur.o.x > t.hi.x + 16.0f || cur.o.y < t.lo.y - 16.0f || cur.o.y > t.hi.y + 16.0f
+				|| cur.o.z + HalfHumanHeight < t.lo.z || cur.o.z - HalfHumanHeight > t.hi.z)
+				continue;
+			if (add(t.to, 3))
+				return;
 		}
 		// (a ladder it's at: up it, off at the top on the first side a body stands at - the flood's way)
 		for (auto &l : w.ladders)
@@ -1815,7 +1857,7 @@ bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fig
 			int n = Q_snprintf(note, sizeof(note), "zp: climbing to %s from step %d of %d:", who, from, int(w->way.size()));
 			for (int i = 0; i < int(w->way.size()) && i < 12 && n < int(sizeof(note)) - 32; i++)
 				n += Q_snprintf(note + n, sizeof(note) - n, " %.0f/%.0f/%.0f%s", w->way[i].x, w->way[i].y, w->way[i].z - HalfHumanHeight,
-					w->low[i] == 1 ? "c" : w->low[i] == 2 ? "L" : "");
+					w->low[i] == 1 ? "c" : w->low[i] == 2 ? "L" : w->low[i] == 3 ? "T" : "");
 			me->LsTraceNote(note);
 		}
 		if (fight)
@@ -1904,7 +1946,7 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 		bool level = Q_fabs(p.z - HalfHumanHeight - feet) < 20.0f && (ground || bot->pev->movetype == MOVETYPE_FLY);
 		// (on it, or past it on its level - nearer the next than it is: crowded by the pack, it needn't stand on it)
 		bool past = !last && level && LsZpDist2D(bot->pev->origin, w->way[c.i + 1]) < LsZpDist2D(p, w->way[c.i + 1])
-			&& w->low[c.i + 1] != 2;
+			&& w->low[c.i + 1] < 2;
 		if ((LsZpDist2D(p, bot->pev->origin) < (last ? 24.0f : c.i == 0 ? 30.0f : 18.0f) && level) || past)
 		{
 			c.i++;
@@ -1926,6 +1968,9 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	if (onLadder && bot->pev->velocity.z > 40.0f)
 		c.stepAt = now;	// (getting up it)
 	Vector aim = p;
+	// (through a teleport: on into its box, no jump - the game moves it)
+	if (w->low[c.i] == 3)
+		rise = 0.0f;
 	if (w->low[c.i] == 2)
 	{
 		if (!onLadder && rise > 40.0f)
