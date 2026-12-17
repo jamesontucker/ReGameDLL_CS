@@ -1110,6 +1110,158 @@ static void LsZpClimbsReport(int show)
 	}
 }
 
+
+// (nav pack build: ls_mode zp navadd - where a player's body gets and the nav has no area (crate tops, beams, ledges,
+// crouch holes, walkways), areas of their own: the body flood's spots off the nav, in rectangles a level and a stance
+// each (crouched ones NAV_CROUCH), linked to the nav round them by the flood's own steps - up only a crouch-jump high, down
+// any drop it took - so the human bots can plan to camp up there and the zombies path up. Then bot_nav_analyze for its
+// hiding spots and the map knowledge again. The nav's own areas aren't touched)
+bool SaveNavigationMap(const char *filename);
+static void LsZpNavAdd()
+{
+	if (!TheCSBots())
+		return;
+	std::vector<Vector> cells;
+	std::vector<int> parent;
+	std::vector<char> crouch;
+	LsBodyFlood(cells, parent, crouch, 150000, nullptr);
+	const float G = GenerationStepSize;
+	auto feetOf = [&](int i) { return cells[i] - Vector(0, 0, HalfHumanHeight); };
+	auto onNav = [&](const Vector &feet) -> CNavArea * {
+		Vector probe = feet + Vector(0, 0, 8.0f);
+		CNavArea *a = TheNavAreaGrid.GetNavArea(&probe, 60.0f);
+		return (a && Q_fabs(a->GetZ(&feet) - feet.z) < 20.0f) ? a : nullptr;
+	};
+	// (the off-nav spots, one a grid step, by level and stance)
+	struct Spot { int gx, gy; float z; bool cr; bool used; };
+	std::vector<Spot> spots;
+	std::map<long long, int> at;
+	auto key = [](int gx, int gy, int zb, int cr) -> long long {
+		return ((long long)(gx + 4000) << 36) | ((long long)(gy + 4000) << 22) | ((long long)(zb + 2000) << 2) | (long long)cr;
+	};
+	for (size_t i = 0; i < cells.size(); i++)
+	{
+		Vector f = feetOf(int(i));
+		if (onNav(f))
+			continue;
+		int gx = int(floorf(f.x / G + 0.5f)), gy = int(floorf(f.y / G + 0.5f)), zb = int(floorf(f.z / 16.0f + 0.5f));
+		long long k = key(gx, gy, zb, crouch[i] ? 1 : 0);
+		if (at.count(k))
+			continue;
+		// (a body really stands on it there, at the grid point: the area's middle stays on its floor)
+		Vector o(gx * G, gy * G, f.z + (crouch[i] ? 18.0f : HalfHumanHeight) + 1.0f);
+		TraceResult tr;
+		UTIL_TraceHull(o, o - Vector(0, 0, 24.0f), ignore_monsters, crouch[i] ? head_hull : human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z < 0.7f)
+			continue;
+		float z = tr.vecEndPos.z - (crouch[i] ? 18.0f : HalfHumanHeight);
+		at[k] = int(spots.size());
+		spots.push_back({ gx, gy, z, crouch[i] != 0, false });
+	}
+	auto find = [&](int gx, int gy, float z, bool cr) -> int {
+		for (int zb = int(floorf(z / 16.0f + 0.5f)) - 1; zb <= int(floorf(z / 16.0f + 0.5f)) + 1; zb++)
+		{
+			auto it = at.find(key(gx, gy, zb, cr ? 1 : 0));
+			if (it != at.end() && !spots[it->second].used && Q_fabs(spots[it->second].z - z) <= 8.0f)
+				return it->second;
+		}
+		return -1;
+	};
+	// (rectangles: as long a row as goes on level, then as many such rows - 8 spots a side at most)
+	int made = 0;
+	std::vector<CNavArea *> added;
+	for (size_t i = 0; i < spots.size(); i++)
+	{
+		if (spots[i].used)
+			continue;
+		Spot &s0 = spots[i];
+		int w = 1;
+		while (w < 8 && find(s0.gx + w, s0.gy, s0.z, s0.cr) >= 0)
+			w++;
+		int h = 1;
+		for (; h < 8; h++)
+		{
+			bool row = true;
+			for (int x = 0; x < w && row; x++)
+				row = find(s0.gx + x, s0.gy + h, s0.z, s0.cr) >= 0;
+			if (!row)
+				break;
+		}
+		float zs = 0.0f;
+		int n = 0;
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+			{
+				int j = (x == 0 && y == 0) ? int(i) : find(s0.gx + x, s0.gy + y, s0.z, s0.cr);
+				if (j < 0)
+					continue;
+				spots[j].used = true;
+				zs += spots[j].z;
+				n++;
+			}
+		float z = zs / float(Q_max(1, n));
+		Vector lo(s0.gx * G - G * 0.5f, s0.gy * G - G * 0.5f, z), hi((s0.gx + w - 1) * G + G * 0.5f, (s0.gy + h - 1) * G + G * 0.5f, z);
+		CNavArea *area = new CNavArea(&lo, &hi);
+		if (s0.cr)
+			area->SetAttributes(NAV_CROUCH);
+		TheNavAreaList.push_back(area);
+		TheNavAreaGrid.AddNavArea(area);
+		added.push_back(area);
+		made++;
+	}
+	std::set<CNavArea *> isNew(added.begin(), added.end());
+	// (links: each step of the flood between two areas the nav doesn't link, one of them new - up a crouch-jump at most)
+	int links = 0;
+	auto areaOf = [&](int i) -> CNavArea * {
+		Vector f = feetOf(i);
+		Vector probe = f + Vector(0, 0, 8.0f);
+		CNavArea *a = TheNavAreaGrid.GetNavArea(&probe, 60.0f);
+		return (a && Q_fabs(a->GetZ(&f) - f.z) < 24.0f) ? a : nullptr;
+	};
+	auto link = [&](CNavArea *A, CNavArea *B) {
+		if (!A || !B || A == B || A->IsConnected(B, NUM_DIRECTIONS) || (!isNew.count(A) && !isNew.count(B)))
+			return;
+		Vector pa, pb;
+		A->GetClosestPointOnArea(B->GetCenter(), &pa);
+		B->GetClosestPointOnArea(&pa, &pb);
+		if (pb.z - pa.z > JumpCrouchHeight + 4.0f || (pb - pa).Make2D().IsLengthGreaterThan(80.0f))
+			return;
+		Vector c = *B->GetCenter() - *A->GetCenter();
+		A->ConnectTo(B, Q_fabs(c.x) > Q_fabs(c.y) ? (c.x > 0 ? EAST : WEST) : (c.y > 0 ? SOUTH : NORTH));
+		links++;
+	};
+	for (size_t i = 0; i < cells.size(); i++)
+	{
+		int p = parent[i];
+		if (p < 0)
+			continue;
+		CNavArea *A = areaOf(p), *B = areaOf(int(i));
+		link(A, B);
+		// (and back where a body goes back: a step down or a crouch-jump up again)
+		Vector back;
+		bool cr;
+		if (A && B && LsBodyFloodMove(cells[i], cells[p], &back, &cr))
+			link(B, A);
+	}
+	// (new areas side by side on one level: walked between)
+	for (CNavArea *A : added)
+		for (CNavArea *B : added)
+			if (A != B && (A->GetCenter()->z - B->GetCenter()->z) < 20.0f && (B->GetCenter()->z - A->GetCenter()->z) < 20.0f)
+			{
+				const Extent *ea = A->GetExtent(), *eb = B->GetExtent();
+				bool touch = ea->lo.x <= eb->hi.x + 1.0f && eb->lo.x <= ea->hi.x + 1.0f && ea->lo.y <= eb->hi.y + 1.0f && eb->lo.y <= ea->hi.y + 1.0f;
+				if (touch)
+					link(A, B);
+			}
+	char gd[64]{};
+	GET_GAME_DIR(gd);
+	char filename[MAX_OSPATH];
+	Q_snprintf(filename, sizeof(filename), "%s\\%s", gd, TheCSBots()->GetNavMapFilename());
+	bool ok = made > 0 ? SaveNavigationMap(filename) : true;
+	CONSOLE_ECHO("ls_mode zp navadd: %d body spots, %d off the nav; %d areas added, %d links%s - now bot_nav_analyze for hiding spots\n",
+		int(cells.size()), int(spots.size()), made, links, made > 0 ? (ok ? ", nav saved" : ", SAVE FAILED") : "");
+}
+
 void LsZpCommand()
 {
 	const char *what = CMD_ARGV(2);
@@ -1165,12 +1317,17 @@ void LsZpCommand()
 		LsZeFloodLink(CMD_ARGC() >= 4 ? Q_atoi(CMD_ARGV(3)) : 120000, true);
 		return;
 	}
+	if (FStrEq(what, "navadd"))
+	{
+		LsZpNavAdd();
+		return;
+	}
 	if (FStrEq(what, "climbs"))
 	{
 		LsZpClimbsReport(CMD_ARGC() >= 4 ? Q_atoi(CMD_ARGV(3)) : 40);
 		return;
 	}
-	CONSOLE_ECHO("ls_mode zp on | off | leap <player> <cooldown> | last <player | 0> | status | spots | climbs [n] | floodlink [cells]\n");
+	CONSOLE_ECHO("ls_mode zp on | off | leap <player> <cooldown> | last <player | 0> | status | spots | climbs [n] | floodlink [cells] | navadd\n");
 }
 
 // ---- each think -----------------------------------------------------------------------------
