@@ -1292,8 +1292,17 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from)
 				for (int k = 0; k < x->GetAdjacentCount((NavDirType)dir); k++)
 				{
 					CNavArea *y = x->GetAdjacentArea((NavDirType)dir, k);
-					if (y && reach.insert(y).second)
-						todo.push_back(y);
+					if (!y || reach.count(y))
+						continue;
+					// (a link up more than a crouch-jump isn't a way a body goes, whatever the nav says: deko2's ways started
+					// on ledges 135-162 over the floor the zombies stood on)
+					Vector pa, pb;
+					x->GetClosestPointOnArea(y->GetCenter(), &pa);
+					y->GetClosestPointOnArea(&pa, &pb);
+					if (pb.z - pa.z > JumpCrouchHeight + 4.0f)
+						continue;
+					reach.insert(y);
+					todo.push_back(y);
 				}
 			for (int ld = 0; ld < 2; ld++)
 			{
