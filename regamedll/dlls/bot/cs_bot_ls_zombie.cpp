@@ -1701,13 +1701,17 @@ bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fig
 		if (LsZpDist2D(p, me->pev->origin) < 30.0f && Q_fabs(p.z - HalfHumanHeight - feet) < 20.0f)
 			from = i + 1;
 	}
-	if (from < 0 && LsZpDist2D(w->way.front(), me->pev->origin) < 110.0f && Q_fabs(w->way.front().z - HalfHumanHeight - feet) < 30.0f)
+	float footD = LsZpDist2D(w->way.front(), me->pev->origin), footZ = w->way.front().z - HalfHumanHeight - feet;
+	if (from < 0 && footD < 48.0f && Q_fabs(footZ) < 30.0f)
+		from = 0;
+	else if (from < 0 && footD < 160.0f && Q_fabs(footZ) < 30.0f)
 	{
-		// (nothing in the way to its foot)
+		// (nothing in the way to its foot: a body walked there - a step up the way on - or the move order got it this close
+		// and stopped)
 		TraceResult tr;
 		Vector a(me->pev->origin.x, me->pev->origin.y, feet + HalfHumanHeight + StepHeight), b(w->way.front().x, w->way.front().y, a.z);
 		UTIL_TraceHull(a, b, ignore_monsters, human_hull, me->edict(), &tr);
-		if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+		if ((!tr.fStartSolid && tr.flFraction >= 1.0f) || (footD < 110.0f && !me->IsMovingTo()))
 			from = 0;
 	}
 	if (from >= 0)
@@ -1752,8 +1756,9 @@ bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fig
 		c.toFootSince = now;
 		if (cv_bot_ls_trace.value > 0.0f)
 		{
-			char note[128];
-			Q_snprintf(note, sizeof(note), "zp: can't get to the foot of the way up to %s", who);
+			char note[192];
+			Q_snprintf(note, sizeof(note), "zp: can't get to the foot of the way up to %s (%.0f off, %.0f up, foot %.0f %.0f %.0f)", who, footD, footZ,
+				w->way.front().x, w->way.front().y, w->way.front().z - HalfHumanHeight);
 			me->LsTraceNote(note);
 		}
 		return false;
