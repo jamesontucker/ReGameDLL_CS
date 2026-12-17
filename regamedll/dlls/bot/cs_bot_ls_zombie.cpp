@@ -1117,6 +1117,7 @@ static void LsZpClimbsReport(int show)
 // any drop it took - so the human bots can plan to camp up there and the zombies path up. Then bot_nav_analyze for its
 // hiding spots and the map knowledge again. The nav's own areas aren't touched)
 bool SaveNavigationMap(const char *filename);
+bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch);	// (cs_bot_ls_ze.cpp)
 static void LsZpNavAdd()
 {
 	if (!TheCSBots())
