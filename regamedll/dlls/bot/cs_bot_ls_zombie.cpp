@@ -1704,6 +1704,9 @@ bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fig
 	float footD = LsZpDist2D(w->way.front(), me->pev->origin), footZ = w->way.front().z - HalfHumanHeight - feet;
 	if (from < 0 && footD < 48.0f && Q_fabs(footZ) < 30.0f)
 		from = 0;
+	// (under it, a jump below: the nav's link up there is one the path follower misses - the drive jumps it, its first step)
+	else if (from < 0 && footD < 110.0f && footZ >= 30.0f && footZ <= 61.0f)
+		from = 0;
 	else if (from < 0 && footD < 160.0f && Q_fabs(footZ) < 30.0f)
 	{
 		// (nothing in the way to its foot: a body walked there - a step up the way on - or the move order got it this close
@@ -1757,7 +1760,7 @@ bool CCSBot::LsZpClimbWay(int h, const char *who, const Vector &lookAt, bool fig
 		if (cv_bot_ls_trace.value > 0.0f)
 		{
 			char note[192];
-			Q_snprintf(note, sizeof(note), "zp: can't get to the foot of the way up to %s (%.0f off, %.0f up, foot %.0f %.0f %.0f)", who, footD, footZ,
+			Q_snprintf(note, sizeof(note), "zp: can't get to the foot of the way up to %s (%.0f off %.0f up - foot %.0f %.0f %.0f)", who, footD, footZ,
 				w->way.front().x, w->way.front().y, w->way.front().z - HalfHumanHeight);
 			me->LsTraceNote(note);
 		}
