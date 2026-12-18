@@ -327,7 +327,7 @@ static void RaceRead()
 		Vector lip, land;
 		areas[way[k - 1]]->GetClosestPointOnArea(&b, &lip);
 		areas[way[k]]->GetClosestPointOnArea(&lip, &land);
-		if (lip.z - land.z > 80.0f && (lip - land).Make2D().IsLengthLessThan(64.0f) && k + 1 < way.size() && !LsRaceOff(64))
+		if (lip.z - land.z > 150.0f && (lip - land).Make2D().IsLengthLessThan(64.0f) && k + 1 < way.size() && !LsRaceOff(64))
 		{
 			run = 0.0f;
 			continue;

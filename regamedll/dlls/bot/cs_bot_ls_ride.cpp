@@ -1700,8 +1700,8 @@ static float Clearance(int i)
 	return s_clear[i];
 }
 
-// How much room an area's middle has round it at a car's height: the nearest wall, or open edge (no floor within a
-// step and a half under it - lava, a pit), any way round, up to 96. A nav made for people on foot runs a body's
+// How much room an area's middle has round it at a car's height: the nearest wall, or open edge (no floor within 150
+// under it - lava, a pit; a lower way on a little below isn't one), any way round, up to 96. A nav made for people on foot runs a body's
 // width from a pillar or a drop; a kart driven down it scraped he_kart-race's pillars and went over its lava edges
 static std::vector<float> s_room;
 
@@ -1723,7 +1723,7 @@ static float Room(int i)
 		for (float r = 24.0f; r <= free; r += 24.0f)
 		{
 			Vector p = c + dir * r;
-			UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 60.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+			UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 150.0f), ignore_monsters, ignore_glass, nullptr, &tr);
 			if (tr.flFraction >= 1.0f)
 			{
 				free = r - 12.0f;
@@ -1796,7 +1796,7 @@ static bool PlanDrive(CFuncVehicle *v, const Vector &goal, std::vector<Vector> &
 			Vector lip, land;
 			up->GetClosestPointOnArea(a->GetCenter(), &lip);
 			a->GetClosestPointOnArea(&lip, &land);
-			if (lip.z - land.z > 80.0f && (lip - land).Make2D().IsLengthLessThan(64.0f))
+			if (lip.z - land.z > 150.0f && (lip - land).Make2D().IsLengthLessThan(64.0f))
 			{
 				rev.push_back(land);
 				rev.push_back(lip);
@@ -4057,7 +4057,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			{
 				run += (b.route[i - 1].Make2D() - at).Length();
 				at = b.route[i - 1].Make2D();
-				if (b.route[i - 1].z - b.route[i].z > 80.0f && (b.route[i - 1] - b.route[i]).Make2D().IsLengthLessThan(80.0f))
+				if (b.route[i - 1].z - b.route[i].z > 150.0f && (b.route[i - 1] - b.route[i]).Make2D().IsLengthLessThan(80.0f))
 				{
 					jumpAhead = run < upTo;
 					break;
@@ -4166,7 +4166,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					if (tr.flFraction >= 1.0f)
 					{
 						float floorZ = v->pev->origin.z + v->pev->mins.z;
-						UTIL_TraceLine(at, Vector(at.x, at.y, floorZ - 90.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+						UTIL_TraceLine(at, Vector(at.x, at.y, floorZ - 150.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
 						if (tr.flFraction >= 1.0f)
 						{
 							push -= float(sgn) * 0.8f;
