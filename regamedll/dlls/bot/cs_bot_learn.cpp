@@ -317,10 +317,23 @@ static const char *LsNavLinkKind(const CNavArea *A, const CNavArea *B, const std
 		Vector mid = (qa + qb) * 0.5f;
 		while (s < qb.z + 40.0f && LsWetAt(Vector(mid.x, mid.y, s + 1.0f), carry))
 			s += 1.0f;
+		// (the face at the waist - 8 over the origin of a player at the surface: just under the water or just over it, a
+		// grate's bar over a pool counts (ze_blackmesa_cave) - in the world or a brush entity: a line toward the far spot meets it)
 		bool face = false;
 		static const float off[9][2] = { { 0, 0 }, { 8, 0 }, { -8, 0 }, { 0, 8 }, { 0, -8 }, { 16, 0 }, { -16, 0 }, { 0, 16 }, { 0, -16 } };
 		for (int i = 0; i < 9 && !face; i++)
 			face = POINT_CONTENTS(Vector(qb.x + off[i][0], qb.y + off[i][1], s - 6.0f)) == CONTENTS_SOLID;
+		Vector2D toB = (qb - qa).Make2D();
+		toB = toB.IsLengthGreaterThan(1.0f) ? toB.Normalize() : Vector2D(1, 0);
+		for (float h : { -6.0f, 8.0f })
+		{
+			if (face)
+				break;
+			TraceResult tf;
+			Vector from(qa.x, qa.y, s + h), to(qa.x + toB.x * (80.0f + (qb - qa).Make2D().Length()), qa.y + toB.y * (80.0f + (qb - qa).Make2D().Length()), s + h);
+			UTIL_TraceLine(from, to, ignore_monsters, nullptr, &tf);
+			face = !tf.fStartSolid && tf.flFraction < 1.0f && Q_fabs(tf.vecPlaneNormal.z) < 0.3f;
+		}
 		if (LsWetAt(qb + Vector(0, 0, 8), carry) || (qb.z <= s + 40.0f && face))
 			return s_lsCarryName[4];
 	}
