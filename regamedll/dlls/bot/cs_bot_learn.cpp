@@ -76,6 +76,318 @@ static bool LsLearnDbg(const Vector &at)
 	return at.x >= Q_min(x1, x2) && at.x <= Q_max(x1, x2) && at.y >= Q_min(y1, y2) && at.y <= Q_max(y1, y2);
 }
 
+// ---- Loner-Strike: links a player's body makes --------------------------------------------------------------------------
+// A nav link up more than a player gets (the far area's lowest corner more than 66 over the near one's highest: no part of
+// it within a crouch-jump of any part of the near one) is a move only where something carries the body: a ladder, a
+// teleport, a push, a lift, door, platform, train or vehicle, water swum up and climbed out of, or - learned with
+// bot_ls_nav_boost - a teammate's head (132 at most). Or the nav's heights are off there: a player's hull set down at each
+// end stands within a crouch-jump. Anything else no player does: the bots take it as the short way and stand under the
+// wall. The learner checks its own nav with this before saving it (it should find none), and bot_nav_check lists them in
+// the nav loaded. The same rules as scripts/navfix/navlinks.py in the app, which checks .nav files offline
+extern cvar_t cv_bot_ls_nav_boost;	// (cs_bot_ls_ze.cpp)
+
+const float LsNavLinkRise = 66.0f;		// (the cut: lowest far corner over highest near corner)
+const float LsNavLinkJump = 63.0f;		// (a person's crouch-jump)
+const float LsNavLinkBoost = 132.0f;	// (a standing teammate's head and a crouch-jump)
+
+struct LsCarry { Vector lo, hi; int kind; };	// kind: 0 ladder, 1 teleport, 2 push, 3 mover, 4 water
+static const char *const s_lsCarryName[] = { "ladder", "teleport", "push", "mover", "water" };
+
+static void LsCarryAdd(std::vector<LsCarry> &out, const Vector &lo, const Vector &hi, int kind)
+{
+	LsCarry c;
+	c.lo = lo;
+	c.hi = hi;
+	c.kind = kind;
+	out.push_back(c);
+}
+
+static void LsBoxGrow(Vector &lo, Vector &hi, const Vector &lo2, const Vector &hi2)
+{
+	lo.x = Q_min(lo.x, lo2.x); lo.y = Q_min(lo.y, lo2.y); lo.z = Q_min(lo.z, lo2.z);
+	hi.x = Q_max(hi.x, hi2.x); hi.y = Q_max(hi.y, hi2.y); hi.z = Q_max(hi.z, hi2.z);
+}
+
+// Where things carry a player: ladders, teleports, pushes, water, and everything that moves with a player on it, over all
+// of its travel (a door or lift at both its ends, a train at every stop on its path)
+static void LsCarriers(std::vector<LsCarry> &out)
+{
+	out.clear();
+	static const char *const fixed[] = { "func_ladder", "trigger_teleport", "trigger_push", "func_water" };
+	static const int fixedKind[] = { 0, 1, 2, 4 };
+	for (int k = 0; k < 4; k++)
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, fixed[k])) != nullptr;)
+			LsCarryAdd(out, pEnt->pev->absmin, pEnt->pev->absmax, fixedKind[k]);
+	// (a crusher carries nobody: ze_mario_tower_lg's 'trampa_mario', a func_door with dmg 9999, stood beside learned links 760 up)
+	for (const char *cls : { "func_door", "func_plat", "func_platrot" })
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
+		{
+			if (pEnt->pev->dmg >= 100.0f)
+				continue;
+			CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
+			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+			for (const Vector &at : { pT->m_vecPosition1, pT->m_vecPosition2 })
+			{
+				Vector shift = at - pEnt->pev->origin;
+				LsBoxGrow(lo, hi, pEnt->pev->absmin + shift, pEnt->pev->absmax + shift);
+			}
+			LsCarryAdd(out, lo, hi, 3);
+		}
+	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door_rotating")) != nullptr;)
+		if (pEnt->pev->dmg < 100.0f)
+			LsCarryAdd(out, pEnt->pev->absmin, pEnt->pev->absmax, 3);
+	for (const char *cls : { "func_train", "func_tracktrain" })
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
+		{
+			if (pEnt->pev->dmg >= 100.0f)
+				continue;
+			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax, size = hi - lo;
+			const char *next = FStringNull(pEnt->pev->target) ? nullptr : STRING(pEnt->pev->target);
+			edict_t *pFirst = nullptr;
+			for (int n = 0; next && next[0] && n < 64; n++)
+			{
+				edict_t *pStop = FIND_ENTITY_BY_TARGETNAME(nullptr, next);
+				if (FNullEnt(pStop) || pStop == pFirst)
+					break;
+				if (!pFirst)
+					pFirst = pStop;
+				const Vector &o = pStop->v.origin;
+				Vector half(size.x * 0.5f, size.y * 0.5f, size.z * 1.5f);
+				LsBoxGrow(lo, hi, o - half, o + half);
+				next = FStringNull(pStop->v.target) ? nullptr : STRING(pStop->v.target);
+			}
+			LsCarryAdd(out, lo, hi, 3);
+		}
+	for (const char *cls : { "func_vehicle", "func_pushable" })
+		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
+			LsCarryAdd(out, pEnt->pev->absmin - Vector(200, 200, 0), pEnt->pev->absmax + Vector(200, 200, 200), 3);
+}
+
+static float LsCornerZ(const CNavArea *A, bool high)
+{
+	float z = A->GetCorner(NORTH_WEST)->z;
+	for (int c = 1; c < NUM_CORNERS; c++)
+		z = high ? Q_max(z, A->GetCorner((NavCornerType)c)->z) : Q_min(z, A->GetCorner((NavCornerType)c)->z);
+	return z;
+}
+
+// (a link from A up to B that no part of B is within a crouch-jump of any part of A - the course learner's moves make one only up
+// a ladder or through a teleport, a push or a lift: the body flood climbs ladders foot to top)
+static const char *LsNavLinkKind(const CNavArea *A, const CNavArea *B, const std::vector<LsCarry> &carry, bool boosts, float *riseOut);
+static std::vector<LsCarry> s_lsCarryLearn;
+void LsNavLinkCarriersRead()
+{
+	LsCarriers(s_lsCarryLearn);
+}
+bool LsNavLinkTooHigh(const CNavArea *A, const CNavArea *B)
+{
+	if (LsCornerZ(B, false) - LsCornerZ(A, true) <= LsNavLinkRise)
+		return false;
+	const char *kind = LsNavLinkKind(A, B, s_lsCarryLearn, cv_bot_ls_nav_boost.value > 0.0f, nullptr);
+	return kind && FStrEq(kind, "none");
+}
+
+static bool LsCarryTouches(const CNavArea *A, const LsCarry &c, float m, float zm)
+{
+	const Extent *e = A->GetExtent();
+	return e->lo.x - m <= c.hi.x && c.lo.x <= e->hi.x + m && e->lo.y - m <= c.hi.y && c.lo.y <= e->hi.y + m
+		&& LsCornerZ(A, false) - zm <= c.hi.z && c.lo.z <= LsCornerZ(A, true) + zm;
+}
+
+static bool LsWetAt(const Vector &p, const std::vector<LsCarry> &carry)
+{
+	int c = POINT_CONTENTS(p);
+	if (c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA)
+		return true;
+	for (const LsCarry &w : carry)
+		if (w.kind == 4 && p.x > w.lo.x && p.x < w.hi.x && p.y > w.lo.y && p.y < w.hi.y && p.z > w.lo.z && p.z < w.hi.z)
+			return true;
+	return false;
+}
+
+// The floor a player's hull comes to rest on dropped at (x, y) from just over z: false if it starts in solid, falls more
+// than 40, or lands more than 24 off z (another floor than the area's)
+static bool LsHullFloorNear(float x, float y, float z, float *floor)
+{
+	for (int h = 0; h < 2; h++)
+	{
+		const float off = h ? 18.0f : HalfHumanHeight;
+		TraceResult tr;
+		UTIL_TraceHull(Vector(x, y, z + 8.0f + off), Vector(x, y, z - 40.0f + off), ignore_monsters, h ? head_hull : human_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f)
+			continue;
+		float f = tr.vecEndPos.z - off;
+		if (Q_fabs(f - z) <= 24.0f)
+		{
+			*floor = f;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Where a player stands on A: spots 16 in from its edges every 8 units, not under `other` (a platform on a big floor area),
+// nearest `other` (or `toward`); the first ten tried
+static bool LsFloorSpot(const CNavArea *A, const CNavArea *other, const Vector &toward, Vector *spot)
+{
+	const Extent *e = A->GetExtent();
+	float ix = Q_min(16.0f, (e->hi.x - e->lo.x) * 0.5f), iy = Q_min(16.0f, (e->hi.y - e->lo.y) * 0.5f);
+	auto rectDist = [](const Vector2D &p, const Extent *r, float pad) -> float {
+		float dx = Q_max(Q_max(r->lo.x - pad - p.x, 0.0f), p.x - r->hi.x - pad);
+		float dy = Q_max(Q_max(r->lo.y - pad - p.y, 0.0f), p.y - r->hi.y - pad);
+		return Vector2D(dx, dy).Length();
+	};
+	std::vector<std::pair<float, Vector2D>> pts;
+	for (int pass = 0; pass < 2 && pts.empty(); pass++)
+		for (float x = e->lo.x + ix; x <= e->hi.x - ix + 0.01f; x += 8.0f)
+			for (float y = e->lo.y + iy; y <= e->hi.y - iy + 0.01f; y += 8.0f)
+			{
+				Vector2D p(x, y);
+				if (other && pass == 0 && rectDist(p, other->GetExtent(), 16.0f) <= 0.0f)
+					continue;
+				pts.push_back(std::make_pair(other ? rectDist(p, other->GetExtent(), 0.0f) : (p - toward.Make2D()).Length(), p));
+			}
+	if (pts.empty())
+		return false;
+	std::sort(pts.begin(), pts.end(), [](const std::pair<float, Vector2D> &a, const std::pair<float, Vector2D> &b) { return a.first < b.first; });
+	for (size_t i = 0; i < pts.size() && i < 10; i++)
+	{
+		float z = A->GetZ(pts[i].second.x, pts[i].second.y), f;
+		if (LsHullFloorNear(pts[i].second.x, pts[i].second.y, z, &f))
+		{
+			*spot = Vector(pts[i].second.x, pts[i].second.y, f);
+			return true;
+		}
+	}
+	*spot = Vector(pts[0].second.x, pts[0].second.y, A->GetZ(pts[0].second.x, pts[0].second.y));
+	return false;
+}
+
+// What makes the move from A up to B: nullptr for a link that isn't up more than a player gets, "none" for one nothing makes
+static const char *LsNavLinkKind(const CNavArea *A, const CNavArea *B, const std::vector<LsCarry> &carry, bool boosts, float *riseOut)
+{
+	float rise = LsCornerZ(B, false) - LsCornerZ(A, true);
+	if (riseOut)
+		*riseOut = rise;
+	// (down further than a fall a player lives through from full health - PLAYER_FATAL_FALL_SPEED 1100: 1100^2 / 1600, 756 -
+	// unless it ends in water or a teleport catches it, or a ladder or a lift takes the body down)
+	float drop = LsCornerZ(A, false) - LsCornerZ(B, true);
+	if (drop > 756.0f)
+	{
+		if (riseOut)
+			*riseOut = -drop;
+		Vector land;
+		B->GetClosestPointOnArea(A->GetCenter(), &land);
+		if (LsWetAt(land + Vector(0, 0, 8), carry) || LsWetAt(*B->GetCenter() + Vector(0, 0, 8), carry))
+			return s_lsCarryName[4];
+		for (const LsCarry &c : carry)
+			if ((c.kind == 1 && (LsCarryTouches(A, c, 24.0f, drop + 80.0f) || LsCarryTouches(B, c, 24.0f, 80.0f)))
+				|| ((c.kind == 0 || c.kind == 3) && LsCarryTouches(A, c, 40.0f, 80.0f) && LsCarryTouches(B, c, 40.0f, 80.0f)))
+				return s_lsCarryName[c.kind];
+		return "fall";
+	}
+	if (rise <= LsNavLinkRise)
+		return nullptr;
+	for (const LsCarry &c : carry)
+		if (c.kind == 0 && LsCarryTouches(A, c, 40.0f, 80.0f)
+			&& c.lo.z <= LsCornerZ(A, true) + 110.0f && c.hi.z >= LsCornerZ(B, false) - 64.0f)	// (by the near area, where you get on - jail_rehab's floor under its cage wall, 200 off the cage ladder, was linked up to the cage - and spanning the climb: its foot in reach over the near floor - a standing hull is 72 tall, and a jump - its top by the far one)
+			return s_lsCarryName[0];
+	for (const LsCarry &c : carry)
+		if ((c.kind == 1 || c.kind == 2) && LsCarryTouches(A, c, 24.0f, 80.0f))
+			return s_lsCarryName[c.kind];
+	for (const LsCarry &c : carry)
+		if (c.kind == 3 && LsCarryTouches(A, c, 32.0f, 40.0f) && LsCarryTouches(B, c, 32.0f, 40.0f))
+			return s_lsCarryName[3];
+	Vector qa, qb;
+	bool fa = LsFloorSpot(A, B, *B->GetCenter(), &qa);
+	bool fb = LsFloorSpot(B, nullptr, qa, &qb);
+	(void)fa;
+	(void)fb;
+	float up = qb.z - qa.z;
+	if (riseOut)
+		*riseOut = up;
+	// (swum up: water - slime, lava - over the near end, and a player at its surface climbs out onto a floor up to about 36
+	// over it (PM_CheckWaterJump: a wall at the waist, clear at the head; 40 taken) against a face under the far edge -
+	// not off a deck over the water on posts; or the far end wet too)
+	if (LsWetAt(qa + Vector(0, 0, 8), carry))
+	{
+		float s = qa.z + 8.0f;
+		while (s < qb.z + 40.0f && LsWetAt(Vector(qa.x, qa.y, s + 1.0f), carry))
+			s += 1.0f;
+		Vector mid = (qa + qb) * 0.5f;
+		while (s < qb.z + 40.0f && LsWetAt(Vector(mid.x, mid.y, s + 1.0f), carry))
+			s += 1.0f;
+		// (the face at the waist - 8 over the origin of a player at the surface: just under the water or just over it, a
+		// grate's bar over a pool counts (ze_blackmesa_cave) - in the world or a brush entity: a line toward the far spot meets it)
+		bool face = false;
+		static const float off[9][2] = { { 0, 0 }, { 8, 0 }, { -8, 0 }, { 0, 8 }, { 0, -8 }, { 16, 0 }, { -16, 0 }, { 0, 16 }, { 0, -16 } };
+		for (int i = 0; i < 9 && !face; i++)
+			face = POINT_CONTENTS(Vector(qb.x + off[i][0], qb.y + off[i][1], s - 6.0f)) == CONTENTS_SOLID;
+		Vector2D toB = (qb - qa).Make2D();
+		toB = toB.IsLengthGreaterThan(1.0f) ? toB.Normalize() : Vector2D(1, 0);
+		for (float h : { -6.0f, 8.0f })
+		{
+			if (face)
+				break;
+			TraceResult tf;
+			Vector from(qa.x, qa.y, s + h), to(qa.x + toB.x * (80.0f + (qb - qa).Make2D().Length()), qa.y + toB.y * (80.0f + (qb - qa).Make2D().Length()), s + h);
+			UTIL_TraceLine(from, to, ignore_monsters, nullptr, &tf);
+			face = !tf.fStartSolid && tf.flFraction < 1.0f && Q_fabs(tf.vecPlaneNormal.z) < 0.3f;
+		}
+		if (LsWetAt(qb + Vector(0, 0, 8), carry) || (qb.z <= s + 40.0f && face))
+			return s_lsCarryName[4];
+	}
+	if (up <= LsNavLinkJump + 1.0f)
+		return "navz";
+	if (boosts && up <= LsNavLinkBoost)
+		return "boost";
+	return "none";
+}
+
+// The nav's links nothing makes: listed (the first `say`), and taken out with fix. Returns how many there were
+int LsNavLinkCheck(bool fix, int say, bool boosts)
+{
+	std::vector<LsCarry> carry;
+	LsCarriers(carry);
+	std::vector<std::pair<CNavArea *, CNavArea *>> bad;
+	static const char *const kindNames[] = { "ladder", "teleport", "push", "mover", "water", "navz", "boost", "none", "fall" };
+	int kinds[9] = {};
+	int said = 0;
+	for (CNavArea *A : TheNavAreaList)
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (int k = 0; k < A->GetAdjacentCount((NavDirType)dir); k++)
+			{
+				CNavArea *B = A->GetAdjacentArea((NavDirType)dir, k);
+				if (!B || B == A)
+					continue;
+				float up = 0.0f;
+				const char *kind = LsNavLinkKind(A, B, carry, boosts, &up);
+				if (!kind)
+					continue;
+				for (int n = 0; n < 9; n++)
+					if (FStrEq(kind, kindNames[n]))
+						kinds[n]++;
+				if (!FStrEq(kind, "none") && !FStrEq(kind, "fall"))
+					continue;
+				bad.push_back(std::make_pair(A, B));
+				if (said++ < say)
+					CONSOLE_ECHO(up >= 0.0f ? "  nav check: #%u (%.0f %.0f %.0f) -> #%u (%.0f %.0f %.0f): %.0f up, nothing a player climbs\n" : "  nav check: #%u (%.0f %.0f %.0f) -> #%u (%.0f %.0f %.0f): %.0f down, a fall that kills\n", A->GetID(), A->GetCenter()->x, A->GetCenter()->y, A->GetCenter()->z,
+						B->GetID(), B->GetCenter()->x, B->GetCenter()->y, B->GetCenter()->z, up);
+			}
+	if (fix)
+		for (auto &l : bad)
+			l.first->Disconnect(l.second);
+	char all[256] = "";
+	for (int n = 0; n < 7; n++)
+		if (kinds[n])
+			Q_snprintf(all + Q_strlen(all), sizeof(all) - Q_strlen(all), "%s%s %d", all[0] ? ", " : "", kindNames[n], kinds[n]);
+	CONSOLE_ECHO("Loner-Strike nav check: %d areas; links up more than a crouch-jump that a player makes: %s; that nothing a player does makes: %d%s\n", int(TheNavAreaList.size()),
+		all[0] ? all : "none", int(bad.size()) - kinds[8], bad.empty() ? "" : (fix ? " - taken out" : ""));
+	if (kinds[8])
+		CONSOLE_ECHO("Loner-Strike nav check: links down a fall that kills from full health, nothing to catch it: %d%s\n", kinds[8], fix ? " - taken out" : "");
+	return int(bad.size());
+}
+
 const float updateTimesliceDuration = 0.5f;
 
 unsigned int _generationIndex = 0; // used for iterating nav areas during generation process
@@ -524,6 +836,9 @@ bool CCSBot::LearnStep()
 					}
 				}
 				GenerateNavigationAreaMesh();
+				// (Loner-Strike: every link a body makes - the learner's own check, before the analysis and the save. It should
+				// find none; any it does are taken out, and the line says so)
+				LsNavLinkCheck(true, 20, cv_bot_ls_nav_boost.value > 0.0f);
 				if (cv_bot_ls_learn_dbg.string && cv_bot_ls_learn_dbg.string[0])
 				{
 					for (auto area : TheNavAreaList)

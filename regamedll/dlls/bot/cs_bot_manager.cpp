@@ -353,6 +353,7 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_nav_analyze");
 	AddServerCommand("bot_nav_strip");
 	AddServerCommand("bot_nav_save");
+	AddServerCommand("bot_nav_check");
 	AddServerCommand("bot_nav_load");
 	AddServerCommand("bot_nav_use_place");
 	AddServerCommand("bot_nav_place_floodfill");
@@ -645,6 +646,15 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 	else if (FStrEq(pcmd, "bot_nav_strip"))
 	{
 		StripNavigationAreas();
+	}
+	else if (FStrEq(pcmd, "bot_nav_check"))
+	{
+		// (Loner-Strike: the nav's links up more than a player climbs that nothing carries a body up - listed, the first 40;
+		// cs_bot_learn.cpp. Read only: a nav file is cleaned offline with the app's scripts/navfix, byte for byte)
+		extern int LsNavLinkCheck(bool fix, int say, bool boosts);
+		extern cvar_t cv_bot_ls_nav_boost;
+		const char *map = STRING(gpGlobals->mapname);
+		LsNavLinkCheck(false, 40, cv_bot_ls_nav_boost.value > 0.0f || !Q_strnicmp(map, "ze_", 3));
 	}
 	else if (FStrEq(pcmd, "bot_nav_save"))
 	{
