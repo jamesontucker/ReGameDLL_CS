@@ -1187,6 +1187,7 @@ struct RBot
 	float lastErr = 0.0f;
 	bool air = false;			// in the air off a jump (this drive)
 	float lipAt = -10.0f;		// last saw a jump's lip ahead
+	float edgeAt = -10.0f;		// last felt an open edge close beside the way ahead
 	float jumpNerve = 1.0f;		// (this drive: how much it lifts before a jump's lip - 1 not at all)
 	// vehicle fights (bot_ls_vcombat)
 	int backTo = -1;			// the vehicle it got out of to fight, to get back in after
@@ -4101,6 +4102,25 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				UTIL_TraceLine(corner, corner + Vector(w.x, w.y, 0.0f) * feel, ignore_monsters, ignore_glass, v->edict(), &tr);
 				if (tr.flFraction < 1.0f && tr.vecPlaneNormal.z < 0.7f)
 					push -= float(sgn) * (1.0f - tr.flFraction);
+				// (and an edge with nothing under it - a track's open side over lava or a pit: eased away from as
+				// from a wall. Not a jump's lip the way goes over. he_kart-race's karts went off the lower track's
+				// edges at its bends into the lava again and again)
+				else if (!jumpAhead && !LsRaceOff(128))
+				{
+					float reach = Q_min(feel, 40.0f + speed * 0.25f);
+					Vector at = corner + Vector(w.x, w.y, 0.0f) * reach;
+					UTIL_TraceLine(corner, at, ignore_monsters, ignore_glass, v->edict(), &tr);
+					if (tr.flFraction >= 1.0f)
+					{
+						float floorZ = v->pev->origin.z + v->pev->mins.z;
+						UTIL_TraceLine(at, Vector(at.x, at.y, floorZ - 90.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+						if (tr.flFraction >= 1.0f)
+						{
+							push -= float(sgn) * 0.8f;
+							b.edgeAt = now;
+						}
+					}
+				}
 			}
 			err += push * 45.0f;
 		}
@@ -4196,6 +4216,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		// (a drop ahead on the way - a kart jump: he_kart-race's ramp lip over the pool, the way on far below and
 		// round a bend once down: lined up and on the gas off the lip, never braked for the bend beyond it. A
 		// worse driver lifts a little - and lands shorter, in the pool all the same)
+		// (an open edge close by: a little off the gas till it's past)
+		if (now - b.edgeAt < 0.5f)
+			pace = Q_min(pace, top * 0.8f);
 		if (jumpAhead && bend < 30.0f)
 			pace = Q_max(pace, Q_max(100.0f, v->m_speed) * (0.8f + 0.2f * b.skill) * b.jumpNerve);
 		// (a run at someone: flat out once lined up)

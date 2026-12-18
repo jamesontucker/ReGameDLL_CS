@@ -50,9 +50,12 @@ struct RaceBot
 	float goAt = 0.0f;			// starts moving (a reaction)
 	float thinkAt = 0.0f;
 	float shootUntil = 0.0f;
+	float lostSince = -1.0f;	// below the course with no way back up (a pit) since then
+	float lostFor = 6.0f;		// ...how long till it gives up and starts again (a racer's "kill")
 };
 static RaceBot s_rb[MAX_CLIENTS + 1];
 static int s_finished = 0;
+static int s_pitKills = 0;	// racers that fell where there's no way back and started again (ls_mode race status)
 
 extern cvar_t cv_bot_ls_ride;
 
@@ -61,7 +64,8 @@ extern cvar_t cv_bot_ls_ride;
 // 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer,
 // 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too; not the very end's small one),
 // 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead,
-// 64 no kart jumps (a drop ahead on the way driven like any bend, the wheel turned in the air)
+// 64 no kart jumps (a drop ahead on the way driven like any bend, the wheel turned in the air), 128 no easing away from
+// an open edge (lava, a pit), 256 a racer in a pit with no way back stays there
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
@@ -85,6 +89,7 @@ void LsRaceMapStart()
 	s_vehicles = false;
 	s_finishWhy[0] = '\0';
 	s_finished = 0;
+	s_pitKills = 0;
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_rb[i] = RaceBot();
 }
@@ -384,6 +389,32 @@ bool CCSBot::LsRaceTick()
 	}
 	if (now < r.goAt || IsOnLadder())
 		return true;
+	// fallen where there's no way back to the course - a pit beside he_kart-race's lower track, no nav anywhere at its
+	// level: a racer types kill and starts again from the start (the checkpoints got through stand), after a few seconds
+	// of looking for a way out. (Stuck there, they sat out the rest of the race)
+	if (!LsRaceOff(256) && now >= r.thinkAt)
+	{
+		Vector at = pev->origin;
+		CNavArea *under = TheNavAreaGrid.GetNavArea(&at, 120.0f);
+		CNavArea *nearest = under ? under : TheNavAreaGrid.GetNearestNavArea(&at, false);
+		bool lost = !under && (!nearest || nearest->GetCenter()->z > at.z + 90.0f || (*nearest->GetCenter() - at).Make2D().IsLengthGreaterThan(600.0f));
+		if (!lost)
+			r.lostSince = -1.0f;
+		else if (r.lostSince < 0.0f)
+		{
+			r.lostSince = now;
+			r.lostFor = RANDOM_FLOAT(4.0f, 9.0f);
+		}
+		else if (now - r.lostSince > r.lostFor && (pev->flags & FL_ONGROUND))
+		{
+			r.lostSince = -1.0f;
+			s_pitKills++;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_mode race: %.1f %s fell where there's no way back (%.0f %.0f %.0f): kill, from the start again\n", now, STRING(pev->netname), at.x, at.y, at.z);
+			ClientKill(edict());
+			return true;
+		}
+	}
 	// through the next one (and any it skipped past, nearer the one after)
 	int n = int(s_cps.size());
 	if (!r.done)
@@ -476,8 +507,8 @@ void LsRaceCommand()
 	}
 	if (FStrEq(what, "status"))
 	{
-		CONSOLE_ECHO("ls_mode race: %s, %s course, %.0f units, %d checkpoints, %d laps, the finish %s, %d finished this round\n", s_raceOn ? "on" : "off",
-			s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), RaceLaps(), s_finishWhy, s_finished);
+		CONSOLE_ECHO("ls_mode race: %s, %s course, %.0f units, %d checkpoints, %d laps, the finish %s, %d finished this round, %d started again from a pit (map)\n", s_raceOn ? "on" : "off",
+			s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), RaceLaps(), s_finishWhy, s_finished, s_pitKills);
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
