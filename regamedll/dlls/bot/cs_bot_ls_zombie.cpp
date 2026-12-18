@@ -2822,8 +2822,26 @@ bool CCSBot::LsZpChase(CBasePlayer *pEnemy)
 		{
 			DestroyPath();
 			MoveTowardsPosition(&at);
-			// (stuck against something on the way in: a duck and a push)
-			if (pev->velocity.Length2D() < 60.0f && range > 80.0f)
+			// (shot in the face and slowed to a crawl on the ground - the hits' pain slows a body only while it's on its
+			// feet: a hop at them, as zombie players jump through the bullets; a lone first zombie walked into one
+			// backpedaling gunner's fire 48-90 away for half a minute and never got its knife on him)
+			bool hurt = GetTimeSinceAttacked() < 0.8f;
+			int me = entindex();
+			static float s_hopAt[MAX_CLIENTS + 1];
+			bool slot = me >= 1 && me <= MAX_CLIENTS;
+			if (slot && s_hopAt[me] > now + 5.0f)
+				s_hopAt[me] = 0.0f;	// (a new map's clock)
+			if (hurt && slot && seen && !LsZeOn() && range > 40.0f && range < 420.0f && (pev->flags & FL_ONGROUND)
+				&& pev->velocity.Length2D() < 0.6f * Q_max(float(pev->maxspeed), 150.0f) && now >= s_hopAt[me])
+			{
+				// (not every time, and the less skilled less often and later)
+				s_hopAt[me] = now + RANDOM_FLOAT(0.5f, 0.9f) + 0.6f * (1.0f - LsSkill());
+				if (RANDOM_FLOAT(0.0f, 1.0f) < 0.35f + 0.6f * LsSkill())
+					Jump(true);
+			}
+			// (stuck against something on the way in: a duck and a push - not when it's only the hits slowing it: ducked,
+			// it's slower still)
+			else if (!hurt && pev->velocity.Length2D() < 60.0f && range > 80.0f)
 				Crouch();
 			return true;
 		}
