@@ -263,6 +263,23 @@ static const char *LsNavLinkKind(const CNavArea *A, const CNavArea *B, const std
 	float rise = LsCornerZ(B, false) - LsCornerZ(A, true);
 	if (riseOut)
 		*riseOut = rise;
+	// (down further than a fall a player lives through from full health - PLAYER_FATAL_FALL_SPEED 1100: 1100^2 / 1600, 756 -
+	// unless it ends in water or a teleport catches it, or a ladder or a lift takes the body down)
+	float drop = LsCornerZ(A, false) - LsCornerZ(B, true);
+	if (drop > 756.0f)
+	{
+		if (riseOut)
+			*riseOut = -drop;
+		Vector land;
+		B->GetClosestPointOnArea(A->GetCenter(), &land);
+		if (LsWetAt(land + Vector(0, 0, 8), carry) || LsWetAt(*B->GetCenter() + Vector(0, 0, 8), carry))
+			return s_lsCarryName[4];
+		for (const LsCarry &c : carry)
+			if ((c.kind == 1 && (LsCarryTouches(A, c, 24.0f, drop + 80.0f) || LsCarryTouches(B, c, 24.0f, 80.0f)))
+				|| ((c.kind == 0 || c.kind == 3) && LsCarryTouches(A, c, 40.0f, 80.0f) && LsCarryTouches(B, c, 40.0f, 80.0f)))
+				return s_lsCarryName[c.kind];
+		return "fall";
+	}
 	if (rise <= LsNavLinkRise)
 		return nullptr;
 	for (const LsCarry &c : carry)
@@ -314,8 +331,8 @@ int LsNavLinkCheck(bool fix, int say, bool boosts)
 	std::vector<LsCarry> carry;
 	LsCarriers(carry);
 	std::vector<std::pair<CNavArea *, CNavArea *>> bad;
-	static const char *const kindNames[] = { "ladder", "teleport", "push", "mover", "water", "navz", "boost", "none" };
-	int kinds[8] = {};
+	static const char *const kindNames[] = { "ladder", "teleport", "push", "mover", "water", "navz", "boost", "none", "fall" };
+	int kinds[9] = {};
 	int said = 0;
 	for (CNavArea *A : TheNavAreaList)
 		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
@@ -328,14 +345,14 @@ int LsNavLinkCheck(bool fix, int say, bool boosts)
 				const char *kind = LsNavLinkKind(A, B, carry, boosts, &up);
 				if (!kind)
 					continue;
-				for (int n = 0; n < 8; n++)
+				for (int n = 0; n < 9; n++)
 					if (FStrEq(kind, kindNames[n]))
 						kinds[n]++;
-				if (!FStrEq(kind, "none"))
+				if (!FStrEq(kind, "none") && !FStrEq(kind, "fall"))
 					continue;
 				bad.push_back(std::make_pair(A, B));
 				if (said++ < say)
-					CONSOLE_ECHO("  nav check: #%u (%.0f %.0f %.0f) -> #%u (%.0f %.0f %.0f): %.0f up, nothing a player climbs\n", A->GetID(), A->GetCenter()->x, A->GetCenter()->y, A->GetCenter()->z,
+					CONSOLE_ECHO(up >= 0.0f ? "  nav check: #%u (%.0f %.0f %.0f) -> #%u (%.0f %.0f %.0f): %.0f up, nothing a player climbs\n" : "  nav check: #%u (%.0f %.0f %.0f) -> #%u (%.0f %.0f %.0f): %.0f down, a fall that kills\n", A->GetID(), A->GetCenter()->x, A->GetCenter()->y, A->GetCenter()->z,
 						B->GetID(), B->GetCenter()->x, B->GetCenter()->y, B->GetCenter()->z, up);
 			}
 	if (fix)
@@ -346,7 +363,9 @@ int LsNavLinkCheck(bool fix, int say, bool boosts)
 		if (kinds[n])
 			Q_snprintf(all + Q_strlen(all), sizeof(all) - Q_strlen(all), "%s%s %d", all[0] ? ", " : "", kindNames[n], kinds[n]);
 	CONSOLE_ECHO("Loner-Strike nav check: %d areas; links up more than a crouch-jump that a player makes: %s; that nothing a player does makes: %d%s\n", int(TheNavAreaList.size()),
-		all[0] ? all : "none", int(bad.size()), bad.empty() ? "" : (fix ? " - taken out" : ""));
+		all[0] ? all : "none", int(bad.size()) - kinds[8], bad.empty() ? "" : (fix ? " - taken out" : ""));
+	if (kinds[8])
+		CONSOLE_ECHO("Loner-Strike nav check: links down a fall that kills from full health, nothing to catch it: %d%s\n", kinds[8], fix ? " - taken out" : "");
 	return int(bad.size());
 }
 

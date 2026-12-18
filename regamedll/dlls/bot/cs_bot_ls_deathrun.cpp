@@ -2569,6 +2569,43 @@ void LsCourseLinkAreas()
 		Vector a = l.from + Vector(-d.x * 6.0f, -d.y * 6.0f, 8.0f), b = l.to + Vector(d.x * 6.0f, d.y * 6.0f, 8.0f);
 		CNavArea *from = endArea(a);
 		CNavArea *to = endArea(b);
+		// (an end with no area at its height - a body spot on a crate top or a step the grid made no area on: the area the grid
+		// gives there, as before, but then only for a link a body makes between those two areas as they stand - no higher than
+		// a crouch-jump, no deeper than the learner's drop, and no further apart than the move itself and a step or two.
+		// zm_deko2's floor-to-crate links and ze_mario_tower_lg's 896-up ones were these ends taken at any height)
+		bool loose = false;
+		if (!from)
+		{
+			from = TheNavAreaGrid.GetNavArea(&a);
+			if (!from)
+				from = TheNavAreaGrid.GetNearestNavArea(&a);
+			loose = true;
+		}
+		if (!to)
+		{
+			to = TheNavAreaGrid.GetNavArea(&b);
+			if (!to)
+				to = TheNavAreaGrid.GetNearestNavArea(&b);
+			loose = true;
+		}
+		if (from && to && loose && from != to)
+		{
+			Vector pa, pb;
+			from->GetClosestPointOnArea(to->GetCenter(), &pa);
+			to->GetClosestPointOnArea(&pa, &pb);
+			float move = (l.to - l.from).Make2D().Length();
+			float fromLo = from->GetCorner(NORTH_WEST)->z, fromHi = fromLo, toLo = to->GetCorner(NORTH_WEST)->z, toHi = toLo;
+			for (int c = 1; c < NUM_CORNERS; c++)
+			{
+				fromLo = Q_min(fromLo, from->GetCorner((NavCornerType)c)->z);
+				fromHi = Q_max(fromHi, from->GetCorner((NavCornerType)c)->z);
+				toLo = Q_min(toLo, to->GetCorner((NavCornerType)c)->z);
+				toHi = Q_max(toHi, to->GetCorner((NavCornerType)c)->z);
+			}
+			if (pb.z - pa.z > JumpCrouchHeight + 5.0f || toLo - fromHi > JumpCrouchHeight || fromLo - toHi > LsNavDropTo(pb)
+				|| (pb - pa).Make2D().IsLengthGreaterThan(move + 48.0f))
+				from = nullptr;
+		}
 		if (!from || !to)
 		{
 			noArea++;
@@ -2596,7 +2633,7 @@ void LsCourseLinkAreas()
 		from->ConnectTo(to, (NavDirType)l.dir);
 		made++;
 	}
-	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area at an end's height, %d same area, %d already linked, %d up more than a crouch-jump); %d nodes looked across (%d past small floors' edges)\n",
+	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area that makes the move, %d same area, %d already linked, %d up more than a crouch-jump); %d nodes looked across (%d past small floors' edges)\n",
 		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, tooHigh, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })), s_edgeSeeds);
 	if (LsDraceMap())
 		CONSOLE_ECHO("Loner-Strike: course learning: %d places beside death crates\n", s_draceSeeds);
