@@ -502,6 +502,9 @@ void LsSurfCheck_f()
 
 cvar_t cv_bot_ls_surf = { "bot_ls_surf", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_surf_land = { "bot_ls_surf_land", "0", FCVAR_SERVER, 0.0f, nullptr };	// landing-aware air control: off (1 to try it - side by side on surf_ski_2 it halved the long runs: judged only at touchdown, it beats the line's own robust air moves)
+// bot_ls_surf_build 1 (making the lines a map ships with, on a test server): explores four times as long with a bigger share of
+// each frame, then saves maps/<map>.lss whatever's there (a normal server never saves over one)
+cvar_t cv_bot_ls_surf_build = { "bot_ls_surf_build", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 static double NowMs()
 {
@@ -524,6 +527,9 @@ const float NOISE = 1.0f;				// their aim noise, degrees a command
 const int MAX_NODES = 30000;
 const int MAX_ITERS = 4000;
 const float HEIGHT_W = 1.5f, SPEED_W = 0.5f;
+const float LEAD = 2.0f;				// a target's lines go on at least this long (seconds)
+const float SLOW = 100.0f;			// slower than this on a ramp: let it run first
+const float LOST = 160.0f;			// further off its line than this: a new line
 
 static float s_cmdDt = 0.04f;			// a bot command's time, as measured (25-30 a second)
 
@@ -564,6 +570,7 @@ struct Node
 	float reach;			// the latest time any line on from here gets to (how far it leads)
 	Player st;				// where it was, how fast
 	bool landed;			// came to rest there (a place to stop)
+	int root;				// the start it was flown from
 };
 
 struct Cell
@@ -596,6 +603,8 @@ static char s_map[64] = "";
 static Consts s_consts;
 static float s_constsAt = 0.0f;
 static int s_replansLeft = 0, s_buildsLeft = 0, s_picksLeft = 0;
+static bool s_fromFile = false;			// the lines came from maps/<map>.lss
+static bool s_saved = false;			// (this map's lines written once)
 static double s_driveMs = 0.0;			// spent steering bots this frame (taken off the exploring)
 // (how line picking goes, for bot_ls_surf 2: since the last report)
 static int s_nPick = 0, s_nNoNear = 0, s_nNoTarget = 0, s_nBuilt = 0, s_nEnded = 0, s_nLost = 0, s_nReplan = 0, s_nLand = 0;
@@ -613,8 +622,17 @@ struct SurfBot
 	float nextPick = 0.0f, nextReplan = 0.0f, nextLand = 0.0f;
 	bool landPlan = false;		// the plan is air control for a landing: dropped on touching down
 	float groundSince = 0.0f, exitYaw = 0.0f, exitUntil = 0.0f, exitNext = 0.0f;
+	float walkUntil = 0.0f;		// no way off this platform found: the game's own bot walks it meanwhile
 	Vector lastPos;
 	bool driven = false;		// steered last command (let go: the leftover move is cleared)
+	// (bot_ls_surf 3: what it did, said twice a second)
+	float sayAt = 0.0f, off = 0.0f;
+	int move = -1;
+	char why = '-';
+	char pick = '-';		// its last line pick: n none near, t nothing ahead, b built, e ended, l lost
+	// (which way along a ramp it rides with no line, worked out a few times a second)
+	float senseAt = -1.0f;
+	Vector senseN, senseDir;
 };
 static SurfBot s_bots[33];
 
@@ -649,12 +667,16 @@ static Player NewPlayer()
 	return p;
 }
 
-// The nearest way off a platform onto a ramp below (gm_botsurf's walk-off): 16 ways out, as far
-// as 600 units, looking down past the edge for a ramp
+// The best way off a platform onto a ramp below (gm_botsurf's walk-off): 16 ways out, as far as 600
+// units, looking down past the edge for a ramp - the nearest that goes on that way a while
 static bool FindExit(const Vector &o, float *yaw)
 {
 	float best = 99999.0f;
 	bool found = false;
+	// (no ramp that goes on with room: the nearest ramp below at all, as before - a landing at the bottom of
+	// surf_ski_2's ski has only a narrow one, and a bot with no way off stood there for the round)
+	float nearest = 99999.0f;
+	float nearYaw = 0.0f;
 	TraceResult tr;
 	for (int i = 0; i < 16; i++)
 	{
@@ -672,23 +694,60 @@ static bool FindExit(const Vector &o, float *yaw)
 				break;
 			if (tr.vecPlaneNormal.z >= 0.7f && tr.flFraction * 2000.0f < 40.0f)
 				continue;
-			if (tr.vecPlaneNormal.z > 0.05f && tr.vecPlaneNormal.z < 0.7f && d < best)
+			if (tr.vecPlaneNormal.z > 0.05f && tr.vecPlaneNormal.z < 0.7f)
 			{
-				best = d;
-				found = true;
-				*yaw = a;
+				if (d < nearest)
+				{
+					nearest = d;
+					nearYaw = a;
+				}
+				// (a ramp that goes on that way: a landing well on it, not at its edge - the nearest ramp
+				// at a slant off surf_ski_2's start walkway was its side, and bots slid off it)
+				int on = 0;
+				for (int k = 1; k <= 6; k++)
+				{
+					Vector further = to + dir * (k * 50.0f);
+					TraceResult t2;
+					Player::Trace(further, further - Vector(0, 0, 2000.0f), &t2);
+					if (t2.flFraction >= 1.0f || t2.fStartSolid || t2.vecPlaneNormal.z <= 0.05f || t2.vecPlaneNormal.z >= 0.7f)
+						break;
+					on++;
+				}
+				// (and room either side of where it lands: dropped at a ramp's side edge, it slides off)
+				int sides = 0;
+				for (int side = -1; side <= 1; side += 2)
+				{
+					Vector beside = to + Vector(-dir.y, dir.x, 0.0f) * (side * 64.0f) + dir * 50.0f;
+					TraceResult t3;
+					Player::Trace(beside, beside - Vector(0, 0, 2000.0f), &t3);
+					if (t3.flFraction < 1.0f && !t3.fStartSolid && t3.vecPlaneNormal.z > 0.05f && t3.vecPlaneNormal.z < 0.7f)
+						sides++;
+				}
+				float score = d - 40.0f * on - 60.0f * sides;
+				if (on >= 2 && sides >= 1 && score < best)
+				{
+					best = score;
+					found = true;
+					*yaw = a;
+				}
 			}
 			break;
 		}
 	}
+	if (!found && nearest < 99999.0f)
+	{
+		*yaw = nearYaw;
+		return true;
+	}
 	return found;
 }
 
-static void AddRoot(const Vector &at)
+// A start (apart from the others by at least minDist: spawns closer - each walks off its own way)
+static void AddRoot(const Vector &at, float minDist = 384.0f)
 {
 	for (const Vector &r : s_roots)
 	{
-		if ((r - at).Length() < 384.0f)
+		if ((r - at).Length() < minDist)
 			return;
 	}
 	if (s_roots.size() < 32)
@@ -732,6 +791,7 @@ static int AddNode(int parent, int firstAct, int numActs, float t, const Player 
 {
 	Node n;
 	n.parent = parent; n.firstAct = firstAct; n.numActs = numActs; n.t = t; n.reach = t; n.st = st; n.landed = landed;
+	n.root = parent >= 0 ? s_nodes[parent].root : (int)s_nodes.size();
 	s_nodes.push_back(n);
 	s_children.push_back(std::vector<int>());
 	int id = int(s_nodes.size()) - 1;
@@ -752,6 +812,8 @@ static struct Rollout
 	float qYaw, tw[ROBUST], t;
 	int firstAct, numActs, m, hold, chunk;
 } s_roll;
+
+static bool LoadLines();
 
 static void Reset()
 {
@@ -813,31 +875,66 @@ static void Reset()
 	{
 		CBaseEntity *pEnt = nullptr;
 		while ((pEnt = UTIL_FindEntityByClassname(pEnt, spawnNames[k])) != nullptr)
-			AddRoot(pEnt->pev->origin);
+			AddRoot(pEnt->pev->origin, 160.0f);
 	}
 	for (const Trigger &t : s_triggers)
 	{
 		if (t.kind == 0 && t.to.z > s_floorZ + 64.0f)
 			AddRoot(t.to + Vector(0, 0, 37.0f));
 	}
+	// the lines this map ships with (or saved here before), when they're for it and these physics
+	s_fromFile = LoadLines();
+	s_saved = s_fromFile && cv_bot_ls_surf_build.value <= 0.0f;
 }
 
 static Cell *PickCell()
 {
-	float total = 0.0f;
+	// a start first, by the square root of how many places its lines hold (by place counts alone, a start whose
+	// lines spread over much of the map took nearly every try: on surf_ski_2 a teleport's destination high on the
+	// map took 96%, and the spawns' lines - every round's start - never got past the ski; each start alike, one
+	// stuck bouncing in a corner of surf_water-run took them); then a place of its lines, seldom tried and high or
+	// fast ones first
 	// (a place it came to rest: nothing to fly on from there - a rollout would just stand)
 	auto weight = [](const Cell &c) { const Node &n = s_nodes[c.node]; return n.landed ? 0.0f : (1.0f / Q_sqrt(1.0f + c.visits)) * (1.0f + Q_max(0.0f, Energy(n.st)) / 3000.0f); };
+	std::map<int, float> rootTotal;
+	std::map<int, int> rootPlaces;
 	for (auto &kv : s_cells)
-		total += weight(kv.second);
-	if (total <= 0.0f)
+	{
+		float w = weight(kv.second);
+		if (w > 0.0f)
+		{
+			int r = s_nodes[kv.second.node].root;
+			rootTotal[r] += w;
+			rootPlaces[r]++;
+		}
+	}
+	if (rootTotal.empty())
 		return nullptr;
-	float pick = RANDOM_FLOAT(0.0f, total);
+	float sum = 0.0f;
+	for (auto &kv : rootPlaces)
+		sum += Q_sqrt((float)kv.second);
+	float at = RANDOM_FLOAT(0.0f, sum);
+	auto rt = rootTotal.begin();
+	for (auto &kv : rootPlaces)
+	{
+		at -= Q_sqrt((float)kv.second);
+		if (at <= 0.0f)
+		{
+			rt = rootTotal.find(kv.first);
+			break;
+		}
+	}
+	int root = rt->first;
+	float pick = RANDOM_FLOAT(0.0f, rt->second);
 	Cell *c = nullptr;
 	for (auto &kv : s_cells)
 	{
-		if (weight(kv.second) <= 0.0f)
+		if (s_nodes[kv.second.node].root != root)
 			continue;
-		pick -= weight(kv.second);
+		float w = weight(kv.second);
+		if (w <= 0.0f)
+			continue;
+		pick -= w;
 		c = &kv.second;
 		if (pick <= 0.0f)
 			break;
@@ -919,7 +1016,9 @@ static bool RolloutChunk()
 	long long key = Key(r.q.o);
 	bool landed = r.q.onground && r.q.v.Length2D() < 20.0f;
 	auto it = s_cells.find(key);
-	if (it == s_cells.end() || Energy(r.q) > Energy(s_nodes[it->second.node].st) + 50.0f || (landed && !s_nodes[it->second.node].landed))
+	// (a better state there: higher or faster by a good margin - not a few units more each bounce, which filled
+	// the archive from one corner)
+	if (it == s_cells.end() || Energy(r.q) > Energy(s_nodes[it->second.node].st) * 1.05f + 50.0f || (landed && !s_nodes[it->second.node].landed))
 	{
 		int id = AddNode(r.from, r.firstAct, r.numActs, r.t, r.q, landed);
 		if (it == s_cells.end())
@@ -930,6 +1029,12 @@ static bool RolloutChunk()
 	if (landed)
 		return false;
 	return ++r.chunk < 20;
+}
+
+// Tries before the exploring stops (a ship-file build goes on four times as long)
+static int ItersCap()
+{
+	return cv_bot_ls_surf_build.value > 0.0f ? MAX_ITERS * 4 : MAX_ITERS;
 }
 
 // Explore for up to budget ms
@@ -978,7 +1083,7 @@ static void Explore(double budgetMs)
 			}
 			if (s_roll.rolloutsLeft <= 0)
 			{
-				if (s_iters >= MAX_ITERS || (int)s_nodes.size() >= MAX_NODES)
+				if (s_iters >= ItersCap() || (int)s_nodes.size() >= MAX_NODES)
 					return;
 				Cell *c = PickCell();
 				if (!c)
@@ -994,6 +1099,257 @@ static void Explore(double budgetMs)
 		if (!RolloutChunk())
 			s_roll.active = false;
 	}
+}
+
+// ---- the lines on disk ----------------------------------------------------------------------
+//
+// maps/<map>.lss: the explored lines, so a map's bots surf on lines from the first second instead of
+// after the exploring's first minute. Written once a map's exploring is done (never over a file that's
+// there: the one a map ships with stays as it came); read at the map's start when it's for this map
+// (its .bsp's size) and these physics (gravity, accelerations, friction, speeds - a line flown with
+// others isn't the same line), else left alone and the map explored as before. bot_ls_surf_build 1
+// (a test server making the file a map ships with) explores four times as long and saves over it.
+
+const unsigned int LSS_MAGIC = 0x3153534C;	// "LSS1"
+const unsigned int LSS_VERSION = 1;
+
+#pragma pack(push, 1)
+struct LssHead
+{
+	unsigned int magic, version, bsp;
+	float consts[8];
+	float cmdDt, floorZ;
+	int roots, nodes, acts, cells, iters;
+};
+struct LssNode
+{
+	int parent, firstAct, numActs;
+	float t, reach;
+	float o[3], v[3], base[3];
+	unsigned char onground, landed;
+};
+struct LssSample
+{
+	float o[3], v[3];
+	unsigned char move;
+};
+struct LssCell
+{
+	long long key;
+	int node, visits;
+};
+#pragma pack(pop)
+
+static void ConstsOut(const Consts &c, float *out)
+{
+	const float k[8] = { c.gravity, c.accel, c.airaccel, c.friction, c.stopspeed, c.maxvel, c.maxspeed, c.edgefriction };
+	Q_memcpy(out, k, sizeof(k));
+}
+
+static unsigned int BspSize()
+{
+	char bsp[128];
+	Q_snprintf(bsp, sizeof(bsp), "maps/%s.bsp", s_map);
+	int n = GET_FILE_SIZE(bsp);
+	return n > 0 ? (unsigned int)n : 0u;
+}
+
+static void LssPath(char *out, size_t len)
+{
+	char gd[64]{};
+	GET_GAME_DIR(gd);
+	Q_snprintf(out, len, "%s/maps/%s.lss", gd, s_map);
+}
+
+// The lines read from maps/<map>.lss into the archive (before any exploring); false: none, or not for this
+// map or these physics, or damaged - nothing taken from it
+static bool LoadLines()
+{
+	char rel[128];
+	Q_snprintf(rel, sizeof(rel), "maps/%s.lss", s_map);
+	int len = 0;
+	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	if (!data)
+		return false;
+	bool ok = false;
+	LssHead h;
+	static const char PHYSICS[] = "for other physics (gravity, air acceleration...)";
+	const char *why = "damaged";
+	if ((size_t)len >= sizeof(h))
+	{
+		Q_memcpy(&h, data, sizeof(h));
+		float now[8];
+		ConstsOut(s_consts, now);
+		// (counts checked against what fits before anything's read by them)
+		size_t want = sizeof(h) + (size_t)Q_max(0, h.roots) * sizeof(Vector) + (size_t)Q_max(0, h.nodes) * sizeof(LssNode)
+			+ (size_t)Q_max(0, h.acts) * sizeof(LssSample) + (size_t)Q_max(0, h.cells) * sizeof(LssCell);
+		if (h.magic != LSS_MAGIC || h.version != LSS_VERSION)
+			why = "an older kind";
+		else if (h.bsp != BspSize())
+			why = "for another version of the map";
+		else if (Q_memcmp(now, h.consts, sizeof(now)) != 0)
+			why = PHYSICS;
+		// (a little over the node cap: the exploring checks it between rollouts)
+		else if (h.roots >= 0 && h.roots <= 64 && h.nodes > 0 && h.nodes <= MAX_NODES + 1000 && h.acts >= 0 && h.acts <= MAX_NODES * 64
+			&& h.cells > 0 && h.cells <= h.nodes && (size_t)len == want && std::isfinite(h.floorZ) && fabs(h.floorZ - s_floorZ) < 1.0f
+			&& std::isfinite(h.cmdDt))
+		{
+			const byte *p = data + sizeof(h);
+			std::vector<Vector> roots(h.roots);
+			if (h.roots)
+				Q_memcpy(roots.data(), p, h.roots * sizeof(Vector));
+			p += h.roots * sizeof(Vector);
+			std::vector<LssNode> nodes(h.nodes);
+			Q_memcpy(nodes.data(), p, h.nodes * sizeof(LssNode));
+			p += h.nodes * sizeof(LssNode);
+			std::vector<LssSample> samples(h.acts);
+			if (h.acts)
+				Q_memcpy(samples.data(), p, h.acts * sizeof(LssSample));
+			p += h.acts * sizeof(LssSample);
+			std::vector<LssCell> cells(h.cells);
+			Q_memcpy(cells.data(), p, h.cells * sizeof(LssCell));
+			// (every index and number in it checked: a damaged file isn't trusted - a position or speed that isn't
+			// a number would reach the engine's traces)
+			auto finite = [](const float *f, int n) { for (int k = 0; k < n; k++) { if (!std::isfinite(f[k]) || fabs(f[k]) > 65536.0f) return false; } return true; };
+			ok = true;
+			for (int i = 0; i < h.roots && ok; i++)
+				ok = finite(&roots[i].x, 1) && finite(&roots[i].y, 1) && finite(&roots[i].z, 1);
+			for (int i = 0; i < h.nodes && ok; i++)
+			{
+				const LssNode &n = nodes[i];
+				ok = n.parent >= -1 && n.parent < i && n.numActs >= 0 && n.firstAct >= 0 && (long long)n.firstAct + n.numActs <= h.acts
+					&& finite(&n.t, 1) && finite(&n.reach, 1) && finite(n.o, 3) && finite(n.v, 3) && finite(n.base, 3);
+			}
+			for (int i = 0; i < h.acts && ok; i++)
+				ok = samples[i].move <= MOVE_FREE && finite(samples[i].o, 3) && finite(samples[i].v, 3);
+			for (int i = 0; i < h.cells && ok; i++)
+				ok = cells[i].node >= 0 && cells[i].node < h.nodes && cells[i].visits >= 0;
+			if (ok)
+			{
+				s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear();
+				s_roots = roots;
+				s_rootsDone = (int)s_roots.size();
+				for (const LssNode &n : nodes)
+				{
+					Player st = NewPlayer();
+					st.o = Vector(n.o[0], n.o[1], n.o[2]);
+					st.v = Vector(n.v[0], n.v[1], n.v[2]);
+					st.base = Vector(n.base[0], n.base[1], n.base[2]);
+					st.onground = n.onground != 0;
+					int id = AddNode(n.parent, n.firstAct, n.numActs, n.t, st, n.landed != 0);
+					s_nodes[id].reach = n.reach;
+				}
+				s_acts.resize(h.acts);
+				s_samples.resize(h.acts);
+				for (int i = 0; i < h.acts; i++)
+				{
+					s_acts[i] = samples[i].move;
+					s_samples[i].o = Vector(samples[i].o[0], samples[i].o[1], samples[i].o[2]);
+					s_samples[i].v = Vector(samples[i].v[0], samples[i].v[1], samples[i].v[2]);
+					s_samples[i].move = samples[i].move;
+				}
+				for (const LssCell &c : cells)
+					s_cells[c.key] = { c.node, c.visits };
+				s_iters = Q_max(0, Q_min(h.iters, ItersCap()));
+			}
+		}
+	}
+	FREE_FILE(data);
+	if (ok)
+		Say("Loner-Strike surf: %s's lines read from maps/%s.lss (%d places, %d lines)\n", s_map, s_map, (int)s_cells.size(), (int)s_nodes.size());
+	// (a mode's cfg sets the physics just after the map starts: read again then - said only when reporting)
+	else if (why != PHYSICS || cv_bot_ls_surf.value >= 2.0f)
+		Say("Loner-Strike surf: maps/%s.lss not used (%s): exploring %s in-game\n", s_map, why, s_map);
+	return ok;
+}
+
+// The archive written to maps/<map>.lss: only the moves its lines use (a rollout's moves are kept
+// whether it led anywhere or not)
+static void SaveLines()
+{
+	char path[MAX_OSPATH], tmp[MAX_OSPATH];
+	LssPath(path, sizeof(path));
+	bool build = cv_bot_ls_surf_build.value > 0.0f;
+	if (!build)
+	{
+		FILE *there = fopen(path, "rb");
+		if (there)
+		{
+			fclose(there);
+			return;
+		}
+	}
+	// each rollout's moves once (its places share them: firstAct the same, numActs up to where each is)
+	std::map<int, int> span;		// firstAct -> moves used
+	for (const Node &n : s_nodes)
+	{
+		if (n.numActs > 0)
+		{
+			int &m = span[n.firstAct];
+			m = Q_max(m, n.numActs);
+		}
+	}
+	std::map<int, int> moved;		// firstAct -> where it starts in the file
+	std::vector<LssSample> samples;
+	for (auto &kv : span)
+	{
+		moved[kv.first] = (int)samples.size();
+		for (int a = 0; a < kv.second; a++)
+		{
+			const Sample &sm = s_samples[kv.first + a];
+			LssSample o;
+			o.o[0] = sm.o.x; o.o[1] = sm.o.y; o.o[2] = sm.o.z;
+			o.v[0] = sm.v.x; o.v[1] = sm.v.y; o.v[2] = sm.v.z;
+			o.move = sm.move;
+			samples.push_back(o);
+		}
+	}
+	std::vector<LssNode> nodes(s_nodes.size());
+	for (size_t i = 0; i < s_nodes.size(); i++)
+	{
+		const Node &n = s_nodes[i];
+		LssNode &o = nodes[i];
+		o.parent = n.parent; o.numActs = n.numActs; o.firstAct = n.numActs > 0 ? moved[n.firstAct] : 0;
+		o.t = n.t; o.reach = n.reach;
+		for (int k = 0; k < 3; k++)
+		{
+			o.o[k] = n.st.o[k]; o.v[k] = n.st.v[k]; o.base[k] = n.st.base[k];
+		}
+		o.onground = n.st.onground ? 1 : 0;
+		o.landed = n.landed ? 1 : 0;
+	}
+	std::vector<LssCell> cells;
+	for (auto &kv : s_cells)
+		cells.push_back({ kv.first, kv.second.node, kv.second.visits });
+	LssHead h;
+	h.magic = LSS_MAGIC; h.version = LSS_VERSION; h.bsp = BspSize();
+	ConstsOut(s_consts, h.consts);
+	h.cmdDt = s_cmdDt; h.floorZ = s_floorZ;
+	h.roots = (int)s_roots.size(); h.nodes = (int)nodes.size(); h.acts = (int)samples.size(); h.cells = (int)cells.size(); h.iters = s_iters;
+	if (!h.bsp || h.nodes == 0 || h.cells == 0)
+		return;
+	Q_snprintf(tmp, sizeof(tmp), "%s.part", path);
+	FILE *f = fopen(tmp, "wb");
+	if (!f)
+		return;
+	bool ok = fwrite(&h, sizeof(h), 1, f) == 1
+		&& (s_roots.empty() || fwrite(s_roots.data(), sizeof(Vector), s_roots.size(), f) == s_roots.size())
+		&& fwrite(nodes.data(), sizeof(LssNode), nodes.size(), f) == nodes.size()
+		&& (samples.empty() || fwrite(samples.data(), sizeof(LssSample), samples.size(), f) == samples.size())
+		&& fwrite(cells.data(), sizeof(LssCell), cells.size(), f) == cells.size();
+	fclose(f);
+	if (!ok)
+	{
+		remove(tmp);
+		return;
+	}
+	remove(path);
+	if (rename(tmp, path) != 0)
+	{
+		remove(tmp);
+		return;
+	}
+	Say("Loner-Strike surf: %s's lines saved to maps/%s.lss (%d places, %d lines, %d moves, %d tries)\n", s_map, s_map, h.cells, h.nodes, h.acts, h.iters);
 }
 
 // ---- following ------------------------------------------------------------------------------
@@ -1052,6 +1408,11 @@ static int PickTarget(int from, const Vector *enemy)
 		// (never somewhere it comes to rest: a surfer keeps going - a line that ends standing on a
 		// flat with no ramp in reach leaves it standing there)
 		if (s_nodes[n].landed)
+			continue;
+		// (nor a dead end: a place no line goes on from for a couple of seconds - everything flown on
+		// from there died or came down over nothing - is where a bot that gets there falls; on
+		// surf_ski_2 and surf_water-run most falls were bots heading for one)
+		if (s_nodes[n].reach - s_nodes[n].t < LEAD)
 			continue;
 		float score = enemy ? -(s_nodes[n].st.o - *enemy).Length() : dt + RANDOM_FLOAT(0.0f, 8.0f);
 		if (score > bestScore)
@@ -1288,7 +1649,14 @@ void LsSurfStep()
 	static double s_lastFrame = 0.0;
 	double nowMs = NowMs(), since = s_lastFrame > 0.0 ? nowMs - s_lastFrame : 10.0;
 	s_lastFrame = nowMs;
-	Explore(Q_max(0.3, Q_min(3.0, 0.25 * since) - s_driveMs));
+	bool build = cv_bot_ls_surf_build.value > 0.0f;
+	Explore(Q_max(0.3, Q_min(build ? 8.0 : 3.0, (build ? 0.5 : 0.25) * since) - s_driveMs));
+	// the exploring's done: its lines saved for next time (once)
+	if (!s_saved && (s_iters >= ItersCap() || (int)s_nodes.size() >= LsSurf::MAX_NODES) && !s_roll.active && s_forced.empty() && s_seeds.empty())
+	{
+		s_saved = true;
+		SaveLines();
+	}
 	s_driveMs = 0.0;
 	s_replansLeft = 1;
 	s_buildsLeft = 1;
@@ -1312,6 +1680,94 @@ void LsSurfStep()
 		s_nPick = s_nNoNear = s_nNoTarget = s_nBuilt = s_nEnded = s_nLost = s_nReplan = s_nLand = 0;
 	}
 }
+
+namespace LsSurf
+{
+// How much face there is below o on the ramp n: stepping down it (the way its normal leans), how far
+// before it ends - the edge riders go off. Up to 512
+static float FaceRoom(const Vector &o, const Vector &n)
+{
+	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
+	if (hl < 0.01f)
+		return 512.0f;
+	Vector down(n.x / hl, n.y / hl, 0.0f);
+	for (int k = 1; k <= 16; k++)
+	{
+		Vector at = o + down * (k * 32.0f);
+		TraceResult tr;
+		Player::Trace(at + Vector(0, 0, 16.0f), at - Vector(0, 0, 256.0f + k * 40.0f), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || DotProduct(tr.vecPlaneNormal, n) < 0.9f)
+			return (k - 1) * 32.0f;
+	}
+	return 512.0f;
+}
+
+// The angle down (+) or up (-) a face for riding it with no line: the middle of it - climb when its edge
+// is close, a little down with room, more with plenty (diving on and on takes a rider off the edge)
+static float RideAngle(const Player &p, const Vector &n)
+{
+	float room = FaceRoom(p.o, n);
+	return room < 128.0f ? -12.0f : room < 256.0f ? 4.0f : 15.0f;
+}
+
+// How far a ramp runs from o along a level direction (dx, dy): stepping along it, the ramp face still
+// under the hull (a little lower each step is fine: the ramp's going down that way)
+static float RampRun(const Vector &o, float dx, float dy)
+{
+	Vector at = o;
+	float run = 0.0f;
+	for (int k = 1; k <= 16; k++)
+	{
+		Vector next = at + Vector(dx, dy, 0.0f) * 64.0f;
+		TraceResult tr;
+		Player::Trace(next + Vector(0, 0, 32.0f), next - Vector(0, 0, 256.0f), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z <= 0.05f || tr.vecPlaneNormal.z >= 0.7f)
+			break;
+		at = tr.vecEndPos;
+		run += 64.0f;
+	}
+	return run;
+}
+
+// Which way along a ramp to ride with no line: its own way, unless the ramp ends just ahead that way and runs
+// on the other (surf_ski_2's start: landed on the ski's crest, bounced toward its top end, and slid off under the
+// walkway); hardly moving, the way the ramp runs longer. Worked out a few times a second (kept for the same face)
+static Vector RideSense(SurfBot &b, const Player &p, const Vector &n)
+{
+	float now = gpGlobals->time;
+	if (now - b.senseAt < 0.25f && now >= b.senseAt && DotProduct(n, b.senseN) > 0.98f)
+		return b.senseDir;
+	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
+	Vector r(-n.y / hl, n.x / hl, 0.0f);
+	float along = p.v.x * r.x + p.v.y * r.y;
+	if (along < 0.0f)
+		r = r * -1.0f;
+	float ahead = RampRun(p.o, r.x, r.y);
+	if (fabs(along) <= 40.0f ? RampRun(p.o, -r.x, -r.y) > ahead : (ahead < 128.0f && RampRun(p.o, -r.x, -r.y) >= 256.0f))
+		r = r * -1.0f;
+	b.senseAt = now;
+	b.senseN = n;
+	b.senseDir = r;
+	return r;
+}
+
+// A no-line surfer's yaw on a ramp: along it (RideSense) turned 'dive' degrees down the face (- up it)
+static float RideYaw(SurfBot &b, const Player &p, const Vector &n, float dive)
+{
+	Vector r = RideSense(b, p, n);
+	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
+	float ly = Yaw(r.x, r.y);
+	float d = NormalizeAngle(Yaw(n.x / hl, n.y / hl) - ly);
+	return ly + (d >= 0.0f ? 1.0f : -1.0f) * dive;
+}
+
+// A slow surfer's yaw on a ramp: along it, diving down the face to get going (less when its edge is close;
+// level, it would never get going)
+static float SlowRide(SurfBot &b, const Player &p, const Vector &n)
+{
+	return RideYaw(b, p, n, FaceRoom(p.o, n) < 160.0f ? 20.0f : 35.0f);
+}
+} // namespace LsSurf
 
 // A surf bot's move this command, if it steers it (LsSurfDrive)
 static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float *forward, float *strafe, unsigned short *buttons)
@@ -1340,6 +1796,15 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	}
 	b.lastPos = me.o;
 
+	// no way off this platform: the game's own bot walks it somewhere for a while (to a teleport pad, a
+	// push, another edge)
+	if (me.onground && now < b.walkUntil)
+	{
+		b.path.clear();
+		b.plan.clear();
+		b.why = 'h';
+		return false;
+	}
 	// on the ground: at speed it's crossing a landing (on with the line); slow, it's on a platform:
 	// a couple of seconds, then walk off toward the nearest ramp below
 	if (me.onground && now < b.exitUntil)
@@ -1347,6 +1812,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 		// (walking off: on until it's off the edge, however fast)
 		b.path.clear();
 		b.plan.clear();
+		b.why = 'W';
 		bot->pev->v_angle = Vector(0, b.exitYaw, 0);
 		*forward = 250.0f;
 		*strafe = 0.0f;
@@ -1357,6 +1823,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	{
 		b.path.clear();
 		b.plan.clear();
+		b.why = 'G';
 		if (b.groundSince == 0.0f || now < b.groundSince - 1.0f)
 			b.groundSince = now + RANDOM_FLOAT(0.0f, 1.0f);
 		else if (now - b.groundSince > 2.0f && now >= b.exitNext)
@@ -1369,17 +1836,64 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 				b.exitNext = now + 4.0f;
 			}
 			else
+			{
 				b.exitNext = now + 5.0f + RANDOM_FLOAT(0.0f, 3.0f);
+				b.walkUntil = b.exitNext;
+			}
 		}
-		return false;
+		// (meanwhile it stands - a look round before it goes: the game's own bot wandering here walked
+		// off the platform's far edges into the drop, on surf_water-run a fifth of its deaths)
+		*forward = 0.0f;
+		*strafe = 0.0f;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT);
+		return true;
 	}
 	if (!me.onground)
 	{
 		b.exitUntil = 0.0f;
+		b.walkUntil = 0.0f;
 		b.groundSince = 0.0f;
 	}
 	else if (b.path.empty())
-		return false;
+	{
+		// fast on the ground with no line (crossing a landing, or just come off one): it glides on and
+		// friction slows it; then it stands and looks for the way off (not the game's own walking)
+		b.why = 'g';
+		*forward = 0.0f;
+		*strafe = 0.0f;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT);
+		return true;
+	}
+
+	// slow on a ramp (landed on it from above, or stalled on its crest): no line fits a bot that's
+	// hardly moving, and pressing into the ramp along its level line keeps it there till it slips
+	// off. It lets the ramp run first: diving down the face the way the ramp goes on longest
+	if (ramp && speed < SLOW && b.plan.empty())
+	{
+		b.path.clear();
+		float yaw = SlowRide(b, me, n);
+		b.lastYaw = yaw;
+		b.why = 'S';
+		b.move = -1;
+		float sm = IntoSide(yaw, n);
+		// (fighting - the start of a round, often - it keeps its aim and the push is turned to match, as below;
+		// stalled on the ramp while it shot back was where most of surf_ski_2's start falls were)
+		CCSBot *pFighter = static_cast<CCSBot *>(bot);
+		if (pFighter->IsAttacking() && pFighter->IsEnemyVisible())
+		{
+			float aim = bot->pev->v_angle.y;
+			float wx = Sin(yaw) * sm, wy = -Cos(yaw) * sm;
+			*forward = wx * Cos(aim) + wy * Sin(aim);
+			*strafe = wx * Sin(aim) - wy * Cos(aim);
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT);
+			return true;
+		}
+		bot->pev->v_angle = Vector(0, yaw, 0);
+		*forward = 0.0f;
+		*strafe = sm;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT | IN_ATTACK);
+		return true;
+	}
 
 	// a line to follow: from the archive place nearest it (a couple of picks a frame, all bots)
 	if (b.path.empty() && now >= b.nextPick && s_buildsLeft > 0 && s_picksLeft > 0 && !s_nodes.empty())
@@ -1391,10 +1905,13 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 		if (from < 0)
 		{
 			s_nNoNear++;
+			b.pick = 'n';
+			// (no line near yet: another look soon - riding with none is where most falls were)
+			b.nextPick = now + 0.3f;
 			// (somewhere no line goes yet: the explorer starts from here too, a few at a time)
 			// (once exploring's mostly done - early on it's going everywhere anyway - and once a place)
 			long long seedKey = Key(me.o);
-			if (!me.onground && Under(me) && s_iters >= MAX_ITERS * 3 / 4 && s_seeds.size() < 8 && s_seedsTaken < 200
+			if (!me.onground && Under(me) && s_iters >= ItersCap() * 3 / 4 && s_seeds.size() < 8 && s_seedsTaken < 200
 				&& (int)s_nodes.size() < LsSurf::MAX_NODES && s_seeded.find(seedKey) == s_seeded.end())
 			{
 				s_seeded[seedKey] = true;
@@ -1432,9 +1949,14 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 				s_buildsLeft--;
 				BuildPath(b, from, to);
 				s_nBuilt++;
+				b.pick = 'b';
 			}
 			else
+			{
 				s_nNoTarget++;
+				b.pick = 't';
+				b.nextPick = now + 0.3f;
+			}
 		}
 	}
 
@@ -1442,16 +1964,18 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	{
 		float off;
 		Locate(b, me.o, &off);
-		if (b.idx >= (int)b.path.size() - 2 || off > 300.0f)
+		// (well off it - a hop back didn't bring it back - a fresh line from where it really is fits better)
+		if (b.idx >= (int)b.path.size() - 2 || off > LOST)
 		{
 			// the end of it, or lost it: ride on, and pick again in a moment
-			if (off > 300.0f)
+			if (off > LOST)
 				s_nLost++;
 			else
 				s_nEnded++;
+			b.pick = off > LOST ? 'l' : 'e';
 			b.path.clear();
 			b.plan.clear();
-			b.nextPick = now + (off > 300.0f ? 1.0f : 0.2f);
+			b.nextPick = now + 0.2f;
 		}
 		else
 		{
@@ -1482,22 +2006,32 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 			{
 				s_replansLeft--;
 				s_nReplan++;
-				b.nextReplan = now + 0.5f;
+				// (half a second at a ride's pace; quicker the faster it goes - at 1000 u/s half a second is 500 units off)
+				b.nextReplan = now + Q_max(0.15f, Q_min(0.5f, 150.0f / Q_max(1.0f, speed)));
 				Replan(b, me, b.path[Q_min((int)b.path.size() - 1, b.idx + 4)]);
 				b.landPlan = false;
 			}
+			b.why = !b.plan.empty() ? 'P' : 'L';
+			b.off = off;
 			move = !b.plan.empty() ? b.plan[b.planStep++ / CHUNK] : b.path[b.idx].move;
 		}
 	}
 	else
 		b.path.clear();
 
-	// no line: ride like gm_botsurf (along a ramp, diving 20), in the air along its velocity
+	// no line: ride along the ramp in the middle of its face (RideAngle), in the air along its velocity
+	if (move < 0)
+		b.why = ramp ? 'R' : 'A';
+	b.move = move;
 	float yaw, fm, sm;
 	if (move >= 0)
 		ApplyMove(me, move, b.lastYaw, &yaw, &fm, &sm);
 	else if (ramp)
-		Act(me, true, n, RIDE, 20.0f, b.lastYaw, &yaw, &fm, &sm);
+	{
+		yaw = RideYaw(b, me, n, RideAngle(me, n));
+		fm = 0.0f;
+		sm = IntoSide(yaw, n);
+	}
 	else
 		Act(me, false, n, FREE, 0.0f, b.lastYaw, &yaw, &fm, &sm);
 	b.lastYaw = yaw;
@@ -1546,6 +2080,15 @@ bool LsSurfDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	double t0 = NowMs();
 	bool drove = LsSurfSteer(bot, b, msec, forward, strafe, buttons);
 	s_driveMs += NowMs() - t0;
+	// (bot_ls_surf 3: each bot twice a second - W walking off, G/g standing, L on a line, P hopping back onto it,
+	// R/A no line on a ramp / in the air)
+	if (cv_bot_ls_surf.value >= 3.0f && gpGlobals->time >= b.sayAt)
+	{
+		b.sayAt = gpGlobals->time + 0.5f;
+		Say("LSSURFB %.2f %d %c o %.0f %.0f %.0f v %.0f %.0f %.0f g %d line %d/%d off %.0f move %d pick %c\n", gpGlobals->time, idx, b.why,
+			bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z,
+			(bot->pev->flags & FL_ONGROUND) ? 1 : 0, b.idx, (int)b.path.size(), b.path.empty() ? 0.0f : b.off, b.move, b.pick);
+	}
 	// (let go after steering: its last strafe and forward aren't left running)
 	if (!drove && b.driven)
 	{
