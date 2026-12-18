@@ -628,6 +628,7 @@ struct SurfBot
 	float sayAt = 0.0f, off = 0.0f;
 	int move = -1;
 	char why = '-';
+	char pick = '-';		// its last line pick: n none near, t nothing ahead, b built, e ended, l lost
 };
 static SurfBot s_bots[33];
 
@@ -1587,7 +1588,7 @@ void LsSurfStep()
 	bool build = cv_bot_ls_surf_build.value > 0.0f;
 	Explore(Q_max(0.3, Q_min(build ? 8.0 : 3.0, (build ? 0.5 : 0.25) * since) - s_driveMs));
 	// the exploring's done: its lines saved for next time (once)
-	if (!s_saved && (s_iters >= ItersCap() || (int)s_nodes.size() >= MAX_NODES) && !s_roll.active && s_forced.empty() && s_seeds.empty())
+	if (!s_saved && (s_iters >= ItersCap() || (int)s_nodes.size() >= LsSurf::MAX_NODES) && !s_roll.active && s_forced.empty() && s_seeds.empty())
 	{
 		s_saved = true;
 		SaveLines();
@@ -1781,6 +1782,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 		if (from < 0)
 		{
 			s_nNoNear++;
+			b.pick = 'n';
 			// (no line near yet: another look soon - riding with none is where most falls were)
 			b.nextPick = now + 0.3f;
 			// (somewhere no line goes yet: the explorer starts from here too, a few at a time)
@@ -1824,10 +1826,12 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 				s_buildsLeft--;
 				BuildPath(b, from, to);
 				s_nBuilt++;
+				b.pick = 'b';
 			}
 			else
 			{
 				s_nNoTarget++;
+				b.pick = 't';
 				b.nextPick = now + 0.3f;
 			}
 		}
@@ -1845,6 +1849,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 				s_nLost++;
 			else
 				s_nEnded++;
+			b.pick = off > LOST ? 'l' : 'e';
 			b.path.clear();
 			b.plan.clear();
 			b.nextPick = now + 0.2f;
@@ -1952,9 +1957,9 @@ bool LsSurfDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	if (cv_bot_ls_surf.value >= 3.0f && gpGlobals->time >= b.sayAt)
 	{
 		b.sayAt = gpGlobals->time + 0.5f;
-		Say("LSSURFB %.2f %d %c o %.0f %.0f %.0f v %.0f %.0f %.0f g %d line %d/%d off %.0f move %d\n", gpGlobals->time, idx, b.why,
+		Say("LSSURFB %.2f %d %c o %.0f %.0f %.0f v %.0f %.0f %.0f g %d line %d/%d off %.0f move %d pick %c\n", gpGlobals->time, idx, b.why,
 			bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z,
-			(bot->pev->flags & FL_ONGROUND) ? 1 : 0, b.idx, (int)b.path.size(), b.path.empty() ? 0.0f : b.off, b.move);
+			(bot->pev->flags & FL_ONGROUND) ? 1 : 0, b.idx, (int)b.path.size(), b.path.empty() ? 0.0f : b.off, b.move, b.pick);
 	}
 	// (let go after steering: its last strafe and forward aren't left running)
 	if (!drove && b.driven)
