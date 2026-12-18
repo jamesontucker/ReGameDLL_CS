@@ -1556,7 +1556,7 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from, const V
 			continue;
 		w.teles.push_back({ pT->pev->absmin, pT->pev->absmax, tr.vecEndPos });
 	}
-	struct Seed { float d; Vector o; float walk; };
+	struct Seed { float d; Vector o; float walk; bool high; };
 	std::vector<Seed> seeds;
 	for (auto area : TheNavAreaList)
 	{
@@ -1592,8 +1592,14 @@ static void LsZpWayStart(LsZpWay &w, const Vector &goal, CNavArea *from, const V
 		}
 		else if (tr.flFraction < 1.0f)
 			o = tr.vecEndPos;
-		seeds.push_back({ d2 + Q_fabs(cp.z - goal.z), o, walk });
+		// (from its own level, or a jump above: a seed up by him that the nav says it walks to is often a ladder or a
+		// link the path follower misses - deko2's roof: 545 up, its foot never got to; the body's way climbs that itself)
+		bool high = from && cp.z > from->GetCenter()->z + 64.0f;
+		seeds.push_back({ d2 + Q_fabs(cp.z - goal.z), o, walk, high });
 	}
+	// (the high ones only when there's nothing lower to start from)
+	if (std::any_of(seeds.begin(), seeds.end(), [](const Seed &x) { return !x.high; }))
+		seeds.erase(std::remove_if(seeds.begin(), seeds.end(), [](const Seed &x) { return x.high; }), seeds.end());
 	std::sort(seeds.begin(), seeds.end(), [](const Seed &a, const Seed &b) { return a.d < b.d; });
 	for (size_t i = 0; i < seeds.size() && i < 64; i++)
 	{
