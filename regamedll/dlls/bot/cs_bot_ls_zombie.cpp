@@ -3064,7 +3064,7 @@ void CCSBot::LsZpHumanTick()
 		&& feetZ < spot->at.z - 24.0f && !LsZeOn())
 	{
 		int key = LS_ZP_WAY_SPOT0 + int(spot - s_zpSpot);
-		LsZpWayAsk(key, spot->at, GetLastKnownArea(), true);
+		LsZpWayAsk(key, spot->at, GetLastKnownArea(), true, nullptr, this);
 		Vector look = spot->at + Vector(0, 0, HalfHumanHeight);
 		// (a short climb only: a long one is a run round the zombies' side of things)
 		const LsZpWay *hw = LsZpWayFor(key);
