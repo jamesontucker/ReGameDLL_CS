@@ -1188,6 +1188,9 @@ struct RBot
 	bool air = false;			// in the air off a jump (this drive)
 	float lipAt = -10.0f;		// last saw a jump's lip ahead
 	float edgeAt = -10.0f;		// last felt an open edge close beside the way ahead
+	float jumpWaitSince = -1.0f;	// waiting at a jump's top for its landing to clear since
+	float jumpPatience = 7.0f;	// ...how long it waits at most
+	float landedAt = -10.0f;	// came down off a jump (no backing up for a moment: into the next one's landing)
 	float jumpNerve = 1.0f;		// (this drive: how much it lifts before a jump's lip - 1 not at all)
 	// vehicle fights (bot_ls_vcombat)
 	int backTo = -1;			// the vehicle it got out of to fight, to get back in after
@@ -4048,7 +4051,8 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		}
 		Vector2D nose = Nose(v);
 		// a jump ahead: the way drops far (more than a step down) within a run-up of here - a ramp's lip
-		bool jumpAhead = false, airborne = false;
+		bool jumpAhead = false, airborne = false, landingBusy = false;
+		float toLip = 1.0e9f;
 		if (!LsRaceOff(64))
 		{
 			float run = 0.0f, upTo = 500.0f + Q_max(0.0f, speed) * 0.8f;
@@ -4060,6 +4064,31 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				if (b.route[i - 1].z - b.route[i].z > 150.0f && (b.route[i - 1] - b.route[i]).Make2D().IsLengthLessThan(80.0f))
 				{
 					jumpAhead = run < upTo;
+					toLip = run;
+					// (where it comes down: someone stopped there - a kart just landed and backing off, one hung on
+					// another's driver - is waited for at the top, a while: a kart landing on them piled up four
+					// karts under he_kart-race's lip, all held by each other's drivers)
+					if (jumpAhead && !LsRaceOff(1024))
+					{
+						Vector lip = b.route[i - 1];
+						Vector2D dir = i + 1 < int(b.route.size()) ? (b.route[i + 1].Make2D() - lip.Make2D()) : (lip.Make2D() - b.route[Q_max(0, i - 2)].Make2D());
+						if (dir.IsLengthLessThan(1.0f))
+							dir = nose;
+						dir = dir.Normalize();
+						for (int pi = 1; pi <= gpGlobals->maxClients && !landingBusy; pi++)
+						{
+							CBasePlayer *pp = UTIL_PlayerByIndex(pi);
+							if (!pp || pp == bot || !pp->IsAlive() || pp->pev->origin.z > lip.z - 100.0f)
+								continue;
+							Vector2D rel = pp->pev->origin.Make2D() - lip.Make2D();
+							float along = DotProduct(rel, dir), lat = Q_fabs(DotProduct(rel, Vector2D(-dir.y, dir.x)));
+							if (along < -50.0f || along > 1000.0f || lat > 350.0f)
+								continue;
+							CBaseEntity *g = pp->pev->groundentity ? CBaseEntity::Instance(pp->pev->groundentity) : nullptr;
+							float moving = (g && g->Classify() == CLASS_VEHICLE ? g->pev->velocity : pp->pev->velocity).Make2D().Length();
+							landingBusy = moving < 120.0f;
+						}
+					}
 					break;
 				}
 			}
@@ -4186,6 +4215,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		// driver late and heavy-handed)
 		float gain = 0.35f + 0.2f * b.skill;
 		int lock = int(Q_max(-8.0f, Q_min(8.0f, err * gain)));
+		// (just down off a jump: no backing up into where the next one lands - forward out of it)
+		if (now - b.landedAt < 2.5f && !LsRaceOff(1024))
+			b.reverseUntil = 0.0f;
 		bool reversing = now < b.reverseUntil;
 		// (a vehicle here turns the same way backing up: the wheel toward where it wants to go)
 		if (reversing)
@@ -4234,6 +4266,8 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		else if (!airborne && b.air)
 		{
 			b.air = false;
+			b.landedAt = now;
+			b.reverseUntil = 0.0f;
 			s_count.jumpLands++;
 			if (cv_bot_ls_trace.value > 0.0f)
 				CONSOLE_ECHO("ls_ride: %.1f %s jump: landed at the wheel at %.0f %.0f %.0f\n", now, STRING(bot->pev->netname), v->pev->origin.x, v->pev->origin.y, v->pev->origin.z);
@@ -4283,7 +4317,25 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		// (an open edge close by: a little off the gas till it's past)
 		if (now - b.edgeAt < 0.5f)
 			pace = Q_min(pace, top * 0.8f);
-		if (jumpAhead && bend < 30.0f)
+		if (landingBusy && toLip < 450.0f)
+		{
+			if (b.jumpWaitSince < 0.0f)
+				b.jumpWaitSince = now;
+			// (not for ever: after a while anyone goes)
+			if (now - b.jumpWaitSince < b.jumpPatience)
+			{
+				pace = toLip < 220.0f ? 0.0f : Q_min(pace, 120.0f);
+				b.progressAt = v->pev->origin;
+				b.progressCheck = now + 1.5f;
+				b.nearSince = now;
+			}
+		}
+		else if (!landingBusy)
+		{
+			b.jumpWaitSince = -1.0f;
+			b.jumpPatience = RANDOM_FLOAT(5.0f, 10.0f);
+		}
+		if (jumpAhead && bend < 30.0f && !(landingBusy && now - b.jumpWaitSince < b.jumpPatience))
 			pace = Q_max(pace, Q_max(100.0f, v->m_speed) * (0.8f + 0.2f * b.skill) * b.jumpNerve);
 		// (a run at someone: flat out once lined up)
 		if (b.vmode == VM_RAM && bend < 40.0f)
