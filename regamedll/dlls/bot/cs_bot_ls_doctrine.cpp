@@ -560,7 +560,7 @@ void CCSBot::LsDoctrineEcoNade()
 {
 	if (!LsDoctrineOn(LSD_ECONADE) || !TheCSBots()->AllowGrenades() || LsHasNade(WEAPON_FLASHBANG) || m_iAccount < 1000)
 		return;
-	if (LsMatch() || RANDOM_FLOAT(0.0f, 1.0f) < 0.35f + 0.55f * LsSkill())
+	if (LsMatch() || RANDOM_FLOAT(0.0f, 1.0f) < 0.35f + 0.55f * LsUtility())
 	{
 		ClientCommand("flash");
 		LsTraceNote("doctrine: a flash on the eco");
@@ -906,7 +906,7 @@ bool CCSBot::LsDocInfoHe()
 	if (d.infoTried || t.infoHe || elapsed < 4.0f || elapsed > 22.0f)
 		return false;
 	d.infoTried = true;
-	float chance = LsMatch() ? 0.85f : 0.3f + 0.5f * LsSkill();
+	float chance = LsMatch() ? 0.85f : 0.3f + 0.5f * LsUtility();
 	if (RANDOM_FLOAT(0.0f, 1.0f) >= chance)
 		return false;
 	float total = lane->d[lane->n - 1];
@@ -1756,7 +1756,7 @@ void CCSBot::LsRtEco()
 			return;
 		d.eco = 4;
 		// (a player who uses grenades: nearly every good one; a newer one now and then)
-		float chance = LsMatch() ? 0.9f : 0.3f + 0.6f * LsSkill();
+		float chance = LsMatch() ? 0.9f : 0.3f + 0.6f * LsUtility();
 		if (RANDOM_FLOAT(0.0f, 1.0f) >= chance)
 			return;
 		// the Ts' post-plant spots round this bomb: where real CTs put HEs against eco Ts, then where Ts sat; one the
@@ -2083,7 +2083,7 @@ void CCSBot::LsRtSplit()
 			// (a one-lane site: the first there smokes the lane off while the rest come)
 			if (t.hasSmoke && !t.smoked && LsHasNade(WEAPON_SMOKEGRENADE))
 			{
-				float chance = LsMatch() ? (t.oneLane ? 0.7f : 0.35f) : (0.15f + 0.5f * LsSkill()) * (t.oneLane ? 1.0f : 0.5f);
+				float chance = LsMatch() ? (t.oneLane ? 0.7f : 0.35f) : (0.15f + 0.5f * LsUtility()) * (t.oneLane ? 1.0f : 0.5f);
 				t.smoked = true;
 				if (RANDOM_FLOAT(0.0f, 1.0f) < chance)
 					d.smokeNow = true;

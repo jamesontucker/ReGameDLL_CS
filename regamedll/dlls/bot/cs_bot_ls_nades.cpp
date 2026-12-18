@@ -89,14 +89,15 @@ bool CCSBot::LsNadeDumper()
 {
 	if (LsMatch())
 		return false;
-	float skill = LsSkill();
+	float skill = LsUtility();
 	return (skill < 0.45f && LsTrait(40) < 0.75f) || (skill < 0.6f && LsTrait(40) < 0.15f);
 }
 
-// How much it uses its grenades well: skill and its own taste for them, everyone in a match
+// How much it uses its grenades well: its utility (skill when not rated) and its own taste for
+// them, everyone in a match (a rated one there by its rating, all good ones about as much)
 float CCSBot::LsNadeUse()
 {
-	float use = LsMatch() ? 0.85f : 0.2f + 0.7f * LsSkill();
+	float use = LsMatch() ? (LsUtilityRated() ? 0.45f + 0.45f * LsUtility() : 0.85f) : 0.2f + 0.7f * LsUtility();
 	return use * (0.6f + 0.8f * LsTrait(42));
 }
 
@@ -456,7 +457,7 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 	// they meant; a bad thrower's is off by up to a dozen degrees - short, long, wide, now and
 	// then into a teammate's face)
 	{
-		float bad = Q_min(1.0f, (1.0f - LsSkill()) * (1.2f - LsTrait(42)));
+		float bad = Q_min(1.0f, (1.0f - LsUtility()) * (1.2f - LsTrait(42)));
 		bad = bad * bad * (LsMatch() ? 0.5f : 1.0f);
 		m_lsNadeAng.y += RANDOM_FLOAT(-12.0f, 12.0f) * bad;
 		m_lsNadeAng.x += RANDOM_FLOAT(-8.0f, 8.0f) * bad;
@@ -569,8 +570,9 @@ void CCSBot::LsNadeUpdate()
 		{
 			EquipBestWeapon(MUST_EQUIP);
 
-			// a flash: a look away while it goes off (the careless don't bother)
-			bool turns = LsSkill() >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
+			// a flash: a look away while it goes off (the careless don't bother; in a match nearly
+			// everyone, but for a rated one with poor utility)
+			bool turns = LsUtility() >= 0.45f || (LsMatch() && (!LsUtilityRated() || LsUtility() >= 0.25f)) || LsTrait(43) > 0.4f;
 			// (not Zombie Plague's frost: it freezes, it doesn't blind)
 			if (m_lsNadeId == WEAPON_FLASHBANG && turns && !LsZpOn())
 			{
@@ -747,7 +749,7 @@ void CCSBot::LsNadeUpdate()
 	bool closeThreat = (IsNoiseHeard() && LsWithin(m_noiseTimestamp, 2.5f) && (m_noisePosition - pev->origin).IsLengthLessThan(700.0f))
 		|| (GetTimeSinceLastSawEnemy() < 3.0f && (GetLastKnownEnemyPosition() - pev->origin).IsLengthLessThan(900.0f));
 	// (the better the player, the more surely the gun stays up)
-	if (closeThreat && RANDOM_FLOAT(0.0f, 1.0f) < (0.2f + 0.8f * LsSkill()) * (lsUseUp ? 0.5f : 1.0f))
+	if (closeThreat && RANDOM_FLOAT(0.0f, 1.0f) < (0.2f + 0.8f * LsUtility()) * (lsUseUp ? 0.5f : 1.0f))
 		return;
 
 	// a flash round the corner ahead, where enemies are likely (decided once a corner)
@@ -1291,7 +1293,7 @@ void CCSBot::LsBuyExtras()
 
 	const char *list[5];
 	int n = 0;
-	float skill = LsSkill();
+	float skill = LsUtility();
 
 	if (LsNadeDumper())
 	{
@@ -1306,7 +1308,8 @@ void CCSBot::LsBuyExtras()
 	}
 	else
 	{
-		float user = LsMatch() ? 1.0f : Q_min(1.0f, 0.3f + 0.5f * skill + 0.4f * (LsTrait(42) - 0.5f));
+		// (in a match all of them, but for a rated one with poor utility)
+		float user = LsMatch() ? (LsUtilityRated() ? Q_min(1.0f, 0.5f + 0.6f * skill) : 1.0f) : Q_min(1.0f, 0.3f + 0.5f * skill + 0.4f * (LsTrait(42) - 0.5f));
 		if (m_iTeam == TERRORIST)
 		{
 			if (user > 0.45f) list[n++] = "sgren";

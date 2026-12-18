@@ -420,6 +420,24 @@ float CCSBot::LsSkill() const
 	return Q_max(0.0f, Q_min(1.0f, profile + 0.5f * LsPersonWeight() * (float(m_lsSkillTrait) / 3.0f - 0.5f)));
 }
 
+// How well it uses grenades - how often, how surely it remembers, where they land, looking away
+// from its own flash: the utility rating Career sends (ls_bot utility), as it is; a bot nobody
+// rated (every other mode, older apps) and stock bots: its skill, as before
+float CCSBot::LsUtility() const
+{
+	if (!LsFight() || m_lsUtility < 0.0f)
+		return LsSkill();
+	return m_lsUtility;
+}
+
+// Rated for its grenades (Career): a match's discipline (bot_ls_match) doesn't even out how often
+// it uses them or whether it looks away from its own flash - a rating is what the person signed
+// it for. Unrated bots in a match: as before, everyone the same
+bool CCSBot::LsUtilityRated() const
+{
+	return LsFight() && m_lsUtility >= 0.0f;
+}
+
 // Every bot for itself (deathmatch-type modes, bot_ls_solo)
 bool LsSolo()
 {
@@ -1424,6 +1442,20 @@ void Bot_LsServerCommand()
 				int(LsArg(5, -1.0f)), int(LsArg(6, 1.0f)), int(LsArg(7, 1.0f)), int(LsArg(8, -1.0f)));
 			// (persona ... <name>: the name it really is, when the shown one is a variant)
 			pBot->LsSeedAs(CMD_ARGC() > 9 ? CMD_ARGV(9) : "");
+		}
+		return;
+	}
+
+	// ls_bot <index> utility <0-100>: how well it uses grenades (Career's scouting Utility, through
+	// gm_people), alive or not; -1: not told, back to its skill
+	if (FStrEq(CMD_ARGV(2), "utility"))
+	{
+		int index = Q_atoi(CMD_ARGV(1));
+		CBasePlayer *pPlayer = (index >= 1 && index <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(index) : nullptr;
+		if (pPlayer && pPlayer->IsBot())
+		{
+			float u = LsArg(3, -1.0f);
+			static_cast<CCSBot *>(pPlayer)->LsSetUtility(u < 0.0f ? -1.0f : Q_min(100.0f, u) / 100.0f);
 		}
 		return;
 	}

@@ -3261,7 +3261,7 @@ void P::NewRound()
 			continue;
 		s_told.push_back(uid);
 		CCSBot *b = static_cast<CCSBot *>(p);
-		Note("who bot=\"%s\" skill=%.2f aggro=%.2f team=%.2f style=%d", STRING(p->pev->netname), b->LsSkill(), b->LsAggro(), b->LsTeamwork(), b->LsStyle());
+		Note("who bot=\"%s\" skill=%.2f aggro=%.2f team=%.2f style=%d util=%.2f", STRING(p->pev->netname), b->LsSkill(), b->LsAggro(), b->LsTeamwork(), b->LsStyle(), b->LsUtility());
 	}
 	s_ended = false;
 	s_planted = -1;
@@ -4414,7 +4414,8 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 {
 	Side &s = s_side[Slot(me->m_iTeam)];
 	const Stop &st = s.plan.groups[b->group].stops[b->stop];
-	float skill = me->LsSkill(), now = gpGlobals->time;
+	// (its utility: Career's grenade rating, else its skill)
+	float skill = me->LsUtility(), now = gpGlobals->time;
 	const Throw *t = nullptr;
 	int kind = 0, bit = 0;
 	if (b->forgot == b->stop || (b->failed >= 2 && b->svStop == b->stop))
@@ -4921,7 +4922,7 @@ bool CCSBot::LsPlanAimTick()
 // Its own flash is on its way: a look away from it, as with any it throws (the careless don't)
 void CCSBot::LsPlanFlashed(int kind, const Vector &burst)
 {
-	if (kind != WEAPON_FLASHBANG || !(LsSkill() >= 0.45f || LsMatch() || LsTrait(43) > 0.4f))
+	if (kind != WEAPON_FLASHBANG || !(LsUtility() >= 0.45f || (LsMatch() && (!LsUtilityRated() || LsUtility() >= 0.25f)) || LsTrait(43) > 0.4f))
 		return;
 	Vector away = GetEyePosition() - (burst - GetEyePosition()).Normalize() * 300.0f;
 	away.z = GetEyePosition().z - 40.0f;
