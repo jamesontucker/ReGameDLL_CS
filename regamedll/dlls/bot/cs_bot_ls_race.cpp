@@ -57,7 +57,8 @@ static int s_finished = 0;
 extern cvar_t cv_bot_ls_ride;
 
 // bot_ls_race_off: bits, each a race fix off (0: all on, the default; for A/B tests): 1 the drive's way followed
-// point by point (every drive, not only a race's)
+// point by point (every drive, not only a race's),
+// 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)

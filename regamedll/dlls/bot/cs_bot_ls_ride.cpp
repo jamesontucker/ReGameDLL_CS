@@ -4006,12 +4006,14 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			else
 				behindPace = Q_min(behindPace, its + 40.0f * b.skill);
 		}
-		// people of its own on foot ahead: round them, or slow behind them (never run them down)
+		// people of its own on foot ahead: round them, or slow behind them (never run them down). (One at the wheel
+		// of another vehicle is that vehicle, above: taken for someone on foot, a teammate's kart beside it at a
+		// race's start held it still - and backing up away from one too - till both gave up on their karts)
 		float teamPace = 1.0e9f;
 		for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
 		{
 			CBasePlayer *pp = UTIL_PlayerByIndex(pi);
-			if (!pp || pp == bot || !pp->IsAlive() || pp->m_iTeam != bot->m_iTeam || pp->pev->groundentity == v->edict())
+			if (!pp || pp == bot || !pp->IsAlive() || pp->m_iTeam != bot->m_iTeam || pp->pev->groundentity == v->edict() || (InVehicle(pp) && !LsRaceOff(2)))
 				continue;
 			Vector2D rel = pp->pev->origin.Make2D() - o;
 			float ahead = DotProduct(rel, nose), lat = DotProduct(rel, side);
@@ -4108,7 +4110,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
 			{
 				CBasePlayer *pp = UTIL_PlayerByIndex(pi);
-				if (!pp || pp == bot || !pp->IsAlive() || pp->m_iTeam != bot->m_iTeam || pp->pev->groundentity == v->edict())
+				if (!pp || pp == bot || !pp->IsAlive() || pp->m_iTeam != bot->m_iTeam || pp->pev->groundentity == v->edict() || (InVehicle(pp) && !LsRaceOff(2)))
 					continue;
 				Vector2D rel = pp->pev->origin.Make2D() - o;
 				float behind = -DotProduct(rel, nose), lat = DotProduct(rel, side);
@@ -4143,7 +4145,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			b.progressCheck = now + 1.5f;
 			if (stuck)
 			{
-				b.reverseUntil = now + RANDOM_FLOAT(0.9f, 1.5f);
+				// (pinned on the gas - against a kart whose driver it can't push through - the gas has to come off
+				// before it backs at all: as long again as that takes)
+				b.reverseUntil = now + RANDOM_FLOAT(0.9f, 1.5f) + (LsRaceOff(4) ? 0.0f : Q_max(0.0f, speed) / 450.0f);
 				b.reverseSteer = err;
 				s_count.reversals++;
 				if (b.stuckTimes == 0 || (v->pev->origin - b.stuckAt).Make2D().IsLengthGreaterThan(200.0f))
