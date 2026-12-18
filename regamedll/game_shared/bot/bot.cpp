@@ -276,6 +276,7 @@ void LsHnsNoFall(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 void LsDrDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBoostDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
+void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
 void LsDraceDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons);
@@ -319,6 +320,8 @@ void CBot::ExecuteCommand()
 	// Loner-Strike: Zombie Escape, a boost - the base crouched at a ledge's foot, the climber up off its head (bot/cs_bot_ls_ze.cpp)
 	LsZeBoostDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	LsDrStage(this, 3, m_forwardSpeed, m_strafeSpeed);
+	// Loner-Strike: Zombie Plague, a zombie up a player's way to a human where the nav doesn't go (bot/cs_bot_ls_zombie.cpp)
+	LsZpClimbDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	// Loner-Strike: Zombie Escape, along the middle of a beam (bot/cs_bot_ls_ze.cpp)
 	LsZeBeamDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 	LsDrStage(this, 4, m_forwardSpeed, m_strafeSpeed);

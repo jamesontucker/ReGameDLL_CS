@@ -492,7 +492,9 @@ bool CCSBot::LsStuckWaiting() const
 	if (g == LS_GOAL_HOLD || g == LS_GOAL_DEFEND || g == LS_GOAL_CAPTURE || g == LS_GOAL_MEETING || g == LS_GOAL_RIDE)
 		return true;
 	CCSBot *me = const_cast<CCSBot *>(this);
-	return LsRidePhase(me) != 0 || LsDriving(me);
+	// (Zombie Plague: a zombie up a body's way off the nav - cs_bot_ls_zombie.cpp)
+	bool LsZpClimbing(CBasePlayer *bot);
+	return LsRidePhase(me) != 0 || LsDriving(me) || LsZpClimbing(me);
 }
 
 // (the rules by mode: Classic waits longer before it calls a link bad, and keeps it out less long)
