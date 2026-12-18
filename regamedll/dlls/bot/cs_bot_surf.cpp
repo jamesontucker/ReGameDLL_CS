@@ -1691,8 +1691,8 @@ static float SlowRide(const Player &p, const Vector &n)
 	}
 	float ly = Yaw(rx, ry);
 	float d = NormalizeAngle(Yaw(nx, ny) - ly);
-	// (down it to get going - not when its edge is right there)
-	float dive = FaceRoom(p.o, n) < 160.0f ? 0.0f : 35.0f;
+	// (down it to get going - less when its edge is close; level, it would never get going)
+	float dive = FaceRoom(p.o, n) < 160.0f ? 20.0f : 35.0f;
 	return ly + (d >= 0.0f ? 1.0f : -1.0f) * dive;
 }
 } // namespace LsSurf
@@ -1796,17 +1796,29 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	// slow on a ramp (landed on it from above, or stalled on its crest): no line fits a bot that's
 	// hardly moving, and pressing into the ramp along its level line keeps it there till it slips
 	// off. It lets the ramp run first: diving down the face the way the ramp goes on longest
-	CCSBot *pFighter = static_cast<CCSBot *>(bot);
-	if (ramp && speed < SLOW && b.plan.empty() && !(pFighter->IsAttacking() && pFighter->IsEnemyVisible()))
+	if (ramp && speed < SLOW && b.plan.empty())
 	{
 		b.path.clear();
 		float yaw = SlowRide(me, n);
 		b.lastYaw = yaw;
 		b.why = 'S';
 		b.move = -1;
+		float sm = IntoSide(yaw, n);
+		// (fighting - the start of a round, often - it keeps its aim and the push is turned to match, as below;
+		// stalled on the ramp while it shot back was where most of surf_ski_2's start falls were)
+		CCSBot *pFighter = static_cast<CCSBot *>(bot);
+		if (pFighter->IsAttacking() && pFighter->IsEnemyVisible())
+		{
+			float aim = bot->pev->v_angle.y;
+			float wx = Sin(yaw) * sm, wy = -Cos(yaw) * sm;
+			*forward = wx * Cos(aim) + wy * Sin(aim);
+			*strafe = wx * Sin(aim) - wy * Cos(aim);
+			*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT);
+			return true;
+		}
 		bot->pev->v_angle = Vector(0, yaw, 0);
 		*forward = 0.0f;
-		*strafe = IntoSide(yaw, n);
+		*strafe = sm;
 		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT | IN_ATTACK);
 		return true;
 	}
