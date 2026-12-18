@@ -4592,6 +4592,32 @@ bool GetGroundHeight(const Vector *pos, float *height, Vector *normal)
 		*normal = layer[i].normal;
 	}
 
+	// Loner-Strike, learning a nav: a floor that's a brush entity a line goes through and a player's body doesn't - a
+	// func_wall grate drawn alpha-tested ({ textures: the compile tools leave them out of the point hull, so bullets pass
+	// the holes): ze_blackmesa_cave's pool is under one, top 1104, and the learner took the pool's floor 176 below for the
+	// ground, so the grate people walk on got next to no nav (44 of 816 spots) and only links that no body makes crossed it.
+	// A crouched hull dropped onto the spot stops on it; taken when it's a solid entity that doesn't move, the spot inside
+	// it, and its top - not a ledge's edge or something beside the spot
+	if (TheCSBots() && TheCSBots()->IsLearningMap())
+	{
+		TraceResult tr;
+		Vector top(pos->x, pos->y, pos->z + 1.0f + 18.0f);
+		UTIL_TraceHull(top, Vector(pos->x, pos->y, *height + 18.0f), ignore_monsters, head_hull, nullptr, &tr);
+		if (!tr.fStartSolid && tr.flFraction < 1.0f && tr.pHit && !FNullEnt(tr.pHit) && tr.vecPlaneNormal.z >= 0.7f)
+		{
+			entvars_t *e = VARS(tr.pHit);
+			float feet = tr.vecEndPos.z - 18.0f;
+			if (e->solid == SOLID_BSP && e->velocity.IsZero() && e->avelocity.IsZero() && feet > *height + 1.0f
+				&& Q_fabs(e->absmax.z - feet) <= 2.0f && pos->x >= e->absmin.x && pos->x <= e->absmax.x && pos->y >= e->absmin.y && pos->y <= e->absmax.y
+				&& !IsEntityWalkable(e, WALK_THRU_DOORS | WALK_THRU_BREAKABLES))
+			{
+				*height = feet;
+				if (normal)
+					*normal = tr.vecPlaneNormal;
+			}
+		}
+	}
+
 	return true;
 }
 
