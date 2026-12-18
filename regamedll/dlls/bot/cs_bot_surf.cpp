@@ -673,6 +673,10 @@ static bool FindExit(const Vector &o, float *yaw)
 {
 	float best = 99999.0f;
 	bool found = false;
+	// (no ramp that goes on with room: the nearest ramp below at all, as before - a landing at the bottom of
+	// surf_ski_2's ski has only a narrow one, and a bot with no way off stood there for the round)
+	float nearest = 99999.0f;
+	float nearYaw = 0.0f;
 	TraceResult tr;
 	for (int i = 0; i < 16; i++)
 	{
@@ -692,6 +696,11 @@ static bool FindExit(const Vector &o, float *yaw)
 				continue;
 			if (tr.vecPlaneNormal.z > 0.05f && tr.vecPlaneNormal.z < 0.7f)
 			{
+				if (d < nearest)
+				{
+					nearest = d;
+					nearYaw = a;
+				}
 				// (a ramp that goes on that way: a landing well on it, not at its edge - the nearest ramp
 				// at a slant off surf_ski_2's start walkway was its side, and bots slid off it)
 				int on = 0;
@@ -724,6 +733,11 @@ static bool FindExit(const Vector &o, float *yaw)
 			}
 			break;
 		}
+	}
+	if (!found && nearest < 99999.0f)
+	{
+		*yaw = nearYaw;
+		return true;
 	}
 	return found;
 }
