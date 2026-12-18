@@ -527,6 +527,8 @@ const float NOISE = 1.0f;				// their aim noise, degrees a command
 const int MAX_NODES = 30000;
 const int MAX_ITERS = 4000;
 const float HEIGHT_W = 1.5f, SPEED_W = 0.5f;
+const float LEAD = 2.0f;				// a target's lines go on at least this long (seconds)
+const float SLOW = 100.0f;			// slower than this on a ramp: let it run first
 
 static float s_cmdDt = 0.04f;			// a bot command's time, as measured (25-30 a second)
 
@@ -618,6 +620,7 @@ struct SurfBot
 	float nextPick = 0.0f, nextReplan = 0.0f, nextLand = 0.0f;
 	bool landPlan = false;		// the plan is air control for a landing: dropped on touching down
 	float groundSince = 0.0f, exitYaw = 0.0f, exitUntil = 0.0f, exitNext = 0.0f;
+	float walkUntil = 0.0f;		// no way off this platform found: the game's own bot walks it meanwhile
 	Vector lastPos;
 	bool driven = false;		// steered last command (let go: the leftover move is cleared)
 	// (bot_ls_surf 3: what it did, said twice a second)
@@ -1318,6 +1321,11 @@ static int PickTarget(int from, const Vector *enemy)
 		// flat with no ramp in reach leaves it standing there)
 		if (s_nodes[n].landed)
 			continue;
+		// (nor a dead end: a place no line goes on from for a couple of seconds - everything flown on
+		// from there died or came down over nothing - is where a bot that gets there falls; on
+		// surf_ski_2 and surf_water-run most falls were bots heading for one)
+		if (s_nodes[n].reach - s_nodes[n].t < LEAD)
+			continue;
 		float score = enemy ? -(s_nodes[n].st.o - *enemy).Length() : dt + RANDOM_FLOAT(0.0f, 8.0f);
 		if (score > bestScore)
 		{
@@ -1585,6 +1593,47 @@ void LsSurfStep()
 	}
 }
 
+namespace LsSurf
+{
+// How far a ramp runs from o along a level direction (dx, dy): stepping along it, the ramp face still
+// under the hull (a little lower each step is fine: the ramp's going down that way)
+static float RampRun(const Vector &o, float dx, float dy)
+{
+	Vector at = o;
+	float run = 0.0f;
+	for (int k = 1; k <= 16; k++)
+	{
+		Vector next = at + Vector(dx, dy, 0.0f) * 64.0f;
+		TraceResult tr;
+		Player::Trace(next + Vector(0, 0, 32.0f), next - Vector(0, 0, 256.0f), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.vecPlaneNormal.z <= 0.05f || tr.vecPlaneNormal.z >= 0.7f)
+			break;
+		at = tr.vecEndPos;
+		run += 64.0f;
+	}
+	return run;
+}
+
+// A slow surfer's yaw on a ramp: along its level line the way the ramp runs on longer, turned 35
+// degrees down the face (gravity gets it going; strafing into the face keeps it on)
+static float SlowRide(const Player &p, const Vector &n)
+{
+	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
+	float nx = n.x / hl, ny = n.y / hl;
+	float rx = -ny, ry = nx;
+	// (its own way along, when it has one; else the longer run)
+	float along = p.v.x * rx + p.v.y * ry;
+	if (fabs(along) > 40.0f ? along < 0.0f : RampRun(p.o, -rx, -ry) > RampRun(p.o, rx, ry))
+	{
+		rx = -rx;
+		ry = -ry;
+	}
+	float ly = Yaw(rx, ry);
+	float d = NormalizeAngle(Yaw(nx, ny) - ly);
+	return ly + (d >= 0.0f ? 1.0f : -1.0f) * 35.0f;
+}
+} // namespace LsSurf
+
 // A surf bot's move this command, if it steers it (LsSurfDrive)
 static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float *forward, float *strafe, unsigned short *buttons)
 {
@@ -1612,6 +1661,15 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	}
 	b.lastPos = me.o;
 
+	// no way off this platform: the game's own bot walks it somewhere for a while (to a teleport pad, a
+	// push, another edge)
+	if (me.onground && now < b.walkUntil)
+	{
+		b.path.clear();
+		b.plan.clear();
+		b.why = 'h';
+		return false;
+	}
 	// on the ground: at speed it's crossing a landing (on with the line); slow, it's on a platform:
 	// a couple of seconds, then walk off toward the nearest ramp below
 	if (me.onground && now < b.exitUntil)
@@ -1643,9 +1701,17 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 				b.exitNext = now + 4.0f;
 			}
 			else
+			{
 				b.exitNext = now + 5.0f + RANDOM_FLOAT(0.0f, 3.0f);
+				b.walkUntil = b.exitNext;
+			}
 		}
-		return false;
+		// (meanwhile it stands - a look round before it goes: the game's own bot wandering here walked
+		// off the platform's far edges into the drop, on surf_water-run a fifth of its deaths)
+		*forward = 0.0f;
+		*strafe = 0.0f;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT);
+		return true;
 	}
 	if (!me.onground)
 	{
@@ -1654,8 +1720,30 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	}
 	else if (b.path.empty())
 	{
+		// fast on the ground with no line (crossing a landing, or just come off one): it glides on and
+		// friction slows it; then it stands and looks for the way off (not the game's own walking)
 		b.why = 'g';
-		return false;
+		*forward = 0.0f;
+		*strafe = 0.0f;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT);
+		return true;
+	}
+
+	// slow on a ramp (landed on it from above, or stalled on its crest): no line fits a bot that's
+	// hardly moving, and pressing into the ramp along its level line keeps it there till it slips
+	// off. It lets the ramp run first: diving down the face the way the ramp goes on longest
+	if (ramp && speed < SLOW && b.plan.empty())
+	{
+		b.path.clear();
+		float yaw = SlowRide(me, n);
+		b.lastYaw = yaw;
+		b.why = 'S';
+		b.move = -1;
+		bot->pev->v_angle = Vector(0, yaw, 0);
+		*forward = 0.0f;
+		*strafe = IntoSide(yaw, n);
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_JUMP | IN_DUCK | IN_MOVELEFT | IN_MOVERIGHT | IN_ATTACK);
+		return true;
 	}
 
 	// a line to follow: from the archive place nearest it (a couple of picks a frame, all bots)
