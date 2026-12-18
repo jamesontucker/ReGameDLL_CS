@@ -2498,6 +2498,7 @@ static CNavArea *LsSmallFloorArea(const Vector &at)
 	return nullptr;
 }
 
+bool LsNavLinkTooHigh(const CNavArea *A, const CNavArea *B);	// (cs_bot_learn.cpp)
 void LsCourseLinkAreas()
 {
 	using namespace LsDr;
@@ -2505,7 +2506,7 @@ void LsCourseLinkAreas()
 	s_lsCourseLearning = false;
 	if (!was)
 		return;
-	int made = 0, noArea = 0, same = 0, already = 0, small = 0;
+	int made = 0, noArea = 0, same = 0, already = 0, small = 0, tooHigh = 0;
 	struct DoorsBack { ~DoorsBack() { LearnDoorsBack(); } } doorsBack;	// (after the links are made: they're judged with the doors at rest too)
 	// (first the floors the links reach that the grid's areas missed: an area of their own)
 	DeadlyHurts(s_learnHurts);
@@ -2581,11 +2582,19 @@ void LsCourseLinkAreas()
 			already++;
 			continue;
 		}
+		// (and the two areas no higher apart than the move: each end's area is within a step of the end, so a body's
+		// crouch-jump onto a ledge could still come out a link onto an area 22 over the spot it landed on - zm_ice_attack3's
+		// crate tops; the move is a walk, a step or a jump: a link no part of the far area is a crouch-jump from, never)
+		if (LsNavLinkTooHigh(from, to))
+		{
+			tooHigh++;
+			continue;
+		}
 		from->ConnectTo(to, (NavDirType)l.dir);
 		made++;
 	}
-	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area at an end's height, %d same area, %d already linked); %d nodes looked across (%d past small floors' edges)\n",
-		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })), s_edgeSeeds);
+	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area at an end's height, %d same area, %d already linked, %d up more than a crouch-jump); %d nodes looked across (%d past small floors' edges)\n",
+		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, tooHigh, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })), s_edgeSeeds);
 	if (LsDraceMap())
 		CONSOLE_ECHO("Loner-Strike: course learning: %d places beside death crates\n", s_draceSeeds);
 	s_learnLinks.clear();

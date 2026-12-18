@@ -165,6 +165,12 @@ static float LsCornerZ(const CNavArea *A, bool high)
 	return z;
 }
 
+// (a link from A up to B that no part of B is within a crouch-jump of any part of A - the course learner's moves never make one)
+bool LsNavLinkTooHigh(const CNavArea *A, const CNavArea *B)
+{
+	return LsCornerZ(B, false) - LsCornerZ(A, true) > LsNavLinkRise;
+}
+
 static bool LsCarryTouches(const CNavArea *A, const LsCarry &c, float m, float zm)
 {
 	const Extent *e = A->GetExtent();
