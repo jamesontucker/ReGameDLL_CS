@@ -203,6 +203,7 @@ struct Counts { int boardings = 0, rides = 0, rightStop = 0, wrongStop = 0, fall
 	// vehicle fights (bot_ls_vcombat)
 	int bails = 0, bailsClose = 0, bailsStuck = 0, bailsHurt = 0, backIns = 0, rams = 0, ramsHit = 0, ramsAborted = 0, flees = 0, chases = 0, escapes = 0, wrecked = 0;
 	int gunMans = 0, gunFails = 0, gunLeaves = 0, gunShots = 0; float gunTime = 0.0f, fightDrive = 0.0f, fightDriveFire = 0.0f;
+	int slides = 0;
 	int snaps = 0, passTries = 0, passBoards = 0, passFails = 0, passOffs = 0, hotDrives = 0, ramsPath = 0, ramsDirect = 0; float passTime = 0.0f, passFight = 0.0f, passFire = 0.0f; };
 static Counts s_count;
 
@@ -1222,6 +1223,7 @@ struct RBot
 	bool ramDirect = false;		// (a ram straight at them, or along the drive's way)
 	float ramPlanAt = 0.0f;
 	float snapAt = 0.0f;		// (getting on: when it last hopped up onto it)
+	float highSince = -1.0f;	// (getting in: over the controls but standing on the body, too high for them, since)
 	float passOffX = 0.0f, passOffY = 0.0f;	// a rider's spot on a teammate's vehicle (its own frame)
 	float passStillSince = -1.0f;
 	float noPassUntil = 0.0f;
@@ -1880,6 +1882,35 @@ static bool HopOn(CCSBot *me, const Vector &floorAt)
 	return true;
 }
 
+// Down into a vehicle's seat from on top of its body, crouched, the way a person slides in: the controls' middle (or a
+// little off it), at its floor, crouched, if a crouched body fits there and sits on the controls (true: done)
+static bool SlideIn(CCSBot *me, CFuncVehicle *v, const Vector &at)
+{
+	static const float off[][2] = { { 0, 0 }, { 6, 0 }, { -6, 0 }, { 0, 6 }, { 0, -6 }, { 10, 10 }, { -10, 10 }, { 10, -10 }, { -10, -10 } };
+	for (const auto &o : off)
+	{
+		for (float up = 1.0f; up <= 9.0f; up += 4.0f)
+		{
+			Vector spot(at.x + o[0], at.y + o[1], at.z + 18.0f + up);
+			Vector l = LocalToControls(v, spot);
+			if (l.x < v->m_controlMins.x || l.x > v->m_controlMaxs.x || l.y < v->m_controlMins.y || l.y > v->m_controlMaxs.y
+				|| l.z < v->m_controlMins.z || l.z > v->m_controlMaxs.z)
+				continue;
+			TraceResult tr;
+			UTIL_TraceHull(spot, spot, dont_ignore_monsters, head_hull, me->edict(), &tr);
+			if (tr.fStartSolid || tr.fAllSolid)
+				continue;
+			me->pev->flags |= FL_DUCKING;
+			UTIL_SetSize(me->pev, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX);
+			me->pev->view_ofs = VEC_DUCK_VIEW;
+			UTIL_SetOrigin(me->pev, spot);
+			me->pev->velocity = g_vecZero;
+			return true;
+		}
+	}
+	return false;
+}
+
 static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 {
 	b.mover = mi;
@@ -1894,6 +1925,7 @@ static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 	b.skill = me->GetProfile() ? me->GetProfile()->GetSkill() : 0.5f;
 	b.jumpNerve = RANDOM_FLOAT(0.88f, 1.0f);
 	b.air = false;
+	b.highSince = -1.0f;
 	s_movers[mi].heading++;
 	b.phase = P_NONE;
 	SetPhase(me, b, P_GETIN, why);
@@ -3514,9 +3546,10 @@ void CCSBot::LsRideTick()
 				Vector at = ControlsSpot(v);
 				float zOver = 0.0f;
 				bool over = OverControls(v, this, &zOver);
-				CONSOLE_ECHO("ls_ride: %.1f %s drive: couldn't get in - %s, %.0f off the controls, feet %.0f vs floor %.0f, on it %d, on its controls %d (over them %d, %.0f too high, ducked %d)\n", now,
+				CONSOLE_ECHO("ls_ride: %.1f %s drive: couldn't get in - %s, %.0f off the controls, feet %.0f vs floor %.0f, on it %d, on its controls %d (over them %d, %.0f too high, ducked %d; local %.0f %.0f %.0f)\n", now,
 					STRING(pev->netname), v->m_pDriver && v->m_pDriver != this ? "someone's driving it" : "timed out", (pev->origin - at).Make2D().Length(), GetFeetZ(), at.z,
-					int(on), int(v->OnControls(pev)), int(over), zOver, int((pev->flags & FL_DUCKING) != 0));
+					int(on), int(v->OnControls(pev)), int(over), zOver, int((pev->flags & FL_DUCKING) != 0),
+					LocalToControls(v, pev->origin).x, LocalToControls(v, pev->origin).y, LocalToControls(v, pev->origin).z);
 			}
 			s_count.driveFails++;
 			if (v && !(v->m_pDriver && v->m_pDriver != this))
@@ -3572,7 +3605,33 @@ void CCSBot::LsRideTick()
 			{
 				b.duck = true;
 				b.move = false;
+				// (standing on the body beside the seat - over the controls' edge, on the hull, a crouch still too high: it
+				// stopped there and crouched for 15 s, every time. Along to the seat's middle, crouched, and if that doesn't drop it
+				// in, down into the seat as a person slides in)
+				if (!LsRaceOff(8192))
+				{
+					float off = (pev->origin - at).Make2D().Length();
+					if (off > 4.0f)
+					{
+						b.move = true;
+						b.walk = true;
+					}
+					if (b.highSince < 0.0f)
+						b.highSince = now;
+					if (now - b.highSince > 1.5f && now >= b.snapAt)
+					{
+						b.snapAt = now + 1.0f;
+						if (SlideIn(this, v, at))
+						{
+							s_count.slides++;
+							if (cv_bot_ls_trace.value > 0.0f)
+								CONSOLE_ECHO("ls_ride: %.1f %s drive: slid down into the seat (%.0f too high, %.0f off)\n", now, STRING(pev->netname), zOver, off);
+						}
+					}
+				}
 			}
+			else
+				b.highSince = -1.0f;
 		}
 		// (up into it: a hop when it's higher than a step, or when walking at it gets nowhere - a kart's sides)
 		b.jump = !on && d2 < 100.0f && (pev->flags & FL_ONGROUND) && (at.z > GetFeetZ() + 17.0f || (now - b.since > 2.0f && int((now - b.since) * 2.0f) % 2 == 0));
@@ -4913,8 +4972,8 @@ void LsRideCommand()
 	}
 	if (FStrEq(what, "stats"))
 	{
-		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d\n", s_count.getIns,
-			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown);
+		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d, slid into the seat %d\n", s_count.getIns,
+			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown, s_count.slides);
 		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
 			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
 		CONSOLE_ECHO("ls_ride fights: out to fight %d (close %d, stuck %d, falling apart %d), back in %d, rams %d (hurt them %d, called off %d), drove off %d, chases %d, escapes %d, wrecked under them %d; in a fight at the wheel %.0f s (trigger down %.0f s)\n",
