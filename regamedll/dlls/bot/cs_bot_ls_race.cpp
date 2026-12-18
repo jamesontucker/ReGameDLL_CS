@@ -58,7 +58,8 @@ extern cvar_t cv_bot_ls_ride;
 
 // bot_ls_race_off: bits, each a race fix off (0: all on, the default; for A/B tests): 1 the drive's way followed
 // point by point (every drive, not only a race's),
-// 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer
+// 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer,
+// 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too)
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
@@ -222,7 +223,11 @@ static void RaceRead()
 	for (size_t i = 0; i < n; i++)
 		if (dist[i] < 1.0e29f && dist[i] > dist[far])
 			far = int(i);
-	// the finish: the trigger furthest along, if it's most of the way
+	// the finish: the trigger furthest along, if it's most of the way. (Not a pickup's: he_kart-race's item box
+	// trigger, 32 units across, sat on an area's middle three quarters of the way along and was raced to as the
+	// finish - two more stretches of the track after it. A finish is a line across the way: an area under it
+	// counts, not only one whose middle is in it)
+	bool oldFin = LsRaceOff(8);
 	int fin = far;
 	Q_strlcpy(s_finishWhy, "the furthest the nav goes");
 	float bestTrig = -1.0f;
@@ -233,15 +238,28 @@ static void RaceRead()
 		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
 		{
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+			if (!oldFin && Q_max(hi.x - lo.x, hi.y - lo.y) < 96.0f)
+				continue;
 			for (size_t i = 0; i < n; i++)
 			{
 				const Vector *c = areas[i]->GetCenter();
-				if (c->x < lo.x || c->x > hi.x || c->y < lo.y || c->y > hi.y || c->z + 40.0f < lo.z || c->z > hi.z + 20.0f || dist[i] > 1.0e29f)
+				if (dist[i] > 1.0e29f || c->z + 40.0f < lo.z || c->z > hi.z + 20.0f)
 					continue;
+				if (oldFin)
+				{
+					if (c->x < lo.x || c->x > hi.x || c->y < lo.y || c->y > hi.y)
+						continue;
+				}
+				else
+				{
+					const Extent *e = areas[i]->GetExtent();
+					if (e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y)
+						continue;
+				}
 				if (dist[i] > bestTrig)
 				{
 					bestTrig = dist[i];
-					if (dist[i] >= 0.6f * dist[far])
+					if (dist[i] >= (oldFin ? 0.6f : 0.75f) * dist[far])
 					{
 						fin = int(i);
 						Q_snprintf(s_finishWhy, sizeof(s_finishWhy), "a %s at the end", cls);
