@@ -4054,6 +4054,26 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		// (a vehicle here turns the same way backing up: the wheel toward where it wants to go)
 		if (reversing)
 			lock = b.reverseSteer > 0.0f ? 8 : -8;
+		else if (lock != 0 && Q_fabs(speed) < 250.0f && !LsRaceOff(16))
+		{
+			// (boxed in on the side it wants to turn to - a start grid's stall, a parked kart beside it: straight out
+			// first, as anyone drives out of a parking space. Turned in the stall, he_kart-race's karts wedged their
+			// noses in its wall and were given up on before the race began)
+			float dir = lock > 0 ? 1.0f : -1.0f;
+			Vector out(side.x * dir, side.y * dir, 0.0f), fwd(nose.x, nose.y, 0.0f);
+			float reach = Q_max(v->m_width, 48.0f) * 0.5f + 20.0f;
+			Vector mid = v->pev->origin + Vector(0, 0, 24.0f), front = mid + fwd * Q_max(0.0f, v->m_length * 0.5f - 8.0f);
+			TraceResult tr;
+			UTIL_TraceLine(mid, mid + out * reach, ignore_monsters, ignore_glass, v->edict(), &tr);
+			bool boxed = tr.flFraction < 1.0f;
+			if (!boxed)
+			{
+				UTIL_TraceLine(front, front + out * reach, ignore_monsters, ignore_glass, v->edict(), &tr);
+				boxed = tr.flFraction < 1.0f;
+			}
+			if (boxed)
+				lock = 0;
+		}
 		if (lock > v->m_iTurnAngle)
 			*buttons |= IN_MOVELEFT;
 		else if (lock < v->m_iTurnAngle)
