@@ -14,6 +14,7 @@
 #include <cstdarg>
 #include <cmath>
 #include <map>
+#include <iterator>
 #include <algorithm>
 // (steady_clock on Windows only: on Linux it needs a newer libstdc++ than the server build allows)
 #ifdef _WIN32
@@ -590,7 +591,6 @@ struct Sample
 static std::vector<Sample> s_samples;
 static std::vector<std::vector<int>> s_children;
 static std::map<long long, Cell> s_cells;
-static std::map<int, int> s_rootCells;		// places each start's lines hold (the exploring shares its tries among starts)
 static std::vector<Vector> s_roots;			// start points: spawn areas, teleport destinations
 static int s_rootsDone = 0;
 // (where bots really were when no line was near: the explorer starts from there too)
@@ -801,7 +801,7 @@ static bool LoadLines();
 
 static void Reset()
 {
-	s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear(); s_roots.clear(); s_rootCells.clear();
+	s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear(); s_roots.clear();
 	s_rootsDone = 0; s_iters = 0;
 	s_seeds.clear(); s_seedsTaken = 0; s_forced.clear(); s_seeded.clear();
 	s_roll.active = false; s_roll.rolloutsLeft = 0;
@@ -873,27 +873,35 @@ static void Reset()
 
 static Cell *PickCell()
 {
-	float total = 0.0f;
+	// a start first, each as likely as the next (a start whose lines spread over much of the map would take
+	// nearly every try by place counts: on surf_ski_2 a teleport's destination high on the map took 96%, and
+	// the spawns' lines - every round's start - never got past the ski); then a place of its lines, seldom
+	// tried and high or fast ones first
 	// (a place it came to rest: nothing to fly on from there - a rollout would just stand)
-	// (shared among the starts: a start whose lines hold many places gets less each - on surf_ski_2 one teleport's
-	// destination high on the map took 96% of the tries, and the spawns' lines never got past the ski)
-	auto weight = [](const Cell &c) {
-		const Node &n = s_nodes[c.node];
-		auto rc = s_rootCells.find(n.root);
-		float share = 1.0f / Q_sqrt(1.0f + (rc != s_rootCells.end() ? rc->second : 0) / 50.0f);
-		return n.landed ? 0.0f : share * (1.0f / Q_sqrt(1.0f + c.visits)) * (1.0f + Q_max(0.0f, Energy(n.st)) / 3000.0f);
-	};
+	auto weight = [](const Cell &c) { const Node &n = s_nodes[c.node]; return n.landed ? 0.0f : (1.0f / Q_sqrt(1.0f + c.visits)) * (1.0f + Q_max(0.0f, Energy(n.st)) / 3000.0f); };
+	std::map<int, float> rootTotal;
 	for (auto &kv : s_cells)
-		total += weight(kv.second);
-	if (total <= 0.0f)
+	{
+		float w = weight(kv.second);
+		if (w > 0.0f)
+			rootTotal[s_nodes[kv.second.node].root] += w;
+	}
+	if (rootTotal.empty())
 		return nullptr;
-	float pick = RANDOM_FLOAT(0.0f, total);
+	int k = RANDOM_LONG(0, (int)rootTotal.size() - 1);
+	auto rt = rootTotal.begin();
+	std::advance(rt, k);
+	int root = rt->first;
+	float pick = RANDOM_FLOAT(0.0f, rt->second);
 	Cell *c = nullptr;
 	for (auto &kv : s_cells)
 	{
-		if (weight(kv.second) <= 0.0f)
+		if (s_nodes[kv.second.node].root != root)
 			continue;
-		pick -= weight(kv.second);
+		float w = weight(kv.second);
+		if (w <= 0.0f)
+			continue;
+		pick -= w;
 		c = &kv.second;
 		if (pick <= 0.0f)
 			break;
@@ -979,16 +987,9 @@ static bool RolloutChunk()
 	{
 		int id = AddNode(r.from, r.firstAct, r.numActs, r.t, r.q, landed);
 		if (it == s_cells.end())
-		{
 			s_cells[key] = { id, 0 };
-			s_rootCells[s_nodes[id].root]++;
-		}
 		else
-		{
-			s_rootCells[s_nodes[it->second.node].root]--;
-			s_rootCells[s_nodes[id].root]++;
 			it->second.node = id;
-		}
 	}
 	if (landed)
 		return false;
@@ -1014,10 +1015,7 @@ static void Explore(double budgetMs)
 			int id = AddNode(-1, 0, 0, 0.0f, st, false);
 			long long k = Key(st.o);
 			if (s_cells.find(k) == s_cells.end())
-			{
 				s_cells[k] = { id, 0 };
-				s_rootCells[id]++;
-			}
 		}
 		s_rootsDone++;
 		if (NowMs() - start > budgetMs)
@@ -1031,10 +1029,7 @@ static void Explore(double budgetMs)
 		int id = AddNode(-1, 0, 0, 0.0f, st, false);
 		long long k = Key(st.o);
 		if (s_cells.find(k) == s_cells.end())
-		{
 			s_cells[k] = { id, 0 };
-			s_rootCells[id]++;
-		}
 		s_forced.push_back(id);
 	}
 	if (s_cells.empty())
@@ -1196,7 +1191,7 @@ static bool LoadLines()
 				ok = cells[i].node >= 0 && cells[i].node < h.nodes && cells[i].visits >= 0;
 			if (ok)
 			{
-				s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear(); s_rootCells.clear();
+				s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear();
 				s_roots = roots;
 				s_rootsDone = (int)s_roots.size();
 				for (const LssNode &n : nodes)
@@ -1219,10 +1214,7 @@ static bool LoadLines()
 					s_samples[i].move = samples[i].move;
 				}
 				for (const LssCell &c : cells)
-				{
 					s_cells[c.key] = { c.node, c.visits };
-					s_rootCells[s_nodes[c.node].root]++;
-				}
 				s_iters = Q_max(0, Q_min(h.iters, ItersCap()));
 			}
 		}
