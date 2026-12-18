@@ -502,6 +502,9 @@ void LsSurfCheck_f()
 
 cvar_t cv_bot_ls_surf = { "bot_ls_surf", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_surf_land = { "bot_ls_surf_land", "0", FCVAR_SERVER, 0.0f, nullptr };	// landing-aware air control: off (1 to try it - side by side on surf_ski_2 it halved the long runs: judged only at touchdown, it beats the line's own robust air moves)
+// bot_ls_surf_build 1 (making the lines a map ships with, on a test server): explores four times as long with a bigger share of
+// each frame, then saves maps/<map>.lss whatever's there (a normal server never saves over one)
+cvar_t cv_bot_ls_surf_build = { "bot_ls_surf_build", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 static double NowMs()
 {
@@ -596,6 +599,8 @@ static char s_map[64] = "";
 static Consts s_consts;
 static float s_constsAt = 0.0f;
 static int s_replansLeft = 0, s_buildsLeft = 0, s_picksLeft = 0;
+static bool s_fromFile = false;			// the lines came from maps/<map>.lss
+static bool s_saved = false;			// (this map's lines written once)
 static double s_driveMs = 0.0;			// spent steering bots this frame (taken off the exploring)
 // (how line picking goes, for bot_ls_surf 2: since the last report)
 static int s_nPick = 0, s_nNoNear = 0, s_nNoTarget = 0, s_nBuilt = 0, s_nEnded = 0, s_nLost = 0, s_nReplan = 0, s_nLand = 0;
@@ -615,6 +620,10 @@ struct SurfBot
 	float groundSince = 0.0f, exitYaw = 0.0f, exitUntil = 0.0f, exitNext = 0.0f;
 	Vector lastPos;
 	bool driven = false;		// steered last command (let go: the leftover move is cleared)
+	// (bot_ls_surf 3: what it did, said twice a second)
+	float sayAt = 0.0f, off = 0.0f;
+	int move = -1;
+	char why = '-';
 };
 static SurfBot s_bots[33];
 
@@ -753,6 +762,8 @@ static struct Rollout
 	int firstAct, numActs, m, hold, chunk;
 } s_roll;
 
+static bool LoadLines();
+
 static void Reset()
 {
 	s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear(); s_roots.clear();
@@ -820,6 +831,9 @@ static void Reset()
 		if (t.kind == 0 && t.to.z > s_floorZ + 64.0f)
 			AddRoot(t.to + Vector(0, 0, 37.0f));
 	}
+	// the lines this map ships with (or saved here before), when they're for it and these physics
+	s_fromFile = LoadLines();
+	s_saved = s_fromFile && cv_bot_ls_surf_build.value <= 0.0f;
 }
 
 static Cell *PickCell()
@@ -932,6 +946,12 @@ static bool RolloutChunk()
 	return ++r.chunk < 20;
 }
 
+// Tries before the exploring stops (a ship-file build goes on four times as long)
+static int ItersCap()
+{
+	return cv_bot_ls_surf_build.value > 0.0f ? MAX_ITERS * 4 : MAX_ITERS;
+}
+
 // Explore for up to budget ms
 static void Explore(double budgetMs)
 {
@@ -978,7 +998,7 @@ static void Explore(double budgetMs)
 			}
 			if (s_roll.rolloutsLeft <= 0)
 			{
-				if (s_iters >= MAX_ITERS || (int)s_nodes.size() >= MAX_NODES)
+				if (s_iters >= ItersCap() || (int)s_nodes.size() >= MAX_NODES)
 					return;
 				Cell *c = PickCell();
 				if (!c)
@@ -994,6 +1014,251 @@ static void Explore(double budgetMs)
 		if (!RolloutChunk())
 			s_roll.active = false;
 	}
+}
+
+// ---- the lines on disk ----------------------------------------------------------------------
+//
+// maps/<map>.lss: the explored lines, so a map's bots surf on lines from the first second instead of
+// after the exploring's first minute. Written once a map's exploring is done (never over a file that's
+// there: the one a map ships with stays as it came); read at the map's start when it's for this map
+// (its .bsp's size) and these physics (gravity, accelerations, friction, speeds - a line flown with
+// others isn't the same line), else left alone and the map explored as before. bot_ls_surf_build 1
+// (a test server making the file a map ships with) explores four times as long and saves over it.
+
+const unsigned int LSS_MAGIC = 0x3153534C;	// "LSS1"
+const unsigned int LSS_VERSION = 1;
+
+#pragma pack(push, 1)
+struct LssHead
+{
+	unsigned int magic, version, bsp;
+	float consts[8];
+	float cmdDt, floorZ;
+	int roots, nodes, acts, cells, iters;
+};
+struct LssNode
+{
+	int parent, firstAct, numActs;
+	float t, reach;
+	float o[3], v[3], base[3];
+	unsigned char onground, landed;
+};
+struct LssSample
+{
+	float o[3], v[3];
+	unsigned char move;
+};
+struct LssCell
+{
+	long long key;
+	int node, visits;
+};
+#pragma pack(pop)
+
+static void ConstsOut(const Consts &c, float *out)
+{
+	const float k[8] = { c.gravity, c.accel, c.airaccel, c.friction, c.stopspeed, c.maxvel, c.maxspeed, c.edgefriction };
+	Q_memcpy(out, k, sizeof(k));
+}
+
+static unsigned int BspSize()
+{
+	char bsp[128];
+	Q_snprintf(bsp, sizeof(bsp), "maps/%s.bsp", s_map);
+	int n = GET_FILE_SIZE(bsp);
+	return n > 0 ? (unsigned int)n : 0u;
+}
+
+static void LssPath(char *out, size_t len)
+{
+	char gd[64]{};
+	GET_GAME_DIR(gd);
+	Q_snprintf(out, len, "%s/maps/%s.lss", gd, s_map);
+}
+
+// The lines read from maps/<map>.lss into the archive (before any exploring); false: none, or not for this
+// map or these physics, or damaged - nothing taken from it
+static bool LoadLines()
+{
+	char rel[128];
+	Q_snprintf(rel, sizeof(rel), "maps/%s.lss", s_map);
+	int len = 0;
+	byte *data = LOAD_FILE_FOR_ME(rel, &len);
+	if (!data)
+		return false;
+	bool ok = false;
+	LssHead h;
+	static const char PHYSICS[] = "for other physics (gravity, air acceleration...)";
+	const char *why = "damaged";
+	if ((size_t)len >= sizeof(h))
+	{
+		Q_memcpy(&h, data, sizeof(h));
+		float now[8];
+		ConstsOut(s_consts, now);
+		// (counts checked against what fits before anything's read by them)
+		size_t want = sizeof(h) + (size_t)Q_max(0, h.roots) * sizeof(Vector) + (size_t)Q_max(0, h.nodes) * sizeof(LssNode)
+			+ (size_t)Q_max(0, h.acts) * sizeof(LssSample) + (size_t)Q_max(0, h.cells) * sizeof(LssCell);
+		if (h.magic != LSS_MAGIC || h.version != LSS_VERSION)
+			why = "an older kind";
+		else if (h.bsp != BspSize())
+			why = "for another version of the map";
+		else if (Q_memcmp(now, h.consts, sizeof(now)) != 0)
+			why = PHYSICS;
+		else if (h.roots >= 0 && h.roots <= 64 && h.nodes > 0 && h.nodes <= MAX_NODES && h.acts >= 0 && h.acts <= MAX_NODES * 64
+			&& h.cells > 0 && h.cells <= h.nodes && (size_t)len == want && fabs(h.floorZ - s_floorZ) < 1.0f)
+		{
+			const byte *p = data + sizeof(h);
+			std::vector<Vector> roots(h.roots);
+			if (h.roots)
+				Q_memcpy(roots.data(), p, h.roots * sizeof(Vector));
+			p += h.roots * sizeof(Vector);
+			std::vector<LssNode> nodes(h.nodes);
+			Q_memcpy(nodes.data(), p, h.nodes * sizeof(LssNode));
+			p += h.nodes * sizeof(LssNode);
+			std::vector<LssSample> samples(h.acts);
+			if (h.acts)
+				Q_memcpy(samples.data(), p, h.acts * sizeof(LssSample));
+			p += h.acts * sizeof(LssSample);
+			std::vector<LssCell> cells(h.cells);
+			Q_memcpy(cells.data(), p, h.cells * sizeof(LssCell));
+			// (every index in it checked: a damaged file isn't trusted)
+			ok = true;
+			for (int i = 0; i < h.nodes && ok; i++)
+			{
+				const LssNode &n = nodes[i];
+				ok = n.parent >= -1 && n.parent < i && n.numActs >= 0 && n.firstAct >= 0 && (long long)n.firstAct + n.numActs <= h.acts
+					&& std::isfinite(n.t) && std::isfinite(n.reach) && std::isfinite(n.o[0]) && std::isfinite(n.o[1]) && std::isfinite(n.o[2]);
+			}
+			for (int i = 0; i < h.acts && ok; i++)
+				ok = samples[i].move <= MOVE_FREE && std::isfinite(samples[i].o[0]) && std::isfinite(samples[i].v[0]);
+			for (int i = 0; i < h.cells && ok; i++)
+				ok = cells[i].node >= 0 && cells[i].node < h.nodes && cells[i].visits >= 0;
+			if (ok)
+			{
+				s_nodes.clear(); s_acts.clear(); s_samples.clear(); s_children.clear(); s_cells.clear();
+				s_roots = roots;
+				s_rootsDone = (int)s_roots.size();
+				for (const LssNode &n : nodes)
+				{
+					Player st = NewPlayer();
+					st.o = Vector(n.o[0], n.o[1], n.o[2]);
+					st.v = Vector(n.v[0], n.v[1], n.v[2]);
+					st.base = Vector(n.base[0], n.base[1], n.base[2]);
+					st.onground = n.onground != 0;
+					int id = AddNode(n.parent, n.firstAct, n.numActs, n.t, st, n.landed != 0);
+					s_nodes[id].reach = n.reach;
+				}
+				s_acts.resize(h.acts);
+				s_samples.resize(h.acts);
+				for (int i = 0; i < h.acts; i++)
+				{
+					s_acts[i] = samples[i].move;
+					s_samples[i].o = Vector(samples[i].o[0], samples[i].o[1], samples[i].o[2]);
+					s_samples[i].v = Vector(samples[i].v[0], samples[i].v[1], samples[i].v[2]);
+					s_samples[i].move = samples[i].move;
+				}
+				for (const LssCell &c : cells)
+					s_cells[c.key] = { c.node, c.visits };
+				s_iters = h.iters;
+			}
+		}
+	}
+	FREE_FILE(data);
+	if (ok)
+		Say("Loner-Strike surf: %s's lines read from maps/%s.lss (%d places, %d lines)\n", s_map, s_map, (int)s_cells.size(), (int)s_nodes.size());
+	// (a mode's cfg sets the physics just after the map starts: read again then - said only when reporting)
+	else if (why != PHYSICS || cv_bot_ls_surf.value >= 2.0f)
+		Say("Loner-Strike surf: maps/%s.lss not used (%s): exploring %s in-game\n", s_map, why, s_map);
+	return ok;
+}
+
+// The archive written to maps/<map>.lss: only the moves its lines use (a rollout's moves are kept
+// whether it led anywhere or not)
+static void SaveLines()
+{
+	char path[MAX_OSPATH], tmp[MAX_OSPATH];
+	LssPath(path, sizeof(path));
+	bool build = cv_bot_ls_surf_build.value > 0.0f;
+	if (!build)
+	{
+		FILE *there = fopen(path, "rb");
+		if (there)
+		{
+			fclose(there);
+			return;
+		}
+	}
+	// each rollout's moves once (its places share them: firstAct the same, numActs up to where each is)
+	std::map<int, int> span;		// firstAct -> moves used
+	for (const Node &n : s_nodes)
+	{
+		if (n.numActs > 0)
+		{
+			int &m = span[n.firstAct];
+			m = Q_max(m, n.numActs);
+		}
+	}
+	std::map<int, int> moved;		// firstAct -> where it starts in the file
+	std::vector<LssSample> samples;
+	for (auto &kv : span)
+	{
+		moved[kv.first] = (int)samples.size();
+		for (int a = 0; a < kv.second; a++)
+		{
+			const Sample &sm = s_samples[kv.first + a];
+			LssSample o;
+			o.o[0] = sm.o.x; o.o[1] = sm.o.y; o.o[2] = sm.o.z;
+			o.v[0] = sm.v.x; o.v[1] = sm.v.y; o.v[2] = sm.v.z;
+			o.move = sm.move;
+			samples.push_back(o);
+		}
+	}
+	std::vector<LssNode> nodes(s_nodes.size());
+	for (size_t i = 0; i < s_nodes.size(); i++)
+	{
+		const Node &n = s_nodes[i];
+		LssNode &o = nodes[i];
+		o.parent = n.parent; o.numActs = n.numActs; o.firstAct = n.numActs > 0 ? moved[n.firstAct] : 0;
+		o.t = n.t; o.reach = n.reach;
+		for (int k = 0; k < 3; k++)
+		{
+			o.o[k] = n.st.o[k]; o.v[k] = n.st.v[k]; o.base[k] = n.st.base[k];
+		}
+		o.onground = n.st.onground ? 1 : 0;
+		o.landed = n.landed ? 1 : 0;
+	}
+	std::vector<LssCell> cells;
+	for (auto &kv : s_cells)
+		cells.push_back({ kv.first, kv.second.node, kv.second.visits });
+	LssHead h;
+	h.magic = LSS_MAGIC; h.version = LSS_VERSION; h.bsp = BspSize();
+	ConstsOut(s_consts, h.consts);
+	h.cmdDt = s_cmdDt; h.floorZ = s_floorZ;
+	h.roots = (int)s_roots.size(); h.nodes = (int)nodes.size(); h.acts = (int)samples.size(); h.cells = (int)cells.size(); h.iters = s_iters;
+	if (!h.bsp || h.nodes == 0 || h.cells == 0)
+		return;
+	Q_snprintf(tmp, sizeof(tmp), "%s.part", path);
+	FILE *f = fopen(tmp, "wb");
+	if (!f)
+		return;
+	bool ok = fwrite(&h, sizeof(h), 1, f) == 1
+		&& (s_roots.empty() || fwrite(s_roots.data(), sizeof(Vector), s_roots.size(), f) == s_roots.size())
+		&& fwrite(nodes.data(), sizeof(LssNode), nodes.size(), f) == nodes.size()
+		&& (samples.empty() || fwrite(samples.data(), sizeof(LssSample), samples.size(), f) == samples.size())
+		&& fwrite(cells.data(), sizeof(LssCell), cells.size(), f) == cells.size();
+	fclose(f);
+	if (!ok)
+	{
+		remove(tmp);
+		return;
+	}
+	remove(path);
+	if (rename(tmp, path) != 0)
+	{
+		remove(tmp);
+		return;
+	}
+	Say("Loner-Strike surf: %s's lines saved to maps/%s.lss (%d places, %d lines, %d moves, %d tries)\n", s_map, s_map, h.cells, h.nodes, h.acts, h.iters);
 }
 
 // ---- following ------------------------------------------------------------------------------
@@ -1288,7 +1553,14 @@ void LsSurfStep()
 	static double s_lastFrame = 0.0;
 	double nowMs = NowMs(), since = s_lastFrame > 0.0 ? nowMs - s_lastFrame : 10.0;
 	s_lastFrame = nowMs;
-	Explore(Q_max(0.3, Q_min(3.0, 0.25 * since) - s_driveMs));
+	bool build = cv_bot_ls_surf_build.value > 0.0f;
+	Explore(Q_max(0.3, Q_min(build ? 8.0 : 3.0, (build ? 0.5 : 0.25) * since) - s_driveMs));
+	// the exploring's done: its lines saved for next time (once)
+	if (!s_saved && s_iters >= ItersCap() && !s_roll.active && s_forced.empty() && s_seeds.empty())
+	{
+		s_saved = true;
+		SaveLines();
+	}
 	s_driveMs = 0.0;
 	s_replansLeft = 1;
 	s_buildsLeft = 1;
@@ -1347,6 +1619,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 		// (walking off: on until it's off the edge, however fast)
 		b.path.clear();
 		b.plan.clear();
+		b.why = 'W';
 		bot->pev->v_angle = Vector(0, b.exitYaw, 0);
 		*forward = 250.0f;
 		*strafe = 0.0f;
@@ -1357,6 +1630,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	{
 		b.path.clear();
 		b.plan.clear();
+		b.why = 'G';
 		if (b.groundSince == 0.0f || now < b.groundSince - 1.0f)
 			b.groundSince = now + RANDOM_FLOAT(0.0f, 1.0f);
 		else if (now - b.groundSince > 2.0f && now >= b.exitNext)
@@ -1379,7 +1653,10 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 		b.groundSince = 0.0f;
 	}
 	else if (b.path.empty())
+	{
+		b.why = 'g';
 		return false;
+	}
 
 	// a line to follow: from the archive place nearest it (a couple of picks a frame, all bots)
 	if (b.path.empty() && now >= b.nextPick && s_buildsLeft > 0 && s_picksLeft > 0 && !s_nodes.empty())
@@ -1394,7 +1671,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 			// (somewhere no line goes yet: the explorer starts from here too, a few at a time)
 			// (once exploring's mostly done - early on it's going everywhere anyway - and once a place)
 			long long seedKey = Key(me.o);
-			if (!me.onground && Under(me) && s_iters >= MAX_ITERS * 3 / 4 && s_seeds.size() < 8 && s_seedsTaken < 200
+			if (!me.onground && Under(me) && s_iters >= ItersCap() * 3 / 4 && s_seeds.size() < 8 && s_seedsTaken < 200
 				&& (int)s_nodes.size() < LsSurf::MAX_NODES && s_seeded.find(seedKey) == s_seeded.end())
 			{
 				s_seeded[seedKey] = true;
@@ -1486,6 +1763,8 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 				Replan(b, me, b.path[Q_min((int)b.path.size() - 1, b.idx + 4)]);
 				b.landPlan = false;
 			}
+			b.why = !b.plan.empty() ? 'P' : 'L';
+			b.off = off;
 			move = !b.plan.empty() ? b.plan[b.planStep++ / CHUNK] : b.path[b.idx].move;
 		}
 	}
@@ -1493,6 +1772,9 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 		b.path.clear();
 
 	// no line: ride like gm_botsurf (along a ramp, diving 20), in the air along its velocity
+	if (move < 0)
+		b.why = ramp ? 'R' : 'A';
+	b.move = move;
 	float yaw, fm, sm;
 	if (move >= 0)
 		ApplyMove(me, move, b.lastYaw, &yaw, &fm, &sm);
@@ -1546,6 +1828,15 @@ bool LsSurfDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	double t0 = NowMs();
 	bool drove = LsSurfSteer(bot, b, msec, forward, strafe, buttons);
 	s_driveMs += NowMs() - t0;
+	// (bot_ls_surf 3: each bot twice a second - W walking off, G/g standing, L on a line, P hopping back onto it,
+	// R/A no line on a ramp / in the air)
+	if (cv_bot_ls_surf.value >= 3.0f && gpGlobals->time >= b.sayAt)
+	{
+		b.sayAt = gpGlobals->time + 0.5f;
+		Say("LSSURFB %.2f %d %c o %.0f %.0f %.0f v %.0f %.0f %.0f g %d line %d/%d off %.0f move %d\n", gpGlobals->time, idx, b.why,
+			bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, bot->pev->velocity.x, bot->pev->velocity.y, bot->pev->velocity.z,
+			(bot->pev->flags & FL_ONGROUND) ? 1 : 0, b.idx, (int)b.path.size(), b.path.empty() ? 0.0f : b.off, b.move);
+	}
 	// (let go after steering: its last strafe and forward aren't left running)
 	if (!drove && b.driven)
 	{
