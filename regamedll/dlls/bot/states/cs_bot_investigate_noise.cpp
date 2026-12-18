@@ -34,6 +34,16 @@ void InvestigateNoiseState::AttendCurrentNoise(CCSBot *me)
 	if (!me->IsNoiseHeard() && me->GetNoisePosition())
 		return;
 
+	// Loner-Strike: no noise left to go to (forgotten before this state ran): nothing to attend, and the next update
+	// goes idle with no path. The stock check let that through and read the position through a null pointer - a test
+	// server crashed here mid-round (de_mirage, Windows, 2026-12-17)
+	if (!me->GetNoisePosition())
+	{
+		m_checkNoisePosition = me->pev->origin;
+		me->DestroyPath();
+		return;
+	}
+
 	// remember where the noise we heard was
 	m_checkNoisePosition = *me->GetNoisePosition();
 
