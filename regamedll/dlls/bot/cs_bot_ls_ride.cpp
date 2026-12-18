@@ -1788,6 +1788,20 @@ static bool PlanDrive(CFuncVehicle *v, const Vector &goal, std::vector<Vector> &
 		rev.push_back(*a->GetCenter());
 		if (a == start)
 			break;
+		// (a drop between it and the one before - a ramp's lip over the pool: the lip and the spot right under it on the
+		// way, one above the other, so the drive knows a jump from a slope of big areas)
+		CNavArea *up = a->GetParent();
+		if (up && !LsRaceOff(64))
+		{
+			Vector lip, land;
+			up->GetClosestPointOnArea(a->GetCenter(), &lip);
+			a->GetClosestPointOnArea(&lip, &land);
+			if (lip.z - land.z > 80.0f && (lip - land).Make2D().IsLengthLessThan(64.0f))
+			{
+				rev.push_back(land);
+				rev.push_back(lip);
+			}
+		}
 	}
 	if (rev.empty())
 		return false;
@@ -4043,7 +4057,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			{
 				run += (b.route[i - 1].Make2D() - at).Length();
 				at = b.route[i - 1].Make2D();
-				if (b.route[i - 1].z - b.route[i].z > 80.0f)
+				if (b.route[i - 1].z - b.route[i].z > 80.0f && (b.route[i - 1] - b.route[i]).Make2D().IsLengthLessThan(80.0f))
 				{
 					jumpAhead = run < upTo;
 					break;
@@ -4188,6 +4202,13 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			{
 				UTIL_TraceLine(front, front + out * reach, ignore_monsters, ignore_glass, v->edict(), &tr);
 				boxed = tr.flFraction < 1.0f;
+			}
+			// (only with room to drive out straight: nose to a wall as well, a straight wheel only bumps it - he_kart-race's
+			// karts sat in the pool's corner going back and forth with the wheel straight)
+			if (boxed)
+			{
+				UTIL_TraceLine(front, front + fwd * 72.0f, ignore_monsters, ignore_glass, v->edict(), &tr);
+				boxed = tr.flFraction >= 1.0f;
 			}
 			if (boxed)
 				lock = 0;

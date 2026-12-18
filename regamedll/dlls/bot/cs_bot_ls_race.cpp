@@ -324,7 +324,10 @@ static void RaceRead()
 		run += (b - a).Length();
 		// (no checkpoint where a jump lands: a kart flies far past the foot of the lip, over it too high to count, and
 		// was sent back for it - the next one a stretch on from the drop)
-		if (a.z - b.z > 80.0f && k + 1 < way.size() && !LsRaceOff(64))
+		Vector lip, land;
+		areas[way[k - 1]]->GetClosestPointOnArea(&b, &lip);
+		areas[way[k]]->GetClosestPointOnArea(&lip, &land);
+		if (lip.z - land.z > 80.0f && (lip - land).Make2D().IsLengthLessThan(64.0f) && k + 1 < way.size() && !LsRaceOff(64))
 		{
 			run = 0.0f;
 			continue;
