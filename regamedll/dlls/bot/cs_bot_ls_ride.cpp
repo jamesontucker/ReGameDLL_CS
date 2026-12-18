@@ -4067,7 +4067,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			TraceResult tr;
 			Vector bottom = v->pev->origin + Vector(0, 0, v->pev->mins.z + 2.0f);
 			UTIL_TraceLine(bottom, bottom - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
-			airborne = tr.flFraction >= 1.0f && !tr.fStartSolid && b.vmode == VM_NONE;
+			// (and falling: hung on a rock's edge with nothing under its middle, a kart isn't flying - it was held
+			// straight there for good in he_kart-race's pool)
+			airborne = tr.flFraction >= 1.0f && !tr.fStartSolid && b.vmode == VM_NONE && v->pev->velocity.z < -20.0f;
 		}
 		Vector2D side(-nose.y, nose.x);	// (to the left)
 		// other vehicles ahead are moving obstacles: round the side of one there's room on, or behind
