@@ -1922,7 +1922,8 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 			{
 				s_replansLeft--;
 				s_nReplan++;
-				b.nextReplan = now + 0.5f;
+				// (half a second at a ride's pace; quicker the faster it goes - at 1000 u/s half a second is 500 units off)
+				b.nextReplan = now + Q_max(0.15f, Q_min(0.5f, 150.0f / Q_max(1.0f, speed)));
 				Replan(b, me, b.path[Q_min((int)b.path.size() - 1, b.idx + 4)]);
 				b.landPlan = false;
 			}
