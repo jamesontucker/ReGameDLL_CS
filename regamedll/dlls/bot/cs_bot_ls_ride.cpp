@@ -199,6 +199,7 @@ static void ReadGuns()
 // counts (ls_ride stats)
 struct Counts { int boardings = 0, rides = 0, rightStop = 0, wrongStop = 0, falls = 0, giveUps = 0, joyrides = 0, starts = 0, waits = 0;
 	int getIns = 0, drives = 0, arrivals = 0, getOuts = 0, reversals = 0, driveFails = 0, thrownOff = 0, abandoned = 0; float driven = 0.0f;
+	int jumps = 0, jumpLands = 0, jumpThrown = 0;	// kart jumps: off a lip, landed at the wheel, thrown off in the air
 	// vehicle fights (bot_ls_vcombat)
 	int bails = 0, bailsClose = 0, bailsStuck = 0, bailsHurt = 0, backIns = 0, rams = 0, ramsHit = 0, ramsAborted = 0, flees = 0, chases = 0, escapes = 0, wrecked = 0;
 	int gunMans = 0, gunFails = 0, gunLeaves = 0, gunShots = 0; float gunTime = 0.0f, fightDrive = 0.0f, fightDriveFire = 0.0f;
@@ -1184,6 +1185,8 @@ struct RBot
 	float skill = 0.5f;
 	float traceAt = 0.0f;
 	float lastErr = 0.0f;
+	bool air = false;			// in the air off a jump (this drive)
+	float lipAt = -10.0f;		// last saw a jump's lip ahead
 	float jumpNerve = 1.0f;		// (this drive: how much it lifts before a jump's lip - 1 not at all)
 	// vehicle fights (bot_ls_vcombat)
 	int backTo = -1;			// the vehicle it got out of to fight, to get back in after
@@ -1807,6 +1810,7 @@ static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 	b.progressCheck = 0.0f;
 	b.skill = me->GetProfile() ? me->GetProfile()->GetSkill() : 0.5f;
 	b.jumpNerve = RANDOM_FLOAT(0.88f, 1.0f);
+	b.air = false;
 	s_movers[mi].heading++;
 	b.phase = P_NONE;
 	SetPhase(me, b, P_GETIN, why);
@@ -3525,6 +3529,13 @@ void CCSBot::LsRideTick()
 			if (now - b.lastOn > 1.0f)
 			{
 				s_count.thrownOff++;
+				if (b.air)
+				{
+					b.air = false;
+					s_count.jumpThrown++;
+					if (cv_bot_ls_trace.value > 0.0f)
+						CONSOLE_ECHO("ls_ride: %.1f %s jump: thrown off in the air at %.0f %.0f %.0f\n", now, STRING(pev->netname), pev->origin.x, pev->origin.y, pev->origin.z);
+				}
 				SetPhase(this, b, P_NONE, "drive: thrown out");
 				break;
 			}
@@ -4127,6 +4138,22 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		else if (lock < v->m_iTurnAngle)
 			*buttons |= IN_MOVERIGHT;
 		// in the air off a jump: the wheel's no use - held straight, foot down, till it lands
+		if (jumpAhead)
+			b.lipAt = now;
+		if (airborne && !b.air && speed > 60.0f && now - b.lipAt < 2.0f)
+		{
+			b.air = true;
+			s_count.jumps++;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_ride: %.1f %s jump: off at %.0f %.0f %.0f, speed %.0f\n", now, STRING(bot->pev->netname), v->pev->origin.x, v->pev->origin.y, v->pev->origin.z, speed);
+		}
+		else if (!airborne && b.air)
+		{
+			b.air = false;
+			s_count.jumpLands++;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_ride: %.1f %s jump: landed at the wheel at %.0f %.0f %.0f\n", now, STRING(bot->pev->netname), v->pev->origin.x, v->pev->origin.y, v->pev->origin.z);
+		}
 		if (airborne)
 		{
 			*buttons &= ~(IN_MOVELEFT | IN_MOVERIGHT | IN_BACK);
@@ -4690,8 +4717,8 @@ void LsRideCommand()
 	}
 	if (FStrEq(what, "stats"))
 	{
-		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u\n", s_count.getIns,
-			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven);
+		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d\n", s_count.getIns,
+			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown);
 		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
 			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
 		CONSOLE_ECHO("ls_ride fights: out to fight %d (close %d, stuck %d, falling apart %d), back in %d, rams %d (hurt them %d, called off %d), drove off %d, chases %d, escapes %d, wrecked under them %d; in a fight at the wheel %.0f s (trigger down %.0f s)\n",
