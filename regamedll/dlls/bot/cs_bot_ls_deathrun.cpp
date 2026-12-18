@@ -2529,6 +2529,34 @@ void LsCourseLinkAreas()
 	}
 	if (small)
 		CONSOLE_ECHO("Loner-Strike: course learning: %d small floors given an area of their own\n", small);
+	// (the area at a link's end: one whose floor there is the end's own height. Not the floor under a crate's edge or a ledge
+	// (the grid's look-up takes the highest area beneath the point, up to 120 down), and never the nearest area at any height:
+	// before, the start was never checked and a missing end fell back on the nearest area wherever it was - a body's step
+	// along a crate top became a link from the floor under it up onto the crate, a gap jump between two ledges one from the
+	// pit's floor up to the far ledge. zm_deko2 learned 1560 links up 70-880 units nobody climbs, ze_mario_tower_lg 159, and
+	// the bots took them as the short way and stood under the wall. No area at that height: no link)
+	auto endArea = [](const Vector &probe) -> CNavArea * {
+		const float feet = probe.z - 8.0f;
+		CNavArea *at = TheNavAreaGrid.GetNavArea(&probe);
+		if (at && Q_fabs(at->GetZ(&probe) - feet) <= StepHeight + 8.0f)
+			return at;
+		CNavArea *near = nullptr;
+		float best = 48.0f;
+		for (CNavArea *c : TheNavAreaList)
+		{
+			Vector cp;
+			c->GetClosestPointOnArea(&probe, &cp);
+			if (Q_fabs(cp.z - feet) > StepHeight + 8.0f)
+				continue;
+			float dd = (cp - probe).Make2D().Length();
+			if (dd < best)
+			{
+				best = dd;
+				near = c;
+			}
+		}
+		return near;
+	};
 	for (const Link &l : s_learnLinks)
 	{
 		// (looked up a little way in from each end: a node on an area's edge can fall in the grid
@@ -2536,35 +2564,8 @@ void LsCourseLinkAreas()
 		Vector2D d;
 		DirectionToVector2D((NavDirType)l.dir, &d);
 		Vector a = l.from + Vector(-d.x * 6.0f, -d.y * 6.0f, 8.0f), b = l.to + Vector(d.x * 6.0f, d.y * 6.0f, 8.0f);
-		CNavArea *from = TheNavAreaGrid.GetNavArea(&a);
-		CNavArea *to = TheNavAreaGrid.GetNavArea(&b);
-		// (one at the end's own height, not a floor far under it)
-		if (to && !DrOff(1048576) && Q_fabs(to->GetZ(&b) - (b.z - 8.0f)) > StepHeight + 8.0f)
-		{
-			CNavArea *near = nullptr;
-			float best = 1e9f;
-			for (CNavArea *c : TheNavAreaList)
-			{
-				Vector cp;
-				c->GetClosestPointOnArea(&b, &cp);
-				float dd = (cp - b).Length();
-				if (Q_fabs(cp.z - (b.z - 8.0f)) < StepHeight + 8.0f && dd < best)
-				{
-					best = dd;
-					near = c;
-				}
-			}
-			if (near && best < 48.0f)
-				to = near;
-		}
-		if (!from)
-			from = TheNavAreaGrid.GetNearestNavArea(&a);
-		if (!to)
-			to = TheNavAreaGrid.GetNearestNavArea(&b);
-		if (from && (*from->GetCenter() - a).Make2D().IsLengthGreaterThan(400.0f))
-			from = nullptr;
-		if (to && (*to->GetCenter() - b).Make2D().IsLengthGreaterThan(400.0f))
-			to = nullptr;
+		CNavArea *from = endArea(a);
+		CNavArea *to = endArea(b);
 		if (!from || !to)
 		{
 			noArea++;
@@ -2583,7 +2584,7 @@ void LsCourseLinkAreas()
 		from->ConnectTo(to, (NavDirType)l.dir);
 		made++;
 	}
-	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area, %d same area, %d already linked); %d nodes looked across (%d past small floors' edges)\n",
+	CONSOLE_ECHO("Loner-Strike: course learning: %d places past gaps, %d down slopes, %d where a body gets, %d teleport destinations, %d gaps found, %d linked (%d no area at an end's height, %d same area, %d already linked); %d nodes looked across (%d past small floors' edges)\n",
 		s_gapSeeds, s_slideSeeds, s_bodySeeds, s_teleSeeds, int(s_learnLinks.size()), made, noArea, same, already, int(std::count_if(s_scanned.begin(), s_scanned.end(), [](unsigned char c) { return c != 0; })), s_edgeSeeds);
 	if (LsDraceMap())
 		CONSOLE_ECHO("Loner-Strike: course learning: %d places beside death crates\n", s_draceSeeds);
