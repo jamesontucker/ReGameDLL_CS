@@ -14,7 +14,6 @@
 #include <cstdarg>
 #include <cmath>
 #include <map>
-#include <iterator>
 #include <algorithm>
 // (steady_clock on Windows only: on Linux it needs a newer libstdc++ than the server build allows)
 #ifdef _WIN32
@@ -873,24 +872,41 @@ static void Reset()
 
 static Cell *PickCell()
 {
-	// a start first, each as likely as the next (a start whose lines spread over much of the map would take
-	// nearly every try by place counts: on surf_ski_2 a teleport's destination high on the map took 96%, and
-	// the spawns' lines - every round's start - never got past the ski); then a place of its lines, seldom
-	// tried and high or fast ones first
+	// a start first, by the square root of how many places its lines hold (by place counts alone, a start whose
+	// lines spread over much of the map took nearly every try: on surf_ski_2 a teleport's destination high on the
+	// map took 96%, and the spawns' lines - every round's start - never got past the ski; each start alike, one
+	// stuck bouncing in a corner of surf_water-run took them); then a place of its lines, seldom tried and high or
+	// fast ones first
 	// (a place it came to rest: nothing to fly on from there - a rollout would just stand)
 	auto weight = [](const Cell &c) { const Node &n = s_nodes[c.node]; return n.landed ? 0.0f : (1.0f / Q_sqrt(1.0f + c.visits)) * (1.0f + Q_max(0.0f, Energy(n.st)) / 3000.0f); };
 	std::map<int, float> rootTotal;
+	std::map<int, int> rootPlaces;
 	for (auto &kv : s_cells)
 	{
 		float w = weight(kv.second);
 		if (w > 0.0f)
-			rootTotal[s_nodes[kv.second.node].root] += w;
+		{
+			int r = s_nodes[kv.second.node].root;
+			rootTotal[r] += w;
+			rootPlaces[r]++;
+		}
 	}
 	if (rootTotal.empty())
 		return nullptr;
-	int k = RANDOM_LONG(0, (int)rootTotal.size() - 1);
+	float sum = 0.0f;
+	for (auto &kv : rootPlaces)
+		sum += Q_sqrt((float)kv.second);
+	float at = RANDOM_FLOAT(0.0f, sum);
 	auto rt = rootTotal.begin();
-	std::advance(rt, k);
+	for (auto &kv : rootPlaces)
+	{
+		at -= Q_sqrt((float)kv.second);
+		if (at <= 0.0f)
+		{
+			rt = rootTotal.find(kv.first);
+			break;
+		}
+	}
 	int root = rt->first;
 	float pick = RANDOM_FLOAT(0.0f, rt->second);
 	Cell *c = nullptr;
@@ -983,7 +999,9 @@ static bool RolloutChunk()
 	long long key = Key(r.q.o);
 	bool landed = r.q.onground && r.q.v.Length2D() < 20.0f;
 	auto it = s_cells.find(key);
-	if (it == s_cells.end() || Energy(r.q) > Energy(s_nodes[it->second.node].st) + 50.0f || (landed && !s_nodes[it->second.node].landed))
+	// (a better state there: higher or faster by a good margin - not a few units more each bounce, which filled
+	// the archive from one corner)
+	if (it == s_cells.end() || Energy(r.q) > Energy(s_nodes[it->second.node].st) * 1.05f + 50.0f || (landed && !s_nodes[it->second.node].landed))
 	{
 		int id = AddNode(r.from, r.firstAct, r.numActs, r.t, r.q, landed);
 		if (it == s_cells.end())
