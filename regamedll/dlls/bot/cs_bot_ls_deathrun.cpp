@@ -2499,6 +2499,7 @@ static CNavArea *LsSmallFloorArea(const Vector &at)
 }
 
 bool LsNavLinkTooHigh(const CNavArea *A, const CNavArea *B);	// (cs_bot_learn.cpp)
+void LsNavLinkCarriersRead();
 void LsCourseLinkAreas()
 {
 	using namespace LsDr;
@@ -2558,6 +2559,7 @@ void LsCourseLinkAreas()
 		}
 		return near;
 	};
+	LsNavLinkCarriersRead();	// (ladders, teleports, pushes and lifts: what carries a body up a course link)
 	for (const Link &l : s_learnLinks)
 	{
 		// (looked up a little way in from each end: a node on an area's edge can fall in the grid
@@ -2584,7 +2586,8 @@ void LsCourseLinkAreas()
 		}
 		// (and the two areas no higher apart than the move: each end's area is within a step of the end, so a body's
 		// crouch-jump onto a ledge could still come out a link onto an area 22 over the spot it landed on - zm_ice_attack3's
-		// crate tops; the move is a walk, a step or a jump: a link no part of the far area is a crouch-jump from, never)
+		// crate tops. A link no part of the far area is a crouch-jump from only where a ladder, a teleport, a push or a lift
+		// takes the body up: the body flood's climbs up ladders, foot to top)
 		if (LsNavLinkTooHigh(from, to))
 		{
 			tooHigh++;

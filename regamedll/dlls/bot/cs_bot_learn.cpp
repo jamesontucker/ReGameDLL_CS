@@ -165,10 +165,20 @@ static float LsCornerZ(const CNavArea *A, bool high)
 	return z;
 }
 
-// (a link from A up to B that no part of B is within a crouch-jump of any part of A - the course learner's moves never make one)
+// (a link from A up to B that no part of B is within a crouch-jump of any part of A - the course learner's moves make one only up
+// a ladder or through a teleport, a push or a lift: the body flood climbs ladders foot to top)
+static const char *LsNavLinkKind(const CNavArea *A, const CNavArea *B, const std::vector<LsCarry> &carry, bool boosts, float *riseOut);
+static std::vector<LsCarry> s_lsCarryLearn;
+void LsNavLinkCarriersRead()
+{
+	LsCarriers(s_lsCarryLearn);
+}
 bool LsNavLinkTooHigh(const CNavArea *A, const CNavArea *B)
 {
-	return LsCornerZ(B, false) - LsCornerZ(A, true) > LsNavLinkRise;
+	if (LsCornerZ(B, false) - LsCornerZ(A, true) <= LsNavLinkRise)
+		return false;
+	const char *kind = LsNavLinkKind(A, B, s_lsCarryLearn, cv_bot_ls_nav_boost.value > 0.0f, nullptr);
+	return kind && FStrEq(kind, "none");
 }
 
 static bool LsCarryTouches(const CNavArea *A, const LsCarry &c, float m, float zm)
