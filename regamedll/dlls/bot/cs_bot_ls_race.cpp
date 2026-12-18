@@ -405,7 +405,8 @@ bool CCSBot::LsRaceTick()
 		Vector at = pev->origin;
 		CNavArea *under = TheNavAreaGrid.GetNavArea(&at, 120.0f);
 		CNavArea *nearest = under ? under : TheNavAreaGrid.GetNearestNavArea(&at, false);
-		bool lost = !under && (!nearest || nearest->GetCenter()->z > at.z + 90.0f || (*nearest->GetCenter() - at).Make2D().IsLengthGreaterThan(600.0f));
+		// (below the nearest of the nav: a racer waiting up in a spawn tower, or on a trapdoor the nav has no area on, isn't lost)
+		bool lost = !under && nearest && nearest->GetCenter()->z > at.z + 90.0f;
 		if (!lost)
 			r.lostSince = -1.0f;
 		else if (r.lostSince < 0.0f)
