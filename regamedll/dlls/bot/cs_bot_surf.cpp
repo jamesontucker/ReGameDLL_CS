@@ -630,6 +630,9 @@ struct SurfBot
 	int move = -1;
 	char why = '-';
 	char pick = '-';		// its last line pick: n none near, t nothing ahead, b built, e ended, l lost
+	// (which way along a ramp it rides with no line, worked out a few times a second)
+	float senseAt = -1.0f;
+	Vector senseN, senseDir;
 };
 static SurfBot s_bots[33];
 
@@ -1712,25 +1715,43 @@ static float RampRun(const Vector &o, float dx, float dy)
 	return run;
 }
 
-// A slow surfer's yaw on a ramp: along its level line the way the ramp runs on longer, turned 35
-// degrees down the face (gravity gets it going; strafing into the face keeps it on)
-static float SlowRide(const Player &p, const Vector &n)
+// Which way along a ramp to ride with no line: its own way, unless the ramp ends just ahead that way and runs
+// on the other (surf_ski_2's start: landed on the ski's crest, bounced toward its top end, and slid off under the
+// walkway); hardly moving, the way the ramp runs longer. Worked out a few times a second (kept for the same face)
+static Vector RideSense(SurfBot &b, const Player &p, const Vector &n)
 {
+	float now = gpGlobals->time;
+	if (now - b.senseAt < 0.25f && now >= b.senseAt && DotProduct(n, b.senseN) > 0.98f)
+		return b.senseDir;
 	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
-	float nx = n.x / hl, ny = n.y / hl;
-	float rx = -ny, ry = nx;
-	// (its own way along, when it has one; else the longer run)
-	float along = p.v.x * rx + p.v.y * ry;
-	if (fabs(along) > 40.0f ? along < 0.0f : RampRun(p.o, -rx, -ry) > RampRun(p.o, rx, ry))
-	{
-		rx = -rx;
-		ry = -ry;
-	}
-	float ly = Yaw(rx, ry);
-	float d = NormalizeAngle(Yaw(nx, ny) - ly);
-	// (down it to get going - less when its edge is close; level, it would never get going)
-	float dive = FaceRoom(p.o, n) < 160.0f ? 20.0f : 35.0f;
+	Vector r(-n.y / hl, n.x / hl, 0.0f);
+	float along = p.v.x * r.x + p.v.y * r.y;
+	if (along < 0.0f)
+		r = r * -1.0f;
+	float ahead = RampRun(p.o, r.x, r.y);
+	if (fabs(along) <= 40.0f ? RampRun(p.o, -r.x, -r.y) > ahead : (ahead < 128.0f && RampRun(p.o, -r.x, -r.y) >= 256.0f))
+		r = r * -1.0f;
+	b.senseAt = now;
+	b.senseN = n;
+	b.senseDir = r;
+	return r;
+}
+
+// A no-line surfer's yaw on a ramp: along it (RideSense) turned 'dive' degrees down the face (- up it)
+static float RideYaw(SurfBot &b, const Player &p, const Vector &n, float dive)
+{
+	Vector r = RideSense(b, p, n);
+	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
+	float ly = Yaw(r.x, r.y);
+	float d = NormalizeAngle(Yaw(n.x / hl, n.y / hl) - ly);
 	return ly + (d >= 0.0f ? 1.0f : -1.0f) * dive;
+}
+
+// A slow surfer's yaw on a ramp: along it, diving down the face to get going (less when its edge is close;
+// level, it would never get going)
+static float SlowRide(SurfBot &b, const Player &p, const Vector &n)
+{
+	return RideYaw(b, p, n, FaceRoom(p.o, n) < 160.0f ? 20.0f : 35.0f);
 }
 } // namespace LsSurf
 
@@ -1836,7 +1857,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	if (ramp && speed < SLOW && b.plan.empty())
 	{
 		b.path.clear();
-		float yaw = SlowRide(me, n);
+		float yaw = SlowRide(b, me, n);
 		b.lastYaw = yaw;
 		b.why = 'S';
 		b.move = -1;
@@ -1992,7 +2013,11 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	if (move >= 0)
 		ApplyMove(me, move, b.lastYaw, &yaw, &fm, &sm);
 	else if (ramp)
-		Act(me, true, n, RIDE, RideAngle(me, n), b.lastYaw, &yaw, &fm, &sm);
+	{
+		yaw = RideYaw(b, me, n, RideAngle(me, n));
+		fm = 0.0f;
+		sm = IntoSide(yaw, n);
+	}
 	else
 		Act(me, false, n, FREE, 0.0f, b.lastYaw, &yaw, &fm, &sm);
 	b.lastYaw = yaw;
