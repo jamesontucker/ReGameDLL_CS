@@ -4168,7 +4168,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					if (tr.flFraction >= 1.0f)
 					{
 						float floorZ = v->pev->origin.z + v->pev->mins.z;
-						UTIL_TraceLine(at, Vector(at.x, at.y, floorZ - 150.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+						// (a step down a kart can't climb back - 48 - counts: he_kart-race's karts went off the ring's raised lane
+						// sideways into the valley beside it and hung on its edge)
+						UTIL_TraceLine(at, Vector(at.x, at.y, floorZ - 48.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
 						if (tr.flFraction >= 1.0f)
 						{
 							push -= float(sgn) * 0.8f;
