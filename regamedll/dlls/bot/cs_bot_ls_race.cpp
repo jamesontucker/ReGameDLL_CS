@@ -65,7 +65,8 @@ extern cvar_t cv_bot_ls_ride;
 // 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too; not the very end's small one),
 // 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead,
 // 64 no kart jumps (a drop ahead on the way driven like any bend, the wheel turned in the air), 128 no easing away from
-// an open edge (lava, a pit), 256 a racer in a pit with no way back stays there
+// an open edge (lava, a pit), 256 a racer in a pit with no way back stays there, 512 a drive's way runs as close to walls
+// and edges as the nav (a body's width)
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
@@ -321,6 +322,13 @@ static void RaceRead()
 	{
 		Vector a = *areas[way[k - 1]]->GetCenter(), b = *areas[way[k]]->GetCenter();
 		run += (b - a).Length();
+		// (no checkpoint where a jump lands: a kart flies far past the foot of the lip, over it too high to count, and
+		// was sent back for it - the next one a stretch on from the drop)
+		if (a.z - b.z > 80.0f && k + 1 < way.size() && !LsRaceOff(64))
+		{
+			run = 0.0f;
+			continue;
+		}
 		if (run >= step || k + 1 == way.size())
 		{
 			RaceCp cp;

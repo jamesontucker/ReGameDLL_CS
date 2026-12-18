@@ -1700,6 +1700,42 @@ static float Clearance(int i)
 	return s_clear[i];
 }
 
+// How much room an area's middle has round it at a car's height: the nearest wall, or open edge (no floor within a
+// step and a half under it - lava, a pit), any way round, up to 96. A nav made for people on foot runs a body's
+// width from a pillar or a drop; a kart driven down it scraped he_kart-race's pillars and went over its lava edges
+static std::vector<float> s_room;
+
+static float Room(int i)
+{
+	if (s_room.size() != s_areas.size())
+		s_room.assign(s_areas.size(), -1.0f);
+	if (s_room[i] >= 0.0f)
+		return s_room[i];
+	Vector c = *s_areas[i]->GetCenter() + Vector(0, 0, 30.0f);
+	float room = 96.0f;
+	for (int d = 0; d < 8; d++)
+	{
+		float a = float(d) * float(M_PI / 4.0);
+		Vector dir(cosf(a), sinf(a), 0.0f);
+		TraceResult tr;
+		UTIL_TraceLine(c, c + dir * 96.0f, ignore_monsters, ignore_glass, nullptr, &tr);
+		float free = 96.0f * tr.flFraction;
+		for (float r = 24.0f; r <= free; r += 24.0f)
+		{
+			Vector p = c + dir * r;
+			UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 60.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+			if (tr.flFraction >= 1.0f)
+			{
+				free = r - 12.0f;
+				break;
+			}
+		}
+		room = Q_min(room, free);
+	}
+	s_room[i] = room;
+	return room;
+}
+
 // A drive's way: no ladders, no steps a wheel won't take, narrow ways (narrower than the vehicle)
 // kept to when there's nothing else
 class LsDriveCost
@@ -1725,6 +1761,9 @@ public:
 			dist *= 25.0f;
 		else if (w < m_width * 1.6f)
 			dist *= 2.5f;
+		// (a middle closer to a wall or an edge than the vehicle's half and a hand: kept off if there's room elsewhere)
+		if (!LsRaceOff(512) && Room(i) < m_width * 0.5f + 16.0f)
+			dist *= 4.0f;
 		return fromArea->GetCostSoFar() + dist;
 	}
 };
@@ -5038,6 +5077,7 @@ void LsRideMapStart()
 	s_switches.clear();	// (handles to the last map's entities: a new map's edicts can match one - same slot, same serial)
 	s_guns.clear();
 	s_clear.clear();
+	s_room.clear();
 	for (Hot &h : s_hot)
 		h = Hot();		// (times from the last map: the clock starts over)
 	for (int i = 0; i <= MAX_CLIENTS; i++)
