@@ -3909,13 +3909,61 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		float now = gpGlobals->time;
 		Vector2D o = v->pev->origin.Make2D();
 		float speed = v->pev->speed;
-		// (the point ahead on the way: past the ones it's reached, then as far along as it looks)
-		while (b.routeAt < int(b.route.size()) - 1 && (b.route[b.routeAt].Make2D() - o).IsLengthLessThan(110.0f + Q_fabs(speed) * 0.15f))
-			b.routeAt++;
 		float look = 140.0f + Q_fabs(speed) * 0.4f;
 		Vector2D target = b.route[b.routeAt].Make2D();
 		float left = look - (target - o).Length();
-		for (int i = b.routeAt; i + 1 < int(b.route.size()) && left > 0.0f; i++)
+		int from = b.routeAt;
+		if (LsRaceOff(1))
+		{
+			// (the point ahead on the way: past the ones it's reached, then as far along as it looks)
+			while (b.routeAt < int(b.route.size()) - 1 && (b.route[b.routeAt].Make2D() - o).IsLengthLessThan(110.0f + Q_fabs(speed) * 0.15f))
+				b.routeAt++;
+			target = b.route[b.routeAt].Make2D();
+			left = look - (target - o).Length();
+			from = b.routeAt;
+		}
+		else if (b.route.size() > 1)
+		{
+			// (where it is on the way: the nearest point of the next stretch of it, then as far on along it as it
+			// looks - a driver follows the road, it doesn't touch each point of it. Driven at each point in turn,
+			// a big area's middle off to one side was circled at full lock for minutes: he_kart-race's start room)
+			int n = int(b.route.size()), seg = Q_max(0, b.routeAt - 1);
+			float bestD = 1.0e9f, run = 0.0f;
+			Vector2D at = b.route[seg].Make2D();
+			for (int i = Q_max(0, b.routeAt - 1); i + 1 < n && run < 700.0f; i++)
+			{
+				Vector2D a = b.route[i].Make2D(), d = b.route[i + 1].Make2D() - a;
+				float len2 = DotProduct(d, d), t = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(o - a, d) / len2)) : 1.0f;
+				Vector2D p = a + d * t;
+				float dist = (o - p).Length();
+				if (dist < bestD + 8.0f)
+				{
+					bestD = dist;
+					seg = i;
+					at = p;
+				}
+				run += sqrtf(len2);
+			}
+			b.routeAt = seg + 1;
+			target = at;
+			left = look;
+			from = seg;
+			// (the stretch it's on: from where it is on it, not from its start)
+			Vector2D rest = b.route[seg + 1].Make2D() - at;
+			float rl = rest.Length();
+			if (rl >= left)
+			{
+				target = at + rest * (left / Q_max(1.0f, rl));
+				left = 0.0f;
+			}
+			else
+			{
+				target = b.route[seg + 1].Make2D();
+				left -= rl;
+			}
+			from = seg + 1;
+		}
+		for (int i = from; i + 1 < int(b.route.size()) && left > 0.0f; i++)
 		{
 			Vector2D seg = b.route[i + 1].Make2D() - b.route[i].Make2D();
 			float len = seg.Length();

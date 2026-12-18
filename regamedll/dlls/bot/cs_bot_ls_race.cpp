@@ -56,6 +56,15 @@ static int s_finished = 0;
 
 extern cvar_t cv_bot_ls_ride;
 
+// bot_ls_race_off: bits, each a race fix off (0: all on, the default; for A/B tests): 1 the drive's way followed
+// point by point (every drive, not only a race's)
+cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+bool LsRaceOff(int bit)
+{
+	return (int(cv_bot_ls_race_off.value) & bit) != 0;
+}
+
 // A new map starts with no race (ServerActivate, before the plugins' plugin_cfg): Racing's plugin turns
 // it on again on a race map. Its "ls_mode race off" from plugin_end is queued, and the queue runs while
 // the next map loads (InstallGameRules' exec game.cfg), when the brain takes no commands: the race stayed

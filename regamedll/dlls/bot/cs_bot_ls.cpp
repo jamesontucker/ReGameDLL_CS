@@ -111,6 +111,7 @@ extern cvar_t cv_bot_ls_ze_wallboost;
 extern cvar_t cv_bot_ls_ze_boostq;
 extern cvar_t cv_bot_ls_swim;
 extern cvar_t cv_bot_ls_ze_off;
+extern cvar_t cv_bot_ls_race_off;
 extern cvar_t cv_bot_ls_ze_steps;
 extern cvar_t cv_bot_ls_ze_end_step;
 extern cvar_t cv_bot_ls_ze_ride_alone;
@@ -218,6 +219,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_ze_boostq);
 	CVAR_REGISTER(&cv_bot_ls_swim);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
+	CVAR_REGISTER(&cv_bot_ls_race_off);
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
 	CVAR_REGISTER(&cv_bot_ls_ze_end_step);
 	CVAR_REGISTER(&cv_bot_ls_ze_ride_alone);
