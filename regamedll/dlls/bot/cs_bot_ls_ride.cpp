@@ -3936,12 +3936,14 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				float len2 = DotProduct(d, d), t = len2 > 1.0f ? Q_max(0.0f, Q_min(1.0f, DotProduct(o - a, d) / len2)) : 1.0f;
 				Vector2D p = a + d * t;
 				float dist = (o - p).Length();
+				// (the furthest stretch about as near as the nearest: on past a corner it's cutting, never on round a
+				// hairpin to its other side)
 				if (dist < bestD + 8.0f)
 				{
-					bestD = dist;
 					seg = i;
 					at = p;
 				}
+				bestD = Q_min(bestD, dist);
 				run += sqrtf(len2);
 			}
 			b.routeAt = seg + 1;
@@ -4059,9 +4061,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			{
 				// (sgn +1: the left whisker, 30 degrees off the nose)
 				Vector2D w = nose * 0.866f + side * (0.5f * float(sgn));
-				Vector from = front + Vector(side.x, side.y, 0.0f) * (half * float(sgn));
+				Vector corner = front + Vector(side.x, side.y, 0.0f) * (half * float(sgn));
 				TraceResult tr;
-				UTIL_TraceLine(from, from + Vector(w.x, w.y, 0.0f) * feel, ignore_monsters, ignore_glass, v->edict(), &tr);
+				UTIL_TraceLine(corner, corner + Vector(w.x, w.y, 0.0f) * feel, ignore_monsters, ignore_glass, v->edict(), &tr);
 				if (tr.flFraction < 1.0f && tr.vecPlaneNormal.z < 0.7f)
 					push -= float(sgn) * (1.0f - tr.flFraction);
 			}
