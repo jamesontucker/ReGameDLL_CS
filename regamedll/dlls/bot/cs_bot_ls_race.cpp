@@ -59,8 +59,9 @@ extern cvar_t cv_bot_ls_ride;
 // bot_ls_race_off: bits, each a race fix off (0: all on, the default; for A/B tests): 1 the drive's way followed
 // point by point (every drive, not only a race's),
 // 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer,
-// 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too),
-// 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead
+// 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too; not the very end's small one),
+// 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead,
+// 64 no kart jumps (a drop ahead on the way driven like any bend, the wheel turned in the air)
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
@@ -228,8 +229,11 @@ static void RaceRead()
 	// trigger, 32 units across, sat on an area's middle three quarters of the way along and was raced to as the
 	// finish - two more stretches of the track after it. A finish is a line across the way: an area under it
 	// counts, not only one whose middle is in it)
+	// And any trigger at the very end of the way (19/20 of it or more), however small: he_kart-race's real
+	// finish is an 80-unit pad past the lower course, end_scene's trigger
 	bool oldFin = LsRaceOff(8);
 	int fin = far;
+	Vector finLo(0, 0, 0), finHi(0, 0, 0);
 	Q_strlcpy(s_finishWhy, "the furthest the nav goes");
 	float bestTrig = -1.0f;
 	const char *trigs[] = { "trigger_multiple", "trigger_once" };
@@ -239,8 +243,7 @@ static void RaceRead()
 		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
 		{
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
-			if (!oldFin && Q_max(hi.x - lo.x, hi.y - lo.y) < 96.0f)
-				continue;
+			bool small = !oldFin && Q_max(hi.x - lo.x, hi.y - lo.y) < 96.0f;
 			for (size_t i = 0; i < n; i++)
 			{
 				const Vector *c = areas[i]->GetCenter();
@@ -257,12 +260,16 @@ static void RaceRead()
 					if (e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y)
 						continue;
 				}
+				if (small && dist[i] < 0.95f * dist[far])
+					continue;
 				if (dist[i] > bestTrig)
 				{
 					bestTrig = dist[i];
 					if (dist[i] >= (oldFin ? 0.6f : 0.75f) * dist[far])
 					{
 						fin = int(i);
+						finLo = lo;
+						finHi = hi;
 						Q_snprintf(s_finishWhy, sizeof(s_finishWhy), "a %s at the end", cls);
 					}
 				}
@@ -316,6 +323,13 @@ static void RaceRead()
 			// (the area's width counts: a wide road's checkpoint is wider)
 			const Extent *e = areas[way[k]]->GetExtent();
 			cp.r = Q_max(reach, 0.5f * Q_min(e->SizeX(), e->SizeY()));
+			// (the finish of a one-way course on a trigger: in it, not near it - a pad behind doors that shut once
+			// someone's in is won by getting in, not by driving up to the doors)
+			if (k + 1 == way.size() && !s_loop && finHi.x > finLo.x && Q_max(finHi.x - finLo.x, finHi.y - finLo.y) < 96.0f && !LsRaceOff(8))
+			{
+				cp.at = Vector((finLo.x + finHi.x) * 0.5f, (finLo.y + finHi.y) * 0.5f, b.z);
+				cp.r = Q_max(48.0f, 0.5f * Q_min(finHi.x - finLo.x, finHi.y - finLo.y) + 24.0f);
+			}
 			s_cps.push_back(cp);
 			run = 0.0f;
 		}

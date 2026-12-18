@@ -1184,6 +1184,7 @@ struct RBot
 	float skill = 0.5f;
 	float traceAt = 0.0f;
 	float lastErr = 0.0f;
+	float jumpNerve = 1.0f;		// (this drive: how much it lifts before a jump's lip - 1 not at all)
 	// vehicle fights (bot_ls_vcombat)
 	int backTo = -1;			// the vehicle it got out of to fight, to get back in after
 	float backUntil = 0.0f;
@@ -1805,6 +1806,7 @@ static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 	b.stuckTimes = 0;
 	b.progressCheck = 0.0f;
 	b.skill = me->GetProfile() ? me->GetProfile()->GetSkill() : 0.5f;
+	b.jumpNerve = RANDOM_FLOAT(0.88f, 1.0f);
 	s_movers[mi].heading++;
 	b.phase = P_NONE;
 	SetPhase(me, b, P_GETIN, why);
@@ -3980,6 +3982,28 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			left -= len;
 		}
 		Vector2D nose = Nose(v);
+		// a jump ahead: the way drops far (more than a step down) within a run-up of here - a ramp's lip
+		bool jumpAhead = false, airborne = false;
+		if (!LsRaceOff(64))
+		{
+			float run = 0.0f, upTo = 500.0f + Q_max(0.0f, speed) * 0.8f;
+			Vector2D at = o;
+			for (int i = Q_max(1, b.routeAt); i < int(b.route.size()) && run < upTo; i++)
+			{
+				run += (b.route[i - 1].Make2D() - at).Length();
+				at = b.route[i - 1].Make2D();
+				if (b.route[i - 1].z - b.route[i].z > 80.0f)
+				{
+					jumpAhead = run < upTo;
+					break;
+				}
+			}
+			// (and off the ground: nothing under it within a step)
+			TraceResult tr;
+			Vector bottom = v->pev->origin + Vector(0, 0, v->pev->mins.z + 2.0f);
+			UTIL_TraceLine(bottom, bottom - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+			airborne = tr.flFraction >= 1.0f && !tr.fStartSolid && b.vmode == VM_NONE;
+		}
 		Vector2D side(-nose.y, nose.x);	// (to the left)
 		// other vehicles ahead are moving obstacles: round the side of one there's room on, or behind
 		// it at its pace when there's none
@@ -4102,6 +4126,16 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			*buttons |= IN_MOVELEFT;
 		else if (lock < v->m_iTurnAngle)
 			*buttons |= IN_MOVERIGHT;
+		// in the air off a jump: the wheel's no use - held straight, foot down, till it lands
+		if (airborne)
+		{
+			*buttons &= ~(IN_MOVELEFT | IN_MOVERIGHT | IN_BACK);
+			*buttons |= IN_FORWARD;
+			b.progressAt = v->pev->origin;
+			b.progressCheck = now + 1.5f;
+			b.nearSince = now;
+			return true;
+		}
 		// gas: flat out on the straights, eased into a bend (a good driver later and less)
 		float top = Q_max(100.0f, v->m_speed) * (0.78f + 0.22f * b.skill);
 		float bend = Q_fabs(err);
@@ -4132,6 +4166,11 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				pace = Q_min(pace, top * Q_max(0.35f, 1.0f - errFar / (140.0f + 70.0f * b.skill)));
 			}
 		}
+		// (a drop ahead on the way - a kart jump: he_kart-race's ramp lip over the pool, the way on far below and
+		// round a bend once down: lined up and on the gas off the lip, never braked for the bend beyond it. A
+		// worse driver lifts a little - and lands shorter, in the pool all the same)
+		if (jumpAhead && bend < 30.0f)
+			pace = Q_max(pace, Q_max(100.0f, v->m_speed) * (0.8f + 0.2f * b.skill) * b.jumpNerve);
 		// (a run at someone: flat out once lined up)
 		if (b.vmode == VM_RAM && bend < 40.0f)
 			pace = Q_max(pace, Q_max(100.0f, v->m_speed));
