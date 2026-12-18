@@ -1173,9 +1173,8 @@ struct RBot
 	int stuckTimes = 0;			// backed out of going nowhere, without getting anywhere since
 	Vector stuckAt;
 	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
-	int shunMover = -1;			// a vehicle it couldn't get into, or that hung under it on an edge: not that one again
-	float shunUntil = 0.0f;		// ...till then
 	bool hung = false;			// the drive's vehicle won't move either way (hung on a seam or a lip): out
+	float stuckRoam = 0.0f;		// the furthest it has got from stuckAt since (gas or backing): a hung one never gets anywhere
 	float goalBest = 1.0e9f;	// the nearest the drive has got to its goal, and when (no closer in 12 s: out)
 	float goalBestAt = 0.0f;
 	float riderWaitSince = -1.0f;	// stopped for teammates hopping on since then (6 s at most)
@@ -1649,9 +1648,26 @@ static bool Taken(int mi, int me)
 
 // (one it couldn't get into a while ago, or that hung under it: not that one again for a while - omar stood on a kart
 // hung on the ring's lip and timed out getting in five times running, a minute; one in a pit below was tried for ever)
+// (for everyone: a kart tilted on a lip can't be got into by anyone - with one each, two such karts side by side were
+// tried in turn, every 15 s for three minutes)
+static std::vector<float> s_kartShun;
+static int s_kartShunGen = -1;	// (the movers' list it was made for: a new map's starts empty)
+
+static void ShunKart(int mi, float secs)
+{
+	if (mi < 0 || mi >= int(s_movers.size()))
+		return;
+	if (s_kartShunGen != s_moversGen || s_kartShun.size() != s_movers.size())
+	{
+		s_kartShun.assign(s_movers.size(), 0.0f);
+		s_kartShunGen = s_moversGen;
+	}
+	s_kartShun[mi] = gpGlobals->time + secs;
+}
+
 static bool Shunned(int mi, int me)
 {
-	return !LsRaceOff(2048) && s_bot[me].shunMover == mi && gpGlobals->time < s_bot[me].shunUntil;
+	return !LsRaceOff(2048) && s_kartShunGen == s_moversGen && mi >= 0 && mi < int(s_kartShun.size()) && gpGlobals->time < s_kartShun[mi];
 }
 
 // A free vehicle near: the one it stands on, else the nearest no one has (-1 none)
@@ -3505,8 +3521,7 @@ void CCSBot::LsRideTick()
 			s_count.driveFails++;
 			if (v && !(v->m_pDriver && v->m_pDriver != this))
 			{
-				b.shunMover = b.mover;
-				b.shunUntil = now + 60.0f;
+				ShunKart(b.mover, 60.0f);
 			}
 			SetPhase(this, b, P_NONE, "drive: couldn't get in");
 			b.haveGoal = false;
@@ -3627,8 +3642,7 @@ void CCSBot::LsRideTick()
 		{
 			b.hung = false;
 			b.stuckTimes = 0;
-			b.shunMover = b.mover;
-			b.shunUntil = now + 60.0f;
+			ShunKart(b.mover, 60.0f);
 			b.noKartUntil = now + 1.0f;
 			s_count.abandoned++;
 			SetPhase(this, b, P_GETOUT, "drive: hung, out (and another one)");
@@ -4415,6 +4429,8 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			b.progressCheck = now + 1.5f;
 			b.nearSince = now;
 		}
+		if (b.stuckTimes > 0)
+			b.stuckRoam = Q_max(b.stuckRoam, (v->pev->origin - b.stuckAt).Make2D().Length());
 		if (now >= b.progressCheck)
 		{
 			bool stuck = (v->pev->origin - b.progressAt).Make2D().IsLengthLessThan(40.0f) && b.progressCheck > 0.0f && now > b.reverseUntil + 1.0f;
@@ -4431,10 +4447,12 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				{
 					b.stuckTimes = 0;
 					b.stuckAt = v->pev->origin;
+					b.stuckRoam = 0.0f;
 				}
 				b.stuckTimes++;
-				// (three tries, gas and back, and not an inch: hung, not pinned - no other vehicle against it)
-				if (b.stuckTimes >= 3 && (v->pev->origin - b.stuckAt).Make2D().IsLengthLessThan(24.0f) && !LsRaceOff(4096))
+				// (three tries, gas and back, and never 16 units from where it stuck all the while - a nose in a wall backs
+				// off and comes back, a hung one doesn't move at all: hung, not pinned - no other vehicle against it)
+				if (b.stuckTimes >= 3 && b.stuckRoam < 16.0f && !LsRaceOff(4096))
 				{
 					bool touching = false;
 					for (size_t mi = 0; mi < s_movers.size() && !touching; mi++)
