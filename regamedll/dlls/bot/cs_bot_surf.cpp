@@ -700,8 +700,18 @@ static bool FindExit(const Vector &o, float *yaw)
 						break;
 					on++;
 				}
-				float score = d - 40.0f * on;
-				if (on >= 2 && score < best)
+				// (and room either side of where it lands: dropped at a ramp's side edge, it slides off)
+				int sides = 0;
+				for (int side = -1; side <= 1; side += 2)
+				{
+					Vector beside = to + Vector(-dir.y, dir.x, 0.0f) * (side * 64.0f) + dir * 50.0f;
+					TraceResult t3;
+					Player::Trace(beside, beside - Vector(0, 0, 2000.0f), &t3);
+					if (t3.flFraction < 1.0f && !t3.fStartSolid && t3.vecPlaneNormal.z > 0.05f && t3.vecPlaneNormal.z < 0.7f)
+						sides++;
+				}
+				float score = d - 40.0f * on - 60.0f * sides;
+				if (on >= 2 && sides >= 1 && score < best)
 				{
 					best = score;
 					found = true;
@@ -1619,6 +1629,33 @@ void LsSurfStep()
 
 namespace LsSurf
 {
+// How much face there is below o on the ramp n: stepping down it (the way its normal leans), how far
+// before it ends - the edge riders go off. Up to 512
+static float FaceRoom(const Vector &o, const Vector &n)
+{
+	float hl = Q_sqrt(n.x * n.x + n.y * n.y);
+	if (hl < 0.01f)
+		return 512.0f;
+	Vector down(n.x / hl, n.y / hl, 0.0f);
+	for (int k = 1; k <= 16; k++)
+	{
+		Vector at = o + down * (k * 32.0f);
+		TraceResult tr;
+		Player::Trace(at + Vector(0, 0, 16.0f), at - Vector(0, 0, 256.0f + k * 40.0f), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || DotProduct(tr.vecPlaneNormal, n) < 0.9f)
+			return (k - 1) * 32.0f;
+	}
+	return 512.0f;
+}
+
+// The angle down (+) or up (-) a face for riding it with no line: the middle of it - climb when its edge
+// is close, a little down with room, more with plenty (diving on and on takes a rider off the edge)
+static float RideAngle(const Player &p, const Vector &n)
+{
+	float room = FaceRoom(p.o, n);
+	return room < 128.0f ? -12.0f : room < 256.0f ? 4.0f : 15.0f;
+}
+
 // How far a ramp runs from o along a level direction (dx, dy): stepping along it, the ramp face still
 // under the hull (a little lower each step is fine: the ramp's going down that way)
 static float RampRun(const Vector &o, float dx, float dy)
@@ -1654,7 +1691,9 @@ static float SlowRide(const Player &p, const Vector &n)
 	}
 	float ly = Yaw(rx, ry);
 	float d = NormalizeAngle(Yaw(nx, ny) - ly);
-	return ly + (d >= 0.0f ? 1.0f : -1.0f) * 35.0f;
+	// (down it to get going - not when its edge is right there)
+	float dive = FaceRoom(p.o, n) < 160.0f ? 0.0f : 35.0f;
+	return ly + (d >= 0.0f ? 1.0f : -1.0f) * dive;
 }
 } // namespace LsSurf
 
@@ -1895,7 +1934,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	else
 		b.path.clear();
 
-	// no line: ride like gm_botsurf (along a ramp, diving 20), in the air along its velocity
+	// no line: ride along the ramp in the middle of its face (RideAngle), in the air along its velocity
 	if (move < 0)
 		b.why = ramp ? 'R' : 'A';
 	b.move = move;
@@ -1903,7 +1942,7 @@ static bool LsSurfSteer(CBasePlayer *bot, LsSurf::SurfBot &b, float msec, float 
 	if (move >= 0)
 		ApplyMove(me, move, b.lastYaw, &yaw, &fm, &sm);
 	else if (ramp)
-		Act(me, true, n, RIDE, 20.0f, b.lastYaw, &yaw, &fm, &sm);
+		Act(me, true, n, RIDE, RideAngle(me, n), b.lastYaw, &yaw, &fm, &sm);
 	else
 		Act(me, false, n, FREE, 0.0f, b.lastYaw, &yaw, &fm, &sm);
 	b.lastYaw = yaw;
