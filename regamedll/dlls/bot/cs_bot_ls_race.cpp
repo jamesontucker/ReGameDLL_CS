@@ -50,11 +50,31 @@ struct RaceBot
 	float goAt = 0.0f;			// starts moving (a reaction)
 	float thinkAt = 0.0f;
 	float shootUntil = 0.0f;
+	float lostSince = -1.0f;	// below the course with no way back up (a pit) since then
+	float lostFor = 6.0f;		// ...how long till it gives up and starts again (a racer's "kill")
 };
 static RaceBot s_rb[MAX_CLIENTS + 1];
 static int s_finished = 0;
+static int s_pitKills = 0;	// racers that fell where there's no way back and started again (ls_mode race status)
 
 extern cvar_t cv_bot_ls_ride;
+
+// bot_ls_race_off: bits, each a race fix off (0: all on, the default; for A/B tests): 1 the drive's way followed
+// point by point (every drive, not only a race's),
+// 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer,
+// 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too; not the very end's small one),
+// 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead,
+// 64 no kart jumps (a drop ahead on the way driven like any bend, the wheel turned in the air), 128 no easing away from
+// an open edge (lava, a pit), 256 a racer in a pit with no way back stays there, 512 a drive's way runs as close to walls
+// and edges as the nav (a body's width), 1024 a jump's landing not waited for (and backed into),
+// 2048 a vehicle it couldn't get into tried again at once, 4096 a vehicle hung on a seam held to till it counts as wedged,
+// 8192 a racer standing on a kart's body over its seat stays put crouched (no walking to the seat's middle, no sliding in)
+cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
+
+bool LsRaceOff(int bit)
+{
+	return (int(cv_bot_ls_race_off.value) & bit) != 0;
+}
 
 // A new map starts with no race (ServerActivate, before the plugins' plugin_cfg): Racing's plugin turns
 // it on again on a race map. Its "ls_mode race off" from plugin_end is queued, and the queue runs while
@@ -72,6 +92,7 @@ void LsRaceMapStart()
 	s_vehicles = false;
 	s_finishWhy[0] = '\0';
 	s_finished = 0;
+	s_pitKills = 0;
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_rb[i] = RaceBot();
 }
@@ -212,8 +233,15 @@ static void RaceRead()
 	for (size_t i = 0; i < n; i++)
 		if (dist[i] < 1.0e29f && dist[i] > dist[far])
 			far = int(i);
-	// the finish: the trigger furthest along, if it's most of the way
+	// the finish: the trigger furthest along, if it's most of the way. (Not a pickup's: he_kart-race's item box
+	// trigger, 32 units across, sat on an area's middle three quarters of the way along and was raced to as the
+	// finish - two more stretches of the track after it. A finish is a line across the way: an area under it
+	// counts, not only one whose middle is in it)
+	// And any trigger at the very end of the way (19/20 of it or more), however small: he_kart-race's real
+	// finish is an 80-unit pad past the lower course, end_scene's trigger
+	bool oldFin = LsRaceOff(8);
 	int fin = far;
+	Vector finLo(0, 0, 0), finHi(0, 0, 0);
 	Q_strlcpy(s_finishWhy, "the furthest the nav goes");
 	float bestTrig = -1.0f;
 	const char *trigs[] = { "trigger_multiple", "trigger_once" };
@@ -223,17 +251,33 @@ static void RaceRead()
 		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
 		{
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
+			bool small = !oldFin && Q_max(hi.x - lo.x, hi.y - lo.y) < 96.0f;
 			for (size_t i = 0; i < n; i++)
 			{
 				const Vector *c = areas[i]->GetCenter();
-				if (c->x < lo.x || c->x > hi.x || c->y < lo.y || c->y > hi.y || c->z + 40.0f < lo.z || c->z > hi.z + 20.0f || dist[i] > 1.0e29f)
+				if (dist[i] > 1.0e29f || c->z + 40.0f < lo.z || c->z > hi.z + 20.0f)
+					continue;
+				if (oldFin)
+				{
+					if (c->x < lo.x || c->x > hi.x || c->y < lo.y || c->y > hi.y)
+						continue;
+				}
+				else
+				{
+					const Extent *e = areas[i]->GetExtent();
+					if (e->hi.x < lo.x || e->lo.x > hi.x || e->hi.y < lo.y || e->lo.y > hi.y)
+						continue;
+				}
+				if (small && dist[i] < 0.95f * dist[far])
 					continue;
 				if (dist[i] > bestTrig)
 				{
 					bestTrig = dist[i];
-					if (dist[i] >= 0.6f * dist[far])
+					if (dist[i] >= (oldFin ? 0.6f : 0.75f) * dist[far])
 					{
 						fin = int(i);
+						finLo = lo;
+						finHi = hi;
 						Q_snprintf(s_finishWhy, sizeof(s_finishWhy), "a %s at the end", cls);
 					}
 				}
@@ -280,6 +324,16 @@ static void RaceRead()
 	{
 		Vector a = *areas[way[k - 1]]->GetCenter(), b = *areas[way[k]]->GetCenter();
 		run += (b - a).Length();
+		// (no checkpoint where a jump lands: a kart flies far past the foot of the lip, over it too high to count, and
+		// was sent back for it - the next one a stretch on from the drop)
+		Vector lip, land;
+		areas[way[k - 1]]->GetClosestPointOnArea(&b, &lip);
+		areas[way[k]]->GetClosestPointOnArea(&lip, &land);
+		if (lip.z - land.z > 150.0f && (lip - land).Make2D().IsLengthLessThan(64.0f) && k + 1 < way.size() && !LsRaceOff(64))
+		{
+			run = 0.0f;
+			continue;
+		}
 		if (run >= step || k + 1 == way.size())
 		{
 			RaceCp cp;
@@ -287,6 +341,13 @@ static void RaceRead()
 			// (the area's width counts: a wide road's checkpoint is wider)
 			const Extent *e = areas[way[k]]->GetExtent();
 			cp.r = Q_max(reach, 0.5f * Q_min(e->SizeX(), e->SizeY()));
+			// (the finish of a one-way course on a trigger: in it, not near it - a pad behind doors that shut once
+			// someone's in is won by getting in, not by driving up to the doors)
+			if (k + 1 == way.size() && !s_loop && finHi.x > finLo.x && Q_max(finHi.x - finLo.x, finHi.y - finLo.y) < 96.0f && !LsRaceOff(8))
+			{
+				cp.at = Vector((finLo.x + finHi.x) * 0.5f, (finLo.y + finHi.y) * 0.5f, b.z);
+				cp.r = Q_max(48.0f, 0.5f * Q_min(finHi.x - finLo.x, finHi.y - finLo.y) + 24.0f);
+			}
 			s_cps.push_back(cp);
 			run = 0.0f;
 		}
@@ -341,6 +402,33 @@ bool CCSBot::LsRaceTick()
 	}
 	if (now < r.goAt || IsOnLadder())
 		return true;
+	// fallen where there's no way back to the course - a pit beside he_kart-race's lower track, no nav anywhere at its
+	// level: a racer types kill and starts again from the start (the checkpoints got through stand), after a few seconds
+	// of looking for a way out. (Stuck there, they sat out the rest of the race)
+	if (!LsRaceOff(256) && now >= r.thinkAt)
+	{
+		Vector at = pev->origin;
+		CNavArea *under = TheNavAreaGrid.GetNavArea(&at, 120.0f);
+		CNavArea *nearest = under ? under : TheNavAreaGrid.GetNearestNavArea(&at, false);
+		// (below the nearest of the nav: a racer waiting up in a spawn tower, or on a trapdoor the nav has no area on, isn't lost)
+		bool lost = !under && nearest && nearest->GetCenter()->z > at.z + 90.0f;
+		if (!lost)
+			r.lostSince = -1.0f;
+		else if (r.lostSince < 0.0f)
+		{
+			r.lostSince = now;
+			r.lostFor = RANDOM_FLOAT(4.0f, 9.0f);
+		}
+		else if (now - r.lostSince > r.lostFor && (pev->flags & FL_ONGROUND))
+		{
+			r.lostSince = -1.0f;
+			s_pitKills++;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_mode race: %.1f %s fell where there's no way back (%.0f %.0f %.0f): kill, from the start again\n", now, STRING(pev->netname), at.x, at.y, at.z);
+			ClientKill(edict());
+			return true;
+		}
+	}
 	// through the next one (and any it skipped past, nearer the one after)
 	int n = int(s_cps.size());
 	if (!r.done)
@@ -433,8 +521,8 @@ void LsRaceCommand()
 	}
 	if (FStrEq(what, "status"))
 	{
-		CONSOLE_ECHO("ls_mode race: %s, %s course, %.0f units, %d checkpoints, %d laps, the finish %s, %d finished this round\n", s_raceOn ? "on" : "off",
-			s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), RaceLaps(), s_finishWhy, s_finished);
+		CONSOLE_ECHO("ls_mode race: %s, %s course, %.0f units, %d checkpoints, %d laps, the finish %s, %d finished this round, %d started again from a pit (map)\n", s_raceOn ? "on" : "off",
+			s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), RaceLaps(), s_finishWhy, s_finished, s_pitKills);
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);

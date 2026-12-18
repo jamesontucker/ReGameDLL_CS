@@ -2622,6 +2622,7 @@ bool LsDriving(CCSBot *me);
 // Loner-Strike racing (bot/cs_bot_ls_race.cpp)
 bool LsRaceOn();
 bool LsRaceLetsBe();
+bool LsRaceOff(int bit);	// bot_ls_race_off: a race fix turned off (A/B tests)
 void LsRaceCommand();
 bool LsSightReady();
 bool LsSees(const CNavArea *a, const CNavArea *b);	// someone in one area could see into the other
