@@ -118,9 +118,12 @@ static void LsCarriers(std::vector<LsCarry> &out)
 	for (int k = 0; k < 4; k++)
 		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, fixed[k])) != nullptr;)
 			LsCarryAdd(out, pEnt->pev->absmin, pEnt->pev->absmax, fixedKind[k]);
+	// (a crusher carries nobody: ze_mario_tower_lg's 'trampa_mario', a func_door with dmg 9999, stood beside learned links 760 up)
 	for (const char *cls : { "func_door", "func_plat", "func_platrot" })
 		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
 		{
+			if (pEnt->pev->dmg >= 100.0f)
+				continue;
 			CBaseToggle *pT = static_cast<CBaseToggle *>(pEnt);
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax;
 			for (const Vector &at : { pT->m_vecPosition1, pT->m_vecPosition2 })
@@ -131,10 +134,13 @@ static void LsCarriers(std::vector<LsCarry> &out)
 			LsCarryAdd(out, lo, hi, 3);
 		}
 	for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, "func_door_rotating")) != nullptr;)
-		LsCarryAdd(out, pEnt->pev->absmin, pEnt->pev->absmax, 3);
+		if (pEnt->pev->dmg < 100.0f)
+			LsCarryAdd(out, pEnt->pev->absmin, pEnt->pev->absmax, 3);
 	for (const char *cls : { "func_train", "func_tracktrain" })
 		for (CBaseEntity *pEnt = nullptr; (pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr;)
 		{
+			if (pEnt->pev->dmg >= 100.0f)
+				continue;
 			Vector lo = pEnt->pev->absmin, hi = pEnt->pev->absmax, size = hi - lo;
 			const char *next = FStringNull(pEnt->pev->target) ? nullptr : STRING(pEnt->pev->target);
 			edict_t *pFirst = nullptr;
