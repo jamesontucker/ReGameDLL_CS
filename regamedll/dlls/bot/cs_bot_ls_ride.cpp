@@ -1173,6 +1173,9 @@ struct RBot
 	int stuckTimes = 0;			// backed out of going nowhere, without getting anywhere since
 	Vector stuckAt;
 	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
+	int shunMover = -1;			// a vehicle it couldn't get into, or that hung under it on an edge: not that one again
+	float shunUntil = 0.0f;		// ...till then
+	bool hung = false;			// the drive's vehicle won't move either way (hung on a seam or a lip): out
 	float goalBest = 1.0e9f;	// the nearest the drive has got to its goal, and when (no closer in 12 s: out)
 	float goalBestAt = 0.0f;
 	float riderWaitSince = -1.0f;	// stopped for teammates hopping on since then (6 s at most)
@@ -1644,12 +1647,19 @@ static bool Taken(int mi, int me)
 	return false;
 }
 
+// (one it couldn't get into a while ago, or that hung under it: not that one again for a while - omar stood on a kart
+// hung on the ring's lip and timed out getting in five times running, a minute; one in a pit below was tried for ever)
+static bool Shunned(int mi, int me)
+{
+	return !LsRaceOff(2048) && s_bot[me].shunMover == mi && gpGlobals->time < s_bot[me].shunUntil;
+}
+
 // A free vehicle near: the one it stands on, else the nearest no one has (-1 none)
 static int FreeVehicle(CBasePlayer *p, float within)
 {
 	int me = p->entindex();
 	int under = MoverUnder(p);
-	if (under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me))
+	if (under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me) && !Shunned(under, me))
 		return under;
 	int best = -1;
 	float bestD = within;
@@ -1657,7 +1667,7 @@ static int FreeVehicle(CBasePlayer *p, float within)
 	{
 		const Mover &m = s_movers[i];
 		CBaseEntity *pe = m.ent;
-		if (m.kind != K_VEHICLE || !pe || Taken(int(i), me))
+		if (m.kind != K_VEHICLE || !pe || Taken(int(i), me) || Shunned(int(i), me))
 			continue;
 		float d = (pe->pev->origin - p->pev->origin).Length();
 		// (one far above or below - a kart map's drop still to come: not yet)
@@ -2660,7 +2670,7 @@ void CCSBot::LsRideTick()
 		if (b.haveGoal || cv_bot_ls_drive.value > 0.0f)
 		{
 			int under = MoverUnder(this);
-			bool inKart = under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me);
+			bool inKart = under >= 0 && s_movers[under].kind == K_VEHICLE && !Taken(under, me) && !Shunned(under, me);
 			int vi = -1;
 			if (b.haveGoal && now >= b.noKartUntil)
 				vi = inKart ? under : FreeVehicle(this, 700.0f);
@@ -3493,6 +3503,11 @@ void CCSBot::LsRideTick()
 					int(on), int(v->OnControls(pev)), int(over), zOver, int((pev->flags & FL_DUCKING) != 0));
 			}
 			s_count.driveFails++;
+			if (v && !(v->m_pDriver && v->m_pDriver != this))
+			{
+				b.shunMover = b.mover;
+				b.shunUntil = now + 60.0f;
+			}
 			SetPhase(this, b, P_NONE, "drive: couldn't get in");
 			b.haveGoal = false;
 			b.noDriveUntil = now + 20.0f;
@@ -3606,6 +3621,19 @@ void CCSBot::LsRideTick()
 		// (a fight's call: out to fight, a run at someone, away)
 		if (VcDrive(this, b, v, now))
 			break;
+		// (hung on a seam or a lip - a trapdoor's edge, the ring lane's lip: neither gas nor backing moves it - out now, and
+		// into another kart, not this one)
+		if (b.hung)
+		{
+			b.hung = false;
+			b.stuckTimes = 0;
+			b.shunMover = b.mover;
+			b.shunUntil = now + 60.0f;
+			b.noKartUntil = now + 1.0f;
+			s_count.abandoned++;
+			SetPhase(this, b, P_GETOUT, "drive: hung, out (and another one)");
+			break;
+		}
 		// (wedged: backing out over and over without getting anywhere - out, on foot for a while)
 		if (b.stuckTimes >= 8)
 		{
@@ -4405,6 +4433,17 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					b.stuckAt = v->pev->origin;
 				}
 				b.stuckTimes++;
+				// (three tries, gas and back, and not an inch: hung, not pinned - no other vehicle against it)
+				if (b.stuckTimes >= 3 && (v->pev->origin - b.stuckAt).Make2D().IsLengthLessThan(24.0f) && !LsRaceOff(4096))
+				{
+					bool touching = false;
+					for (size_t mi = 0; mi < s_movers.size() && !touching; mi++)
+					{
+						CFuncVehicle *pe = VehOf(s_movers[mi]);
+						touching = int(mi) != b.mover && pe && (pe->pev->origin - v->pev->origin).Make2D().IsLengthLessThan(v->m_length + 40.0f);
+					}
+					b.hung = !touching;
+				}
 			}
 		}
 		// (the way on right behind and barely moving: round on full lock - backing up if there's no room
@@ -5154,6 +5193,7 @@ void LsRideMapStart()
 	s_switches.clear();	// (handles to the last map's entities: a new map's edicts can match one - same slot, same serial)
 	s_guns.clear();
 	s_clear.clear();
+
 	s_room.clear();
 	for (Hot &h : s_hot)
 		h = Hot();		// (times from the last map: the clock starts over)

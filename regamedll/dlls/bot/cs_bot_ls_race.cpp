@@ -66,7 +66,8 @@ extern cvar_t cv_bot_ls_ride;
 // 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead,
 // 64 no kart jumps (a drop ahead on the way driven like any bend, the wheel turned in the air), 128 no easing away from
 // an open edge (lava, a pit), 256 a racer in a pit with no way back stays there, 512 a drive's way runs as close to walls
-// and edges as the nav (a body's width), 1024 a jump's landing not waited for (and backed into)
+// and edges as the nav (a body's width), 1024 a jump's landing not waited for (and backed into),
+// 2048 a vehicle it couldn't get into tried again at once, 4096 a vehicle hung on a seam held to till it counts as wedged
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
