@@ -60,7 +60,7 @@ extern cvar_t cv_bot_ls_ride;
 // point by point (every drive, not only a race's),
 // 2 someone at the wheel of another vehicle taken for a teammate on foot (held still beside it), 4 a pinned drive backs no longer,
 // 8 the finish any trigger with an area's middle in it 60% of the way along (a pickup's too),
-// 16 a drive turns into a wall right beside it (a start grid's stall)
+// 16 a drive turns into a wall right beside it (a start grid's stall), 32 no easing away from a wall closing in ahead
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
