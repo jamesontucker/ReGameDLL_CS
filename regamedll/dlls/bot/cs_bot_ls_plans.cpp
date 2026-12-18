@@ -1963,6 +1963,37 @@ void P::Reserve(int team)
 	}
 }
 
+// Where one sent on mid-round (a finish, a switch) joins its group's way, and what that way costs from where it
+// stands: the stop from which the rest of the way is shortest (to it, then on along the stops), not stop 1 by rote.
+// Stop 1 sent a spread's players back toward their spawn exit before the finish: on cpl_fire the spread's finishes
+// were dropped at their deadline on that walk back (76-88% of those rounds ran out the clock). A stop is passed
+// over only when that saves 150 units, so a wait or a throw on the way in is still kept.
+static int JoinStop(const P::Group &g, const Vector &from, float *cost)
+{
+	int n = (int)g.stops.size();
+	if (n < 2)
+	{
+		*cost = n ? float((g.stops[0].at - from).Length2D()) : 0.0f;
+		return 0;
+	}
+	std::vector<float> rest(n, 0.0f);
+	for (int k = n - 2; k >= 1; k--)
+		rest[k] = rest[k + 1] + float((g.stops[k + 1].at - g.stops[k].at).Length2D());
+	int best = 1;
+	float bestCost = float((g.stops[1].at - from).Length2D()) + rest[1];
+	for (int k = 2; k < n; k++)
+	{
+		float c = float((g.stops[k].at - from).Length2D()) + rest[k];
+		if (c < bestCost - 150.0f)
+		{
+			bestCost = c;
+			best = k;
+		}
+	}
+	*cost = bestCost;
+	return best;
+}
+
 void P::Assign(int team, bool midRound)
 {
 	Side &s = s_side[Slot(team)];
@@ -2227,8 +2258,12 @@ void P::Assign(int team, bool midRound)
 			{
 				if (room[g] <= 0)
 					continue;
-				const Stop &to = gs[g].stops[gs[g].stops.size() > 1 && midRound ? 1 : 0];
-				float d = float((to.at - bots[i]->pev->origin).Length2D());
+				// (mid-round: what the rest of the group's way costs from here)
+				float d;
+				if (midRound)
+					JoinStop(gs[g], bots[i]->pev->origin, &d);
+				else
+					d = float((gs[g].stops[0].at - bots[i]->pev->origin).Length2D());
 				if (d < bd)
 				{
 					bd = d;
@@ -2296,7 +2331,8 @@ void P::Assign(int team, bool midRound)
 			b.phase = PH_GO;
 			b.group = g;
 			b.slot = (int)k;
-			b.stop = gs[g].stops.size() > 1 ? 1 : 0;
+			float cost;
+			b.stop = midRound ? JoinStop(gs[g], me->pev->origin, &cost) : gs[g].stops.size() > 1 ? 1 : 0;
 			b.dest = Spread(gs[g].stops[b.stop].at, b.slot);
 			b.startAt = now + late[g] + behind + (k == 0 ? 0.0f : RANDOM_FLOAT(0.15f, 0.45f) * float(Q_min((int)k, 4)));
 			who += (k ? "," : "") + std::string(STRING(me->pev->netname));
@@ -2796,7 +2832,17 @@ bool P::Post(int team)
 		Bot *b = Of(bots[i]);
 		if (!b || b->phase == PH_OUT || s.plan.groups[b->group].post.empty())
 			continue;
-		const Stop &p = s.plan.groups[b->group].post[(size_t)b->slot % s.plan.groups[b->group].post.size()];
+		// (CTs: only the group's posts on the planted site's side - the site nearest the post is the one the bomb is at;
+		// a group with none goes straight to the retake. Each group used to walk to its own posts whichever site the
+		// bomb was at: B's anchors went to B with the bomb at A, and on piranesi and russka the CT books lost 83-94% of
+		// the planted rounds against 56-69% for plain CTs. The site not known: no posts)
+		std::vector<const Stop *> mine;
+		for (const Stop &q : s.plan.groups[b->group].post)
+			if (team != CT || (s_planted >= 0 && NearSite(q.at, 1e9f) == s_planted))
+				mine.push_back(&q);
+		if (mine.empty())
+			continue;
+		const Stop &p = *mine[(size_t)b->slot % mine.size()];
 		if ((p.at - bots[i]->pev->origin).IsLengthGreaterThan(team == CT ? 2600.0f : 2000.0f))
 			continue;
 		// (each spot a group of its own; more than four: shared)
