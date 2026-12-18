@@ -1118,6 +1118,7 @@ public:
 	float LsSkill() const;
 	float LsUtility() const;						// how well it uses grenades: the rating the app sent (ls_bot utility), else LsSkill
 	bool LsUtilityRated() const;					// the app sent one (Career): in a match it still shows (LsMatch evens out the rest)
+	float LsNadeHand();								// how far off its grenades go, 0 (where it meant) - 1 (a dozen degrees): cs_bot_ls_nades.cpp
 	void LsSetUtility(float u) { m_lsUtility = u; }
 	float LsExecPatience();
 	CCSBot *LsBombFetcher();						// the one T bot that goes for a dropped bomb now							// seconds it waits at an execute's stage before calling the go							// the profile's skill, leaned toward who the bot is

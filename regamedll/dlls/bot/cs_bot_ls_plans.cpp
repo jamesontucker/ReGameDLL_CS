@@ -4459,8 +4459,7 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	b->svUnsafe = false;
 	b->letGo = false;
 	// (how well it throws: its hand is off by this much, the same way as any of its grenades)
-	float bad = Q_min(1.0f, (1.0f - skill) * (1.2f - me->LsTrait(42)));
-	bad = bad * bad * (LsMatch() ? 0.5f : 1.0f);
+	float bad = me->LsNadeHand();
 	// (a plan it hasn't practised: further off; one it knows by heart: a little closer)
 	{
 		float k = Knows(me, s.plan.name);

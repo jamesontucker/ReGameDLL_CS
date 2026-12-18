@@ -93,6 +93,18 @@ bool CCSBot::LsNadeDumper()
 	return (skill < 0.45f && LsTrait(40) < 0.75f) || (skill < 0.6f && LsTrait(40) < 0.15f);
 }
 
+// How far off its hand sends a grenade (0 where it meant, 1 a dozen degrees on its own throws, half
+// that on a plan's): the better players and the ones who like grenades land them, a match halves it.
+// A rated one (Career's Utility) by its rating, match or not - it's what the person signed it for:
+// 10 is several degrees off, 50 a couple, 90 on the spot
+float CCSBot::LsNadeHand()
+{
+	if (LsUtilityRated())
+		return Q_min(1.0f, powf(1.0f - LsUtility(), 1.5f) * (1.3f - 0.6f * LsTrait(42)));
+	float bad = Q_min(1.0f, (1.0f - LsSkill()) * (1.2f - LsTrait(42)));
+	return bad * bad * (LsMatch() ? 0.5f : 1.0f);
+}
+
 // How much it uses its grenades well: its utility (skill when not rated) and its own taste for
 // them, everyone in a match (a rated one there by its rating, all good ones about as much)
 float CCSBot::LsNadeUse()
@@ -457,8 +469,7 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 	// they meant; a bad thrower's is off by up to a dozen degrees - short, long, wide, now and
 	// then into a teammate's face)
 	{
-		float bad = Q_min(1.0f, (1.0f - LsUtility()) * (1.2f - LsTrait(42)));
-		bad = bad * bad * (LsMatch() ? 0.5f : 1.0f);
+		float bad = LsNadeHand();
 		m_lsNadeAng.y += RANDOM_FLOAT(-12.0f, 12.0f) * bad;
 		m_lsNadeAng.x += RANDOM_FLOAT(-8.0f, 8.0f) * bad;
 	}
