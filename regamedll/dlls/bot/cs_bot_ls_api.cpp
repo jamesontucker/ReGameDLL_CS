@@ -545,11 +545,10 @@ bool LsDirectKeyValue(KeyValueData *pkvd)
 		return Refuse(pkvd, "empty command");
 
 	const char *name = s_tokens[0];
-	static const char *const BOT_CMDS[] = { "ls_bot", "ls_plan", "ls_mode", "ls_weapon", "ls_dr", "ls_drace", "ls_air", "ls_ride", "ls_io", "ls_sj", "ls_mark", "ls_light" };
+	// (the bot manager's commands come from its one list, g_LsBotCommands: a command the brain registers is a
+	// command ls_cmd takes. "not a brain command" is what ls_cmd.inc looks for to queue it instead.)
 	void (*run)() = nullptr;
-	bool botCmd = false;
-	for (const char *b : BOT_CMDS)
-		botCmd = botCmd || !Q_stricmp(name, b);
+	const bool botCmd = LsFindBotCommand(name) != nullptr;
 	if (!Q_stricmp(name, "ls_creature"))
 		run = LsCreature_f;
 	else if (!Q_stricmp(name, "ls_veh"))

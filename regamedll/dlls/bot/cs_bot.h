@@ -2751,6 +2751,10 @@ void LsTSitePlanted(CBaseEntity *pPlanter);
 void LsCtSiteHeat(int zone, float amount);		// Ts seen at that site (bot_ls_site_memory: the CTs read it too)
 float LsCtSiteRead(const CCSBot *me, int zone);	// ...how much this CT leans to holding it
 CBasePlayerItem *LsStuntLockItemOf(CBasePlayer *pPlayer);	// the gun a bot is locked to (nullptr none)
+struct LsBotCommand { const char *name; void (*run)(); };	// one of the brain's own console commands
+extern const LsBotCommand g_LsBotCommands[];				// ...all of them, ONE list (cs_bot_manager.cpp): registered,
+extern const int g_LsBotCommandCount;						// run and taken by ls_cmd from it
+const LsBotCommand *LsFindBotCommand(const char *name);		// nullptr: not one of them
 bool LsDirectKeyValue(KeyValueData *pkvd);					// ls_cmd: one brain command run now, not through the command queue
 void LsApiMapStart();									// a new map: every override gone
 bool LsApiCommand();									// ls_bot <index> enemy / ignore / freeze ...: true when it was one
