@@ -91,7 +91,7 @@ cvar_t cv_ls_sites          = { "ls_sites", "", 0, 0.0f, nullptr };
 const char LS_PEEK[] = "Loner-Strike: peek";
 const char LS_STEP_OUT[] = "Loner-Strike: stepping out";
 
-extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land;	// bot/cs_bot_surf.cpp
+extern cvar_t cv_bot_ls_surf, cv_bot_ls_surf_land, cv_bot_ls_surf_build;	// bot/cs_bot_surf.cpp
 extern cvar_t cv_ls_mode_ver;	// bot/cs_bot_ls_modes.cpp
 extern cvar_t cv_bot_ls_airmove, cv_bot_ls_airmove_hop;	// bot/cs_bot_ls_airmove.cpp
 extern cvar_t cv_bot_ls_deathrun, cv_bot_ls_nav_course, cv_bot_ls_drtest, cv_bot_ls_drtest2, cv_bot_ls_drwatch, cv_bot_ls_drframes, cv_bot_ls_drtest3, cv_bot_ls_dr_linkms, cv_bot_ls_dr_linkms_wait, cv_bot_ls_drcmd;	// bot/cs_bot_ls_deathrun.cpp
@@ -163,6 +163,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_hns_ledge);
 	CVAR_REGISTER(&cv_bot_ls_surf);
 	CVAR_REGISTER(&cv_bot_ls_surf_land);
+	CVAR_REGISTER(&cv_bot_ls_surf_build);
 	CVAR_REGISTER(&cv_bot_ls_own_memory);
 	CVAR_REGISTER(&cv_bot_ls_routes);
 	CVAR_REGISTER(&cv_bot_ls_lines);
