@@ -296,6 +296,42 @@ void CCSBotManager::ServerActivate()
 	TheBotPhrases->OnMapChange();
 }
 
+// Loner-Strike: the brain's own console commands, ONE list. They're registered from it (AddServerCommands), run
+// from it (ServerCommand) and the ls_cmd channel takes exactly these (LsDirectKeyValue, cs_bot_ls_api.cpp). Each
+// used to be written three times; the ls_cmd copy missed ls_prac, so all of Practice's brain calls from
+// gm_practice (rethrow, back, place, plant, ev...) were turned down as "not a brain command" (2026-12-18).
+void LsDraceCommand();
+const LsBotCommand g_LsBotCommands[] =
+{
+	{ "ls_bot",		Bot_LsServerCommand },	// cs_bot_ls.cpp
+	{ "ls_plan",	Bot_LsPlanCommand },	// cs_bot_ls_plans.cpp
+	{ "ls_prac",	LsPracCommand },		// practice (cs_bot_ls_prac.cpp)
+	{ "ls_dr",		LsDrCommand },			// what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
+	{ "ls_drace",	LsDraceCommand },		// what the brain knows of a Death Race map (cs_bot_ls_deathrun.cpp, cs_bot_ls_deathrace.cpp)
+	{ "ls_air",		LsAirCommand },			// air movement's test bench (cs_bot_ls_airmove.cpp)
+	{ "ls_ride",	LsRideCommand },		// trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
+	{ "ls_io",		LsIoCommand },			// what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
+	{ "ls_mode",	Bot_LsModeCommand },	// game modes tell the bots (cs_bot_ls_modes.cpp)
+	{ "ls_weapon",	LsWeaponCommand },		// custom weapons (cs_bot_ls_weapons.cpp)
+	{ "ls_sj",		LsSjCommand },			// what the brain knows of a SoccerJam pitch (cs_bot_ls_soccer.cpp)
+	{ "ls_mark",	LsTraceMark },			// a moment flagged in the trace (cs_bot_ls.cpp)
+	{ "ls_light",	LsLightCommand },		// how lit a spot is (cs_bot_ls_light.cpp)
+};
+const int g_LsBotCommandCount = ARRAYSIZE(g_LsBotCommands);
+
+const LsBotCommand *LsFindBotCommand(const char *name)
+{
+	if (!name)
+		return nullptr;
+	// (the engine finds a console command whatever its case; so does this)
+	for (const LsBotCommand &ls : g_LsBotCommands)
+	{
+		if (!Q_stricmp(name, ls.name))
+			return &ls;
+	}
+	return nullptr;
+}
+
 void CCSBotManager::AddServerCommand(const char *cmd)
 {
 	ADD_SERVER_COMMAND((char *)cmd, Bot_ServerCommand);
@@ -319,19 +355,8 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_add_ct");
 	AddServerCommand("bot_kill");
 	AddServerCommand("bot_kick");
-	AddServerCommand("ls_bot");	// Loner-Strike (cs_bot_ls.cpp)
-	AddServerCommand("ls_plan");	// Loner-Strike (cs_bot_ls_plans.cpp)
-	AddServerCommand("ls_prac");	// Loner-Strike: practice (cs_bot_ls_prac.cpp)
-	AddServerCommand("ls_dr");	// Loner-Strike: what the brain knows of a deathrun course (cs_bot_ls_deathrun.cpp)
-	AddServerCommand("ls_drace");	// Loner-Strike: what the brain knows of a Death Race map (cs_bot_ls_deathrun.cpp, cs_bot_ls_deathrace.cpp)
-	AddServerCommand("ls_air");	// Loner-Strike: air movement's test bench (cs_bot_ls_airmove.cpp)
-	AddServerCommand("ls_ride");	// Loner-Strike: trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
-	AddServerCommand("ls_io");	// Loner-Strike: what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
-	AddServerCommand("ls_mode");	// Loner-Strike: game modes tell the bots (cs_bot_ls_modes.cpp)
-	AddServerCommand("ls_weapon");	// Loner-Strike: custom weapons (cs_bot_ls_weapons.cpp)
-	AddServerCommand("ls_sj");	// Loner-Strike: what the brain knows of a SoccerJam pitch (cs_bot_ls_soccer.cpp)
-	AddServerCommand("ls_mark");
-	AddServerCommand("ls_light");	// Loner-Strike: how lit a spot is (cs_bot_ls_light.cpp)	// Loner-Strike: a moment flagged in the trace
+	for (const LsBotCommand &ls : g_LsBotCommands)
+		AddServerCommand(ls.name);	// Loner-Strike: the brain's own commands (the list above AddServerCommand)
 	AddServerCommand("bot_knives_only");
 	AddServerCommand("bot_pistols_only");
 	AddServerCommand("bot_snipers_only");
@@ -434,6 +459,13 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 
 	char buffer[400];
 	const char *msg = CMD_ARGV(1);
+
+	// Loner-Strike: the brain's own commands (g_LsBotCommands)
+	if (const LsBotCommand *ls = LsFindBotCommand(pcmd))
+	{
+		ls->run();
+		return;
+	}
 
 	if (FStrEq(pcmd, "bot_about"))
 	{
@@ -786,59 +818,6 @@ void CCSBotManager::ServerCommand(const char *pcmd)
 				}
 			}
 		}
-	}
-	else if (FStrEq(pcmd, "ls_bot"))
-	{
-		Bot_LsServerCommand();
-	}
-	else if (FStrEq(pcmd, "ls_plan"))
-	{
-		Bot_LsPlanCommand();
-	}
-	else if (FStrEq(pcmd, "ls_prac"))
-	{
-		LsPracCommand();
-	}
-	else if (FStrEq(pcmd, "ls_mode"))
-	{
-		Bot_LsModeCommand();
-	}
-	else if (FStrEq(pcmd, "ls_weapon"))
-	{
-		LsWeaponCommand();
-	}
-	else if (FStrEq(pcmd, "ls_dr"))
-	{
-		LsDrCommand();
-	}
-	else if (FStrEq(pcmd, "ls_drace"))
-	{
-		void LsDraceCommand();
-		LsDraceCommand();
-	}
-	else if (FStrEq(pcmd, "ls_air"))
-	{
-		LsAirCommand();
-	}
-	else if (FStrEq(pcmd, "ls_io"))
-	{
-		LsIoCommand();
-	}
-	else if (FStrEq(pcmd, "ls_ride"))
-	{
-		LsRideCommand();
-	}
-	else if (FStrEq(pcmd, "ls_sj"))
-	{
-		LsSjCommand();
-	}
-	else if (FStrEq(pcmd, "ls_mark"))
-	{
-		LsTraceMark();
-	}
-	else if (FStrEq(pcmd, "ls_light"))
-	{
-		LsLightCommand();
 	}
 	else if (FStrEq(pcmd, "bot_memory_usage"))
 	{
