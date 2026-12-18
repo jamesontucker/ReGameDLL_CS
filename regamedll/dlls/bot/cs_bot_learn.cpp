@@ -256,8 +256,8 @@ static const char *LsNavLinkKind(const CNavArea *A, const CNavArea *B, const std
 	if (rise <= LsNavLinkRise)
 		return nullptr;
 	for (const LsCarry &c : carry)
-		if (c.kind == 0 && (LsCarryTouches(A, c, 40.0f, 80.0f) || LsCarryTouches(B, c, 40.0f, 80.0f))
-			&& c.lo.z <= LsCornerZ(A, true) + 110.0f && c.hi.z >= LsCornerZ(B, false) - 64.0f)	// (one that spans the climb: its foot in reach over the near floor - a standing hull is 72 tall, and a jump - its top by the far one)
+		if (c.kind == 0 && LsCarryTouches(A, c, 40.0f, 80.0f)
+			&& c.lo.z <= LsCornerZ(A, true) + 110.0f && c.hi.z >= LsCornerZ(B, false) - 64.0f)	// (by the near area, where you get on - jail_rehab's floor under its cage wall, 200 off the cage ladder, was linked up to the cage - and spanning the climb: its foot in reach over the near floor - a standing hull is 72 tall, and a jump - its top by the far one)
 			return s_lsCarryName[0];
 	for (const LsCarry &c : carry)
 		if ((c.kind == 1 || c.kind == 2) && LsCarryTouches(A, c, 24.0f, 80.0f))
