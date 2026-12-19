@@ -4276,7 +4276,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			if (tr.flFraction >= 1.0f)
 				target = target + side * (dir * half * 1.2f);
 			else
-				behindPace = Q_min(behindPace, its + 40.0f * b.skill);
+				// (at its pace, but never backwards after one backing up: in a start room's pile-up, karts behind a backing
+				// one backed with it into the wall behind and gave up their karts there)
+				behindPace = Q_min(behindPace, (LsRaceOff(16384) ? its : Q_max(0.0f, its)) + 40.0f * b.skill);
 		}
 		// people of its own on foot ahead: round them, or slow behind them (never run them down). (One at the wheel
 		// of another vehicle is that vehicle, above: taken for someone on foot, a teammate's kart beside it at a
