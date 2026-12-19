@@ -240,7 +240,7 @@ bool CCSBot::LsNwPlan(const Vector &target, Vector *aim, Vector *burst, float *e
 {
 	Vector eye = GetEyePosition();
 	float yaw0 = float(atan2f(target.y - eye.y, target.x - eye.x) * (180.0f / 3.14159265f));
-	float skill = LsSkill();
+	float skill = LsUtility();
 	static const float yaws[] = { 0.0f, -12.0f, 12.0f, -25.0f, 25.0f, -40.0f, 40.0f };
 	int nYaw = skill < 0.35f ? 1 : skill < 0.65f ? 5 : 7;
 	float best = 1e9f;
@@ -302,7 +302,7 @@ static Vector LsNwTarget(CCSBot *me, CBasePlayer *p, bool *glass)
 		}
 		return feet;
 	}
-	float skill = me->LsSkill();
+	float skill = me->LsUtility();
 	// (the lead: most of the fuse for a good player, a little for a newer one; nobody runs in a
 	// straight line that long, so never all of it)
 	float lead = LS_NW_FUSE * (0.15f + 0.6f * skill) * (0.8f + 0.4f * me->LsTrait(0x4e01));
@@ -334,7 +334,7 @@ bool CCSBot::LsNwThrowAt(CBasePlayer *pThreat)
 	Vector aim, burst;
 	float err;
 	bool ok = LsNwPlan(target, &aim, &burst, &err);
-	float skill = LsSkill();
+	float skill = LsUtility();
 	// (good enough now, or it's waited as long as it will; glass has room - the whole pane breaks)
 	float tol = (glass ? 120.0f : 60.0f) + 110.0f * (1.0f - skill);
 	if (w.holdSince < 0.0f)
@@ -628,7 +628,7 @@ void CCSBot::LsNwDivide()
 {
 	float now = gpGlobals->time;
 	LsNw &w = s_lsNw[entindex()];
-	float skill = LsSkill();
+	float skill = LsUtility();
 	// the arm back: where they've got to by now, once, before it goes
 	if (m_isWaitingToTossGrenade)
 	{
@@ -740,7 +740,7 @@ void CCSBot::LsNwPostUpdate()
 		return;
 	LsNw &w = s_lsNw[i];
 	float now = gpGlobals->time;
-	float skill = LsSkill();
+	float skill = LsUtility();
 	if (w.life != m_iNumSpawns)
 	{
 		w.life = m_iNumSpawns;

@@ -43,6 +43,10 @@
 *   bot_ls_force_orders    1  ls_bot ... force (asked a third time): goto / follow / plant /
 *                         dropbomb done mid-fight, the fight broken off for a few seconds
 *   bot_ls_chatter_persona 1  the voice chatter by who each bot is (ls_bot chatter)
+*   bot_ls_flash_hide      0  after its own flash it turns its back to it (always); 1 also steps
+*                         out of the pop's sight and a plan waits there; 2 also keeps a flash
+*                         that would blind it and throws a plan's from the edge of cover
+*                         (bench: 2 cost the rated-90 side rounds, T 14/40 against 25 - default 0)
 *
 *   All of them at 0 is the stock behaviour.
 *
@@ -86,6 +90,7 @@ cvar_t cv_bot_ls_planted_orders = { "bot_ls_planted_orders", "1", FCVAR_SERVER, 
 cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
 cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_flash_hide = { "bot_ls_flash_hide", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (each bomb site's real letter from the nav's place names, for plugins: "a x y b x y")
 cvar_t cv_ls_sites          = { "ls_sites", "", 0, 0.0f, nullptr };
 const char LS_PEEK[] = "Loner-Strike: peek";
@@ -178,6 +183,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_long_orders);
 	CVAR_REGISTER(&cv_bot_ls_planted_orders);
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
+	CVAR_REGISTER(&cv_bot_ls_flash_hide);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
@@ -420,6 +426,24 @@ float CCSBot::LsSkill() const
 	if (!LsFight() || m_lsSkillTrait < 0)
 		return profile;
 	return Q_max(0.0f, Q_min(1.0f, profile + 0.5f * LsPersonWeight() * (float(m_lsSkillTrait) / 3.0f - 0.5f)));
+}
+
+// How well it uses grenades - how often, how surely it remembers, where they land, looking away
+// from its own flash: the utility rating Career sends (ls_bot utility), as it is; a bot nobody
+// rated (every other mode, older apps) and stock bots: its skill, as before
+float CCSBot::LsUtility() const
+{
+	if (!LsFight() || m_lsUtility < 0.0f)
+		return LsSkill();
+	return m_lsUtility;
+}
+
+// Rated for its grenades (Career): a match's discipline (bot_ls_match) doesn't even out how often
+// it uses them or whether it looks away from its own flash - a rating is what the person signed
+// it for. Unrated bots in a match: as before, everyone the same
+bool CCSBot::LsUtilityRated() const
+{
+	return LsFight() && m_lsUtility >= 0.0f;
 }
 
 // Every bot for itself (deathmatch-type modes, bot_ls_solo)
@@ -1426,6 +1450,20 @@ void Bot_LsServerCommand()
 				int(LsArg(5, -1.0f)), int(LsArg(6, 1.0f)), int(LsArg(7, 1.0f)), int(LsArg(8, -1.0f)));
 			// (persona ... <name>: the name it really is, when the shown one is a variant)
 			pBot->LsSeedAs(CMD_ARGC() > 9 ? CMD_ARGV(9) : "");
+		}
+		return;
+	}
+
+	// ls_bot <index> utility <0-100>: how well it uses grenades (Career's scouting Utility, through
+	// gm_people), alive or not; -1: not told, back to its skill
+	if (FStrEq(CMD_ARGV(2), "utility"))
+	{
+		int index = Q_atoi(CMD_ARGV(1));
+		CBasePlayer *pPlayer = (index >= 1 && index <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(index) : nullptr;
+		if (pPlayer && pPlayer->IsBot())
+		{
+			float u = LsArg(3, -1.0f);
+			static_cast<CCSBot *>(pPlayer)->LsSetUtility(u < 0.0f ? -1.0f : Q_min(100.0f, u) / 100.0f);
 		}
 		return;
 	}
@@ -6366,16 +6404,16 @@ void CCSBot::LsHeardBreak(CBaseEntity *pBreak)
 	LsWhy("heard something break");
 }
 
-// The nearest spot (within 500 units, at least minMove away, not toward the threat) a
-// standing head there is out of the threat's sight: it runs there
-bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight, float holdSecs)
+// The nearest spot (within reach, 500 units, at least minMove away, not toward the threat) a
+// standing head there is out of the threat's sight: it runs there (dryRun: only whether there's one)
+bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight, float holdSecs, float reach, bool dryRun)
 {
 	LS_PROF("LsTakeCoverFrom");
 	if (!m_lastKnownArea || IsUsingLadder() || (IsAttacking() && !fromFight))
 		return false;
 	// (it picked a spot a moment ago and is on its way: that stands - two reasons for cover at
 	// once, a reload and a fight, picked one after the other each think)
-	if (gpGlobals->time - m_lsCoverPickAt < 0.8f)
+	if (!dryRun && gpGlobals->time - m_lsCoverPickAt < 0.8f)
 		return true;
 	// (never off a plant, a defuse, a run from the bomb, or with hostages following)
 	if (m_state == &m_plantBombState || m_state == &m_defuseBombState || IsEscapingFromBomb() || m_hostageEscortCount > 0)
@@ -6386,13 +6424,13 @@ bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight
 	int head = 0, tail = 0;
 	queue[tail++] = m_lastKnownArea;
 	CNavArea *best = nullptr, *bestTaken = nullptr;
-	float bestD = 500.0f, bestTakenD = 500.0f;
+	float bestD = reach, bestTakenD = reach;
 	while (head < tail)
 	{
 		CNavArea *area = queue[head++];
 		Vector c = *area->GetCenter();
 		float d = float((c - pev->origin).Length2D());
-		if (d > 500.0f)
+		if (d > reach)
 			continue;
 		if (d >= minMove && d < bestD && (c - threat).Length() > threatD - 100.0f && !LsBadArea(area) && LsHeadroom(area))
 		{
@@ -6452,8 +6490,8 @@ bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight
 	}
 	if (!best)
 		best = bestTaken;
-	if (!best)
-		return false;
+	if (!best || dryRun)
+		return best != nullptr;
 	m_lsCoverStay = best == m_lastKnownArea;
 	Vector spot = *best->GetCenter();
 	// (on the way there it doesn't stop to fight - until it's hit, which ends that at once)
@@ -7275,8 +7313,113 @@ static void LsScanFlashes()
 	}
 }
 
-// A flashbang in front of it, in view and close, about to pop (anyone's but its own, which it
-// handles when it throws): the better players turn their back to it; newer ones eat it
+// Its own flash in the air: a person who throws one turns his back to it and, when it would pop in
+// his sight, steps back out of it (a flash in sight blinds a while even with his back turned) - till
+// it has gone off. How surely and how quickly by its utility (its skill when not rated): a good one
+// nearly always, at once; a newer one now and then late, or forgets and eats it. True while it is
+// seeing to one (the other flashes wait)
+bool CCSBot::LsOwnFlashWatch()
+{
+	float now = gpGlobals->time;
+	// (gone off - the game's next tenth of a second after the fuse - a moment ago: its back no
+	// longer needs to be to it)
+	if (m_lsOwnFlashHeld && now > m_lsOwnFlashPop + 0.3f)
+	{
+		m_lsOwnFlashHeld = false;
+		if (m_lookAtDesc && !Q_strcmp(m_lookAtDesc, "Loner-Strike: away from its flash"))
+			ClearLookAt();
+	}
+	LsScanFlashes();
+	const LsFlashSeen *mine = nullptr;
+	for (int i = 0; i < s_flashCount && !mine; i++)
+	{
+		if (!s_flashes[i].he && s_flashes[i].owner == edict())
+			mine = &s_flashes[i];
+	}
+	if (!mine || LsZpOn() || !IsAlive())
+		return false;
+	float left = mine->pop - now;
+	Vector eye = GetEyePosition();
+	Vector to = mine->at - eye;
+	float d = float(to.Length());
+	if (d > 1500.0f)
+		return false;
+	// (once a flash: turn or not, how soon, step out of its sight or not)
+	if (mine->pop != m_lsOwnFlashPop)
+	{
+		m_lsOwnFlashPop = mine->pop;
+		float u = LsUtility();
+		bool turns;
+		// (rated, Career: nearly everyone turns - a 10 is clumsy about it, late and now and then not
+		// at all; a 90 at once)
+		if (LsUtilityRated())
+			turns = RANDOM_FLOAT(0.0f, 1.0f) < 0.88f + 0.12f * u;
+		else
+			turns = u >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
+		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.6f) * (1.0f - u) : 1e9f;
+		m_lsOwnFlashCover = turns && cv_bot_ls_flash_hide.value >= 1.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * u;
+		m_lsOwnFlashLooks = 0;
+	}
+	if (now < m_lsOwnFlashTurnAt || left <= 0.0f)
+		return false;
+	// where it will go off: where it is now, and a little further on its way
+	Vector at = mine->at + mine->vel * Q_min(left, 0.2f);
+	to = at - eye;
+	d = float(to.Length());
+	if (d < 1.0f)
+		return true;
+	// its back to it, held till just after the pop (nothing else turns it back meanwhile; let go
+	// above, once it has gone off)
+	Vector away = eye - to * (200.0f / d);
+	away.z = eye.z;
+	m_lsOwnFlashHeld = true;
+	if (IsAimingAtEnemy())
+		LsUrgentTurn(away, left + 0.25f, nullptr);
+	else
+		SetLookAt("Loner-Strike: away from its flash", &away, PRIORITY_UNINTERRUPTABLE, 3.0f, false, 30.0f);
+	// and out of its sight, when it would see it go off and there's time to get there: where it
+	// goes off worked out from the grenade itself, as it flies (what it meant isn't where it goes;
+	// looked at again just past halfway, as a bounce can bring it into sight)
+	if (m_lsOwnFlashCover && left > 0.35f && (m_lsOwnFlashLooks == 0 || (m_lsOwnFlashLooks == 1 && left < 0.7f)))
+	{
+		m_lsOwnFlashLooks++;
+		Vector pop = LsNadeFlightFrom(this, WEAPON_FLASHBANG, mine->at, mine->vel, 1.5f - left);
+		TraceResult tr;
+		UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
+		if (tr.flFraction >= 1.0f && (pop - eye).IsLengthLessThan(1400.0f))
+		{
+			m_lsOwnFlashCover = false;
+			if (LsTakeCoverFrom(pop, 32.0f, false, left + 0.3f, Q_max(100.0f, 200.0f * left - 40.0f)))
+			{
+				m_lsOwnFlashHideUntil = mine->pop + 0.3f;
+				LsWhy("out of sight of its own flash");
+			}
+		}
+	}
+	return true;
+}
+
+// Its own flash going off there would blind it, even with its back turned: in its sight, near, and
+// nowhere out of its sight a short run away (what a player who knows his grenades checks before he
+// throws one: then he pops it elsewhere, or keeps it)
+bool CCSBot::LsFlashBlindsMe(const Vector &pop)
+{
+	// (bot_ls_flash_hide 2 only: keeping flashes cost the side that kept them rounds)
+	if (cv_bot_ls_flash_hide.value < 2.0f)
+		return false;
+	Vector eye = GetEyePosition();
+	if ((pop - eye).IsLengthGreaterThan(1100.0f))
+		return false;
+	TraceResult tr;
+	UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
+	if (tr.flFraction < 1.0f)
+		return false;
+	// (cover it gets to well before the pop: a step or two, not a run across the room)
+	return !LsTakeCoverFrom(pop, 32.0f, false, -1.0f, 170.0f, true);
+}
+
+// A flashbang in front of it, in view and close, about to pop (anyone's but its own:
+// LsOwnFlashWatch): the better players turn their back to it; newer ones eat it
 void CCSBot::LsFlashWatch()
 {
 	LS_PROF("LsFlashWatch");
@@ -7294,6 +7437,8 @@ void CCSBot::LsFlashWatch()
 			LsWhy("back to where the flash came from");
 		}
 	}
+	if (LsFight() && LsOwnFlashWatch())
+		return;
 	if (!LsFight() || now < m_lsFlashCheckAt || now < m_lsFlashAwayUntil || IsBlind())
 		return;
 	m_lsFlashCheckAt = now + 0.1f;

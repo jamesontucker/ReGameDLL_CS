@@ -108,8 +108,9 @@ void CCSBot::UpdateLookAngles()
 
 		// Loner-Strike: nothing going on (no enemy seen, not hurt or shot at, no loud noise
 		// lately): looking about is a turn of the mouse, not a flick. Anything that startles
-		// it turns it as fast as before
-		if (LsFight() && LsCalm())
+		// it turns it as fast as before - a flash about to pop too, its own or one in front of
+		// it: a slow, calm turn had its back only half round when it went off
+		if (LsFight() && LsCalm() && !LsFlashTurning())
 		{
 			// (a quick flick of the wrist, a touch past and back: see the hand below)
 			stiffness = 340.0f;
@@ -549,6 +550,13 @@ void CCSBot::UpdateLookAt()
 	idealAngle.x = 360.0f - idealAngle.x;
 
 	SetLookAngles(idealAngle.y, idealAngle.x);
+}
+
+// Loner-Strike: turning its back to a flash about to pop, its own or one in front of it
+bool CCSBot::LsFlashTurning() const
+{
+	return m_lookAtSpotState != NOT_LOOKING_AT_SPOT && m_lookAtDesc
+		&& (!Q_strcmp(m_lookAtDesc, "Loner-Strike: away from its flash") || !Q_strcmp(m_lookAtDesc, "Loner-Strike: turned from a flash"));
 }
 
 // Look at the given point in space for the given duration (-1 means forever)

@@ -1116,6 +1116,10 @@ public:
 	int LsHumor() const { return m_lsHumor; }
 	void LsSetPersona(float aggro, float team, int style, int temper, int humor, int skill) { m_lsAggro = aggro; m_lsTeam = team; m_lsStyle = style; m_lsTemper = temper; m_lsHumor = humor; m_lsSkillTrait = skill; }
 	float LsSkill() const;
+	float LsUtility() const;						// how well it uses grenades: the rating the app sent (ls_bot utility), else LsSkill
+	bool LsUtilityRated() const;					// the app sent one (Career): in a match it still shows (LsMatch evens out the rest)
+	float LsNadeHand();								// how far off its grenades go, 0 (where it meant) - 1 (a dozen degrees): cs_bot_ls_nades.cpp
+	void LsSetUtility(float u) { m_lsUtility = u; }
 	float LsExecPatience();
 	CCSBot *LsBombFetcher();						// the one T bot that goes for a dropped bomb now							// seconds it waits at an execute's stage before calling the go							// the profile's skill, leaned toward who the bot is
 	// Loner-Strike team (cs_bot_ls_team.cpp)
@@ -1461,7 +1465,7 @@ public:
 	bool LsOffThreshold(const Vector &at, float most);	// about to go through a doorway and that's off to the side
 	bool LsHostageGuardsEnough();					// enough of its team guarding the hostages already
 	int LsHostageGuardsShort();						// how many more guards the hostages want this round
-	bool LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight = false, float holdSecs = -1.0f);	// to the nearest spot out of its sight, a short hold there
+	bool LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight = false, float holdSecs = -1.0f, float reach = 500.0f, bool dryRun = false);	// to the nearest spot out of its sight, a short hold there
 	bool LsMatchup(CBasePlayer *pEnemy, bool crouchAndHold);		// mid-fight: the wrong gun for this range (an AWP down a lane): out of it
 	Vector LsDefuseSpot(const Vector &bomb);		// beside the bomb, the side away from the threat
 	bool LsOrderActive() const;
@@ -1537,6 +1541,15 @@ public:
 	void LsSmokeLaneTick();
 	void LsFlashWatch();							// a flashbang about to pop in front of it: turn away (the better ones)
 	float m_lsFlashCheckAt = 0.0f, m_lsFlashAwayUntil = 0.0f;
+	bool LsOwnFlashWatch();
+	bool LsFlashBlindsMe(const Vector &pop);		// its own flash going off there would blind it: in its sight, near, no cover in reach
+	bool LsFlashTurning() const;					// turning its back to a flash about to pop (a brisk turn, never the calm one)							// its own flash in the air: its back to it and out of its sight till it pops (by utility)
+	float m_lsOwnFlashPop = -1.0f;					// ...the one it made up its mind about (its pop time)
+	float m_lsOwnFlashTurnAt = 0.0f;				// ...when it turns away (a newer one a moment late; never: it forgot)
+	bool m_lsOwnFlashCover = false;					// ...whether it steps out of its sight
+	int m_lsOwnFlashLooks = 0;						// ...how often it has checked whether it will see it pop
+	bool m_lsOwnFlashHeld = false;					// ...its back to it now (let go once it has popped)
+	float m_lsOwnFlashHideUntil = 0.0f;				// ...gone out of its sight till then (a plan waits for it)
 	float m_lsFlashPopAt = -999.0f;					// a flash it saw go off (or a teammate's, called out): when and where
 	Vector m_lsFlashPopPos;
 	float m_lsFlashGuess = 2.0f;					// how long it reckons that flash blinds (closer the better it is)
@@ -1758,6 +1771,7 @@ private:
 	int m_lsTemper = 1;								// 0 chill, 1 normal, 2 tilty
 	int m_lsHumor = 1;								// 0 none, 1 dry, 2 goofy, 3 troll
 	int m_lsSkillTrait = -1;						// gm_people's skill: 0 newbie .. 3 pro, -1 not told
+	float m_lsUtility = -1.0f;						// its grenade rating 0-1 (ls_bot utility, from Career via gm_people): -1 not told
 	// Loner-Strike team (cs_bot_ls_team.cpp): members
 	float m_lsRotateAt = 0.0f;						// going to a teammate's call then (after a look)
 	Vector m_lsRotateTo;
@@ -2665,6 +2679,8 @@ bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): i
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw);	// where a grenade thrown with that view goes off (cs_bot_ls_nades.cpp)
+Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);	// ...one in the air, from where it is now
+Vector LsNadeFlightAt(CCSBot *me, int id, const Vector &eye, float pitch, float yaw);	// ...thrown from eyes somewhere else
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
 float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)

@@ -89,23 +89,46 @@ bool CCSBot::LsNadeDumper()
 {
 	if (LsMatch())
 		return false;
-	float skill = LsSkill();
+	float skill = LsUtility();
 	return (skill < 0.45f && LsTrait(40) < 0.75f) || (skill < 0.6f && LsTrait(40) < 0.15f);
 }
 
-// How much it uses its grenades well: skill and its own taste for them, everyone in a match
+// How far off its hand sends a grenade (0 where it meant, 1 a dozen degrees on its own throws, half
+// that on a plan's): the better players and the ones who like grenades land them, a match halves it.
+// A rated one (Career's Utility) by its rating, match or not - it's what the person signed it for:
+// 10 is several degrees off, 50 a couple, 90 on the spot
+float CCSBot::LsNadeHand()
+{
+	if (LsUtilityRated())
+		return Q_min(1.0f, powf(1.0f - LsUtility(), 1.5f) * (1.3f - 0.6f * LsTrait(42)));
+	float bad = Q_min(1.0f, (1.0f - LsSkill()) * (1.2f - LsTrait(42)));
+	return bad * bad * (LsMatch() ? 0.5f : 1.0f);
+}
+
+// How much it uses its grenades well: its utility (skill when not rated) and its own taste for
+// them, everyone in a match (a rated one there by its rating, all good ones about as much)
 float CCSBot::LsNadeUse()
 {
-	float use = LsMatch() ? 0.85f : 0.2f + 0.7f * LsSkill();
+	float use = LsMatch() ? (LsUtilityRated() ? 0.45f + 0.45f * LsUtility() : 0.85f) : 0.2f + 0.7f * LsUtility();
 	return use * (0.6f + 0.8f * LsTrait(42));
 }
 
 // ---- where a grenade goes -----------------------------------------------------------------
 
-// Where a grenade thrown with the view at (pitch, yaw) goes off: its arc and bounces, roughly
-// as the engine moves it (half gravity, walls take most of the push out of it, a roll along
-// the floor). Flash and HE go off after 1.5 s; a smoke once it's down after that
+// Where a grenade thrown with the view at (pitch, yaw) goes off: its arc and bounces as the engine
+// moves it (MOVETYPE_BOUNCE). In the air it keeps its speed along the floor through every bounce -
+// a floor only takes all but a fifth of the fall out of it; once a bounce is too small to leave the
+// floor (or after ten) it's on the ground, where each server frame's touch takes a fifth of its speed
+// till it stops. Flash and HE go off at the fuse (1.5 s, seen a beat late), a smoke at the first moment after it that
+// it's on the ground. (It used to lose a fifth of all its speed at each bounce and then roll a long
+// way: smokes from the same spot went off 150 units from where they were meant to, every time)
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
+{
+	return LsNadeFlightAt(me, id, me->GetEyePosition(), pitch, yaw);
+}
+
+// ...thrown from eyes somewhere else (a spot it could step to)
+Vector LsNadeFlightAt(CCSBot *me, int id, const Vector &eye, float pitch, float yaw)
 {
 	// (as the grenade code turns the view into a throw: aimed up a little, faster aimed higher)
 	float tp = (pitch < 0.0f) ? -10.0f + pitch * (80.0f / 90.0f) : -10.0f + pitch * (100.0f / 90.0f);
@@ -113,67 +136,69 @@ Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
 	UTIL_MakeVectors(Vector(tp, yaw, 0.0f));
 	Vector fwd = gpGlobals->v_forward;
 
-	Vector eye = me->GetEyePosition();
 	Vector pos = eye + fwd * 16.0f;
 	TraceResult tr;
 	UTIL_TraceLine(eye, pos, ignore_monsters, me->edict(), &tr);
 	if (tr.flFraction < 1.0f)
 		return eye;
+	return LsNadeFlightFrom(me, id, pos, fwd * speed, 0.0f);
+}
 
-	Vector vel = fwd * speed;
+// ...and one already in the air: from where it is, at this speed, this long after it left the hand
+Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0)
+{
+	TraceResult tr;
 	const float gravity = (id == WEAPON_HEGRENADE ? 0.55f : 0.5f) * 800.0f;
 	const float backoff = (id == WEAPON_HEGRENADE) ? 1.3f : 1.2f;	// 2 - friction
-	const float dt = 0.07f;
-	bool rolling = false;
+	// (the server's frame: how small a bounce still leaves the floor, and how far it slides)
+	const float frame = (gpGlobals->frametime > 0.0005f) ? Q_min(0.05f, float(gpGlobals->frametime)) : 0.01f;
+	bool bounced = false;
+	int touches = 0;
 
-	for (float t = 0.0f; t < 4.0f; t += dt)
+	for (float t = t0; t < 4.0f;)
 	{
-		if (t >= 1.5f && (id != WEAPON_SMOKEGRENADE || rolling))
+		// (the fuse is 1.5 s, but the grenade's tenth-of-a-second think sees it a beat late and goes
+		// off at its next: about 1.65 s after the throw - a tenth of a second more flight)
+		if (t >= 1.65f && id != WEAPON_SMOKEGRENADE)
 			break;
-
-		if (rolling)
-		{
-			float sp = float(vel.Length2D());
-			if (sp < 10.0f)
-				break;
-			float slower = Q_max(0.0f, sp - (2.0f * sp + 60.0f) * dt);
-			vel = vel * (slower / sp);
-		}
-		else
-			vel.z -= gravity * dt;
-
-		Vector next = pos + vel * dt;
-		UTIL_TraceLine(pos, next, ignore_monsters, me->edict(), &tr);
+		// (finer once it's bouncing: the small hops are short)
+		float dt = bounced ? 0.02f : 0.07f;
+		Vector next = pos + vel * dt - Vector(0, 0, 0.5f * gravity * dt * dt);
+		vel.z -= gravity * dt;
+		// (people in the way too: a grenade bounces off a teammate's back - a flash into the back of
+		// the one in front pops at the thrower's feet)
+		UTIL_TraceLine(pos, next, dont_ignore_monsters, me->edict(), &tr);
 		if (tr.fStartSolid)
 			return pos;
-
-		if (tr.flFraction < 1.0f)
-		{
-			Vector n = tr.vecPlaneNormal;
-			pos = tr.vecEndPos + n * 1.0f;
-			float into = float(DotProduct(vel, n));
-			vel = vel - n * (backoff * into);
-			if (n.z > 0.7f)
-			{
-				vel = vel * 0.8f;
-				if (vel.z < 60.0f)
-				{
-					rolling = true;
-					vel.z = 0.0f;
-				}
-			}
-		}
-		else
+		t += dt * Q_max(0.0f, float(tr.flFraction));
+		if (tr.flFraction >= 1.0f)
 		{
 			pos = next;
-			if (rolling)
-			{
-				// rolled off an edge: falling again
-				UTIL_TraceLine(pos, pos - Vector(0, 0, 6.0f), ignore_monsters, me->edict(), &tr);
-				if (tr.flFraction >= 1.0f)
-					rolling = false;
-			}
+			continue;
 		}
+		Vector n = tr.vecPlaneNormal;
+		pos = tr.vecEndPos + n * 1.0f;
+		float into = float(DotProduct(vel, n));
+		vel = vel - n * (backoff * into);
+		touches++;
+		if (n.z <= 0.7f)
+			continue;
+		bounced = true;
+		// still bouncing: a fifth of the fall back up, its speed along the floor kept
+		if (vel.z >= gravity * frame && touches < 10)
+			continue;
+		// on the ground: it slides, a fifth of its speed gone each frame, till under 30 u/s
+		vel.z = 0.0f;
+		float sp = float(vel.Length2D());
+		if (sp >= 30.0f)
+		{
+			int frames = int(ceilf(logf(30.0f / sp) / logf(0.8f)));
+			float run = sp * frame * (1.0f - powf(0.8f, float(frames))) / 0.2f;
+			Vector to = pos + vel * (run / sp);
+			UTIL_TraceLine(pos, to, ignore_monsters, me->edict(), &tr);
+			pos = tr.vecEndPos + (tr.flFraction < 1.0f ? tr.vecPlaneNormal * 1.0f : Vector(0, 0, 0));
+		}
+		break;
 	}
 	return pos;
 }
@@ -456,8 +481,7 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 	// they meant; a bad thrower's is off by up to a dozen degrees - short, long, wide, now and
 	// then into a teammate's face)
 	{
-		float bad = Q_min(1.0f, (1.0f - LsSkill()) * (1.2f - LsTrait(42)));
-		bad = bad * bad * (LsMatch() ? 0.5f : 1.0f);
+		float bad = LsNadeHand();
 		m_lsNadeAng.y += RANDOM_FLOAT(-12.0f, 12.0f) * bad;
 		m_lsNadeAng.x += RANDOM_FLOAT(-8.0f, 8.0f) * bad;
 	}
@@ -548,6 +572,16 @@ void CCSBot::LsNadeUpdate()
 				Run();
 			return;
 		}
+		// (a flash: where it goes off from here and now; one that would blind it - in its sight, near,
+		// no cover a short run away - kept, the better its utility the more surely: a newer one
+		// throws it anyway)
+		if (m_lsNadeId == WEAPON_FLASHBANG && !m_lsNadeAsked && !LsZpOn()
+			&& LsFlashBlindsMe(LsNadeFlight(this, WEAPON_FLASHBANG, m_lsNadeAng.x, m_lsNadeAng.y)) && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * LsUtility())
+		{
+			LsNadeStop();
+			LsWhy("flash: kept, it would blind itself");
+			return;
+		}
 		UTIL_MakeVectors(m_lsNadeAng);
 		m_lsNadeAim = m_lsNadeAsked ? m_lsThrowAt : GetEyePosition() + gpGlobals->v_forward * 300.0f;
 
@@ -569,15 +603,11 @@ void CCSBot::LsNadeUpdate()
 		{
 			EquipBestWeapon(MUST_EQUIP);
 
-			// a flash: a look away while it goes off (the careless don't bother)
-			bool turns = LsSkill() >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
+			// a flash: its back to it till it goes off (LsOwnFlashWatch, by its utility, from the
+			// grenade itself: it may not fly the way it was meant to)
 			// (not Zombie Plague's frost: it freezes, it doesn't blind)
-			if (m_lsNadeId == WEAPON_FLASHBANG && turns && !LsZpOn())
+			if (m_lsNadeId == WEAPON_FLASHBANG && !LsZpOn())
 			{
-				Vector away = GetEyePosition() - (m_lsNadeBurst - GetEyePosition()).Normalize() * 300.0f;
-				away.z = GetEyePosition().z - 40.0f;
-				ClearLookAt();
-				SetLookAt("Loner-Strike: away from its flash", &away, PRIORITY_HIGH, 1.4f);
 				m_lsNadePhase = 3;
 				m_lsNadePhaseAt = now;
 			}
@@ -747,7 +777,7 @@ void CCSBot::LsNadeUpdate()
 	bool closeThreat = (IsNoiseHeard() && LsWithin(m_noiseTimestamp, 2.5f) && (m_noisePosition - pev->origin).IsLengthLessThan(700.0f))
 		|| (GetTimeSinceLastSawEnemy() < 3.0f && (GetLastKnownEnemyPosition() - pev->origin).IsLengthLessThan(900.0f));
 	// (the better the player, the more surely the gun stays up)
-	if (closeThreat && RANDOM_FLOAT(0.0f, 1.0f) < (0.2f + 0.8f * LsSkill()) * (lsUseUp ? 0.5f : 1.0f))
+	if (closeThreat && RANDOM_FLOAT(0.0f, 1.0f) < (0.2f + 0.8f * LsUtility()) * (lsUseUp ? 0.5f : 1.0f))
 		return;
 
 	// a flash round the corner ahead, where enemies are likely (decided once a corner)
@@ -1291,7 +1321,7 @@ void CCSBot::LsBuyExtras()
 
 	const char *list[5];
 	int n = 0;
-	float skill = LsSkill();
+	float skill = LsUtility();
 
 	if (LsNadeDumper())
 	{
@@ -1306,7 +1336,8 @@ void CCSBot::LsBuyExtras()
 	}
 	else
 	{
-		float user = LsMatch() ? 1.0f : Q_min(1.0f, 0.3f + 0.5f * skill + 0.4f * (LsTrait(42) - 0.5f));
+		// (in a match all of them, but for a rated one with poor utility)
+		float user = LsMatch() ? (LsUtilityRated() ? Q_min(1.0f, 0.5f + 0.6f * skill) : 1.0f) : Q_min(1.0f, 0.3f + 0.5f * skill + 0.4f * (LsTrait(42) - 0.5f));
 		if (m_iTeam == TERRORIST)
 		{
 			if (user > 0.45f) list[n++] = "sgren";
