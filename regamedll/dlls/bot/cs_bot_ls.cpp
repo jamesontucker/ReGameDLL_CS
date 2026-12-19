@@ -277,18 +277,34 @@ void LsPublishSites()
 		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
 		if (!zone)
 			continue;
-		// (the letter most of the site's areas are named with)
+		// (the letter most of the site's areas are named with: the areas the zone itself covers; else
+		// the ones within 450 units at the zone's own height - nuke's sites are stacked, one right
+		// above the other, and a flat count gave both "b" - else, as before, any within 450)
 		int votes[3] = {};
-		for (auto area : TheNavAreaList)
-		{
-			if ((*area->GetCenter() - zone->m_center).Make2D().IsLengthGreaterThan(450.0f))
-				continue;
+		auto vote = [&](const CNavArea *area) {
 			const char *name = TheNavAreaGrid.IDToName(area->GetPlace());
 			if (!name || Q_strnicmp(name, "Bombsite", 8) || !name[8] || name[9])
-				continue;
+				return;
 			int c = (name[8] | 0x20) - 'a';
 			if (c >= 0 && c < 3)
 				votes[c]++;
+		};
+		auto voted = [&]() { return votes[0] + votes[1] + votes[2] > 0; };
+		for (int i = 0; i < zone->m_areaCount; i++)
+			if (zone->m_area[i])
+				vote(zone->m_area[i]);
+		for (int pass = 0; pass < 2 && !voted(); pass++)
+		{
+			for (auto area : TheNavAreaList)
+			{
+				const Vector &c = *area->GetCenter();
+				if ((c - zone->m_center).Make2D().IsLengthGreaterThan(450.0f))
+					continue;
+				// (first pass: within the zone's height, give or take a step or a ramp)
+				if (pass == 0 && (c.z < zone->m_extent.lo.z - 150.0f || c.z > zone->m_extent.hi.z + 150.0f))
+					continue;
+				vote(area);
+			}
 		}
 		int best = -1;
 		for (int c = 0; c < 3; c++)
