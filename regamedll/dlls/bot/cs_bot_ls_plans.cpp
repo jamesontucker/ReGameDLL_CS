@@ -821,7 +821,7 @@ static int PartFit(const P::Group &gr, int kind, int team)
 		if (team == CT)
 			fit += (gr.stays ? 35 : 0) + (gr.kind == K_ROTATOR ? -15 : 0);
 		else
-			fit += (bomb ? -15 : 20) + (gr.job == J_FLANK || gr.job == J_TRADE ? 10 : 0) + (gr.count >= 2 ? 5 : 0);
+			fit += (bomb ? -5 : 20) + (gr.job == J_FLANK || gr.job == J_TRADE ? 10 : 0) + (gr.count >= 2 ? 5 : 0);
 		break;
 	case K_ROTATOR:
 		fit += gr.stays ? -20 : 10;
@@ -2210,7 +2210,7 @@ void P::Assign(int team, bool midRound)
 		float w[MAX_GROUPS] = {}, sum = 0.0f;
 		for (int g = 0; g < ng; g++)
 		{
-			if (fit[g] <= 0 || fit[g] < best - 25)
+			if (fit[g] <= 0 || fit[g] < best - 40)
 				continue;
 			w[g] = float(fit[g] * fit[g]);
 			std::string key = partKey(g);
