@@ -80,6 +80,30 @@ int LsNadeCarry(const char *ammo)
 	return -1;
 }
 
+// The same, only where it isn't the stock count (-1 otherwise): what MaxAmmoCarry and iMaxAmmo1 put
+// in place of the weapon info, so at the defaults they read exactly what they always did
+int LsNadeCarryOverride(WeaponIdType id)
+{
+	for (const LsCarry &c : s_carry)
+	{
+		if (c.id == id)
+			return LsCarryValue(c) != c.stock ? LsCarryValue(c) : -1;
+	}
+	return -1;
+}
+
+int LsNadeCarryOverride(const char *ammo)
+{
+	if (!ammo)
+		return -1;
+	for (const LsCarry &c : s_carry)
+	{
+		if (!Q_stricmp(ammo, c.ammo))
+			return LsCarryValue(c) != c.stock ? LsCarryValue(c) : -1;
+	}
+	return -1;
+}
+
 // The stock count of a grenade (what the game had without these cvars); -1 for anything else
 int LsNadeCarryStock(WeaponIdType id)
 {
@@ -116,15 +140,16 @@ static bool LsHudPlayer(CBasePlayer *pPlayer)
 }
 
 // WriteSigonMessages, before the signon WeaponList: the weapon info as the cvars say (the precache
-// just put the stock counts back)
+// just put the stock counts back; at a stock count it's left as it is)
 void LsModeCarrySignon()
 {
 	for (LsCarry &c : s_carry)
 	{
 		ItemInfo &info = CBasePlayerItem::m_ItemInfoArray[c.id];
-		c.applied = c.signon = LsCarryValue(c);
-		if (info.iId)
+		c.applied = LsCarryValue(c);
+		if (info.iId && c.applied != c.stock)
 			info.iMaxAmmo1 = c.applied;
+		c.signon = info.iId ? info.iMaxAmmo1 : c.applied;
 	}
 }
 
@@ -137,11 +162,10 @@ void LsModeCvarsFrame()
 		if (!info.iId)
 			continue;
 		int v = LsCarryValue(c);
-		if (info.iMaxAmmo1 != v)
-			info.iMaxAmmo1 = v;		// (also if something else wrote it: the cvar is the rule)
 		if (c.applied == v)
 			continue;
 		c.applied = v;
+		info.iMaxAmmo1 = v;
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);

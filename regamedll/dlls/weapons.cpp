@@ -27,7 +27,7 @@ MULTIDAMAGE gMultiDamage;
 int MaxAmmoCarry(const char *szName)
 {
 	// Loner-Strike: the grenades' carry limits (mp_ls_he_carry etc., ls_modecvars.cpp)
-	int lsCarry = LsNadeCarry(szName);
+	int lsCarry = LsNadeCarryOverride(szName);
 	if (lsCarry > 0)
 		return lsCarry;
 
@@ -52,7 +52,7 @@ int MaxAmmoCarry(const char *szName)
 int MaxAmmoCarry(WeaponIdType weaponId)
 {
 	// Loner-Strike: the grenades' carry limits (mp_ls_he_carry etc., ls_modecvars.cpp)
-	int lsCarry = LsNadeCarry(weaponId);
+	int lsCarry = LsNadeCarryOverride(weaponId);
 	if (lsCarry > 0)
 		return lsCarry;
 
@@ -2884,7 +2884,7 @@ int CBasePlayerItem::iMaxAmmo1() const
 {
 	// Loner-Strike: a grenade carries what mp_ls_he_carry etc. say, read live (each item's own info was
 	// filled in at its spawn: one handed over by GiveNamedItem, a buy, would add nothing over the stock count)
-	int lsCarry = LsNadeCarry(m_ItemInfoEx.pszAmmo1);
+	int lsCarry = LsNadeCarryOverride(m_ItemInfoEx.pszAmmo1);
 	if (lsCarry > 0)
 		return lsCarry;
 

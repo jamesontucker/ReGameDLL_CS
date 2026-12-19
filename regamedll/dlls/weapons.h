@@ -2165,6 +2165,8 @@ int MaxAmmoCarry(WeaponIdType ammoType);
 bool LsArmorBuyable();					// mp_ls_buy_armor
 int LsNadeCarry(WeaponIdType id);		// mp_ls_he_carry / _flash_ / _smoke_ (1..10); -1: not a grenade
 int LsNadeCarry(const char *ammo);
+int LsNadeCarryOverride(WeaponIdType id);	// (the same, -1 at the stock count)
+int LsNadeCarryOverride(const char *ammo);
 int LsNadeCarryStock(WeaponIdType id);
 void LsArmorRefused(CBasePlayer *pPlayer);
 void LsModeCarrySignon();
