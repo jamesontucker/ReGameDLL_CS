@@ -2517,78 +2517,14 @@ void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 // jumped at a wall over the drop to the lower yard for minutes: the only way down on the nav there, over a parapet
 // with a clip above it)
 static CCSBot *s_zeCutBot = nullptr;
-// (one try: from a standing origin toward a point on the area, a little past its near edge)
-static bool ZeBodyCrossFrom(const Vector &at, const CNavArea *to, const Vector &aim)
-{
-	Vector d = aim - at;
-	d.z = 0.0f;
-	float len = d.Length();
-	if (len < 1.0f)
-		return true;
-	Vector dir = d * (1.0f / len);
-	// (something the map moves or breaks in the way - a door, a gate, a barricade - is the door code's, not a wall)
-	TraceResult tr;
-	for (float up : { 0.0f, JumpCrouchHeight })
-	{
-		UTIL_TraceHull(at + Vector(0, 0, up), Vector(aim.x, aim.y, at.z + up), ignore_monsters, head_hull, nullptr, &tr);
-		if (!tr.fStartSolid && tr.flFraction < 1.0f && tr.pHit && tr.pHit != ENT(0))
-			return true;
-	}
-	for (float extra : { 16.0f, 40.0f, 72.0f })
-	{
-		if (len + extra > 240.0f)
-			break;
-		Vector b = at + dir * (len + extra), out;
-		bool crouch = false;
-		if (!LsBodyFloodMove(at, b, &out, &crouch))
-			continue;
-		float feet = out.z - (crouch ? 18.0f : HalfHumanHeight);
-		if (to->IsOverlapping(&out) && Q_fabs(to->GetZ(&out) - feet) < 40.0f)
-			return true;
-	}
-	return false;
-}
-
-// Whether a body gets from that area onto the next at all: from where the stuck one stands, and straight across the
-// link at three places along its edge (a corner the stuck one's own line clips isn't a wall) - each a walk, a step,
-// a crouch-jump up and across, or over and down; player clips count, as in play. One no body makes any of those ways
-// goes, whatever it is (ze_dustwood_lb: humans jumped at a wall for minutes)
-static bool ZeBodyCrosses(CCSBot *me, const CNavArea *from, const CNavArea *to)
-{
-	Vector at = me->pev->origin;
-	if (me->pev->flags & FL_DUCKING)
-		at.z += HalfHumanHeight - 18.0f;	// (LsBodyFloodMove takes a standing origin)
-	Vector p;
-	to->GetClosestPointOnArea(&at, &p);
-	if (ZeBodyCrossFrom(at, to, p))
-		return true;
-	// (across the edge the two share, or face each other by)
-	const Extent *ea = from->GetExtent(), *eb = to->GetExtent();
-	float ox0 = Q_max(ea->lo.x, eb->lo.x), ox1 = Q_min(ea->hi.x, eb->hi.x), oy0 = Q_max(ea->lo.y, eb->lo.y), oy1 = Q_min(ea->hi.y, eb->hi.y);
-	for (float t : { 0.5f, 0.25f, 0.75f })
-	{
-		Vector edge(ox0 <= ox1 ? ox0 + (ox1 - ox0) * t : (ox0 + ox1) * 0.5f, oy0 <= oy1 ? oy0 + (oy1 - oy0) * t : (oy0 + oy1) * 0.5f, 0.0f);
-		Vector a2, b2;
-		from->GetClosestPointOnArea(&edge, &a2);
-		to->GetClosestPointOnArea(&edge, &b2);
-		Vector way = b2 - a2;
-		way.z = 0.0f;
-		Vector back = way.IsLengthGreaterThan(1.0f) ? way.Normalize() * 24.0f : Vector(0, 0, 0);
-		Vector start(a2.x - back.x, a2.y - back.y, from->GetZ(&a2) + HalfHumanHeight + 1.0f);
-		if (!from->IsOverlapping(&start))
-			start = Vector(a2.x, a2.y, start.z);
-		if (ZeBodyCrossFrom(start, to, Vector(b2.x + back.x, b2.y + back.y, b2.z)))
-			return true;
-	}
-	return false;
-}
+bool LsBodyCrosses(CCSBot *me, const CNavArea *from, const CNavArea *to);	// (cs_bot_ls_stuck.cpp)
 
 static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 {
 	if (!s_zeOn || !from || !to)
 		return;
 	// (none can: out whatever it is)
-	bool never = s_zeCutBot && !ZeBodyCrosses(s_zeCutBot, from, to);
+	bool never = s_zeCutBot && !LsBodyCrosses(s_zeCutBot, from, to);
 	// (a step jumped up stays: a queue at it, or a push off it, isn't a wall)
 	Vector pa, pb;
 	from->GetClosestPointOnArea(to->GetCenter(), &pa);

@@ -29,6 +29,8 @@
 #include "precompiled.h"
 bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 int LsZeOff();
+// (a path with no way to its goal ends at the mesh's nearest point - 0: on to the goal past it, as stock)
+cvar_t cv_bot_ls_path_short = { "bot_ls_path_short", "1", FCVAR_SERVER, 1.0f, nullptr };
 bool LsZeWalksThrough(CBasePlayer *p);	// cs_bot_ls_ze.cpp
 
 
@@ -1820,12 +1822,12 @@ bool CCSBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType route
 
 	CNavArea *effectiveGoalArea = (pathToGoalExists) ? goalArea : closestArea;
 
-	// Loner-Strike, Zombie Escape: no way to the goal - the path ends where the mesh gets nearest it, not at the goal
-	// itself past that: walked on from the nearest point, the goal's across a wall or down a drop the mesh has no
+	// Loner-Strike (bot_ls_path_short, every mode): no way to the goal - the path ends where the mesh gets nearest it,
+	// not at the goal itself past that: walked on from the nearest point, the goal's across a wall or down a drop the mesh has no
 	// way over, and the bot pushed into the wall there, jumping, for minutes (ze_dustwood_lb: humans the map had
 	// teleported up past the lower yard, sent back to their ride's stop in it, jumped at the yard's wall till the
 	// round ended). The mode sees the path end short of its goal and repaths in its own time
-	if (!pathToGoalExists && goal && effectiveGoalArea && LsZeOn() && !(LsZeOff() & 256))
+	if (!pathToGoalExists && goal && effectiveGoalArea && cv_bot_ls_path_short.value > 0.0f && !(LsZeOn() && (LsZeOff() & 256)))
 	{
 		Vector nearest;
 		effectiveGoalArea->GetClosestPointOnArea(goal, &nearest);

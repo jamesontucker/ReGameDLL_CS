@@ -44,6 +44,9 @@ bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 
 // (the zombies' climbs: 1 Zombie Plague, 2 Zombie Escape too, 0 off)
 cvar_t cv_bot_ls_zp_climb = { "bot_ls_zp_climb", "1", FCVAR_SERVER, 0.0f, nullptr };
+// (zombies run down a human on the run - no flanking, pack or gap waits, sneaking or hidden ways behind one that's
+// moving - in every zombie mode; 0 the old way)
+cvar_t cv_bot_ls_zp_chase = { "bot_ls_zp_chase", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZpClimbsOn() { extern bool LsZeOn(); return cv_bot_ls_zp_climb.value >= (LsZeOn() ? 2.0f : 1.0f); }
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
@@ -2687,9 +2690,10 @@ void CCSBot::LsZpZombieTick()
 				rank++;
 		}
 		Vector go = target;
-		// (Zombie Escape: humans on the run are run down the way they went - round their side only at a hold, where
-		// they've stopped; a detour off a route they're running along only loses ground)
-		bool zeRunning = LsZeOn() && pTarget->pev->velocity.Length2D() > 80.0f;
+		// (a human on the run - Zombie Escape's runners, a holdout's human running for the next one, Zombie Plague's last
+		// human - is run down the way they went: round their side only at a hold, where they've stopped; a detour off the
+		// way they're running only loses ground)
+		bool zeRunning = cv_bot_ls_zp_chase.value > 0.0f && pTarget->pev->velocity.Length2D() > 80.0f;
 		if (rank > 0 && dT > 350.0f && !(LsZpLeapReady() && dT < 600.0f) && !boss && !zeRunning)
 		{
 			float sign = (rank & 1) ? 1.0f : -1.0f;
@@ -2794,8 +2798,8 @@ float CCSBot::LsZpCoverCost(const CNavArea **eye, Vector *at)
 {
 	if (!s_zpOn || !LsFight() || !LsZpZombie() || !m_lsZpTarget || LsZpBoss(entindex()) || !LsSightReady())
 		return 0.0f;
-	// (Zombie Escape, humans on the run: the quick way after them, not the hidden one)
-	if (LsZeOn())
+	// (a human on the run: the quick way after them, not the hidden one)
+	if (cv_bot_ls_zp_chase.value > 0.0f)
 	{
 		CBasePlayer *pT = UTIL_PlayerByIndex(m_lsZpTarget);
 		if (pT && pT->pev->velocity.Length2D() > 80.0f)

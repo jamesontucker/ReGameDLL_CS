@@ -209,6 +209,12 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_nav_boost);	// (cs_bot_ls_ze.cpp)
 	extern cvar_t cv_bot_ls_zp_climb;
 	CVAR_REGISTER(&cv_bot_ls_zp_climb);	// (cs_bot_ls_zombie.cpp)
+	extern cvar_t cv_bot_ls_zp_chase;
+	CVAR_REGISTER(&cv_bot_ls_zp_chase);	// (cs_bot_ls_zombie.cpp)
+	extern cvar_t cv_bot_ls_path_short;
+	CVAR_REGISTER(&cv_bot_ls_path_short);	// (cs_bot_pathfind.cpp)
+	extern cvar_t cv_bot_ls_stuck_nobody;
+	CVAR_REGISTER(&cv_bot_ls_stuck_nobody);	// (cs_bot_ls_stuck.cpp)
 	CVAR_REGISTER(&cv_bot_ls_fire_log);
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
