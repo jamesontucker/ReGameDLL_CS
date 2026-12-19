@@ -61,7 +61,7 @@ cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr 
 cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
-// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path, 536870912 a teleport link stood at never taken out, 1073741824 a drop stood at never taken out)
+// (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 256 a path with no way to its goal ending at the goal (past the mesh's nearest point), 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path, 536870912 a teleport link stood at never taken out, 1073741824 a drop stood at never taken out)
 cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
@@ -2511,15 +2511,89 @@ void LsZeBadLink(const CNavArea *from, const CNavArea *to)
 // A level link a body can't cross (a player clip the nav was learned across - the learner's lines go through clips,
 // a body doesn't): out for everyone for two minutes. ze_mario_tower_lg's bridge ends at a clip wall the nav runs through;
 // its humans stood at it, crouched, till the clock ran out, the real way (a teleport) never tried
+// (whether a body gets from where the stuck one stands onto that area at all: up a crouch-jump and across, or over
+// whatever's between and down - player clips count, as in play. The stuck one's link checks keep a step or the only
+// way there is however long a queue stands at it; one no body can make goes, whatever it is. ze_dustwood_lb's humans
+// jumped at a wall over the drop to the lower yard for minutes: the only way down on the nav there, over a parapet
+// with a clip above it)
+static CCSBot *s_zeCutBot = nullptr;
+// (one try: from a standing origin toward a point on the area, a little past its near edge)
+static bool ZeBodyCrossFrom(const Vector &at, const CNavArea *to, const Vector &aim)
+{
+	Vector d = aim - at;
+	d.z = 0.0f;
+	float len = d.Length();
+	if (len < 1.0f)
+		return true;
+	Vector dir = d * (1.0f / len);
+	// (something the map moves or breaks in the way - a door, a gate, a barricade - is the door code's, not a wall)
+	TraceResult tr;
+	for (float up : { 0.0f, JumpCrouchHeight })
+	{
+		UTIL_TraceHull(at + Vector(0, 0, up), Vector(aim.x, aim.y, at.z + up), ignore_monsters, head_hull, nullptr, &tr);
+		if (!tr.fStartSolid && tr.flFraction < 1.0f && tr.pHit && tr.pHit != ENT(0))
+			return true;
+	}
+	for (float extra : { 16.0f, 40.0f, 72.0f })
+	{
+		if (len + extra > 240.0f)
+			break;
+		Vector b = at + dir * (len + extra), out;
+		bool crouch = false;
+		if (!LsBodyFloodMove(at, b, &out, &crouch))
+			continue;
+		float feet = out.z - (crouch ? 18.0f : HalfHumanHeight);
+		if (to->IsOverlapping(&out) && Q_fabs(to->GetZ(&out) - feet) < 40.0f)
+			return true;
+	}
+	return false;
+}
+
+// Whether a body gets from that area onto the next at all: from where the stuck one stands, and straight across the
+// link at three places along its edge (a corner the stuck one's own line clips isn't a wall) - each a walk, a step,
+// a crouch-jump up and across, or over and down; player clips count, as in play. One no body makes any of those ways
+// goes, whatever it is (ze_dustwood_lb: humans jumped at a wall for minutes)
+static bool ZeBodyCrosses(CCSBot *me, const CNavArea *from, const CNavArea *to)
+{
+	Vector at = me->pev->origin;
+	if (me->pev->flags & FL_DUCKING)
+		at.z += HalfHumanHeight - 18.0f;	// (LsBodyFloodMove takes a standing origin)
+	Vector p;
+	to->GetClosestPointOnArea(&at, &p);
+	if (ZeBodyCrossFrom(at, to, p))
+		return true;
+	// (across the edge the two share, or face each other by)
+	const Extent *ea = from->GetExtent(), *eb = to->GetExtent();
+	float ox0 = Q_max(ea->lo.x, eb->lo.x), ox1 = Q_min(ea->hi.x, eb->hi.x), oy0 = Q_max(ea->lo.y, eb->lo.y), oy1 = Q_min(ea->hi.y, eb->hi.y);
+	for (float t : { 0.5f, 0.25f, 0.75f })
+	{
+		Vector edge(ox0 <= ox1 ? ox0 + (ox1 - ox0) * t : (ox0 + ox1) * 0.5f, oy0 <= oy1 ? oy0 + (oy1 - oy0) * t : (oy0 + oy1) * 0.5f, 0.0f);
+		Vector a2, b2;
+		from->GetClosestPointOnArea(&edge, &a2);
+		to->GetClosestPointOnArea(&edge, &b2);
+		Vector way = b2 - a2;
+		way.z = 0.0f;
+		Vector back = way.IsLengthGreaterThan(1.0f) ? way.Normalize() * 24.0f : Vector(0, 0, 0);
+		Vector start(a2.x - back.x, a2.y - back.y, from->GetZ(&a2) + HalfHumanHeight + 1.0f);
+		if (!from->IsOverlapping(&start))
+			start = Vector(a2.x, a2.y, start.z);
+		if (ZeBodyCrossFrom(start, to, Vector(b2.x + back.x, b2.y + back.y, b2.z)))
+			return true;
+	}
+	return false;
+}
+
 static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 {
 	if (!s_zeOn || !from || !to)
 		return;
+	// (none can: out whatever it is)
+	bool never = s_zeCutBot && !ZeBodyCrosses(s_zeCutBot, from, to);
 	// (a step jumped up stays: a queue at it, or a push off it, isn't a wall)
 	Vector pa, pb;
 	from->GetClosestPointOnArea(to->GetCenter(), &pa);
 	to->GetClosestPointOnArea(&pa, &pb);
-	if (pb.z - pa.z > StepHeight && pb.z - pa.z < JumpCrouchHeight + 6.0f)
+	if (!never && pb.z - pa.z > StepHeight && pb.z - pa.z < JumpCrouchHeight + 6.0f)
 		return;
 	// (nor the only way there is: cut, it helps nobody - every human on ze_dustwood_lb's first deck turned back down the ramp
 	// into the zombies)
@@ -2552,11 +2626,12 @@ static void ZeBadLevelLink(const CNavArea *from, const CNavArea *to)
 			for (NavLadderList::const_iterator it = down->begin(); it != down->end(); it++)
 				go((*it)->m_bottomArea);
 		}
-		if (!other)
+		if (!other && !never)
 			return;
 	}
 	LsStuckCutAdd(from, to, 120.0f);
-	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (a body can't get through - a clip)\n", int(from->GetID()), int(to->GetID()));
+	CONSOLE_ECHO("ls_mode ze: link %d -> %d out for two minutes (%s)\n", int(from->GetID()), int(to->GetID()),
+		never ? "no body gets over: a wall or a clip" : "a body can't get through - a clip");
 }
 
 // (each think: a human standing still on its path, the next point near and level, a body's hull blocked toward it where a
@@ -2578,7 +2653,10 @@ static bool ZeClipCheck(CCSBot *me)
 	r.dropSecs = (LsZeOff() & 1073741824) ? 0.0f : 8.0f;
 	r.cutSecs = 120.0f;
 	r.waiting = me->LsZeHoldFor() != 0 || LsRidePhase(me) != 0 || LsZeBoosting(me);
-	return LsStuckCheck(me, r);
+	s_zeCutBot = me;
+	bool cut = LsStuckCheck(me, r);
+	s_zeCutBot = nullptr;
+	return cut;
 }
 
 static bool ZeBadLinkOut(const CNavArea *from, const CNavArea *to)
