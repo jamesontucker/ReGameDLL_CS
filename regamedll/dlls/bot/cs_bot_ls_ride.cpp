@@ -1175,7 +1175,9 @@ struct RBot
 	Vector stuckAt;
 	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
 	bool hung = false;			// the drive's vehicle won't move either way (hung on a seam or a lip): out
-	float stuckRoam = 0.0f;		// the furthest it has got from stuckAt since (gas or backing): a hung one never gets anywhere
+	float stuckRoam = 0.0f;
+	float trafficSince = -1.0f;	// queued behind a stopped vehicle with no room round it, since
+	int jamTimes = 0;			// went nowhere with another vehicle against it (traffic, not a wall): counted apart		// the furthest it has got from stuckAt since (gas or backing): a hung one never gets anywhere
 	float goalBest = 1.0e9f;	// the nearest the drive has got to its goal, and when (no closer in 12 s: out)
 	float goalBestAt = 0.0f;
 	float riderWaitSince = -1.0f;	// stopped for teammates hopping on since then (6 s at most)
@@ -1926,6 +1928,8 @@ static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 	b.jumpNerve = RANDOM_FLOAT(0.88f, 1.0f);
 	b.air = false;
 	b.highSince = -1.0f;
+	b.trafficSince = -1.0f;
+	b.jamTimes = 0;
 	s_movers[mi].heading++;
 	b.phase = P_NONE;
 	SetPhase(me, b, P_GETIN, why);
@@ -4482,7 +4486,17 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			*buttons |= IN_BACK;
 		// going nowhere on the gas (against a wall, a corner): back out a moment, turning toward the way on
 		// (not while it's stopped on purpose - for its own people, for a rider getting on)
-		if (teamPace < 60.0f)
+		// (queued behind a stopped kart with no room round it - 16 karts out of one start room: a wait, a few seconds, not a
+		// wall to back off from; backing lost its place and counted toward giving the kart up, 17 drivers a run on foot)
+		bool queued = behindPace < 60.0f && !LsRaceOff(16384);
+		if (queued)
+		{
+			if (b.trafficSince < 0.0f)
+				b.trafficSince = now;
+		}
+		else
+			b.trafficSince = -1.0f;
+		if (teamPace < 60.0f || (queued && now - b.trafficSince < 4.0f))
 		{
 			b.progressAt = v->pev->origin;
 			b.progressCheck = now + 1.5f;
@@ -4505,10 +4519,26 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				if (b.stuckTimes == 0 || (v->pev->origin - b.stuckAt).Make2D().IsLengthGreaterThan(200.0f))
 				{
 					b.stuckTimes = 0;
+					b.jamTimes = 0;
 					b.stuckAt = v->pev->origin;
 					b.stuckRoam = 0.0f;
 				}
-				b.stuckTimes++;
+				// (another driven vehicle against it: traffic - backed off all the same, but counted apart, and only a long jam of
+				// them (about a minute) gives the kart up)
+				bool against = false;
+				if (!LsRaceOff(16384))
+					for (size_t mi = 0; mi < s_movers.size() && !against; mi++)
+					{
+						CFuncVehicle *pe = VehOf(s_movers[mi]);
+						against = int(mi) != b.mover && pe && LsLivePlayer(pe->m_pDriver) && (pe->pev->origin - v->pev->origin).Make2D().IsLengthLessThan(v->m_length + 24.0f);
+					}
+				if (against)
+				{
+					if (++b.jamTimes >= 20)
+						b.stuckTimes = 8;
+				}
+				else
+					b.stuckTimes++;
 				// (three tries, gas and back, and never 16 units from where it stuck all the while - a nose in a wall backs
 				// off and comes back, a hung one doesn't move at all: hung, not pinned - no other vehicle against it)
 				if (b.stuckTimes >= 3 && b.stuckRoam < 16.0f && !LsRaceOff(4096))
