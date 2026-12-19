@@ -1851,48 +1851,6 @@ static bool PlanDrive(CFuncVehicle *v, const Vector &goal, std::vector<Vector> &
 	if (rev.empty())
 		return false;
 	route.assign(rev.rbegin(), rev.rend());
-	// (a way down a strip narrower than the vehicle, with flat floor the nav doesn't cover beside it - he/ka_kart-race's
-	// trapdoor, a closed func_door, between two 50-unit strips: the way's points moved to the middle of the floor there is,
-	// so it drives over the door, not along its edge, where karts hung on the seam 20 s and more, every run)
-	if (!LsRaceOff(131072))
-	{
-		float need = Q_max(v->m_width, 48.0f) + 24.0f;
-		for (size_t k = 1; k + 1 < route.size(); k++)
-		{
-			Vector &p = route[k];
-			if (Q_fabs(route[k - 1].z - p.z) > 40.0f || Q_fabs(route[k + 1].z - p.z) > 40.0f)
-				continue;	// (a jump's lip or landing stays put)
-			CNavArea *pa = TheNavAreaGrid.GetNavArea(&p, 60.0f);
-			int pi = pa ? Index(pa) : -1;
-			if (pi < 0 || Clearance(pi) >= Q_max(v->m_width, 48.0f) + 8.0f)
-				continue;
-			Vector2D dir = route[k + 1].Make2D() - route[k - 1].Make2D();
-			if (dir.IsLengthLessThan(1.0f))
-				continue;
-			dir = dir.Normalize();
-			Vector side(-dir.y, dir.x, 0.0f);
-			float ext[2] = { 0.0f, 0.0f };
-			for (int sd = 0; sd < 2; sd++)
-			{
-				float sg = sd ? -1.0f : 1.0f;
-				for (float r = 8.0f; r <= 240.0f; r += 8.0f)
-				{
-					Vector q = p + side * (sg * r);
-					TraceResult tr;
-					UTIL_TraceLine(p + Vector(0, 0, 24.0f), q + Vector(0, 0, 24.0f), ignore_monsters, ignore_glass, nullptr, &tr);
-					if (tr.flFraction < 1.0f || tr.fStartSolid)
-						break;
-					UTIL_TraceLine(q + Vector(0, 0, 30.0f), q - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, nullptr, &tr);
-					if (tr.flFraction >= 1.0f || tr.fStartSolid || Q_fabs(tr.vecEndPos.z - p.z) > 6.0f)
-						break;
-					ext[sd] = r;
-				}
-			}
-			float mid = (ext[0] - ext[1]) * 0.5f;
-			if (ext[0] + ext[1] >= need && Q_fabs(mid) > 8.0f)
-				p = p + side * mid;
-		}
-	}
 	if (last == end)
 		route.push_back(goal);
 	return true;

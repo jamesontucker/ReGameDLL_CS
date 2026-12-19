@@ -71,8 +71,7 @@ extern cvar_t cv_bot_ls_ride;
 // 8192 a racer standing on a kart's body over its seat stays put crouched (no walking to the seat's middle, no sliding in),
 // 16384 a drive queued behind stopped karts backs off at once, and kart-against-kart counts toward giving the kart up like a wall,
 // 32768 getting in from beside a kart walks straight at its seat (no going round to its front or back, no ducking in),
-// 65536 a vehicle counts as under a player by its groundentity alone (stale for a moment after a respawn),
-// 131072 a drive's way down a strip narrower than the vehicle stays on the strip (not moved onto the floor beside it the nav lacks)
+// 65536 a vehicle counts as under a player by its groundentity alone (stale for a moment after a respawn)
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
