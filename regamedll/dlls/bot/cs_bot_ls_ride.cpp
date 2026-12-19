@@ -1326,6 +1326,29 @@ static void SetPhase(CCSBot *me, RBot &b, int phase, const char *why)
 		me->LsWhy(why);
 		if (cv_bot_ls_trace.value > 0.0f)
 			CONSOLE_ECHO("ls_ride: %.1f %s %s\n", gpGlobals->time, STRING(me->pev->netname), why);
+		// (the trace: "#ride,time,id,mover,phase,from stop,why,bot xyz,feet,mover origin,mover speed,toward the stop,bot to its box,
+		// its floor there,on ground of" - what boarding a moving ride looked like when it went right or wrong)
+		if (cv_bot_ls_trace.value > 1.0f && b.mover >= 0 && b.mover < int(s_movers.size()) && s_movers[b.mover].ent)
+		{
+			extern void LsTraceLine(const char *line);
+			Mover &m = s_movers[b.mover];
+			CBaseEntity *pM = m.ent;
+			int st = b.from >= 0 && b.from < int(m.stops.size()) ? b.from : -1;
+			float toward = st >= 0 ? DotProduct(m.stops[st].origin - pM->pev->origin, pM->pev->velocity) : 0.0f;
+			float floor = st >= 0 ? pM->pev->origin.z + m.stops[st].floor : 0.0f;
+			CBaseEntity *pG = me->pev->groundentity ? CBaseEntity::Instance(me->pev->groundentity) : nullptr;
+			char w[96];
+			Q_strlcpy(w, why);
+			for (char *c = w; *c; c++)
+				if (*c == ',')
+					*c = ';';
+			char line[320];
+			Q_snprintf(line, sizeof(line), "#ride,%.2f,%d,%d,%d,%d,%s,%.0f %.0f %.0f,%.0f,%.0f %.0f %.0f,%.0f,%d,%.0f,%.0f,%s,%d,%d",
+				gpGlobals->time, me->entindex(), b.mover, phase, st, w, me->pev->origin.x, me->pev->origin.y, me->pev->origin.z, me->GetFeetZ(),
+				pM->pev->origin.x, pM->pev->origin.y, pM->pev->origin.z, float(pM->pev->velocity.Length()), toward > 0.0f ? 1 : 0,
+				Dist2D(me->pev->origin, pM->pev->absmin, pM->pev->absmax), floor, pG ? STRING(pG->pev->classname) : "-", int(m.ferry), int(m.heading));
+			LsTraceLine(line);
+		}
 	}
 }
 
