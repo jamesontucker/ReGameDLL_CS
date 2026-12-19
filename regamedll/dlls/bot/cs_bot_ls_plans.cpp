@@ -266,6 +266,11 @@ struct LsPlans
 		int you[LS_PEOPLE] = { -1, -1, -1, -1, -1 }, youUid[LS_PEOPLE] = {}, youWent[LS_PEOPLE] = { -1, -1, -1, -1, -1 }, youSerial[LS_PEOPLE] = {};
 		int timeouts = 0;			// meetings given up on (the practice record)
 		std::string youPlace[LS_PEOPLE];
+		// when each person was told (the judging counts from then), where they stood then, and whether their
+		// call is settled for the round (judged, or overtaken: a rotation called before they could be judged)
+		float youAt[LS_PEOPLE] = {};
+		Vector youFrom[LS_PEOPLE];
+		bool youDone[LS_PEOPLE] = {}, youKept[LS_PEOPLE] = {};
 	};
 	// what it remembers from round to round
 	struct Memory
@@ -417,6 +422,16 @@ static int s_flying = 0;
 static int s_evSerial = 0;
 static int s_fought[3] = { -1, -1, -1 };	// the site the last rounds were about (-1 neither)
 static int s_planted = -1;		// the site the bomb went down at this round
+// each person's last parts on each side (the way and the end of the group they were given, newest first): a part
+// they just played is less likely to come up again, the way a real team moves its entry and support around
+static const int YOU_HIST = 3;
+static std::string s_youHist[2][LS_PEOPLE][YOU_HIST];
+// a round restarted before it ended (a Career night's extra restart after LIVE, the engine's "Game Commencing",
+// an sv_restart mid-round): the round is played again with the plan each side had and the parts people had,
+// not a new draw - the person isn't given a second job for the same round
+static std::string s_keepPlan[2];
+static int s_endedBy = -1;		// how the last round ended: its winner, 0 nobody (a draw or a restart), -1 not yet
+static int s_keepYou[2][LS_PEOPLE] = { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } };
 // the simulator
 static int s_simLeft = 0, s_simDone = 0, s_simWins[2] = {}, s_simRuns[2] = {};
 static bool s_simWait = false;
@@ -780,6 +795,94 @@ static void LsYouSet(int team, int slot, const char *value)
 		CVAR_SET_STRING(cv_ls_you_slot[ct ? 1 : 0][slot].name, value);
 	if (slot == 0)
 		CVAR_SET_STRING(ct ? "ls_you_ct" : "ls_you_t", value);
+}
+
+// How well a group suits a person's starting position (bot_ls_you_kind / bot_ls_people), 0-100; -1 not theirs
+// to take (a group for a bot by name). A group of their kind is theirs outright; a plan without one (most T
+// plays have no "entry" or "anchor" group) is read the way a team would hand it out: the entry goes in
+// first where the hit is, a support trades and flashes in a group of two or more, a lurker goes alone and
+// off to a flank, an AWPer takes the AWP's group, an anchor on T plays the steady part away from the bomb
+// (the other site, mid, the cat hold), on CT a spot that stays put. The bomb's group and the AWP's are kept
+// for their own players where the plan has another job fit for the position.
+static int PartFit(const P::Group &gr, int kind, int team)
+{
+	if (!gr.who.empty())
+		return -1;
+	// (their own kind suits best, but isn't the only part: an anchor isn't on B every round - 2026-12-18, "hold
+	// bombsite b" all six CT rounds - nor a lurker on the one lurk; the AWP's part is the AWPer's outright)
+	if (kind > 0 && gr.kind == kind)
+		return kind == K_AWP ? 100 : 80;
+	bool bomb = gr.kind == K_BOMB, awp = gr.kind == K_AWP || gr.gun == G_AWP;
+	int fit = 30;
+	switch (kind)
+	{
+	case K_ENTRY:
+		fit += (gr.job == J_ENTRY ? 35 : 0) + (bomb ? 20 : 0) + Q_min(gr.count, 4) * 4 - (gr.count == 1 && !bomb ? 15 : 0);
+		break;
+	case K_SUPPORT:
+		fit += (gr.job == J_TRADE ? 35 : 0) + (gr.count >= 2 ? 20 : -10) + (bomb ? 5 : 0);
+		break;
+	case K_LURK:
+		fit += (gr.job == J_FLANK ? 35 : 0) + (gr.count == 1 ? 25 : 0) + (bomb ? -20 : 0);
+		break;
+	case K_ANCHOR:
+		if (team == CT)
+			fit += (gr.stays ? 35 : 0) + (gr.site >= 0 ? 25 : 0) + (gr.count == 1 ? 5 : 0) + (gr.kind == K_ROTATOR ? -15 : 0);
+		else
+			fit += (bomb ? -5 : 20) + (gr.job == J_FLANK || gr.job == J_TRADE ? 10 : 0) + (gr.count >= 2 ? 5 : 0);
+		break;
+	case K_ROTATOR:
+		fit += gr.stays ? -20 : 10;
+		break;
+	case K_AWP:
+		// (the AWPer's part is the AWP's, wherever the plan has one)
+		fit -= awp ? 0 : 15;
+		break;
+	default:
+		fit += Q_min(gr.count, 4) * 3;
+		break;
+	}
+	// (the AWP's part needs the gun; a lurk is a lurker's)
+	if (awp && kind != K_AWP)
+		fit -= 30;
+	else if (awp)
+		fit += 40;
+	if (gr.kind == K_LURK && kind != K_LURK)
+		fit -= 15;
+	return Q_max(fit, 1);
+}
+
+// The 2D distance from a point to a segment
+static float SegDist2D(const Vector &p, const Vector &a, const Vector &b)
+{
+	float dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+	float t = len > 1.0f ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len : 0.0f;
+	t = Q_max(0.0f, Q_min(1.0f, t));
+	float ex = a.x + t * dx - p.x, ey = a.y + t * dy - p.y;
+	return sqrtf(ex * ex + ey * ey);
+}
+
+// Whether a person is doing the part they were given: at its end or one of its holds, or on its way there - by
+// one of its stops or between two of them, and a good bit nearer the end than where they were told. A long
+// part's first stops (long doors, the tunnels' mouth) are where it waits for the others: going there is going.
+static bool OnTheWay(const Vector &me, const Vector &from, const P::Group &gr)
+{
+	const std::vector<P::Stop> &st = gr.stops;
+	if (st.empty())
+		return false;
+	const Vector &to = st.back().at;
+	float d = float((me - to).Length2D());
+	if (d < 700.0f)
+		return true;
+	for (const P::Stop &p : gr.post)
+		if ((me - p.at).Length2D() < 450.0f)
+			return true;
+	if (d > 0.8f * float((from - to).Length2D()))
+		return false;
+	for (size_t i = 1; i < st.size(); i++)
+		if (SegDist2D(me, st[i - 1].at, st[i].at) < 450.0f)
+			return true;
+	return false;
 }
 
 // Whether a bot is one of bot_ls_caller's names
@@ -1707,7 +1810,10 @@ void P::Pick(int team)
 		return;
 	Plan *plan = nullptr;
 	std::string why;
-	if (m.force)
+	// (the round restarted before it ended: the same plan again)
+	if (!s_keepPlan[Slot(team)].empty() && (plan = Find(team, s_keepPlan[Slot(team)])) != nullptr)
+		why = "kept (the round restarted)";
+	else if (m.force)
 	{
 		if (m.forceLeft > 0)
 			m.forceLeft--;
@@ -2093,9 +2199,61 @@ void P::Assign(int team, bool midRound)
 	}
 	for (int k = 0; left > 0; k = (k + 1) % ng, left--)
 		room[order[k]]++;
-	// each person's group: their position's, one no other person has, where the plan allows; else the
-	// biggest one no other person has; else their position's, or the biggest, shared. A bot fewer goes there
+	// each person's group: the part that suits their position (PartFit: their position's group best; a play
+	// without one - most T plays have no entry or anchor group - used to hand them the biggest group, the same one
+	// each play, long A on dust2 most rounds; and an anchor was on B every CT round), one no other person has;
+	// else shared. Among parts that suit them about as well, one is drawn: a part they just played
+	// less likely, one starting near where they stand more. A bot fewer goes there
 	bool held[MAX_GROUPS] = {};
+	int histSide = Slot(team);
+	// (a part by the way it goes and where it ends: "LongDoors>BombsiteA")
+	auto partKey = [&](int g) -> std::string {
+		const std::vector<Stop> &st = gs[g].stops;
+		return st.empty() ? std::string() : PlaceName(st[st.size() / 2].at) + ">" + PlaceName(st.back().at);
+	};
+	auto pickPart = [&](int k, int pass) -> int {
+		int fit[MAX_GROUPS], best = 0;
+		for (int g = 0; g < ng; g++)
+		{
+			fit[g] = (pass == 2 || !held[g]) ? PartFit(gs[g], wantKind[k], team) : -1;
+			best = Q_max(best, fit[g]);
+		}
+		if (best <= 0)
+			return -1;
+		float w[MAX_GROUPS] = {}, sum = 0.0f;
+		for (int g = 0; g < ng; g++)
+		{
+			if (fit[g] <= 0 || fit[g] < best - 40)
+				continue;
+			w[g] = float(fit[g] * fit[g]);
+			std::string key = partKey(g);
+			for (int h = 0; h < YOU_HIST; h++)
+				if (!key.empty() && s_youHist[histSide][k][h] == key)
+				{
+					w[g] *= h == 0 ? 0.25f : h == 1 ? 0.5f : 0.75f;
+					break;
+				}
+			const std::vector<Stop> &st = gs[g].stops;
+			if (st.size() > 1)
+			{
+				float d = float((st[1].at - who[k]->pev->origin).Length2D());
+				w[g] /= 1.0f + Q_max(0.0f, d - 600.0f) / 1500.0f;
+			}
+			sum += w[g];
+		}
+		float r = RANDOM_FLOAT(0.0f, sum);
+		int g = -1;
+		for (int j = 0; j < ng; j++)
+		{
+			int c = order[j];
+			if (w[c] <= 0.0f)
+				continue;
+			g = c;
+			if ((r -= w[c]) <= 0.0f)
+				break;
+		}
+		return g;
+	};
 	for (int pass = 0; pass < 3; pass++)
 	{
 		for (int k = 0; k < LS_PEOPLE; k++)
@@ -2103,14 +2261,12 @@ void P::Assign(int team, bool midRound)
 			if (!who[k] || s.you[k] >= 0)
 				continue;
 			int kind = wantKind[k], g = -1;
-			for (int j = 0; j < ng && g < 0 && pass != 1; j++)
-				if (gs[order[j]].kind == kind && gs[order[j]].who.empty() && (pass == 2 || !held[order[j]]))
-					g = order[j];
-			// (no group of that kind: the biggest, where one more is least missed)
-			bool biggest = pass == 1 || (pass == 2 && g < 0);
-			for (int j = 0; j < ng && biggest; j++)
-				if (gs[order[j]].who.empty() && (pass == 2 || !held[order[j]]) && (g < 0 || gs[order[j]].count > gs[g].count))
-					g = order[j];
+			// (the round restarted before it ended: the part they had, when the plan is the same)
+			int kept = s_keepYou[histSide][k];
+			if (pass == 0 && kept >= 0 && kept < ng && s.first == s_keepPlan[histSide] && !held[kept])
+				g = kept;
+			else
+				g = pickPart(k, pass);
 			if (g < 0)
 				continue;
 			held[g] = true;
@@ -2118,6 +2274,28 @@ void P::Assign(int team, bool midRound)
 			s.youUid[k] = Uid(who[k]);
 			const std::vector<Stop> &st = gs[g].stops;
 			s.youPlace[k] = st.empty() ? "" : PlaceName(st.back().at);
+			// (a T part that waits on its way says where: "take long doors", "take catwalk" - every A part ends on
+			// the site, and "take bombsite a" doesn't tell long from short)
+			for (size_t j = 1; team == TERRORIST && j + 1 < st.size(); j++)
+				if (st[j].act == PA_WAIT)
+				{
+					std::string way = PlaceName(st[j].at);
+					if (!way.empty())
+						s.youPlace[k] = way;
+					break;
+				}
+			s.youAt[k] = gpGlobals->time;
+			s.youFrom[k] = who[k]->pev->origin;
+			s.youDone[k] = false;
+			// (the round's first part for them goes in their history; a switch mid-round doesn't, nor a part kept
+			// from a round that restarted - it's in there already)
+			if (!s.youKept[k] && !(kept >= 0 && g == kept))
+			{
+				s.youKept[k] = true;
+				for (int h = YOU_HIST - 1; h > 0; h--)
+					s_youHist[histSide][k][h] = s_youHist[histSide][k][h - 1];
+				s_youHist[histSide][k][0] = partKey(g);
+			}
 			if (!many)
 			{
 				if (room[g] > 0)
@@ -2153,7 +2331,7 @@ void P::Assign(int team, bool midRound)
 			Q_snprintf(out, sizeof(out), "%d %d %s -1", s.youSerial[k], g, s.youPlace[k].empty() ? "-" : s.youPlace[k].c_str());
 			LsYouSet(team, k, out);
 			TrailBump();
-			Note("you team=%s group=%d place=%s kind=%s slot=%d name=%s", TeamName(team), g, s.youPlace[k].c_str(), s_kindName[kind], k,
+			Note("you team=%s group=%d part=%s place=%s kind=%s slot=%d name=%s", TeamName(team), g, gs[g].name.c_str(), s.youPlace[k].c_str(), s_kindName[kind], k,
 				STRING(who[k]->pev->netname));
 		}
 	}
@@ -3125,22 +3303,36 @@ void P::SideStep(int team)
 		return;
 	if (!s.assigned)
 		Assign(team, false);
-	// did each person go to their group's spot? (judged 20 s in, while they're alive)
+	// did each person do the part they were given? Yes as soon as they're on it (OnTheWay: at its end or a hold,
+	// or on its way - a long part's first stops are where it waits); no only when they had 20 s from the call,
+	// alive, and weren't. A call a newer one took over before then (a CT rotation, for a part that doesn't stay)
+	// isn't judged, nor one whose person died first, nor one that came too late in the round
 	for (int k = 0; k < LS_PEOPLE; k++)
 	{
 		int g = s.you[k];
-		if (g < 0 || s.youWent[k] >= 0 || RoundTime() <= 20.0f || g >= (int)s.plan.groups.size() || s.plan.groups[g].stops.empty())
+		if (g < 0 || s.youDone[k] || g >= (int)s.plan.groups.size() || s.plan.groups[g].stops.empty())
+			continue;
+		const Group &gr = s.plan.groups[g];
+		float since = gpGlobals->time - s.youAt[k];
+		if (team == CT && s.rotated && !gr.stays && (s.rotSite < 0 || gr.site != s.rotSite))
+		{
+			s.youDone[k] = true;
+			Note("you overtaken team=%s slot=%d (a rotation after %.0f s)", TeamName(team), k, since);
+			continue;
+		}
+		if (since < 2.0f)
 			continue;
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
 			if (!OnTeam(p, team) || (p->IsBot() && cv_bot_ls_people_bots.value <= 0.0f) || Uid(p) != s.youUid[k])
 				continue;
-			const Vector &to = s.plan.groups[g].stops.back().at;
-			// (on the way counts: within reach of the spot, or past half the way there)
-			float d = float((p->pev->origin - to).Length2D());
-			s.youWent[k] = d < 700.0f ? 1 : 0;
-			Note("you went=%d team=%s dist=%.0f slot=%d", s.youWent[k], TeamName(team), d, k);
+			bool on = OnTheWay(p->pev->origin, s.youFrom[k], gr);
+			if (!on && since <= 20.0f)
+				break;
+			s.youWent[k] = on ? 1 : 0;
+			s.youDone[k] = true;
+			Note("you went=%d team=%s dist=%.0f after=%.0f slot=%d", s.youWent[k], TeamName(team), float((p->pev->origin - gr.stops.back().at).Length2D()), since, k);
 			char out[96];
 			Q_snprintf(out, sizeof(out), "%d %d %s %d", s.youSerial[k], g, s.youPlace[k].empty() ? "-" : s.youPlace[k].c_str(), s.youWent[k]);
 			LsYouSet(team, k, out);
@@ -3238,8 +3430,17 @@ void P::SideStep(int team)
 
 void P::NewRound()
 {
+	// (a restart ends a round with nobody winning - sv_restart, the engine's "Game Commencing" - or not at all)
+	bool restarted = !s_ended || s_endedBy == 0;
 	if (!s_ended)
 		EndRound(0);
+	for (int k = 0; k < 2; k++)
+	{
+		// (the plan the round began with, dropped since or not)
+		s_keepPlan[k] = restarted ? s_side[k].first : std::string();
+		for (int j = 0; j < LS_PEOPLE; j++)
+			s_keepYou[k][j] = restarted && !s_side[k].first.empty() ? s_side[k].you[j] : -1;
+	}
 	s_round = LsRoundSerial();
 	s_beganAt = gpGlobals->time;
 	s_picked = false;
@@ -3331,6 +3532,7 @@ void P::EndRound(int winner)
 	if (s_ended)
 		return;
 	s_ended = true;
+	s_endedBy = winner;
 	if (winner)
 	{
 		const Side &first = s_side[0].died && (!s_side[1].died || s_side[0].deathTime < s_side[1].deathTime) ? s_side[0] : s_side[1];
