@@ -1465,7 +1465,7 @@ public:
 	bool LsOffThreshold(const Vector &at, float most);	// about to go through a doorway and that's off to the side
 	bool LsHostageGuardsEnough();					// enough of its team guarding the hostages already
 	int LsHostageGuardsShort();						// how many more guards the hostages want this round
-	bool LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight = false, float holdSecs = -1.0f);	// to the nearest spot out of its sight, a short hold there
+	bool LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight = false, float holdSecs = -1.0f, float reach = 500.0f, bool dryRun = false);	// to the nearest spot out of its sight, a short hold there
 	bool LsMatchup(CBasePlayer *pEnemy, bool crouchAndHold);		// mid-fight: the wrong gun for this range (an AWP down a lane): out of it
 	Vector LsDefuseSpot(const Vector &bomb);		// beside the bomb, the side away from the threat
 	bool LsOrderActive() const;
@@ -1542,6 +1542,7 @@ public:
 	void LsFlashWatch();							// a flashbang about to pop in front of it: turn away (the better ones)
 	float m_lsFlashCheckAt = 0.0f, m_lsFlashAwayUntil = 0.0f;
 	bool LsOwnFlashWatch();
+	bool LsFlashBlindsMe(const Vector &pop);		// its own flash going off there would blind it: in its sight, near, no cover in reach
 	bool LsFlashTurning() const;					// turning its back to a flash about to pop (a brisk turn, never the calm one)							// its own flash in the air: its back to it and out of its sight till it pops (by utility)
 	float m_lsOwnFlashPop = -1.0f;					// ...the one it made up its mind about (its pop time)
 	float m_lsOwnFlashTurnAt = 0.0f;				// ...when it turns away (a newer one a moment late; never: it forgot)

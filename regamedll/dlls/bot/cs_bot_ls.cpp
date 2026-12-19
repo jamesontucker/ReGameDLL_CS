@@ -6396,16 +6396,16 @@ void CCSBot::LsHeardBreak(CBaseEntity *pBreak)
 	LsWhy("heard something break");
 }
 
-// The nearest spot (within 500 units, at least minMove away, not toward the threat) a
-// standing head there is out of the threat's sight: it runs there
-bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight, float holdSecs)
+// The nearest spot (within reach, 500 units, at least minMove away, not toward the threat) a
+// standing head there is out of the threat's sight: it runs there (dryRun: only whether there's one)
+bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight, float holdSecs, float reach, bool dryRun)
 {
 	LS_PROF("LsTakeCoverFrom");
 	if (!m_lastKnownArea || IsUsingLadder() || (IsAttacking() && !fromFight))
 		return false;
 	// (it picked a spot a moment ago and is on its way: that stands - two reasons for cover at
 	// once, a reload and a fight, picked one after the other each think)
-	if (gpGlobals->time - m_lsCoverPickAt < 0.8f)
+	if (!dryRun && gpGlobals->time - m_lsCoverPickAt < 0.8f)
 		return true;
 	// (never off a plant, a defuse, a run from the bomb, or with hostages following)
 	if (m_state == &m_plantBombState || m_state == &m_defuseBombState || IsEscapingFromBomb() || m_hostageEscortCount > 0)
@@ -6416,13 +6416,13 @@ bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight
 	int head = 0, tail = 0;
 	queue[tail++] = m_lastKnownArea;
 	CNavArea *best = nullptr, *bestTaken = nullptr;
-	float bestD = 500.0f, bestTakenD = 500.0f;
+	float bestD = reach, bestTakenD = reach;
 	while (head < tail)
 	{
 		CNavArea *area = queue[head++];
 		Vector c = *area->GetCenter();
 		float d = float((c - pev->origin).Length2D());
-		if (d > 500.0f)
+		if (d > reach)
 			continue;
 		if (d >= minMove && d < bestD && (c - threat).Length() > threatD - 100.0f && !LsBadArea(area) && LsHeadroom(area))
 		{
@@ -6482,8 +6482,8 @@ bool CCSBot::LsTakeCoverFrom(const Vector &threat, float minMove, bool fromFight
 	}
 	if (!best)
 		best = bestTaken;
-	if (!best)
-		return false;
+	if (!best || dryRun)
+		return best != nullptr;
 	m_lsCoverStay = best == m_lastKnownArea;
 	Vector spot = *best->GetCenter();
 	// (on the way there it doesn't stop to fight - until it's hit, which ends that at once)
@@ -7342,13 +7342,13 @@ bool CCSBot::LsOwnFlashWatch()
 		m_lsOwnFlashPop = mine->pop;
 		float u = LsUtility();
 		bool turns;
-		// (rated, Career: 10 turns about two times in three, 90 nearly always)
+		// (rated, Career: 10 turns about three times in four, 90 nearly always)
 		if (LsUtilityRated())
-			turns = RANDOM_FLOAT(0.0f, 1.0f) < 0.6f + 0.38f * u;
+			turns = RANDOM_FLOAT(0.0f, 1.0f) < 0.7f + 0.28f * u;
 		else
 			turns = u >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
 		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.5f) * (1.0f - u) : 1e9f;
-		m_lsOwnFlashCover = turns && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.65f * u;
+		m_lsOwnFlashCover = turns && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * u;
 		m_lsOwnFlashLooks = 0;
 	}
 	if (now < m_lsOwnFlashTurnAt || left <= 0.0f)
@@ -7380,7 +7380,7 @@ bool CCSBot::LsOwnFlashWatch()
 		if (tr.flFraction >= 1.0f && (pop - eye).IsLengthLessThan(1400.0f))
 		{
 			m_lsOwnFlashCover = false;
-			if (LsTakeCoverFrom(pop, 32.0f, false, left + 0.3f))
+			if (LsTakeCoverFrom(pop, 32.0f, false, left + 0.3f, Q_max(100.0f, 200.0f * left - 40.0f)))
 			{
 				m_lsOwnFlashHideUntil = mine->pop + 0.3f;
 				LsWhy("out of sight of its own flash");
@@ -7388,6 +7388,22 @@ bool CCSBot::LsOwnFlashWatch()
 		}
 	}
 	return true;
+}
+
+// Its own flash going off there would blind it, even with its back turned: in its sight, near, and
+// nowhere out of its sight a short run away (what a player who knows his grenades checks before he
+// throws one: then he pops it elsewhere, or keeps it)
+bool CCSBot::LsFlashBlindsMe(const Vector &pop)
+{
+	Vector eye = GetEyePosition();
+	if ((pop - eye).IsLengthGreaterThan(900.0f))
+		return false;
+	TraceResult tr;
+	UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
+	if (tr.flFraction < 1.0f)
+		return false;
+	// (cover it gets to well before the pop: a step or two, not a run across the room)
+	return !LsTakeCoverFrom(pop, 32.0f, false, -1.0f, 170.0f, true);
 }
 
 // A flashbang in front of it, in view and close, about to pop (anyone's but its own:

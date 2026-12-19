@@ -290,6 +290,7 @@ struct LsPlans
 		// a throw
 		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0, svTry = 0, failed = 0;
 		bool svOnGo = false, letGo = false, svUnsafe = false;
+		bool svCareful = false, svBlinds = false;	// (a flash: it won't throw one that blinds it; and one would)
 		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f, svPickAt = 0.0f;
 		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
 		Vector svTo;
@@ -4466,6 +4467,8 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	b->svPhaseAt = now;
 	b->svTry = 0;
 	b->svUnsafe = false;
+	b->svBlinds = false;
+	b->svCareful = RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * skill;
 	b->letGo = false;
 	// (how well it throws: its hand is off by this much, the same way as any of its grenades)
 	float bad = me->LsNadeHand();
@@ -4609,21 +4612,19 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 			ok = false;
 			b->svUnsafe = true;
 		}
-		// (a flash: one that goes off out of its own sight, round the corner, if one of the first few
-		// does - the better its utility, the more surely; it would blind it with its back turned)
-		if (ok && b->svKind == WEAPON_FLASHBANG && k < 4 && RANDOM_FLOAT(0.0f, 1.0f) < me->LsUtility())
+		// (a flash that would blind it - in its sight, near, no cover a short run away: another spot
+		// along the stretch, else kept; the better its utility, the more surely)
+		if (ok && b->svKind == WEAPON_FLASHBANG && b->svCareful && me->LsFlashBlindsMe(burst))
 		{
-			TraceResult sight;
-			UTIL_TraceLine(me->GetEyePosition(), burst + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, me->edict(), &sight);
-			if (sight.flFraction >= 1.0f && (burst - me->GetEyePosition()).IsLengthLessThan(1400.0f))
-				ok = false;
+			ok = false;
+			b->svBlinds = true;
 		}
 		if (!ok)
 		{
 			// (a teammate in the way of it: once more round, then never mind)
 			if (k < (b->svUnsafe ? 31 : 7))
 				return true;
-			ThrowEnd(me, b, b->svUnsafe ? "a teammate's there" : "no throw lands there");
+			ThrowEnd(me, b, b->svUnsafe ? "a teammate's there" : b->svBlinds ? "it would blind itself" : "no throw lands there");
 			return false;
 		}
 		Vector ang = UTIL_VecToAngles(aim - me->GetEyePosition());

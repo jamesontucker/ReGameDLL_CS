@@ -458,22 +458,6 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 	// (told to save them: only one that's asked for)
 	if (!asked && LsApiNoNades(this))
 		return;
-	// (a flash that would go off in its own sight, near enough to blind it even with its back turned:
-	// someone who knows his grenades pops it round the corner or doesn't throw that one - the better
-	// its utility, the more surely)
-	if (id == WEAPON_FLASHBANG && !asked && LsFight() && !LsZpOn())
-	{
-		Vector eye = GetEyePosition();
-		Vector ang = UTIL_VecToAngles(aim - eye);
-		Vector pop = LsNadeFlight(this, id, -float(ang.x), float(ang.y));
-		TraceResult tr;
-		UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
-		if (tr.flFraction >= 1.0f && (pop - eye).IsLengthLessThan(900.0f) && RANDOM_FLOAT(0.0f, 1.0f) < 0.85f * LsUtility())
-		{
-			LsWhy("flash: it would go off in its own sight");
-			return;
-		}
-	}
 	if (!IsUsingGrenade() || GetActiveWeapon()->m_iId != id)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
@@ -577,6 +561,16 @@ void CCSBot::LsNadeUpdate()
 			LsNadeStop();
 			if (!m_lsSneaking && !IsRunning())
 				Run();
+			return;
+		}
+		// (a flash: where it goes off from here and now; one that would blind it - in its sight, near,
+		// no cover a short run away - kept, the better its utility the more surely: a newer one
+		// throws it anyway)
+		if (m_lsNadeId == WEAPON_FLASHBANG && !m_lsNadeAsked && !LsZpOn()
+			&& LsFlashBlindsMe(LsNadeFlight(this, WEAPON_FLASHBANG, m_lsNadeAng.x, m_lsNadeAng.y)) && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * LsUtility())
+		{
+			LsNadeStop();
+			LsWhy("flash: kept, it would blind itself");
 			return;
 		}
 		UTIL_MakeVectors(m_lsNadeAng);
