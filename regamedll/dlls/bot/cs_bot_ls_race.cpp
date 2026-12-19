@@ -68,7 +68,10 @@ extern cvar_t cv_bot_ls_ride;
 // an open edge (lava, a pit), 256 a racer in a pit with no way back stays there, 512 a drive's way runs as close to walls
 // and edges as the nav (a body's width), 1024 a jump's landing not waited for (and backed into),
 // 2048 a vehicle it couldn't get into tried again at once, 4096 a vehicle hung on a seam held to till it counts as wedged,
-// 8192 a racer standing on a kart's body over its seat stays put crouched (no walking to the seat's middle, no sliding in)
+// 8192 a racer standing on a kart's body over its seat stays put crouched (no walking to the seat's middle, no sliding in),
+// 16384 a drive queued behind stopped karts backs off at once, and kart-against-kart counts toward giving the kart up like a wall,
+// 32768 getting in from beside a kart walks straight at its seat (no going round to its front or back, no ducking in),
+// 65536 a vehicle counts as under a player by its groundentity alone (stale for a moment after a respawn)
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)

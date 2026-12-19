@@ -1175,7 +1175,9 @@ struct RBot
 	Vector stuckAt;
 	float noKartUntil = 0.0f;	// gave up on a vehicle that wouldn't go: on foot till then
 	bool hung = false;			// the drive's vehicle won't move either way (hung on a seam or a lip): out
-	float stuckRoam = 0.0f;		// the furthest it has got from stuckAt since (gas or backing): a hung one never gets anywhere
+	float stuckRoam = 0.0f;
+	float trafficSince = -1.0f;	// queued behind a stopped vehicle with no room round it, since
+	int jamTimes = 0;			// went nowhere with another vehicle against it (traffic, not a wall): counted apart		// the furthest it has got from stuckAt since (gas or backing): a hung one never gets anywhere
 	float goalBest = 1.0e9f;	// the nearest the drive has got to its goal, and when (no closer in 12 s: out)
 	float goalBestAt = 0.0f;
 	float riderWaitSince = -1.0f;	// stopped for teammates hopping on since then (6 s at most)
@@ -1355,7 +1357,19 @@ static int MoverUnder(CBasePlayer *p)
 	{
 		CBaseEntity *pm = s_movers[i].ent;
 		if (pm && p->pev->groundentity == pm->edict())
+		{
+			// (and really on it: groundentity outlives a respawn until the next move - a racer killed back to the start
+			// from the lower course "stood" on its old kart 5000 units away, set off to get into it and timed out, 15 s
+			// a time, most of ka's failed get-ins at 16 bots)
+			if (!LsRaceOff(65536))
+			{
+				const Vector &lo = pm->pev->absmin, &hi = pm->pev->absmax, &o = p->pev->origin;
+				float feet = o.z - ((p->pev->flags & FL_DUCKING) ? 18.0f : 36.0f);
+				if (o.x < lo.x - 32.0f || o.x > hi.x + 32.0f || o.y < lo.y - 32.0f || o.y > hi.y + 32.0f || feet < lo.z - 8.0f || feet > hi.z + 24.0f)
+					return -1;
+			}
 			return int(i);
+		}
 	}
 	return -1;
 }
@@ -1926,6 +1940,8 @@ static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
 	b.jumpNerve = RANDOM_FLOAT(0.88f, 1.0f);
 	b.air = false;
 	b.highSince = -1.0f;
+	b.trafficSince = -1.0f;
+	b.jamTimes = 0;
 	s_movers[mi].heading++;
 	b.phase = P_NONE;
 	SetPhase(me, b, P_GETIN, why);
@@ -3575,7 +3591,9 @@ void CCSBot::LsRideTick()
 		// (landed in another free one on the way - a kart map's drop: that one)
 		{
 			int under = MoverUnder(this);
-			if (under >= 0 && under != b.mover && s_movers[under].kind == K_VEHICLE && !Taken(under, me))
+			// (not one it was given up on: standing on a kart's nose it couldn't get into, a racer took it again from under
+			// its feet after every other choice, five times running)
+			if (under >= 0 && under != b.mover && s_movers[under].kind == K_VEHICLE && !Taken(under, me) && !Shunned(under, me))
 			{
 				s_movers[b.mover].heading = Q_max(0, s_movers[b.mover].heading - 1);
 				b.mover = under;
@@ -3598,6 +3616,37 @@ void CCSBot::LsRideTick()
 		}
 		b.move = !(on && v->OnControls(pev));
 		b.walk = d2 < 80.0f;
+		// (beside it, off its side - karts parked side by side in a start room's row, 8 units apart: walking straight at the
+		// seat runs into the next kart's body for 15 s (21 of 60 failed get-ins at 16 bots). Round to its front or back first,
+		// whichever end is open and nearer, then in along it)
+		if (!on && d2 > 40.0f && !LsRaceOff(32768))
+		{
+			Vector l = LocalToControls(v, pev->origin) - (v->m_controlMins + v->m_controlMaxs) * 0.5f;
+			if (Q_fabs(l.y) > Q_max(v->m_width, 48.0f) * 0.5f + 8.0f)
+			{
+				UTIL_MakeVectors(v->pev->angles);
+				Vector fwd = gpGlobals->v_forward;
+				fwd.z = 0.0f;
+				fwd = fwd.Normalize();
+				float reach = Q_max(v->m_length, 64.0f) * 0.5f + 36.0f;
+				for (int tryEnd = 0; tryEnd < 2; tryEnd++)
+				{
+					float sgn = (l.x >= 0.0f) == (tryEnd == 0) ? 1.0f : -1.0f;
+					Vector ap = at + fwd * (sgn * reach);
+					ap.z = at.z + 37.0f;
+					TraceResult tr;
+					UTIL_TraceHull(ap, ap, dont_ignore_monsters, human_hull, edict(), &tr);
+					if (tr.fStartSolid || tr.fAllSolid)
+						continue;
+					UTIL_TraceLine(ap, at + Vector(0, 0, 37.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+					if (tr.flFraction < 1.0f)
+						continue;
+					b.spot = ap;
+					b.walk = false;
+					break;
+				}
+			}
+		}
 		// (on it, over the controls, too tall for them: crouched)
 		{
 			float zOver = 0.0f;
@@ -3641,6 +3690,20 @@ void CCSBot::LsRideTick()
 			b.snapAt = now + 1.5f;
 			if (HopOn(this, at))
 				s_count.snaps++;
+			// (no room to stand in the seat: in crouched, as a person ducks in under a kart's roll bar - if nothing solid
+			// between it and there)
+			else if (!LsRaceOff(32768))
+			{
+				TraceResult tr;
+				UTIL_TraceLine(EyePosition(), at + Vector(0, 0, 20.0f), ignore_monsters, ignore_glass, edict(), &tr);
+				CBaseEntity *hit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+				if ((tr.flFraction >= 1.0f || (hit && hit->Classify() == CLASS_VEHICLE)) && SlideIn(this, v, at))
+				{
+					s_count.slides++;
+					if (cv_bot_ls_trace.value > 0.0f)
+						CONSOLE_ECHO("ls_ride: %.1f %s drive: ducked into the seat from beside it\n", now, STRING(pev->netname));
+				}
+			}
 		}
 		// (on its controls: the use key, pressed and let go)
 		if (on && v->OnControls(pev) && now >= b.useNext)
@@ -4227,7 +4290,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			if (tr.flFraction >= 1.0f)
 				target = target + side * (dir * half * 1.2f);
 			else
-				behindPace = Q_min(behindPace, its + 40.0f * b.skill);
+				// (at its pace, but never backwards after one backing up: in a start room's pile-up, karts behind a backing
+				// one backed with it into the wall behind and gave up their karts there)
+				behindPace = Q_min(behindPace, (LsRaceOff(16384) ? its : Q_max(0.0f, its)) + 40.0f * b.skill);
 		}
 		// people of its own on foot ahead: round them, or slow behind them (never run them down). (One at the wheel
 		// of another vehicle is that vehicle, above: taken for someone on foot, a teammate's kart beside it at a
@@ -4482,7 +4547,17 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			*buttons |= IN_BACK;
 		// going nowhere on the gas (against a wall, a corner): back out a moment, turning toward the way on
 		// (not while it's stopped on purpose - for its own people, for a rider getting on)
-		if (teamPace < 60.0f)
+		// (queued behind a stopped kart with no room round it - 16 karts out of one start room: a wait, a few seconds, not a
+		// wall to back off from; backing lost its place and counted toward giving the kart up, 17 drivers a run on foot)
+		bool queued = behindPace < 60.0f && !LsRaceOff(16384);
+		if (queued)
+		{
+			if (b.trafficSince < 0.0f)
+				b.trafficSince = now;
+		}
+		else
+			b.trafficSince = -1.0f;
+		if (teamPace < 60.0f || (queued && now - b.trafficSince < 4.0f))
 		{
 			b.progressAt = v->pev->origin;
 			b.progressCheck = now + 1.5f;
@@ -4505,10 +4580,26 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				if (b.stuckTimes == 0 || (v->pev->origin - b.stuckAt).Make2D().IsLengthGreaterThan(200.0f))
 				{
 					b.stuckTimes = 0;
+					b.jamTimes = 0;
 					b.stuckAt = v->pev->origin;
 					b.stuckRoam = 0.0f;
 				}
-				b.stuckTimes++;
+				// (another driven vehicle against it: traffic - backed off all the same, but counted apart, and only a long jam of
+				// them (about a minute) gives the kart up)
+				bool against = false;
+				if (!LsRaceOff(16384))
+					for (size_t mi = 0; mi < s_movers.size() && !against; mi++)
+					{
+						CFuncVehicle *pe = VehOf(s_movers[mi]);
+						against = int(mi) != b.mover && pe && LsLivePlayer(pe->m_pDriver) && (pe->pev->origin - v->pev->origin).Make2D().IsLengthLessThan(v->m_length + 24.0f);
+					}
+				if (against)
+				{
+					if (++b.jamTimes >= 20)
+						b.stuckTimes = 8;
+				}
+				else
+					b.stuckTimes++;
 				// (three tries, gas and back, and never 16 units from where it stuck all the while - a nose in a wall backs
 				// off and comes back, a hung one doesn't move at all: hung, not pinned - no other vehicle against it)
 				if (b.stuckTimes >= 3 && b.stuckRoam < 16.0f && !LsRaceOff(4096))
