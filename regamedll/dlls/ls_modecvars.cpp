@@ -15,7 +15,8 @@
 *
 *   ls_modecvars: what's in force, and a check that the weapon info matches (prints "ls_modecvars ok"
 *   or "ls_modecvars MISMATCH"); ls_modecvars cmd <name|#userid> <command> [args]: a bot runs a client
-*   command (the buy tests); ls_modecvars who: each player's money, armor and grenades.
+*   command (the buy tests); ls_modecvars give / item: GiveAmmo / GiveNamedItem to a player;
+*   ls_modecvars who: each player's money, armor and grenades.
 *
 */
 
@@ -203,6 +204,28 @@ static void LsModeCvars_f()
 		int before = pPlayer->m_iAccount;
 		pPlayer->ClientCommand(cmd, arg[0] ? arg : nullptr);
 		UTIL_ServerPrint("ls_modecvars cmd %s: %s %s: money %d -> %d\n", STRING(pPlayer->pev->netname), cmd, arg, before, pPlayer->m_iAccount);
+		return;
+	}
+	if (!Q_stricmp(sub, "give") || !Q_stricmp(sub, "item"))
+	{
+		// give <name|#userid> <ammo name> <count>: GiveAmmo (what picking up and plugins' ammo gifts go through);
+		// item <name|#userid> <weapon_x>: GiveNamedItem (a plugin's give_item; a second grenade adds to the first)
+		CBasePlayer *pPlayer = LsFindPlayer(CMD_ARGC() >= 3 ? CMD_ARGV(2) : "");
+		if (!pPlayer || !pPlayer->IsAlive() || CMD_ARGC() < 4)
+		{
+			UTIL_ServerPrint("ls_modecvars give <name|#userid> <ammo> <count> / item <name|#userid> <weapon_x>: no such player\n");
+			return;
+		}
+		if (!Q_stricmp(sub, "give"))
+		{
+			int got = pPlayer->GiveAmmo(CMD_ARGC() >= 5 ? Q_atoi(CMD_ARGV(4)) : 1, CMD_ARGV(3));
+			UTIL_ServerPrint("ls_modecvars give %s %s: index %d\n", STRING(pPlayer->pev->netname), CMD_ARGV(3), got);
+		}
+		else
+		{
+			pPlayer->GiveNamedItem(CMD_ARGV(3));
+			UTIL_ServerPrint("ls_modecvars item %s %s\n", STRING(pPlayer->pev->netname), CMD_ARGV(3));
+		}
 		return;
 	}
 	if (!Q_stricmp(sub, "who"))
