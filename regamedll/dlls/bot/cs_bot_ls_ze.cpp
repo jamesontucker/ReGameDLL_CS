@@ -130,6 +130,7 @@ static std::vector<ZeSwitch> s_zeSw;
 
 bool LsZeGuard(int index);
 static float ZeZombieSpeed();
+extern cvar_t cv_bot_ls_ride_ferry_edge;	// (cs_bot_ls_ride.cpp)
 bool LsZeOn()
 {
 	return s_zeOn && LsZpOn();
@@ -6081,6 +6082,10 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	// (not on a ride, nor at its stop - on the way to a far one, yes)
 	Vector rideAt;
 	int phase = LsRidePhase(this);
+	// (getting on or on it: the ride's own moves, shooting as it goes - backing off a zombie at a platform's edge stepped
+	// it into ze_dustwood_lb's pit)
+	if (phase >= 2 && cv_bot_ls_ride_ferry_edge.value > 0.0f)
+		return true;
 	if (phase != 0 && !(phase == 1 && LsRideWaitSpot(this, &rideAt) && (rideAt - pev->origin).IsLengthGreaterThan(1200.0f)))
 		return false;
 	// (the rear guard, mid-fight: it stands and fires - the knockback holds them - while the one coming is far enough to

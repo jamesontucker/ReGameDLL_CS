@@ -53,6 +53,8 @@ bool LsRideOn()
 	return cv_bot_ls_ride.value > 0.0f && !TheNavAreaList.empty() && gpGlobals->time >= 3.0f;
 }
 
+// (a ferry boarded only onto it: held at the edge while it closes a gap, a gap jumped while it opens one; 0 the old walk-on)
+cvar_t cv_bot_ls_ride_ferry_edge = { "bot_ls_ride_ferry_edge", "1", FCVAR_SERVER, 1.0f, nullptr };
 namespace LsRide
 {
 
@@ -3280,6 +3282,39 @@ void CCSBot::LsRideTick()
 		}
 		// (a ferry right there: walked on - a jump from a stand falls short)
 		bool walkOn = m.ferry && !pev->velocity.Make2D().IsLengthGreaterThan(180.0f);
+		// (but only onto it: with open air between the edge and it, the step was into the pit - ze_dustwood_lb's humans
+		// walked off the deck as the platform came in, fell, and were teleported back to the start of the deck, five
+		// trips in six. Coming in: held at the edge till it's there; going: jumped across while the gap's a jump)
+		if (m.ferry && (pev->flags & FL_ONGROUND) && cv_bot_ls_ride_ferry_edge.value > 0.0f)
+		{
+			Vector dir = (b.spot - pev->origin);
+			dir.z = 0.0f;
+			if (dir.IsLengthGreaterThan(1.0f))
+			{
+				dir = dir.Normalize();
+				TraceResult tg;
+				Vector ahead = pev->origin + dir * 28.0f;
+				UTIL_TraceHull(ahead, ahead - Vector(0, 0, 40.0f), ignore_monsters, human_hull, ENT(pev), &tg);
+				CBaseEntity *pG = tg.pHit ? CBaseEntity::Instance(tg.pHit) : nullptr;
+				bool open = !tg.fStartSolid && tg.flFraction >= 1.0f && !(pG && pG == pM);
+				if (open)
+				{
+					float gap = Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) - 16.0f;
+					if (onWay || pM->pev->velocity.IsLengthLessThan(8.0f))
+					{
+						b.move = false;		// (on the edge: it closes the gap itself)
+						walkOn = true;
+						b.jump = false;
+					}
+					else if (gap < 90.0f)
+					{
+						walkOn = false;
+						b.jump = true;
+						b.hopAt = now;
+					}
+				}
+			}
+		}
 		// (a gap between the floor and it - its rails' trench: jumped across at the edge, not walked into. On
 		// ze_moon_palace_b3 the riders ran off the platform's edge into the trench and stood under the train till it went)
 		if (!b.jump && !walkOn && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
