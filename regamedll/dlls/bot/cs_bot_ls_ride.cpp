@@ -3197,6 +3197,23 @@ void CCSBot::LsRideTick()
 			b.spot = Vector(clamp(float(pev->origin.x), float(flo.x), float(fhi.x)), clamp(float(pev->origin.y), float(flo.y), float(fhi.y)), pev->origin.z);
 			b.move = Dist2D(pev->origin, flo, fhi) > 22.0f;
 			b.jump = false;
+			// (up to the edge of the floor, not past it: where it docks can stand off the deck - the step to it was into
+			// ze_dustwood_lb's pit, six riders at a time)
+			if (b.move && cv_bot_ls_ride_ferry_edge.value > 0.0f && (pev->flags & FL_ONGROUND))
+			{
+				Vector dir = b.spot - pev->origin;
+				dir.z = 0.0f;
+				if (dir.IsLengthGreaterThan(1.0f))
+				{
+					dir = dir.Normalize();
+					TraceResult tg;
+					// (further ahead the faster it runs: it slides on a few steps once it stops)
+					Vector ahead = pev->origin + dir * (28.0f + 0.15f * float(pev->velocity.Make2D().Length()));
+					UTIL_TraceHull(ahead, ahead - Vector(0, 0, 40.0f), ignore_monsters, human_hull, ENT(pev), &tg);
+					if (!tg.fStartSolid && tg.flFraction >= 1.0f)
+						b.move = false;
+				}
+			}
 			break;
 		}
 		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
@@ -3293,7 +3310,7 @@ void CCSBot::LsRideTick()
 			{
 				dir = dir.Normalize();
 				TraceResult tg;
-				Vector ahead = pev->origin + dir * 28.0f;
+				Vector ahead = pev->origin + dir * (28.0f + 0.15f * float(pev->velocity.Make2D().Length()));
 				UTIL_TraceHull(ahead, ahead - Vector(0, 0, 40.0f), ignore_monsters, human_hull, ENT(pev), &tg);
 				CBaseEntity *pG = tg.pHit ? CBaseEntity::Instance(tg.pHit) : nullptr;
 				bool open = !tg.fStartSolid && tg.flFraction >= 1.0f && !(pG && pG == pM);
