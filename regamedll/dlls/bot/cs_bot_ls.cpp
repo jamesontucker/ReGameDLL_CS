@@ -271,49 +271,78 @@ void LsPublishSites()
 	if (s_doneFor == g_lsNavLoads || !TheCSBots())
 		return;
 	s_doneFor = g_lsNavLoads;
-	char out[128] = "";
-	for (int z = 0; z < TheCSBots()->GetZoneCount() && z < 4; z++)
+	// Each zone's letter, from the "Bombsite<X>" place names: the areas the zone itself covers; else the ones
+	// within 450 units at the zone's own height (nuke's sites are stacked: a flat count gave both "b"); else
+	// the nearest area of each letter (3D). Then two zones never share a letter while the map names two: the
+	// one less sure of it (by its own areas, else the nearer) takes the other. Navs whose names miss the
+	// zones (mirage's A, inferno's both after tonight's rename) were left out before
+	auto letterOf = [](const CNavArea *area) -> int {
+		const char *name = TheNavAreaGrid.IDToName(area->GetPlace());
+		if (!name || Q_strnicmp(name, "Bombsite", 8) || !name[8] || name[9])
+			return -1;
+		int c = (name[8] | 0x20) - 'a';
+		return (c >= 0 && c < 3) ? c : -1;
+	};
+	int count = Q_min(TheCSBots()->GetZoneCount(), 4);
+	int letter[4] = { -1, -1, -1, -1 };
+	bool own[4] = {};
+	float nearest[4][3];
+	bool named[3] = {};
+	for (int z = 0; z < count; z++)
 	{
 		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
+		for (int c = 0; c < 3; c++)
+			nearest[z][c] = 1e9f;
 		if (!zone)
 			continue;
-		// (the letter most of the site's areas are named with: the areas the zone itself covers; else
-		// the ones within 450 units at the zone's own height - nuke's sites are stacked, one right
-		// above the other, and a flat count gave both "b" - else, as before, any within 450)
-		int votes[3] = {};
-		auto vote = [&](const CNavArea *area) {
-			const char *name = TheNavAreaGrid.IDToName(area->GetPlace());
-			if (!name || Q_strnicmp(name, "Bombsite", 8) || !name[8] || name[9])
-				return;
-			int c = (name[8] | 0x20) - 'a';
-			if (c >= 0 && c < 3)
-				votes[c]++;
-		};
-		auto voted = [&]() { return votes[0] + votes[1] + votes[2] > 0; };
+		int votes[3] = {}, near[3] = {};
 		for (int i = 0; i < zone->m_areaCount; i++)
-			if (zone->m_area[i])
-				vote(zone->m_area[i]);
-		for (int pass = 0; pass < 2 && !voted(); pass++)
 		{
-			for (auto area : TheNavAreaList)
-			{
-				const Vector &c = *area->GetCenter();
-				if ((c - zone->m_center).Make2D().IsLengthGreaterThan(450.0f))
-					continue;
-				// (first pass: within the zone's height, give or take a step or a ramp)
-				if (pass == 0 && (c.z < zone->m_extent.lo.z - 150.0f || c.z > zone->m_extent.hi.z + 150.0f))
-					continue;
-				vote(area);
-			}
+			int c = zone->m_area[i] ? letterOf(zone->m_area[i]) : -1;
+			if (c >= 0)
+				votes[c]++;
 		}
-		int best = -1;
+		for (auto area : TheNavAreaList)
+		{
+			int c = letterOf(area);
+			if (c < 0)
+				continue;
+			named[c] = true;
+			const Vector &at = *area->GetCenter();
+			nearest[z][c] = Q_min(nearest[z][c], float((at - zone->m_center).Length()));
+			// (within 450 at the zone's height, give or take a step or a ramp)
+			if (!(at - zone->m_center).Make2D().IsLengthGreaterThan(450.0f) && at.z >= zone->m_extent.lo.z - 150.0f && at.z <= zone->m_extent.hi.z + 150.0f)
+				near[c]++;
+		}
+		const int *use = (votes[0] + votes[1] + votes[2] > 0) ? votes : (near[0] + near[1] + near[2] > 0) ? near : nullptr;
+		own[z] = use == votes;
 		for (int c = 0; c < 3; c++)
-			if (votes[c] > 0 && (best < 0 || votes[c] > votes[best]))
-				best = c;
-		if (best < 0)
+		{
+			if (use ? (use[c] > 0 && (letter[z] < 0 || use[c] > use[letter[z]])) : (nearest[z][c] < 1e8f && (letter[z] < 0 || nearest[z][c] < nearest[z][letter[z]])))
+				letter[z] = c;
+		}
+	}
+	if (count == 2 && letter[0] >= 0 && letter[0] == letter[1])
+	{
+		int other = -1;
+		for (int c = 0; c < 3 && other < 0; c++)
+			if (c != letter[0] && named[c])
+				other = c;
+		if (other >= 0)
+		{
+			// (the one that keeps it: the one its own areas name, else the nearer to that letter's areas)
+			int keep = (own[0] != own[1]) ? (own[0] ? 0 : 1) : (nearest[0][letter[0]] <= nearest[1][letter[0]] ? 0 : 1);
+			letter[1 - keep] = other;
+		}
+	}
+	char out[128] = "";
+	for (int z = 0; z < count; z++)
+	{
+		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
+		if (!zone || letter[z] < 0)
 			continue;
 		char one[40];
-		Q_snprintf(one, sizeof(one), "%s%c %.0f %.0f", out[0] ? " " : "", 'a' + best, zone->m_center.x, zone->m_center.y);
+		Q_snprintf(one, sizeof(one), "%s%c %.0f %.0f", out[0] ? " " : "", 'a' + letter[z], zone->m_center.x, zone->m_center.y);
 		Q_strlcat(out, one);
 	}
 	CVAR_SET_STRING("ls_sites", out);
