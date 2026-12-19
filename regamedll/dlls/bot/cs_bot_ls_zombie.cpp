@@ -2875,6 +2875,86 @@ bool CCSBot::LsZpLeapTry(CBasePlayer *pEnemy, const Vector &at, float range)
 	return true;
 }
 
+// Pushing into fire crouched: where the mod scales a crouched zombie's knockback down (Zombie Escape's gm_ze_knockback_duck,
+// else Zombie Plague's zp_knockback_ducking; below 1), a zombie player crouches while it's being hit, or while a gun is
+// on it from within about 900, trading crouch-walk speed for staying in the push - on the ground only, never by a ledge
+// or a jump, up again within knife reach or about a second after the fire stops (bot_ls_zp_duck: 1 Zombie Escape, 2 every
+// zombie mode, 0 off)
+cvar_t cv_bot_ls_zp_duck = { "bot_ls_zp_duck", "1", FCVAR_SERVER, 1.0f, nullptr };
+static float s_zpDuckSeen[MAX_CLIENTS + 1];		// (last under fire or a gun on it, for the duck)
+static bool s_zpDucked[MAX_CLIENTS + 1];
+static float ZpDuckScale()
+{
+	cvar_t *c = CVAR_GET_POINTER("gm_ze_knockback_duck");
+	if (!c || !LsZeOn())
+		c = CVAR_GET_POINTER("zp_knockback_ducking");
+	return c ? c->value : 1.0f;
+}
+
+void CCSBot::LsZpDuckUnderFire(CBasePlayer *pEnemy, bool seen, float range)
+{
+	int me = entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return;
+	float now = gpGlobals->time;
+	if (s_zpDuckSeen[me] > now + 5.0f)
+		s_zpDuckSeen[me] = -100.0f;	// (a new map's clock)
+	bool on = cv_bot_ls_zp_duck.value >= 2.0f || (cv_bot_ls_zp_duck.value > 0.0f && LsZeOn());
+	float scale = on ? ZpDuckScale() : 1.0f;
+	auto up = [&]() {
+		if (s_zpDucked[me])
+		{
+			s_zpDucked[me] = false;
+			StandUp();
+		}
+	};
+	if (scale >= 0.99f || IsOnLadder() || pev->waterlevel >= 2)
+	{
+		up();
+		return;
+	}
+	// (being hit, or a gun on it: a human in sight within 900 looking straight at it)
+	bool fire = GetTimeSinceAttacked() < 0.5f;
+	if (!fire && seen && pEnemy && range < 900.0f)
+	{
+		UTIL_MakeVectors(pEnemy->pev->v_angle);
+		Vector to = (pev->origin - (pEnemy->pev->origin + pEnemy->pev->view_ofs)).Normalize();
+		fire = DotProduct(gpGlobals->v_forward, to) > 0.985f;
+	}
+	if (fire)
+		s_zpDuckSeen[me] = now;
+	// (up: in knife reach, a second without fire, in the air)
+	if (range < 110.0f || now - s_zpDuckSeen[me] > 1.0f || !(pev->flags & FL_ONGROUND))
+	{
+		up();
+		return;
+	}
+	if (s_zpDucked[me])
+	{
+		Crouch();
+		return;
+	}
+	// (never by a ledge or a jump: floor under its next steps, and no jump on the nav where it is)
+	if (m_lastKnownArea && (m_lastKnownArea->GetAttributes() & (NAV_JUMP | NAV_PRECISE)))
+		return;
+	Vector dir = pev->velocity;
+	dir.z = 0.0f;
+	if (dir.IsLengthGreaterThan(20.0f))
+	{
+		dir = dir.Normalize();
+		for (float a : { 48.0f, 96.0f })
+		{
+			Vector p = pev->origin + dir * a;
+			TraceResult tr;
+			UTIL_TraceHull(p, p - Vector(0, 0, 60.0f), ignore_monsters, head_hull, ENT(pev), &tr);
+			if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+				return;
+		}
+	}
+	s_zpDucked[me] = true;
+	Crouch();
+}
+
 // The run at someone in sight (the attack state's knife part): to where they're running to - the
 // skilled lead them more - on the ground and straight, so a class that leaps gets launched at them
 // (ZP launches bots itself); a weave while it can't leap and they're facing it
@@ -2900,6 +2980,9 @@ bool CCSBot::LsZpChase(CBasePlayer *pEnemy)
 	}
 
 	FireWeaponAtEnemy();
+
+	// (pushing into fire crouched, as zombie players do where the mod makes a crouched zombie take less knockback)
+	LsZpDuckUnderFire(pEnemy, seen, range);
 
 	// (up there where the nav doesn't go: the body's way up - unless it's in reach already)
 	if (!(seen && range < 72.0f && Q_fabs(at.z - pev->origin.z) < 40.0f) && LsZpClimbTo(pEnemy, true))

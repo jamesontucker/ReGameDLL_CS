@@ -2184,6 +2184,7 @@ public:
 	bool LsZpZombie() const;						// on the zombie side now
 	bool LsZpChase(CBasePlayer *pEnemy);			// attack state, a zombie: the run at them (true: done here)
 	bool LsZpLeapTry(CBasePlayer *pEnemy, const Vector &at, float range);	// a zombie: the leap's crouch + jump, when it fits
+	void LsZpDuckUnderFire(CBasePlayer *pEnemy, bool seen, float range);	// a zombie: crouched into fire where it cuts knockback
 	bool LsZpClimbWay(int key, const char *who, const Vector &lookAt, bool fight);	// up a body's way that's there (LsZpClimbTo's, a raised holdout's)
 	bool LsZpClimbTo(CBasePlayer *pT, bool fight);	// a zombie: up the body's way to them where the nav doesn't go (true: on it)
 	float LsZpKeep(CBasePlayer *pEnemy);			// attack state, a human: the distance it keeps from that zombie (0 none)
