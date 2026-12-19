@@ -567,6 +567,14 @@ void CCSBot::LsNadeUpdate()
 		int left = LsHasNade(m_lsNadeId) ? m_rgAmmo[m_lsNadeAmmoType] : 0;
 		if (left < m_lsNadeAmmo)
 		{
+			// (the trace: a zombie's infection bomb away - "#zab,time,id,infbomb_out,how far its burst was planned")
+			if (LsZpOn() && LsZpZombie() && cv_bot_ls_trace.value > 0.0f)
+			{
+				extern void LsTraceLine(const char *line);
+				char line[96];
+				Q_snprintf(line, sizeof(line), "#zab,%.2f,%d,infbomb_out,%.0f", now, entindex(), float((m_lsNadeBurst - pev->origin).Length()));
+				LsTraceLine(line);
+			}
 			EquipBestWeapon(MUST_EQUIP);
 
 			// a flash: a look away while it goes off (the careless don't bother)
