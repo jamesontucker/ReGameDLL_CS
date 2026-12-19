@@ -3602,6 +3602,37 @@ void CCSBot::LsRideTick()
 		}
 		b.move = !(on && v->OnControls(pev));
 		b.walk = d2 < 80.0f;
+		// (beside it, off its side - karts parked side by side in a start room's row, 8 units apart: walking straight at the
+		// seat runs into the next kart's body for 15 s (21 of 60 failed get-ins at 16 bots). Round to its front or back first,
+		// whichever end is open and nearer, then in along it)
+		if (!on && d2 > 40.0f && !LsRaceOff(32768))
+		{
+			Vector l = LocalToControls(v, pev->origin) - (v->m_controlMins + v->m_controlMaxs) * 0.5f;
+			if (Q_fabs(l.y) > Q_max(v->m_width, 48.0f) * 0.5f + 8.0f)
+			{
+				UTIL_MakeVectors(v->pev->angles);
+				Vector fwd = gpGlobals->v_forward;
+				fwd.z = 0.0f;
+				fwd = fwd.Normalize();
+				float reach = Q_max(v->m_length, 64.0f) * 0.5f + 36.0f;
+				for (int tryEnd = 0; tryEnd < 2; tryEnd++)
+				{
+					float sgn = (l.x >= 0.0f) == (tryEnd == 0) ? 1.0f : -1.0f;
+					Vector ap = at + fwd * (sgn * reach);
+					ap.z = at.z + 37.0f;
+					TraceResult tr;
+					UTIL_TraceHull(ap, ap, dont_ignore_monsters, human_hull, edict(), &tr);
+					if (tr.fStartSolid || tr.fAllSolid)
+						continue;
+					UTIL_TraceLine(ap, at + Vector(0, 0, 37.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+					if (tr.flFraction < 1.0f)
+						continue;
+					b.spot = ap;
+					b.walk = false;
+					break;
+				}
+			}
+		}
 		// (on it, over the controls, too tall for them: crouched)
 		{
 			float zOver = 0.0f;
@@ -3645,6 +3676,20 @@ void CCSBot::LsRideTick()
 			b.snapAt = now + 1.5f;
 			if (HopOn(this, at))
 				s_count.snaps++;
+			// (no room to stand in the seat: in crouched, as a person ducks in under a kart's roll bar - if nothing solid
+			// between it and there)
+			else if (!LsRaceOff(32768))
+			{
+				TraceResult tr;
+				UTIL_TraceLine(EyePosition(), at + Vector(0, 0, 20.0f), ignore_monsters, ignore_glass, edict(), &tr);
+				CBaseEntity *hit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+				if ((tr.flFraction >= 1.0f || (hit && hit->Classify() == CLASS_VEHICLE)) && SlideIn(this, v, at))
+				{
+					s_count.slides++;
+					if (cv_bot_ls_trace.value > 0.0f)
+						CONSOLE_ECHO("ls_ride: %.1f %s drive: ducked into the seat from beside it\n", now, STRING(pev->netname));
+				}
+			}
 		}
 		// (on its controls: the use key, pressed and let go)
 		if (on && v->OnControls(pev) && now >= b.useNext)
