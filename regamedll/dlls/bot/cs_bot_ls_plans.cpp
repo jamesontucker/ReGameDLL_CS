@@ -3589,7 +3589,7 @@ static void LogWay(CCSBot *me, int group, int stop, const Vector &dest)
 		Place pl = a ? a->GetPlace() : UNDEFINED_PLACE;
 		if (pl != UNDEFINED_PLACE && pl != last)
 		{
-			const char *nm = TheNavAreaGrid.IDToName(pl);
+			const char *nm = LsPlaceName(pl);
 			places += places.empty() ? "" : ">";
 			places += nm ? nm : "?";
 			last = pl;
