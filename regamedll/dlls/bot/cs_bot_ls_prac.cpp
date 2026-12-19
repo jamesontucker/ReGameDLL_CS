@@ -231,16 +231,31 @@ Show *ShowOf(const CBasePlayer *p)
 	return s.state != SH_NONE && s.uid == Uid(const_cast<CBasePlayer *>(p)) ? &s : nullptr;
 }
 
-void Answer(const char *fmt, ...)
+// (echo false: the answer is set, nothing is printed - ev's "none", asked ten times a second)
+void AnswerEcho(bool echo, const char *fmt, va_list ap)
 {
 	char text[1024], out[1100];
-	va_list ap;
-	va_start(ap, fmt);
 	Q_vsnprintf(text, sizeof(text), fmt, ap);
-	va_end(ap);
 	Q_snprintf(out, sizeof(out), "%d %s", ++s_serial, text);
 	CVAR_SET_STRING("ls_prac_ev", out);
-	CONSOLE_ECHO("ls_prac: %s\n", text);
+	if (echo)
+		CONSOLE_ECHO("ls_prac: %s\n", text);
+}
+
+void Answer(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	AnswerEcho(true, fmt, ap);
+	va_end(ap);
+}
+
+void AnswerQuiet(bool echo, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	AnswerEcho(echo, fmt, ap);
+	va_end(ap);
 }
 
 void Event(const char *fmt, ...)
@@ -2625,7 +2640,12 @@ void LsPracCommand()
 			out += (out.empty() ? "" : "|") + s_ev.front();
 			s_ev.pop_front();
 		}
-		Answer("%s", out.empty() ? "none" : out.c_str());
+		// (gm_practice asks ten times a second: "none" is printed once, when it stops having events,
+		// not every time - it filled qconsole.log 7 lines a second, 2026-12-18)
+		static bool s_lastNone = false;
+		bool none = out.empty();
+		AnswerQuiet(!none || !s_lastNone, "%s", none ? "none" : out.c_str());
+		s_lastNone = none;
 		return;
 	}
 	if (FStrEq(what, "lineups"))
