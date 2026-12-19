@@ -356,7 +356,14 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand("bot_kill");
 	AddServerCommand("bot_kick");
 	for (const LsBotCommand &ls : g_LsBotCommands)
+	{
+		// (ls_light answers in a cvar of the same name, registered first: the engine turns a command
+		// down when a cvar has its name, "Cmd_AddCommand: ls_light already defined as a var" on every
+		// start. Plugins ask it through the ls_cmd channel, which takes it from the list above)
+		if (!Q_stricmp(ls.name, "ls_light"))
+			continue;
 		AddServerCommand(ls.name);	// Loner-Strike: the brain's own commands (the list above AddServerCommand)
+	}
 	AddServerCommand("bot_knives_only");
 	AddServerCommand("bot_pistols_only");
 	AddServerCommand("bot_snipers_only");
