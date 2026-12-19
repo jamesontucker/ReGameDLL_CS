@@ -2653,6 +2653,13 @@ static bool ZeClipCheck(CCSBot *me)
 	r.dropSecs = (LsZeOff() & 1073741824) ? 0.0f : 8.0f;
 	r.cutSecs = 120.0f;
 	r.waiting = me->LsZeHoldFor() != 0 || LsRidePhase(me) != 0 || LsZeBoosting(me);
+	// (a zombie: drops and teleports only - one held at a doorway by the guns in it, or pressed to a wall by a pack, is
+	// no clip and no bad link; on ze_glacial_facility_dp the clip rule cut the ways into the humans' holds 150 times)
+	if (me->LsZpZombie())
+	{
+		r.clip = false;
+		r.levelSecs = 0.0f;
+	}
 	s_zeCutBot = me;
 	bool cut = LsStuckCheck(me, r);
 	s_zeCutBot = nullptr;
