@@ -826,6 +826,10 @@ static int PartFit(const P::Group &gr, int kind, int team)
 	case K_ROTATOR:
 		fit += gr.stays ? -20 : 10;
 		break;
+	case K_AWP:
+		// (the AWPer's part is the AWP's, wherever the plan has one)
+		fit -= awp ? 0 : 15;
+		break;
 	default:
 		fit += Q_min(gr.count, 4) * 3;
 		break;
