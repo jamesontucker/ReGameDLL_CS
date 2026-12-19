@@ -209,8 +209,11 @@ void CCSBot::Hide(const Vector *hidingSpot, float duration, bool holdPosition)
 	// (Loner-Strike: a hide asked for now isn't lost to the repath throttle. With a path worked out
 	// in the half second before - the plan's last move, a look round - ComputePath refused, and the
 	// bot went idle where it stood instead: a plan's wait at its own spot, cover from a fight or
-	// from its own flash, all dropped)
-	m_repathTimer.Invalidate();
+	// from its own flash, all dropped. bot_ls_hide_repath: rated (Career) bots by default - for every
+	// bot it halved how many finished their plan routes, the plans were tuned with the old way)
+	extern cvar_t cv_bot_ls_hide_repath;
+	if (cv_bot_ls_hide_repath.value >= 2.0f || (cv_bot_ls_hide_repath.value >= 1.0f && LsUtilityRated()))
+		m_repathTimer.Invalidate();
 
 	// build a path to our new hiding spot
 	if (ComputePath(hideArea, hidingSpot, FASTEST_ROUTE) == false)

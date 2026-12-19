@@ -43,6 +43,10 @@
 *   bot_ls_force_orders    1  ls_bot ... force (asked a third time): goto / follow / plant /
 *                         dropbomb done mid-fight, the fight broken off for a few seconds
 *   bot_ls_chatter_persona 1  the voice chatter by who each bot is (ls_bot chatter)
+*   bot_ls_hide_repath     1  a hide asked for now clears the repath throttle first (without it a path
+*                         worked out a moment before made it fail and the bot idle): 0 never, 1 rated
+*                         (Career) bots only, 2 every bot (bench: on for every bot, plan routes finished
+*                         per round 0.97 -> 0.45 on de_dust2)
 *   bot_ls_flash_hide      0  after its own flash it turns its back to it (always); 1 also steps
 *                         out of the pop's sight and a plan waits there; 2 also keeps a flash
 *                         that would blind it and throws a plan's from the edge of cover
@@ -91,6 +95,7 @@ cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
 cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_flash_hide = { "bot_ls_flash_hide", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_hide_repath = { "bot_ls_hide_repath", "1", FCVAR_SERVER, 1.0f, nullptr };
 // (each bomb site's real letter from the nav's place names, for plugins: "a x y b x y")
 cvar_t cv_ls_sites          = { "ls_sites", "", 0, 0.0f, nullptr };
 const char LS_PEEK[] = "Loner-Strike: peek";
@@ -184,6 +189,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_planted_orders);
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
 	CVAR_REGISTER(&cv_bot_ls_flash_hide);
+	CVAR_REGISTER(&cv_bot_ls_hide_repath);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
@@ -273,18 +279,34 @@ void LsPublishSites()
 		const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
 		if (!zone)
 			continue;
-		// (the letter most of the site's areas are named with)
+		// (the letter most of the site's areas are named with: the areas the zone itself covers; else
+		// the ones within 450 units at the zone's own height - nuke's sites are stacked, one right
+		// above the other, and a flat count gave both "b" - else, as before, any within 450)
 		int votes[3] = {};
-		for (auto area : TheNavAreaList)
-		{
-			if ((*area->GetCenter() - zone->m_center).Make2D().IsLengthGreaterThan(450.0f))
-				continue;
+		auto vote = [&](const CNavArea *area) {
 			const char *name = TheNavAreaGrid.IDToName(area->GetPlace());
 			if (!name || Q_strnicmp(name, "Bombsite", 8) || !name[8] || name[9])
-				continue;
+				return;
 			int c = (name[8] | 0x20) - 'a';
 			if (c >= 0 && c < 3)
 				votes[c]++;
+		};
+		auto voted = [&]() { return votes[0] + votes[1] + votes[2] > 0; };
+		for (int i = 0; i < zone->m_areaCount; i++)
+			if (zone->m_area[i])
+				vote(zone->m_area[i]);
+		for (int pass = 0; pass < 2 && !voted(); pass++)
+		{
+			for (auto area : TheNavAreaList)
+			{
+				const Vector &c = *area->GetCenter();
+				if ((c - zone->m_center).Make2D().IsLengthGreaterThan(450.0f))
+					continue;
+				// (first pass: within the zone's height, give or take a step or a ramp)
+				if (pass == 0 && (c.z < zone->m_extent.lo.z - 150.0f || c.z > zone->m_extent.hi.z + 150.0f))
+					continue;
+				vote(area);
+			}
 		}
 		int best = -1;
 		for (int c = 0; c < 3; c++)
