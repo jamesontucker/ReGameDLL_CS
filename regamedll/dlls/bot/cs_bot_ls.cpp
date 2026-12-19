@@ -268,6 +268,19 @@ void Bot_LsRegisterCVars()
 	LsStuckRegister();	// (cs_bot_ls_stuck.cpp)
 }
 
+// A place's name as the nav loaded it: the bot phrases' place list when it's there (the nav's places
+// are its IDs then), else the built-in fallback list - as the stock code names places. (Looking it up
+// in the fallback list alone, with the phrases loaded, read other names: mirage's A zone came out "B")
+const char *LsPlaceName(Place place)
+{
+	if (!place)
+		return nullptr;
+	const char *name = TheBotPhrases ? TheBotPhrases->IDToName(place) : nullptr;
+	if (!name && !(TheBotPhrases && TheBotPhrases->IsValid()))
+		name = TheNavAreaGrid.IDToName(place);
+	return name;
+}
+
 // The bomb sites' letters as the nav names them (BombsiteA / BombsiteB), published once per
 // nav for the plugins: on 1.6 there's no radar place message, so the chat plugin couldn't
 // learn which site is which and fell back to the map's entity order - backwards on dust2
@@ -291,7 +304,7 @@ void LsPublishSites()
 	// one less sure of it (by its own areas, else the nearer) takes the other. Navs whose names miss the
 	// zones (mirage's A, inferno's both after tonight's rename) were left out before
 	auto letterOf = [](const CNavArea *area) -> int {
-		const char *name = TheNavAreaGrid.IDToName(area->GetPlace());
+		const char *name = LsPlaceName(area->GetPlace());
 		if (!name || Q_strnicmp(name, "Bombsite", 8) || !name[8] || name[9])
 			return -1;
 		int c = (name[8] | 0x20) - 'a';
@@ -8309,8 +8322,8 @@ bool CCSBot::LsStepOutCheck()
 		if (cv_bot_ls_trace.value > 0.0f)
 		{
 			// (the trace says where from and what at, by the map's place names)
-			const char *from = TheNavAreaGrid.IDToName(m_lastKnownArea->GetPlace());
-			const char *to = TheNavAreaGrid.IDToName(t->GetPlace());
+			const char *from = LsPlaceName(m_lastKnownArea->GetPlace());
+			const char *to = LsPlaceName(t->GetPlace());
 			char note[96];
 			Q_snprintf(note, sizeof(note), "stepping out %s>%s%s", from ? from : "?", to ? to : "?", opens ? " (opens up)" : "");
 			LsTraceNote(note);

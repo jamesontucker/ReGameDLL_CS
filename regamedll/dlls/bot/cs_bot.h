@@ -2679,6 +2679,7 @@ extern cvar_t cv_bot_ls_lst_defend;					// Last Stand defenders: 1 keep off, 2 l
 bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): its defenders' extras
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
+const char *LsPlaceName(Place place);		// a place's name as the nav loaded it (bot phrases' list, else the fallback) - cs_bot_ls.cpp
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw);	// where a grenade thrown with that view goes off (cs_bot_ls_nades.cpp)
 Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);	// ...one in the air, from where it is now
 Vector LsNadeFlightAt(CCSBot *me, int id, const Vector &eye, float pitch, float yaw);	// ...thrown from eyes somewhere else
