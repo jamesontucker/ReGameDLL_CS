@@ -43,6 +43,10 @@
 *   bot_ls_force_orders    1  ls_bot ... force (asked a third time): goto / follow / plant /
 *                         dropbomb done mid-fight, the fight broken off for a few seconds
 *   bot_ls_chatter_persona 1  the voice chatter by who each bot is (ls_bot chatter)
+*   bot_ls_flash_hide      0  after its own flash it turns its back to it (always); 1 also steps
+*                         out of the pop's sight and a plan waits there; 2 also keeps a flash
+*                         that would blind it and throws a plan's from the edge of cover
+*                         (bench: 2 cost the rated-90 side rounds, T 14/40 against 25 - default 0)
 *
 *   All of them at 0 is the stock behaviour.
 *
@@ -86,6 +90,7 @@ cvar_t cv_bot_ls_planted_orders = { "bot_ls_planted_orders", "1", FCVAR_SERVER, 
 cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
 cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_flash_hide = { "bot_ls_flash_hide", "0", FCVAR_SERVER, 0.0f, nullptr };
 // (each bomb site's real letter from the nav's place names, for plugins: "a x y b x y")
 cvar_t cv_ls_sites          = { "ls_sites", "", 0, 0.0f, nullptr };
 const char LS_PEEK[] = "Loner-Strike: peek";
@@ -177,6 +182,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_long_orders);
 	CVAR_REGISTER(&cv_bot_ls_planted_orders);
 	CVAR_REGISTER(&cv_bot_ls_chatter_persona);
+	CVAR_REGISTER(&cv_bot_ls_flash_hide);
 	CVAR_REGISTER(&cv_ls_sites);
 	CVAR_REGISTER(&cv_ls_mode_ver);	// (cs_bot_ls_modes.cpp)
 	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
@@ -7349,7 +7355,7 @@ bool CCSBot::LsOwnFlashWatch()
 		else
 			turns = u >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
 		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.6f) * (1.0f - u) : 1e9f;
-		m_lsOwnFlashCover = turns && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * u;
+		m_lsOwnFlashCover = turns && cv_bot_ls_flash_hide.value >= 1.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * u;
 		m_lsOwnFlashLooks = 0;
 	}
 	if (now < m_lsOwnFlashTurnAt || left <= 0.0f)
@@ -7396,6 +7402,9 @@ bool CCSBot::LsOwnFlashWatch()
 // throws one: then he pops it elsewhere, or keeps it)
 bool CCSBot::LsFlashBlindsMe(const Vector &pop)
 {
+	// (bot_ls_flash_hide 2 only: keeping flashes cost the side that kept them rounds)
+	if (cv_bot_ls_flash_hide.value < 2.0f)
+		return false;
 	Vector eye = GetEyePosition();
 	if ((pop - eye).IsLengthGreaterThan(1100.0f))
 		return false;
