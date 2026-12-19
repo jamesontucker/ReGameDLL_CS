@@ -3633,7 +3633,9 @@ void CCSBot::LsRideTick()
 		// (landed in another free one on the way - a kart map's drop: that one)
 		{
 			int under = MoverUnder(this);
-			if (under >= 0 && under != b.mover && s_movers[under].kind == K_VEHICLE && !Taken(under, me))
+			// (not one it was given up on: standing on a kart's nose it couldn't get into, a racer took it again from under
+			// its feet after every other choice, five times running)
+			if (under >= 0 && under != b.mover && s_movers[under].kind == K_VEHICLE && !Taken(under, me) && !Shunned(under, me))
 			{
 				s_movers[b.mover].heading = Q_max(0, s_movers[b.mover].heading - 1);
 				b.mover = under;
