@@ -426,6 +426,11 @@ static int s_planted = -1;		// the site the bomb went down at this round
 // they just played is less likely to come up again, the way a real team moves its entry and support around
 static const int YOU_HIST = 3;
 static std::string s_youHist[2][LS_PEOPLE][YOU_HIST];
+// a round restarted before it ended (a Career night's extra restart after LIVE, the engine's "Game Commencing",
+// an sv_restart mid-round): the round is played again with the plan each side had and the parts people had,
+// not a new draw - the person isn't given a second job for the same round
+static std::string s_keepPlan[2];
+static int s_keepYou[2][LS_PEOPLE] = { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } };
 // the simulator
 static int s_simLeft = 0, s_simDone = 0, s_simWins[2] = {}, s_simRuns[2] = {};
 static bool s_simWait = false;
@@ -802,8 +807,10 @@ static int PartFit(const P::Group &gr, int kind, int team)
 {
 	if (!gr.who.empty())
 		return -1;
+	// (their own kind suits best, but isn't the only part: an anchor isn't on B every round - 2026-12-18, "hold
+	// bombsite b" all six CT rounds - nor a lurker on the one lurk; the AWP's part is the AWPer's outright)
 	if (kind > 0 && gr.kind == kind)
-		return 100;
+		return kind == K_AWP ? 100 : 80;
 	bool bomb = gr.kind == K_BOMB, awp = gr.kind == K_AWP || gr.gun == G_AWP;
 	int fit = 30;
 	switch (kind)
@@ -819,7 +826,7 @@ static int PartFit(const P::Group &gr, int kind, int team)
 		break;
 	case K_ANCHOR:
 		if (team == CT)
-			fit += (gr.stays ? 35 : 0) + (gr.kind == K_ROTATOR ? -15 : 0);
+			fit += (gr.stays ? 35 : 0) + (gr.site >= 0 ? 25 : 0) + (gr.count == 1 ? 5 : 0) + (gr.kind == K_ROTATOR ? -15 : 0);
 		else
 			fit += (bomb ? -5 : 20) + (gr.job == J_FLANK || gr.job == J_TRADE ? 10 : 0) + (gr.count >= 2 ? 5 : 0);
 		break;
@@ -1802,7 +1809,10 @@ void P::Pick(int team)
 		return;
 	Plan *plan = nullptr;
 	std::string why;
-	if (m.force)
+	// (the round restarted before it ended: the same plan again)
+	if (!s_keepPlan[Slot(team)].empty() && (plan = Find(team, s_keepPlan[Slot(team)])) != nullptr)
+		why = "kept (the round restarted)";
+	else if (m.force)
 	{
 		if (m.forceLeft > 0)
 			m.forceLeft--;
@@ -2188,10 +2198,10 @@ void P::Assign(int team, bool midRound)
 	}
 	for (int k = 0; left > 0; k = (k + 1) % ng, left--)
 		room[order[k]]++;
-	// each person's group: one of their position's that no other person has, where the plan has one; else the
-	// part that suits their position best (PartFit: the plays without an entry or anchor group - most T plays -
-	// used to hand them the biggest group, the same one each play, long A on dust2 most rounds), one no other
-	// person has; else shared. Among parts that suit them about as well, one is drawn: a part they just played
+	// each person's group: the part that suits their position (PartFit: their position's group best; a play
+	// without one - most T plays have no entry or anchor group - used to hand them the biggest group, the same one
+	// each play, long A on dust2 most rounds; and an anchor was on B every CT round), one no other person has;
+	// else shared. Among parts that suit them about as well, one is drawn: a part they just played
 	// less likely, one starting near where they stand more. A bot fewer goes there
 	bool held[MAX_GROUPS] = {};
 	int histSide = Slot(team);
@@ -2205,8 +2215,6 @@ void P::Assign(int team, bool midRound)
 		for (int g = 0; g < ng; g++)
 		{
 			fit[g] = (pass == 2 || !held[g]) ? PartFit(gs[g], wantKind[k], team) : -1;
-			if (pass == 0 && fit[g] < 100)
-				fit[g] = -1;
 			best = Q_max(best, fit[g]);
 		}
 		if (best <= 0)
@@ -2251,7 +2259,13 @@ void P::Assign(int team, bool midRound)
 		{
 			if (!who[k] || s.you[k] >= 0)
 				continue;
-			int kind = wantKind[k], g = pickPart(k, pass);
+			int kind = wantKind[k], g = -1;
+			// (the round restarted before it ended: the part they had, when the plan is the same)
+			int kept = s_keepYou[histSide][k];
+			if (pass == 0 && kept >= 0 && kept < ng && s.first == s_keepPlan[histSide] && !held[kept])
+				g = kept;
+			else
+				g = pickPart(k, pass);
 			if (g < 0)
 				continue;
 			held[g] = true;
@@ -2272,8 +2286,9 @@ void P::Assign(int team, bool midRound)
 			s.youAt[k] = gpGlobals->time;
 			s.youFrom[k] = who[k]->pev->origin;
 			s.youDone[k] = false;
-			// (the round's first part for them goes in their history; a switch mid-round doesn't)
-			if (!s.youKept[k])
+			// (the round's first part for them goes in their history; a switch mid-round doesn't, nor a part kept
+			// from a round that restarted - it's in there already)
+			if (!s.youKept[k] && !(kept >= 0 && g == kept))
 			{
 				s.youKept[k] = true;
 				for (int h = YOU_HIST - 1; h > 0; h--)
@@ -3414,8 +3429,15 @@ void P::SideStep(int team)
 
 void P::NewRound()
 {
+	bool restarted = !s_ended;
 	if (!s_ended)
 		EndRound(0);
+	for (int k = 0; k < 2; k++)
+	{
+		s_keepPlan[k] = restarted && s_side[k].on ? s_side[k].first : std::string();
+		for (int j = 0; j < LS_PEOPLE; j++)
+			s_keepYou[k][j] = restarted && s_side[k].on ? s_side[k].you[j] : -1;
+	}
 	s_round = LsRoundSerial();
 	s_beganAt = gpGlobals->time;
 	s_picked = false;
