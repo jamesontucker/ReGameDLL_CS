@@ -318,6 +318,7 @@ void CCSBot::Update()
 		ForceRun(0.5f);
 	LsPlanTick();	// Loner-Strike: a person's plan for the map
 	LsExecuteTick();
+	LsAfkBombTick();	// Loner-Strike: a person sitting on the bomb (bot_ls_afk_play)
 	if (m_isEnemyVisible && m_enemy.IsValid())
 		m_lsEnemyDeaths = m_enemy->m_iDeaths;	// Loner-Strike
 	LsFloorGunTick();	// Loner-Strike: fy_ maps
