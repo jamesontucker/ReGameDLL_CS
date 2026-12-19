@@ -2659,6 +2659,24 @@ static bool ZeClipCheck(CCSBot *me)
 	return cut;
 }
 
+// The zombies too: the shared stuck check is off in Zombie Escape (this one is its own), and it ran for the humans
+// only - a zombie stood at a drop with a railing or a wall the nav crossed, "going for them", for minutes
+// (ze_dustwood_lb's stair top over the yard: 150-270 s each, two to five zombies at a time)
+void LsZeZombieStuck(CCSBot *me)
+{
+	if (!s_zeOn || (LsZeOff() & 268435456) || !me->IsAlive())
+		return;
+	int mi = me->entindex();
+	if (mi < 1 || mi > MAX_CLIENTS)
+		return;
+	static float s_nextAt[MAX_CLIENTS + 1];
+	float now = gpGlobals->time;
+	if (now < s_nextAt[mi] && now > s_nextAt[mi] - 2.0f)
+		return;
+	s_nextAt[mi] = now + RANDOM_FLOAT(0.35f, 0.6f);
+	ZeClipCheck(me);
+}
+
 static bool ZeBadLinkOut(const CNavArea *from, const CNavArea *to)
 {
 	return LsStuckCutOut(from, to);

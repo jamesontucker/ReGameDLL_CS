@@ -2458,6 +2458,11 @@ static bool ZpUnreach(int me, int h)
 void CCSBot::LsZpZombieTick()
 {
 	LsZpLeapWatch();
+	if (LsZeOn())
+	{
+		void LsZeZombieStuck(CCSBot *me);	// (cs_bot_ls_ze.cpp)
+		LsZeZombieStuck(this);
+	}
 	float now = gpGlobals->time;
 	int me = entindex();
 	// a human it can't get to - up on something, in a hole the map's nav doesn't reach, over water: as a player gives up
