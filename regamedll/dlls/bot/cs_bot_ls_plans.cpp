@@ -422,7 +422,7 @@ static int s_flying = 0;
 static int s_evSerial = 0;
 static int s_fought[3] = { -1, -1, -1 };	// the site the last rounds were about (-1 neither)
 static int s_planted = -1;		// the site the bomb went down at this round
-// each person's last parts on each side (the end place of the group they were given, newest first): a part
+// each person's last parts on each side (the way and the end of the group they were given, newest first): a part
 // they just played is less likely to come up again, the way a real team moves its entry and support around
 static const int YOU_HIST = 3;
 static std::string s_youHist[2][LS_PEOPLE][YOU_HIST];
