@@ -3926,14 +3926,40 @@ static bool ZeRideGoTime(int si, CBaseEntity *pRide)
 	// pad twenty seconds before the clock ran out)
 	bool most = near * 10 >= coming * 7 && (left < delay + 200.0f || near * 10 >= humans * 7 || now - s_zeRideNearSince > 90.0f);
 	bool clock = left < delay + 40.0f;
-	bool go = most || twoLong || noneSoon || clock;
+	// (zombies faster than the humans - classic ZE's 320 to 265: a ride that comes a while after its call (a "defend 30
+	// seconds" heli) is called as soon as two are there, or one with the zombies closing in - the wait is the defend,
+	// the rest get there in it. Waiting for most of the pack first, ze_dustwood_lb's front humans were caught on the pad
+	// before anyone called it)
+	bool fastCall = false;
+	if (cv_bot_ls_ze_cover.value >= 2.0f && delay >= 10.0f)
+	{
+		float vz = ZeZombieSpeed(), vh = 0.0f;
+		int nh = 0;
+		bool zClose = false;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!UTIL_IsValidPlayer(p) || !p->IsAlive())
+				continue;
+			if (LsZpSide(i) == LS_ZP_HUMAN)
+			{
+				vh += float(p->pev->maxspeed);
+				nh++;
+			}
+			else if (LsZpSide(i) == LS_ZP_ZOMBIE && (p->pev->origin - at).IsLengthLessThan(1500.0f))
+				zClose = true;
+		}
+		vh = nh ? vh / float(nh) : 250.0f;
+		fastCall = vz > vh + 20.0f && (near >= 2 || zClose);
+	}
+	bool go = most || twoLong || noneSoon || clock || fastCall;
 	// (bot_ls_trace: which rule says go, and the counts it went by - once a second at most)
 	static float s_goEchoAt = -1.0f;
 	if (go && cv_bot_ls_trace.value > 0.0f && (s_goEchoAt < 0.0f || now < s_goEchoAt || now - s_goEchoAt > 1.0f))
 	{
 		s_goEchoAt = now;
-		CONSOLE_ECHO("ls_mode ze go: %.1f%s%s%s%s near %d coming %d soon %d closing %d humans %d, waited %.0f s, two %.0f s, left %.0f, delay %.1f\n", now,
-			most ? " most" : "", twoLong ? " twoLong" : "", noneSoon ? " noneSoon" : "", clock ? " clock" : "", near, coming, soon, closing, humans,
+		CONSOLE_ECHO("ls_mode ze go: %.1f%s%s%s%s%s near %d coming %d soon %d closing %d humans %d, waited %.0f s, two %.0f s, left %.0f, delay %.1f\n", now,
+			most ? " most" : "", twoLong ? " twoLong" : "", noneSoon ? " noneSoon" : "", clock ? " clock" : "", fastCall ? " fastCall" : "", near, coming, soon, closing, humans,
 			now - s_zeRideNearSince, s_twoSince >= 0.0f ? now - s_twoSince : -1.0f, left, delay);
 	}
 	return go;
