@@ -58,7 +58,7 @@ cvar_t cv_bot_ls_ze_wallboost = { "bot_ls_ze_wallboost", "0", FCVAR_SERVER, 0.0f
 cvar_t cv_bot_ls_ze_commit = { "bot_ls_ze_commit", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_ze_shut = { "bot_ls_ze_shut", "1", FCVAR_SERVER, 1.0f, nullptr };	// the way shut behind the humans (a door closed, a bridge blown)
 cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr };	// humans walk through each other
-cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "2", FCVAR_SERVER, 2.0f, nullptr };	// (1 the back of the pack holds 3-5 s; 2 the rear guard, by the speeds; 0 off)
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
 // (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 256 a path with no way to its goal ending at the goal (past the mesh's nearest point), 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path, 536870912 a teleport link stood at never taken out, 1073741824 a drop stood at never taken out)
@@ -128,6 +128,8 @@ struct ZeSwitch
 };
 static std::vector<ZeSwitch> s_zeSw;
 
+bool LsZeGuard(int index);
+static float ZeZombieSpeed();
 bool LsZeOn()
 {
 	return s_zeOn && LsZpOn();
@@ -4760,8 +4762,8 @@ bool CCSBot::LsZeHumanTick()
 				if (l >= 0.0f && l - mine < 3000.0f)
 					ds.push_back(l);
 			}
-			else if (LsZpSide(i) == LS_ZP_ZOMBIE && (p->pev->origin - pev->origin).IsLengthLessThan(900.0f))
-				zombieNear = true;
+			else if (LsZpSide(i) == LS_ZP_ZOMBIE && (p->pev->origin - pev->origin).IsLengthLessThan(900.0f * Q_max(1.0f, ZeZombieSpeed() / 250.0f)))
+				zombieNear = true;	// (further the faster they are: at 320 one 1150 off is on it in under four seconds)
 		}
 		bool ahead = false;
 		float leftTime = CSGameRules() ? CSGameRules()->GetRoundRemainingTime() : 999.0f;
@@ -5268,9 +5270,114 @@ float LsZeLeftAt(const Vector &pos)
 // knockback of two or three guns together stops a zombie that runs down one alone - while the front goes on.
 // Then they run on (a human outruns a zombie, 240 to 190-225) and whoever's at the back next covers: the pack
 // leapfrogs along the route. Half the humans caught on ze_blackmesa_cave's run were caught alone at the back
+// The zombies' and a human's speeds as they are now (gm_ze's gm_ze_zombie_speed and human bonus, or ZP's class): the
+// fastest zombie on its feet, and this one's own. Classic ZE runs the zombies faster than the humans (320 to 265 with a
+// knife), so the humans can't outrun them: they hold them back with knockback, a few at the back firing while the rest
+// run. The cover is worked out from the gap, not from the old "a human outruns a zombie, 240 to 190-225"
+static float ZeZombieSpeed()
+{
+	float best = 0.0f;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (UTIL_IsValidPlayer(p) && p->IsAlive() && LsZpSide(i) == LS_ZP_ZOMBIE && p->pev->maxspeed > 10.0f)
+			best = Q_max(best, float(p->pev->maxspeed));
+	}
+	return best > 0.0f ? best : 250.0f;
+}
+
+// The rear guard (bot_ls_ze_cover 2): a few of the human bots - the team players, the careful and the campers, the better
+// ones - cover for the round, as on a real ZE server some do and most run. Picked once a round from the humans then,
+// about one in five (one at least, four at most); the rest never stop for it
+cvar_t cv_bot_ls_ze_guard = { "bot_ls_ze_guard", "0.2", FCVAR_SERVER, 0.2f, nullptr };
+static float s_zeGuardFor = -1.0f;
+static bool s_zeGuard[MAX_CLIENTS + 1];
+static void ZeGuardPick()
+{
+	if (s_zeGuardFor == s_zeRoundAt)
+		return;
+	s_zeGuardFor = s_zeRoundAt;
+	std::vector<std::pair<float, int>> cand;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		s_zeGuard[i] = false;
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || !p->IsBot() || LsZpSide(i) != LS_ZP_HUMAN)
+			continue;
+		CCSBot *b = static_cast<CCSBot *>(p);
+		int st = b->LsStyle();
+		float score = 0.5f * b->LsTeamwork() + 0.3f * b->LsSkill() + RANDOM_FLOAT(0.0f, 0.25f);
+		if (st == LS_STYLE_CAMPER || st == LS_STYLE_CAREFUL || st == LS_STYLE_AWPER)
+			score += 0.2f;
+		else if (st == LS_STYLE_RUSHER || st == LS_STYLE_KNIFER || st == LS_STYLE_NINJA)
+			score -= 0.2f;
+		cand.push_back(std::make_pair(score, i));
+	}
+	std::sort(cand.begin(), cand.end(), [](const std::pair<float, int> &a, const std::pair<float, int> &b) { return a.first > b.first; });
+	int k = Q_max(1, Q_min(4, int(float(cand.size()) * cv_bot_ls_ze_guard.value + 0.5f)));
+	for (int j = 0; j < k && j < int(cand.size()); j++)
+		s_zeGuard[cand[j].second] = true;
+}
+
+bool LsZeGuard(int index)
+{
+	return cv_bot_ls_ze_cover.value >= 2.0f && index >= 1 && index <= MAX_CLIENTS && s_zeGuardFor == s_zeRoundAt && s_zeGuard[index];
+}
+
+// (the rear guard's cover, bot_ls_ze_cover 2: held while the nearest zombie coming is further than it closes in a
+// moment - a reaction's worth at its speed - and its fire is pushing them back; then on, firing as it goes, and back to
+// cover once it has the room again. Overrun - three on it, or badly hurt - it runs for a while)
+static float s_zeGuardOffUntil[MAX_CLIENTS + 1];
+static float ZeNearestComing(CCSBot *me, float mine, int *close)
+{
+	float best = 1.0e9f;
+	*close = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_ZOMBIE)
+			continue;
+		float d = (p->pev->origin - me->pev->origin).Length();
+		if (d < 450.0f)
+			(*close)++;
+		if (d > 1400.0f)
+			continue;
+		float left = ZeLeft(p->pev->origin);
+		if (left >= 0.0f && left < mine - 100.0f)
+			continue;	// (ahead of it: the others' business)
+		Vector eye = p->pev->origin + p->pev->view_ofs;
+		if (!me->IsVisible(&eye, false))
+			continue;
+		best = Q_min(best, d);
+	}
+	return best;
+}
+
 bool CCSBot::LsZeCover(const Vector &goal)
 {
 	float now = gpGlobals->time;
+	int me = entindex();
+	bool guardMode = cv_bot_ls_ze_cover.value >= 2.0f;
+	if (guardMode && m_lsZeHoldFor == 4 && me >= 1 && me <= MAX_CLIENTS)
+	{
+		float vz = ZeZombieSpeed();
+		// (a moment's reaction at its speed, and the knockback's reach: closer than that it can't hold it)
+		float fall = 220.0f + 0.6f * vz;
+		int close = 0;
+		float d = ZeNearestComing(this, ZeLeft(pev->origin), &close);
+		bool overrun = close >= 3 || pev->health < 35.0f;
+		if (overrun)
+			s_zeGuardOffUntil[me] = now + RANDOM_FLOAT(10.0f, 16.0f);
+		if (!overrun && d >= fall && d < 1.0e8f && now < m_lsZeCoverUntil)
+			return true;
+		LsModeClearGoals(LS_GOAL_DEFEND, 0);
+		m_lsZeHoldFor = 0;
+		// (back to cover as soon as it has the room again - the gap closes fast when they're quicker)
+		m_lsZeCoverAgainAt = now + (overrun ? 0.0f : RANDOM_FLOAT(1.0f, 2.0f));
+		m_lsZeRepathAt = now;
+		LsWhy(overrun ? "ze: overrun: running" : d < fall ? "ze: too close to hold: on, firing" : "ze: covered: on");
+		return false;
+	}
 	if (m_lsZeHoldFor == 4)
 	{
 		if (now < m_lsZeCoverUntil)
@@ -5283,10 +5390,36 @@ bool CCSBot::LsZeCover(const Vector &goal)
 	}
 	if (m_lsZeHoldFor != 0 || now < m_lsZeCoverAgainAt || IsOnLadder() || cv_bot_ls_ze_cover.value <= 0.0f)
 		return false;
+	if (guardMode)
+	{
+		ZeGuardPick();
+		if (!LsZeGuard(me) || (now < s_zeGuardOffUntil[me] && now > s_zeGuardOffUntil[me] - 60.0f))
+			return false;
+	}
 	ZeLeftEnsure(goal);
 	float mine = ZeLeft(pev->origin);
 	if (mine < 1500.0f)
 		return false;	// (nearly there: on)
+	if (guardMode)
+	{
+		// (the guard: covers wherever it is - at the back or not, with others or alone - as long as the one coming is far
+		// enough to hold: further than it closes in a moment at its speed)
+		float vz = ZeZombieSpeed();
+		float fall = 220.0f + 0.6f * vz;
+		int close = 0;
+		float d = ZeNearestComing(this, mine, &close);
+		if (d > 1100.0f || d < fall + 80.0f || close >= 3)
+			return false;
+		m_lsZeHoldFor = 4;
+		// (at most long enough for the gap to close twice over at its speed against the humans', a few seconds)
+		float vh = Q_max(150.0f, float(pev->maxspeed));
+		m_lsZeCoverUntil = now + Q_min(8.0f, Q_max(2.5f, 2.0f * d / Q_max(60.0f, vz)) + RANDOM_FLOAT(0.0f, 1.5f) * (vh < vz ? 1.0f : 0.5f));
+		m_lsZeRunUntil = 0.0f;
+		LsModeClearGoals(LS_GOAL_DEFEND, 0);
+		LsModeSetGoal(LS_GOAL_DEFEND, pev->origin, 100.0f, 0, 85, 0.0f);
+		LsWhy("ze: rear guard: holding them back");
+		return true;
+	}
 	// (the humans: how many are further on than it, and who's by it)
 	int humans = 0, behindMe = 0, by = 0;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -5950,6 +6083,11 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	int phase = LsRidePhase(this);
 	if (phase != 0 && !(phase == 1 && LsRideWaitSpot(this, &rideAt) && (rideAt - pev->origin).IsLengthGreaterThan(1200.0f)))
 		return false;
+	// (the rear guard, mid-fight: it stands and fires - the knockback holds them - while the one coming is far enough to
+	// hold, backing off shooting when it's closer than it likes; it runs on only once it's too close or overrun)
+	if (cv_bot_ls_ze_cover.value >= 2.0f && LsZeGuard(entindex()) && (m_lsZeHoldFor == 0 || m_lsZeHoldFor == 4)
+		&& now < m_lsZeRunUntil + 120.0f && LsZeCover(m_lsZeRunGoal))
+		return false;
 	ZeTrackFlips();
 	// (the others: how many with it, and where the pack is)
 	int mates = 0, others = 0;
@@ -5967,8 +6105,8 @@ bool CCSBot::LsZeRunWhileFighting(CBasePlayer *pEnemy)
 	if (others)
 		pack = pack * (1.0f / float(others));
 	bool crowd = mates >= (m_lsZeHoldFor == 4 ? 1 : 2);	// (covering the others: two together hold)
-	// (a hold with others at it is where it stands; alone at one, it goes back to them)
-	if (m_lsZeHoldFor != 0 && (crowd || !others))
+	// (a hold with others at it is where it stands; alone at one, it goes back to them - but the rear guard holds alone)
+	if (m_lsZeHoldFor != 0 && (crowd || !others || (m_lsZeHoldFor == 4 && LsZeGuard(entindex()))))
 		return false;
 	bool infectedNear = false;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)

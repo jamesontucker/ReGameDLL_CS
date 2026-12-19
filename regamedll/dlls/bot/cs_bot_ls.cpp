@@ -237,6 +237,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
+	extern cvar_t cv_bot_ls_ze_guard;
+	CVAR_REGISTER(&cv_bot_ls_ze_guard);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_pass);
 	CVAR_REGISTER(&cv_bot_ls_ze_shut);
 	CVAR_REGISTER(&cv_bot_ls_ze_commit);
