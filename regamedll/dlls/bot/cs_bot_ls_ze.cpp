@@ -2673,6 +2673,47 @@ static float ZeCrowdCost(CCSBot *bot, const CNavArea *area)
 	return n > 2 ? cv_bot_ls_ze_crowd_cost.value * float(n - 2) : 0.0f;
 }
 
+// A pit: a floor that, walked from, never gets back up where the drop into it came from - its ways out are ladders
+// (ze_jurassicpark4's pool: a dozen drops in, one ladder out). For a zombie a drop into one costs what the queue at
+// its ladder does, so the horde takes the way round when there is one (bot_ls_ze_pit_cost; 0 off)
+cvar_t cv_bot_ls_ze_pit_cost = { "bot_ls_ze_pit_cost", "2500", FCVAR_SERVER, 2500.0f, nullptr };
+static std::map<long long, char> s_zePit;
+static int s_zePitFor = -1;
+static bool ZePit(const CNavArea *area, float fromZ)
+{
+	if (s_zePitFor != g_lsNavLoads)
+	{
+		s_zePit.clear();
+		s_zePitFor = g_lsNavLoads;
+	}
+	long long key = (long long)area->GetID() * 4096 + (long long)((int)(fromZ / 64.0f) + 2048);
+	auto it = s_zePit.find(key);
+	if (it != s_zePit.end())
+		return it->second != 0;
+	// (walked on from it - no ladders - 400 areas at most: back up to within 60 of the height it was dropped from?)
+	std::vector<const CNavArea *> q(1, area);
+	std::set<const CNavArea *> seen;
+	seen.insert(area);
+	bool up = false;
+	for (size_t k = 0; k < q.size() && !up && q.size() < 400; k++)
+	{
+		const CNavArea *A = q[k];
+		if (A->GetCenter()->z >= fromZ - 60.0f)
+			up = true;
+		for (int dir = 0; dir < NUM_DIRECTIONS && !up; dir++)
+			for (int j = 0; j < A->GetAdjacentCount((NavDirType)dir); j++)
+			{
+				const CNavArea *B = A->GetAdjacentArea((NavDirType)dir, j);
+				if (B && seen.insert(B).second)
+					q.push_back(B);
+			}
+	}
+	// (a big floor that runs on past 400 areas isn't a pit)
+	bool pit = !up && q.size() < 400;
+	s_zePit[key] = pit ? 1 : 0;
+	return pit;
+}
+
 float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
 {
 	if (!s_zeOn)
@@ -2681,6 +2722,9 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 	dist += ZeCrowdCost(bot, area);
 	if (!fromArea)
 		return dist;
+	if (cv_bot_ls_ze_pit_cost.value > 0.0f && LsZpSide(bot->entindex()) == LS_ZP_ZOMBIE && area->GetCenter()->z < fromArea->GetCenter()->z - 100.0f
+		&& ZePit(area, fromArea->GetCenter()->z))
+		dist += cv_bot_ls_ze_pit_cost.value;
 	if (ZeBadLinkOut(fromArea, area))
 		return -1.0f;
 	// (through a wall only the map opens, still standing: the long way round if there is one - 6000 dearer - else
