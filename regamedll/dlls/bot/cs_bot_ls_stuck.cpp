@@ -282,6 +282,77 @@ static float s_softUntil[MAX_CLIENTS + 1];	// (crouched till then: a floor that 
 static float s_stillSince[MAX_CLIENTS + 1];
 static Vector s_stillAt[MAX_CLIENTS + 1];
 static unsigned int s_stillLink[MAX_CLIENTS + 1];	// (the link it's been at all that time: a new one restarts the clock)
+// (a step a crouch-jump should take that no body gets up - a clip over it, an overhang, a ledge higher than the nav
+// says: out like a clip, every mode; 0 the old way - a step up is never a bad link)
+cvar_t cv_bot_ls_stuck_nobody = { "bot_ls_stuck_nobody", "1", FCVAR_SERVER, 1.0f, nullptr };
+bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch);	// (cs_bot_ls_ze.cpp)
+// (one try: from a standing origin toward a point on the area, a little past its near edge)
+static bool LsBodyCrossFrom(const Vector &at, const CNavArea *to, const Vector &aim)
+{
+	Vector d = aim - at;
+	d.z = 0.0f;
+	float len = d.Length();
+	if (len < 1.0f)
+		return true;
+	Vector dir = d * (1.0f / len);
+	// (something the map moves or breaks in the way - a door, a gate, a barricade - is the door code's, not a wall)
+	TraceResult tr;
+	for (float up : { 0.0f, JumpCrouchHeight })
+	{
+		UTIL_TraceHull(at + Vector(0, 0, up), Vector(aim.x, aim.y, at.z + up), ignore_monsters, head_hull, nullptr, &tr);
+		if (!tr.fStartSolid && tr.flFraction < 1.0f && tr.pHit && tr.pHit != ENT(0))
+			return true;
+	}
+	for (float extra : { 16.0f, 40.0f, 72.0f })
+	{
+		if (len + extra > 240.0f)
+			break;
+		Vector b = at + dir * (len + extra), out;
+		bool crouch = false;
+		if (!LsBodyFloodMove(at, b, &out, &crouch))
+			continue;
+		float feet = out.z - (crouch ? 18.0f : HalfHumanHeight);
+		if (to->IsOverlapping(&out) && Q_fabs(to->GetZ(&out) - feet) < 40.0f)
+			return true;
+	}
+	return false;
+}
+
+// Whether a body gets from that area onto the next at all: from where the stuck one stands, and straight across the
+// link at three places along its edge (a corner the stuck one's own line clips isn't a wall) - each a walk, a step,
+// a crouch-jump up and across, or over and down; player clips count, as in play. One no body makes any of those ways
+// goes, whatever it is (ze_dustwood_lb: humans jumped at a wall for minutes). Zombie Escape's own check and, with
+// bot_ls_stuck_nobody, every mode's step rule use it
+bool LsBodyCrosses(CCSBot *me, const CNavArea *from, const CNavArea *to)
+{
+	Vector at = me->pev->origin;
+	if (me->pev->flags & FL_DUCKING)
+		at.z += HalfHumanHeight - 18.0f;	// (LsBodyFloodMove takes a standing origin)
+	Vector p;
+	to->GetClosestPointOnArea(&at, &p);
+	if (LsBodyCrossFrom(at, to, p))
+		return true;
+	// (across the edge the two share, or face each other by)
+	const Extent *ea = from->GetExtent(), *eb = to->GetExtent();
+	float ox0 = Q_max(ea->lo.x, eb->lo.x), ox1 = Q_min(ea->hi.x, eb->hi.x), oy0 = Q_max(ea->lo.y, eb->lo.y), oy1 = Q_min(ea->hi.y, eb->hi.y);
+	for (float t : { 0.5f, 0.25f, 0.75f })
+	{
+		Vector edge(ox0 <= ox1 ? ox0 + (ox1 - ox0) * t : (ox0 + ox1) * 0.5f, oy0 <= oy1 ? oy0 + (oy1 - oy0) * t : (oy0 + oy1) * 0.5f, 0.0f);
+		Vector a2, b2;
+		from->GetClosestPointOnArea(&edge, &a2);
+		to->GetClosestPointOnArea(&edge, &b2);
+		Vector way = b2 - a2;
+		way.z = 0.0f;
+		Vector back = way.IsLengthGreaterThan(1.0f) ? way.Normalize() * 24.0f : Vector(0, 0, 0);
+		Vector start(a2.x - back.x, a2.y - back.y, from->GetZ(&a2) + HalfHumanHeight + 1.0f);
+		if (!from->IsOverlapping(&start))
+			start = Vector(a2.x, a2.y, start.z);
+		if (LsBodyCrossFrom(start, to, Vector(b2.x + back.x, b2.y + back.y, b2.z)))
+			return true;
+	}
+	return false;
+}
+
 bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 {
 	int mi = me->entindex();
@@ -380,7 +451,12 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	Vector edge;
 	to->GetClosestPointOnArea(&me->pev->origin, &edge);
 	if (edge.z > me->GetFeetZ() + StepHeight && edge.z < me->GetFeetZ() + JumpCrouchHeight + 6.0f)
-		return false;
+	{
+		// (unless no body gets up it at all, from here or across the link: the jump at it would go on for ever)
+		if (cv_bot_ls_stuck_nobody.value <= 0.0f || (r.waiting && r.resetWhenWaiting) || LsBodyCrosses(me, from, to))
+			return false;
+		return cut("step no body gets up: link out");
+	}
 	Vector dir = d * (1.0f / dist);
 	bool ducked = (me->pev->flags & FL_DUCKING) != 0;
 	Vector a = me->pev->origin, b = a + dir * Q_min(dist, 64.0f);

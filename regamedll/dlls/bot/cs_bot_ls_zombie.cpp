@@ -44,6 +44,11 @@ bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 
 // (the zombies' climbs: 1 Zombie Plague, 2 Zombie Escape too, 0 off)
 cvar_t cv_bot_ls_zp_climb = { "bot_ls_zp_climb", "1", FCVAR_SERVER, 0.0f, nullptr };
+// (zombies run down a human on the run - no flanking, pack or gap waits, sneaking or hidden ways behind one that's
+// moving: 1 in Zombie Escape, 2 in every zombie mode, 0 the old way. Zombie Plague's sims lost rounds with it on)
+cvar_t cv_bot_ls_zp_chase = { "bot_ls_zp_chase", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (a zombie throws an infection bomb it has into a bunch of humans; 0 never)
+cvar_t cv_bot_ls_zp_infbomb = { "bot_ls_zp_infbomb", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZpClimbsOn() { extern bool LsZeOn(); return cv_bot_ls_zp_climb.value >= (LsZeOn() ? 2.0f : 1.0f); }
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
@@ -1411,7 +1416,18 @@ void CCSBot::LsZpLeapWatch()
 	bool ground = (pev->flags & FL_ONGROUND) != 0;
 	if (me >= 1 && me <= MAX_CLIENTS && s_zpLeapCd[me] > 0.0f && m_lsZpGrounded && !ground && !IsOnLadder()
 		&& pev->velocity.Length2D() > 400.0f && pev->velocity.z > 150.0f)
+	{
 		m_lsZpNextLeap = gpGlobals->time + s_zpLeapCd[me];
+		// (the trace: a "#zab" line - time,id,ability,how far its target was)
+		if (cv_bot_ls_trace.value > 0.0f)
+		{
+			extern void LsTraceLine(const char *line);
+			CBasePlayer *pT = GetEnemy() ? GetEnemy() : (m_lsZpTarget > 0 ? UTIL_PlayerByIndex(m_lsZpTarget) : nullptr);
+			char line[96];
+			Q_snprintf(line, sizeof(line), "#zab,%.2f,%d,leap,%.0f", gpGlobals->time, me, pT ? float((pT->pev->origin - pev->origin).Length()) : -1.0f);
+			LsTraceLine(line);
+		}
+	}
 	m_lsZpGrounded = ground;
 }
 
@@ -2447,6 +2463,11 @@ static bool ZpUnreach(int me, int h)
 void CCSBot::LsZpZombieTick()
 {
 	LsZpLeapWatch();
+	if (LsZeOn())
+	{
+		void LsZeZombieStuck(CCSBot *me);	// (cs_bot_ls_ze.cpp)
+		LsZeZombieStuck(this);
+	}
 	float now = gpGlobals->time;
 	int me = entindex();
 	// a human it can't get to - up on something, in a hole the map's nav doesn't reach, over water: as a player gives up
@@ -2671,7 +2692,13 @@ void CCSBot::LsZpZombieTick()
 				rank++;
 		}
 		Vector go = target;
-		if (rank > 0 && dT > 350.0f && !(LsZpLeapReady() && dT < 600.0f) && !boss)
+		// (a human on the run - Zombie Escape's runners, a holdout's human running for the next one, Zombie Plague's last
+		// human - is run down the way they went: round their side only at a hold, where they've stopped; a detour off the
+		// way they're running only loses ground)
+		// (Zombie Plague's humans back off while they shoot - moving, but camping: round their side still pays there;
+		// bot_ls_zp_chase 2 every zombie mode, 1 Zombie Escape)
+		bool zeRunning = (cv_bot_ls_zp_chase.value >= 2.0f || (cv_bot_ls_zp_chase.value > 0.0f && LsZeOn())) && pTarget->pev->velocity.Length2D() > 80.0f;
+		if (rank > 0 && dT > 350.0f && !(LsZpLeapReady() && dT < 600.0f) && !boss && !zeRunning)
 		{
 			float sign = (rank & 1) ? 1.0f : -1.0f;
 			float wobble = 30.0f * (LsTrait(301) - 0.5f);
@@ -2701,6 +2728,9 @@ void CCSBot::LsZpZombieTick()
 			m_lsZpWaitSince = 0.0f;
 		}
 		bool hold = false;
+		// (and nobody waits for the pack or a gap, or sneaks in, behind humans running away: they'd be gone)
+		if (zeRunning && m_lsZpStyle != 0)
+			m_lsZpStyle = 0;
 		if (m_lsZpStyle != 0 && dT > 450.0f && dT < 1300.0f)
 		{
 			// (out of sight of all of them, as far as it can tell: it sees none)
@@ -2772,6 +2802,13 @@ float CCSBot::LsZpCoverCost(const CNavArea **eye, Vector *at)
 {
 	if (!s_zpOn || !LsFight() || !LsZpZombie() || !m_lsZpTarget || LsZpBoss(entindex()) || !LsSightReady())
 		return 0.0f;
+	// (a human on the run: the quick way after them, not the hidden one)
+	if (cv_bot_ls_zp_chase.value >= 2.0f || (cv_bot_ls_zp_chase.value > 0.0f && LsZeOn()))
+	{
+		CBasePlayer *pT = UTIL_PlayerByIndex(m_lsZpTarget);
+		if (pT && pT->pev->velocity.Length2D() > 80.0f)
+			return 0.0f;
+	}
 	*at = m_lsZpBelief;
 	*eye = TheNavAreaGrid.GetNearestNavArea(&m_lsZpBelief, true);
 	if (!*eye)
@@ -2780,6 +2817,62 @@ float CCSBot::LsZpCoverCost(const CNavArea **eye, Vector *at)
 	if (m_lsZpStyle == 0)
 		hide *= 0.3f;
 	return hide;
+}
+
+// (a leap pressed: crouched till it's in the air, and not pressed again for a moment if the plugin didn't launch it)
+static float s_zpLeapPressAt[MAX_CLIENTS + 1];
+static bool s_zpLeapDucked[MAX_CLIENTS + 1];
+bool CCSBot::LsZpLeapTry(CBasePlayer *pEnemy, const Vector &at, float range)
+{
+	int me = entindex();
+	float now = gpGlobals->time;
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	if (s_zpLeapPressAt[me] > now + 5.0f)
+		s_zpLeapPressAt[me] = 0.0f;	// (a new map's clock)
+	// (up again once it's off the ground, or the press came to nothing)
+	if (s_zpLeapDucked[me] && (!(pev->flags & FL_ONGROUND) || now - s_zpLeapPressAt[me] > 0.3f))
+	{
+		s_zpLeapDucked[me] = false;
+		StandUp();
+	}
+	if (!LsZpLeapReady() || !(pev->flags & FL_ONGROUND) || IsOnLadder() || now - s_zpLeapPressAt[me] < 1.5f || pev->waterlevel >= 2)
+		return false;
+	// (in range of a leap - not so close the claw's there already - running, and facing them)
+	if (range < 180.0f || range > 520.0f || Q_fabs(at.z - pev->origin.z) > 40.0f || pev->velocity.Length2D() < 120.0f)
+		return false;
+	Vector to2 = at - pev->origin;
+	to2.z = 0.0f;
+	float len = to2.Length();
+	if (len < 1.0f)
+		return false;
+	Vector dir = to2 * (1.0f / len);
+	UTIL_MakeVectors(pev->v_angle);
+	Vector fwd = gpGlobals->v_forward;
+	fwd.z = 0.0f;
+	if (fwd.IsLengthLessThan(0.5f) || DotProduct(fwd.Normalize(), dir) < 0.95f || Q_fabs(pev->v_angle.x) > 20.0f)
+		return false;
+	// (a body's straight way there, and floor under all of the flight - a leap carries about 380)
+	TraceResult tr;
+	UTIL_TraceHull(pev->origin, Vector(at.x, at.y, pev->origin.z), ignore_monsters, head_hull, ENT(pev), &tr);
+	if (tr.fStartSolid || tr.flFraction < 0.95f)
+		return false;
+	float reach = Q_min(len - 40.0f, 380.0f);
+	for (int k = 1; k <= 4; k++)
+	{
+		Vector p = pev->origin + dir * (reach * float(k) / 4.0f);
+		UTIL_TraceHull(p, p - Vector(0, 0, 120.0f), ignore_monsters, head_hull, ENT(pev), &tr);
+		if (!tr.fStartSolid && tr.flFraction >= 1.0f)
+			return false;
+		// (nor down into anything that hurts)
+		if (LsZeOn() && UTIL_PointContents(tr.vecEndPos) == CONTENTS_LAVA)
+			return false;
+	}
+	s_zpLeapPressAt[me] = now;
+	s_zpLeapDucked[me] = true;
+	Crouch();
+	Jump(true);
+	return true;
 }
 
 // The run at someone in sight (the attack state's knife part): to where they're running to - the
@@ -2822,6 +2915,11 @@ bool CCSBot::LsZpChase(CBasePlayer *pEnemy)
 		{
 			DestroyPath();
 			MoveTowardsPosition(&at);
+			// (the leap, as a person uses it: crouch + jump on the run, at the one in front with a straight run to them and
+			// floor all the way to where it comes down - never off a ledge, over a pit or at someone right on it. ZP's leap
+			// plugin launches it from the buttons, as it does a player's)
+			if (LsZpLeapTry(pEnemy, at, range))
+				return true;
 			// (shot in the face and slowed to a crawl on the ground - the hits' pain slows a body only while it's on its
 			// feet: a hop at them, as zombie players jump through the bullets; a lone first zombie walked into one
 			// backpedaling gunner's fire 48-90 away for half a minute and never got its knife on him)
@@ -3464,8 +3562,60 @@ bool CCSBot::LsZpReload()
 // throw (LsNadeStart)
 bool CCSBot::LsZpNades()
 {
-	if (!s_zpOn || LsZpZombie())
+	if (!s_zpOn)
 		return false;
+	// a zombie's infection bomb (ZP's, bought by gm_zpbots for a camp or a bunch): thrown into three or more humans
+	// close together, in sight and a throw away, as a player lobs it into the camp - never at a lone runner
+	if (LsZpZombie())
+	{
+		float now = gpGlobals->time;
+		if (cv_bot_ls_zp_infbomb.value <= 0.0f)
+			return false;
+		if (!LsHasNade(WEAPON_HEGRENADE) || IsOnLadder() || IsBlind() || m_isWaitingToTossGrenade || now < m_lsNadeNextAt)
+			return true;
+		CBasePlayer *seen[MAX_CLIENTS];
+		int nSeen = 0;
+		LsZpForSide(LS_ZP_HUMAN, [&](CBasePlayer *pHuman) {
+			if (nSeen < MAX_CLIENTS && (pHuman->pev->origin - pev->origin).IsLengthLessThan(1100.0f) && IsVisible(pHuman, true))
+				seen[nSeen++] = pHuman;
+		});
+		for (int k = 0; k < nSeen; k++)
+		{
+			Vector mid(0, 0, 0);
+			int bunch = 0;
+			for (int j = 0; j < nSeen; j++)
+				if ((seen[j]->pev->origin - seen[k]->pev->origin).IsLengthLessThan(260.0f))
+				{
+					mid = mid + seen[j]->pev->origin;
+					bunch++;
+				}
+			if (bunch < 3)
+				continue;
+			mid = mid / float(bunch);
+			float d = (mid - pev->origin).Length();
+			if (d < 300.0f || d > 1000.0f)
+				continue;
+			Vector aim, burst;
+			if (LsPlanThrow(WEAPON_HEGRENADE, mid, 200.0f, &aim, &burst))
+			{
+				m_lsNadeBurst = burst;
+				LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(3.0f, 5.0f));
+				LsWhy("zp: infection bomb into the bunch");
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					extern void LsTraceLine(const char *line);
+					char line[96];
+					Q_snprintf(line, sizeof(line), "#zab,%.2f,%d,infbomb,%.0f", now, entindex(), d);
+					LsTraceLine(line);
+				}
+				return true;
+			}
+			m_lsNadeNextAt = now + RANDOM_FLOAT(0.8f, 1.5f);
+			break;
+		}
+		// (and no other throw of it: the stock throw would spend it on whoever's in front)
+		return true;
+	}
 	// (one out it isn't throwing: away again)
 	if (IsUsingGrenade() && !m_isWaitingToTossGrenade)
 	{
