@@ -10,8 +10,9 @@
 *     without armor, one claw infects;
 *   - mp_ls_he_carry (1), mp_ls_flash_carry (2), mp_ls_smoke_carry (1): how many of each grenade
 *     a player carries, 1..10, read live (Last Stand: 3 / 2 / 1). Buying, picking up and giving all
-*     go by MaxAmmoCarry; the weapon info (iMaxAmmo1) follows, and a change mid-map is sent to the
-*     players already in (WeaponList), so their HUD and throwing go by the new count.
+*     go by MaxAmmoCarry and each grenade's iMaxAmmo1 (both read the cvars); the global weapon info
+*     follows, and a change mid-map is sent to the players already in (WeaponList), so their HUD and
+*     throwing go by the new count.
 *
 *   ls_modecvars: what's in force, and a check that the weapon info matches (prints "ls_modecvars ok"
 *   or "ls_modecvars MISMATCH"); ls_modecvars cmd <name|#userid> <command> [args]: a bot runs a client

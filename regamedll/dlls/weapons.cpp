@@ -2882,6 +2882,12 @@ const char *CBasePlayerItem::pszAmmo1() const
 
 int CBasePlayerItem::iMaxAmmo1() const
 {
+	// Loner-Strike: a grenade carries what mp_ls_he_carry etc. say, read live (each item's own info was
+	// filled in at its spawn: one handed over by GiveNamedItem, a buy, would add nothing over the stock count)
+	int lsCarry = LsNadeCarry(m_ItemInfoEx.pszAmmo1);
+	if (lsCarry > 0)
+		return lsCarry;
+
 	return m_ItemInfoEx.iMaxAmmo1;
 }
 
