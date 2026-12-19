@@ -119,7 +119,7 @@ float CCSBot::LsNadeUse()
 // moves it (MOVETYPE_BOUNCE). In the air it keeps its speed along the floor through every bounce -
 // a floor only takes all but a fifth of the fall out of it; once a bounce is too small to leave the
 // floor (or after ten) it's on the ground, where each server frame's touch takes a fifth of its speed
-// till it stops. Flash and HE go off at the fuse (1.5 s), a smoke at the first moment after it that
+// till it stops. Flash and HE go off at the fuse (1.5 s, seen a beat late), a smoke at the first moment after it that
 // it's on the ground. (It used to lose a fifth of all its speed at each bounce and then roll a long
 // way: smokes from the same spot went off 150 units from where they were meant to, every time)
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
@@ -152,7 +152,9 @@ Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0)
 
 	for (float t = t0; t < 4.0f;)
 	{
-		if (t >= 1.5f && id != WEAPON_SMOKEGRENADE)
+		// (the fuse is 1.5 s, but the grenade's tenth-of-a-second think sees it a beat late and goes
+		// off at its next: about 1.65 s after the throw - a tenth of a second more flight)
+		if (t >= 1.65f && id != WEAPON_SMOKEGRENADE)
 			break;
 		// (finer once it's bouncing: the small hops are short)
 		float dt = bounced ? 0.02f : 0.07f;

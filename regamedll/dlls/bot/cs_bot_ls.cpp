@@ -7315,7 +7315,7 @@ bool CCSBot::LsOwnFlashWatch()
 	float now = gpGlobals->time;
 	// (gone off - the game's next tenth of a second after the fuse - a moment ago: its back no
 	// longer needs to be to it)
-	if (m_lsOwnFlashHeld && now > m_lsOwnFlashPop + 0.2f)
+	if (m_lsOwnFlashHeld && now > m_lsOwnFlashPop + 0.3f)
 	{
 		m_lsOwnFlashHeld = false;
 		if (m_lookAtDesc && !Q_strcmp(m_lookAtDesc, "Loner-Strike: away from its flash"))
