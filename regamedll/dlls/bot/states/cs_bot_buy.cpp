@@ -28,6 +28,47 @@
 
 #include "precompiled.h"
 
+// Loner-Strike: a mode that lets players carry more grenades than stock (mp_ls_he_carry etc.,
+// ls_modecvars.cpp - Last Stand's 3 HE): topped up after the usual buy, the HE (the one worth
+// stacking) and whichever others it already took, while there's money to spare. The better
+// players fill up more surely. At the stock limits nothing happens here
+static void LsBuyNadeTopUp(CCSBot *me)
+{
+	if (!TheCSBots()->AllowGrenades() || !CSGameRules())
+		return;
+	// (a team round on a save or a force, or without a primary gun: the money's for the next round)
+	int scenario = TheCSBots()->GetScenario();
+	bool teamRound = scenario != CCSBotManager::SCENARIO_DEATHMATCH;
+	if (teamRound && (!me->m_bHasPrimary || me->LsSavingMoney() || me->LsForcing()))
+		return;
+	struct Nade { WeaponIdType id; int ammo; const char *alias; int cost; };
+	static const Nade nades[] =
+	{
+		{ WEAPON_HEGRENADE, AMMO_HEGRENADE, "hegren", HEGRENADE_PRICE },
+		{ WEAPON_FLASHBANG, AMMO_FLASHBANG, "flash", FLASHBANG_PRICE },
+		{ WEAPON_SMOKEGRENADE, AMMO_SMOKEGRENADE, "sgren", SMOKEGRENADE_PRICE },
+	};
+	int reserve = teamRound ? 500 : 0;
+	float p = 0.55f + 0.4f * me->LsUtility();
+	for (const Nade &n : nades)
+	{
+		int limit = LsNadeCarry(n.id);
+		if (limit <= LsNadeCarryStock(n.id))
+			continue;
+		int have = me->AmmoInventory(n.ammo);
+		if (have <= 0 && n.id != WEAPON_HEGRENADE)
+			continue;
+		while (have < limit && me->m_iAccount >= n.cost + reserve && RANDOM_FLOAT(0.0f, 1.0f) < p)
+		{
+			me->ClientCommand(n.alias);
+			int now = me->AmmoInventory(n.ammo);
+			if (now <= have)
+				break;		// (not bought: out of the buy zone, the time's up, restricted)
+			have = now;
+		}
+	}
+}
+
 bool HasDefaultPistol(CCSBot *me)
 {
 	CBasePlayerWeapon *pSecondary = static_cast<CBasePlayerWeapon *>(me->m_rgpPlayerItems[PISTOL_SLOT]);
@@ -578,8 +619,12 @@ void BuyState::OnUpdate(CCSBot *me)
 			}
 
 			// buy armor last, to make sure we bought a weapon first
-			me->ClientCommand("vesthelm");
-			me->ClientCommand("vest");
+			// (Loner-Strike: not when the mode sells none - mp_ls_buy_armor 0: the money goes on the rest)
+			if (LsArmorBuyable())
+			{
+				me->ClientCommand("vesthelm");
+				me->ClientCommand("vest");
+			}
 
 			if (TheCSBots()->AllowPistols()
 #ifndef REGAMEDLL_FIXES
@@ -616,7 +661,8 @@ void BuyState::OnUpdate(CCSBot *me)
 			if (LsFight() && !LsSolo() && !CCSBot::LsWeaponModeOn())
 				me->LsBuyExtras();
 			// buy a grenade if we wish, and we don't already have one
-			else if (m_buyGrenade && !me->HasGrenade())
+			// (Loner-Strike: with no armor for sale, the money it would have cost buys a grenade)
+			else if ((m_buyGrenade || !LsArmorBuyable()) && !me->HasGrenade())
 			{
 				if (UTIL_IsTeamAllBots(me->m_iTeam))
 				{
@@ -653,6 +699,9 @@ void BuyState::OnUpdate(CCSBot *me)
 					}
 				}
 			}
+
+			// Loner-Strike: more grenades than stock allowed: topped up
+			LsBuyNadeTopUp(me);
 
 			if (m_buyDefuseKit && !(LsFight() && !LsSolo() && !CCSBot::LsWeaponModeOn()))	// (Loner-Strike: see above; weapon modes buy as stock)
 			{

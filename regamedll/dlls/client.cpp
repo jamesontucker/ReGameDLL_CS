@@ -234,6 +234,8 @@ void LinkUserMessages()
 
 void WriteSigonMessages()
 {
+	LsModeCarrySignon();	// Loner-Strike: the grenade carry limits into the weapon info first (ls_modecvars.cpp)
+
 	for (int i = 0; i < MAX_WEAPONS; i++)
 	{
 		ItemInfo &info = CBasePlayerItem::m_ItemInfoArray[i];
@@ -3987,6 +3989,7 @@ void EXT_FUNC StartFrame()
 
 	CLocalNav::Think();
 	LsVehFrame();	// Loner-Strike: vehicles take damage when mp_ls_vehicles is on
+	LsModeCvarsFrame();	// Loner-Strike: a grenade carry limit changed: the weapon info and the HUDs follow
 
 	gpGlobals->teamplay = 1.0f;
 	g_iSkillLevel = g_pskill ? (int)g_pskill->value : 0;

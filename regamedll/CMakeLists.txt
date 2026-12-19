@@ -257,6 +257,7 @@ set(GAMEDLL_SRCS
 	"dlls/util.cpp"
 	"dlls/vehicle.cpp"
 	"dlls/ls_vehicles.cpp"
+	"dlls/ls_modecvars.cpp"
 	"dlls/weapons.cpp"
 	"dlls/weapontype.cpp"
 	"dlls/world.cpp"

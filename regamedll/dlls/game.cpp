@@ -235,6 +235,7 @@ void GameDLL_EndRound_f()
 
 void LsSurfCheck_f();
 void LsVehicles_Register();	// Loner-Strike: fighting with vehicles, mounted guns (ls_vehicles.cpp)
+void LsModeCvars_Register();	// Loner-Strike: mode rules: armor for sale, grenade carry limits (ls_modecvars.cpp)
 
 void GameDLL_SwapTeams_f()
 {
@@ -391,6 +392,7 @@ void EXT_FUNC GameDLLInit()
 	ADD_SERVER_COMMAND("ls_creature", LsCreature_f);	// Loner-Strike: creatures (creature/creature.cpp)
 	LsCreatures_RegisterCVars();
 	LsVehicles_Register();
+	LsModeCvars_Register();
 
 	CVAR_REGISTER(&game_version);
 	CVAR_REGISTER(&maxmoney);

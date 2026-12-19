@@ -26,6 +26,11 @@ MULTIDAMAGE gMultiDamage;
 // you the maximum amount of that type of ammunition that a player can carry.
 int MaxAmmoCarry(const char *szName)
 {
+	// Loner-Strike: the grenades' carry limits (mp_ls_he_carry etc., ls_modecvars.cpp)
+	int lsCarry = LsNadeCarry(szName);
+	if (lsCarry > 0)
+		return lsCarry;
+
 	for (int i = 0; i < MAX_WEAPONS; i++)
 	{
 		ItemInfo *info = &CBasePlayerItem::m_ItemInfoArray[i];
@@ -46,6 +51,11 @@ int MaxAmmoCarry(const char *szName)
 
 int MaxAmmoCarry(WeaponIdType weaponId)
 {
+	// Loner-Strike: the grenades' carry limits (mp_ls_he_carry etc., ls_modecvars.cpp)
+	int lsCarry = LsNadeCarry(weaponId);
+	if (lsCarry > 0)
+		return lsCarry;
+
 	return CBasePlayerItem::m_ItemInfoArray[weaponId].iMaxAmmo1;
 }
 
