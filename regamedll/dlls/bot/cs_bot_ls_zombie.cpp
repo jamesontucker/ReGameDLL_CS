@@ -47,6 +47,8 @@ cvar_t cv_bot_ls_zp_climb = { "bot_ls_zp_climb", "1", FCVAR_SERVER, 0.0f, nullpt
 // (zombies run down a human on the run - no flanking, pack or gap waits, sneaking or hidden ways behind one that's
 // moving - in every zombie mode; 0 the old way)
 cvar_t cv_bot_ls_zp_chase = { "bot_ls_zp_chase", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (a zombie throws an infection bomb it has into a bunch of humans; 0 never)
+cvar_t cv_bot_ls_zp_infbomb = { "bot_ls_zp_infbomb", "1", FCVAR_SERVER, 1.0f, nullptr };
 static bool LsZpClimbsOn() { extern bool LsZeOn(); return cv_bot_ls_zp_climb.value >= (LsZeOn() ? 2.0f : 1.0f); }
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
@@ -3558,8 +3560,60 @@ bool CCSBot::LsZpReload()
 // throw (LsNadeStart)
 bool CCSBot::LsZpNades()
 {
-	if (!s_zpOn || LsZpZombie())
+	if (!s_zpOn)
 		return false;
+	// a zombie's infection bomb (ZP's, bought by gm_zpbots for a camp or a bunch): thrown into three or more humans
+	// close together, in sight and a throw away, as a player lobs it into the camp - never at a lone runner
+	if (LsZpZombie())
+	{
+		float now = gpGlobals->time;
+		if (cv_bot_ls_zp_infbomb.value <= 0.0f)
+			return false;
+		if (!LsHasNade(WEAPON_HEGRENADE) || IsOnLadder() || IsBlind() || m_isWaitingToTossGrenade || now < m_lsNadeNextAt)
+			return true;
+		CBasePlayer *seen[MAX_CLIENTS];
+		int nSeen = 0;
+		LsZpForSide(LS_ZP_HUMAN, [&](CBasePlayer *pHuman) {
+			if (nSeen < MAX_CLIENTS && (pHuman->pev->origin - pev->origin).IsLengthLessThan(1100.0f) && IsVisible(pHuman, true))
+				seen[nSeen++] = pHuman;
+		});
+		for (int k = 0; k < nSeen; k++)
+		{
+			Vector mid(0, 0, 0);
+			int bunch = 0;
+			for (int j = 0; j < nSeen; j++)
+				if ((seen[j]->pev->origin - seen[k]->pev->origin).IsLengthLessThan(260.0f))
+				{
+					mid = mid + seen[j]->pev->origin;
+					bunch++;
+				}
+			if (bunch < 3)
+				continue;
+			mid = mid / float(bunch);
+			float d = (mid - pev->origin).Length();
+			if (d < 300.0f || d > 1000.0f)
+				continue;
+			Vector aim, burst;
+			if (LsPlanThrow(WEAPON_HEGRENADE, mid, 200.0f, &aim, &burst))
+			{
+				m_lsNadeBurst = burst;
+				LsNadeStart(WEAPON_HEGRENADE, aim, RANDOM_FLOAT(3.0f, 5.0f));
+				LsWhy("zp: infection bomb into the bunch");
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					extern void LsTraceLine(const char *line);
+					char line[96];
+					Q_snprintf(line, sizeof(line), "#zab,%.2f,%d,infbomb,%.0f", now, entindex(), d);
+					LsTraceLine(line);
+				}
+				return true;
+			}
+			m_lsNadeNextAt = now + RANDOM_FLOAT(0.8f, 1.5f);
+			break;
+		}
+		// (and no other throw of it: the stock throw would spend it on whoever's in front)
+		return true;
+	}
 	// (one out it isn't throwing: away again)
 	if (IsUsingGrenade() && !m_isWaitingToTossGrenade)
 	{

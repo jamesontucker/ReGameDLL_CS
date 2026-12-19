@@ -2634,9 +2634,52 @@ static bool ZeOverFragile(const CNavArea *area)
 }
 
 // Path cost: a boost takes two - dear, and no way at all for a zombie or a human with nobody else left
+// Where the zombies are, by nav area, twice a second: a zombie's way doesn't pile into a spot a crowd of them is stuck
+// in already - ze_jurassicpark4's pool, whose one way out is a ladder, took the whole horde, each queued at its foot
+// (6700 s of zombie time a 15-minute run). Dearer the more are in there, so the others take the other ways when the
+// map has them; with none they still go (bot_ls_ze_crowd_cost a zombie past the first two; 0 off)
+cvar_t cv_bot_ls_ze_crowd_cost = { "bot_ls_ze_crowd_cost", "700", FCVAR_SERVER, 700.0f, nullptr };
+static std::map<unsigned int, int> s_zeZombiesIn;
+static float s_zeZombiesAt = -1.0f;
+// (and the ones queued at a ladder's foot, counted on the area its top leads into: LsZeZombieQueue)
+static unsigned int s_zeQueuedFor[MAX_CLIENTS + 1];
+static float s_zeQueuedAt[MAX_CLIENTS + 1];
+static void ZeZombiesInUpkeep()
+{
+	float now = gpGlobals->time;
+	if (now >= s_zeZombiesAt && now - s_zeZombiesAt < 0.5f)
+		return;
+	s_zeZombiesAt = now;
+	s_zeZombiesIn.clear();
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!UTIL_IsValidPlayer(p) || !p->IsAlive() || LsZpSide(i) != LS_ZP_ZOMBIE)
+			continue;
+		const CNavArea *a = p->IsBot() ? static_cast<CCSBot *>(p)->GetLastKnownArea() : TheNavAreaGrid.GetNavArea(&p->pev->origin);
+		if (a)
+			s_zeZombiesIn[a->GetID()]++;
+		if (s_zeQueuedFor[i] && now - s_zeQueuedAt[i] < 1.0f && now >= s_zeQueuedAt[i])
+			s_zeZombiesIn[s_zeQueuedFor[i]] += 2;
+	}
+}
+
+static float ZeCrowdCost(CCSBot *bot, const CNavArea *area)
+{
+	if (cv_bot_ls_ze_crowd_cost.value <= 0.0f || LsZpSide(bot->entindex()) != LS_ZP_ZOMBIE || bot->GetLastKnownArea() == area)
+		return 0.0f;
+	auto it = s_zeZombiesIn.find(area->GetID());
+	int n = it == s_zeZombiesIn.end() ? 0 : it->second;
+	return n > 2 ? cv_bot_ls_ze_crowd_cost.value * float(n - 2) : 0.0f;
+}
+
 float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, float dist)
 {
-	if (!s_zeOn || !fromArea)
+	if (!s_zeOn)
+		return dist;
+	ZeZombiesInUpkeep();
+	dist += ZeCrowdCost(bot, area);
+	if (!fromArea)
 		return dist;
 	if (ZeBadLinkOut(fromArea, area))
 		return -1.0f;
@@ -2678,7 +2721,7 @@ float LsZeBoostCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea,
 
 bool LsZeBoostCosts()
 {
-	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || LsStuckCuts()
+	return s_zeOn && ((!s_zeBoosts.empty() && s_zeBoostFor == g_lsNavLoads) || LsStuckCuts() || cv_bot_ls_ze_crowd_cost.value > 0.0f
 		|| (!s_zeGateLinks.empty() && s_zeGateLinksFor == g_lsNavLoads));
 }
 
@@ -5789,6 +5832,23 @@ void CCSBot::LsZeZombieQueue()
 	{
 		s_since[me] = now;
 		LsWhy("ze: waiting its turn at the ladder");
+	}
+	// (counted against the ladder's way up, so the ones still to come take another way where there is one - and this
+	// one too, after a moment, when it finds one: the path's worked out again)
+	const CNavArea *top = lad->m_topForwardArea ? lad->m_topForwardArea : lad->m_topLeftArea ? lad->m_topLeftArea : lad->m_topRightArea ? lad->m_topRightArea : lad->m_topBehindArea;
+	if (top)
+	{
+		s_zeQueuedFor[me] = top->GetID();
+		s_zeQueuedAt[me] = now;
+	}
+	static float s_rethink[MAX_CLIENTS + 1];
+	if (s_rethink[me] > now + 20.0f)
+		s_rethink[me] = 0.0f;
+	if (now - s_since[me] > 1.0f && now - s_rethink[me] > 8.0f)
+	{
+		s_rethink[me] = now;
+		DestroyPath();
+		return;
 	}
 	if (now - s_since[me] > 2.5f)
 	{
