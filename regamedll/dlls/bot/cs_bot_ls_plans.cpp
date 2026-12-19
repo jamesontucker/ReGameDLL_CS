@@ -430,6 +430,7 @@ static std::string s_youHist[2][LS_PEOPLE][YOU_HIST];
 // an sv_restart mid-round): the round is played again with the plan each side had and the parts people had,
 // not a new draw - the person isn't given a second job for the same round
 static std::string s_keepPlan[2];
+static int s_endedBy = -1;		// how the last round ended: its winner, 0 nobody (a draw or a restart), -1 not yet
 static int s_keepYou[2][LS_PEOPLE] = { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } };
 // the simulator
 static int s_simLeft = 0, s_simDone = 0, s_simWins[2] = {}, s_simRuns[2] = {};
@@ -3429,14 +3430,16 @@ void P::SideStep(int team)
 
 void P::NewRound()
 {
-	bool restarted = !s_ended;
+	// (a restart ends a round with nobody winning - sv_restart, the engine's "Game Commencing" - or not at all)
+	bool restarted = !s_ended || s_endedBy == 0;
 	if (!s_ended)
 		EndRound(0);
 	for (int k = 0; k < 2; k++)
 	{
-		s_keepPlan[k] = restarted && s_side[k].on ? s_side[k].first : std::string();
+		// (the plan the round began with, dropped since or not)
+		s_keepPlan[k] = restarted ? s_side[k].first : std::string();
 		for (int j = 0; j < LS_PEOPLE; j++)
-			s_keepYou[k][j] = restarted && s_side[k].on ? s_side[k].you[j] : -1;
+			s_keepYou[k][j] = restarted && !s_side[k].first.empty() ? s_side[k].you[j] : -1;
 	}
 	s_round = LsRoundSerial();
 	s_beganAt = gpGlobals->time;
@@ -3529,6 +3532,7 @@ void P::EndRound(int winner)
 	if (s_ended)
 		return;
 	s_ended = true;
+	s_endedBy = winner;
 	if (winner)
 	{
 		const Side &first = s_side[0].died && (!s_side[1].died || s_side[0].deathTime < s_side[1].deathTime) ? s_side[0] : s_side[1];
