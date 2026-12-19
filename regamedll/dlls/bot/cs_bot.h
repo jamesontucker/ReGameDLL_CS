@@ -1541,6 +1541,13 @@ public:
 	void LsSmokeLaneTick();
 	void LsFlashWatch();							// a flashbang about to pop in front of it: turn away (the better ones)
 	float m_lsFlashCheckAt = 0.0f, m_lsFlashAwayUntil = 0.0f;
+	bool LsOwnFlashWatch();
+	bool LsFlashTurning() const;					// turning its back to a flash about to pop (a brisk turn, never the calm one)							// its own flash in the air: its back to it and out of its sight till it pops (by utility)
+	float m_lsOwnFlashPop = -1.0f;					// ...the one it made up its mind about (its pop time)
+	float m_lsOwnFlashTurnAt = 0.0f;				// ...when it turns away (a newer one a moment late; never: it forgot)
+	bool m_lsOwnFlashCover = false;					// ...whether it steps out of its sight
+	bool m_lsOwnFlashHeld = false;					// ...its back to it now (let go once it has popped)
+	float m_lsOwnFlashHideUntil = 0.0f;				// ...gone out of its sight till then (a plan waits for it)
 	float m_lsFlashPopAt = -999.0f;					// a flash it saw go off (or a teammate's, called out): when and where
 	Vector m_lsFlashPopPos;
 	float m_lsFlashGuess = 2.0f;					// how long it reckons that flash blinds (closer the better it is)

@@ -1360,6 +1360,13 @@ void CCSBot::LsHandUpdate(float goalYaw, float goalPitch, float dt)
 		// (back round to face the way it's running, after a look elsewhere: nothing to react
 		// to - people turn back to where they're going at once, and briskly)
 		bool backAhead = !fight && pev->velocity.Length2D() > 150.0f && Q_abs(NormalizeAngle(goalYaw - UTIL_VecToYaw(pev->velocity))) < 30.0f;
+		// (its back to a flash about to pop: no wondering what it is - when to turn was decided
+		// already, LsOwnFlashWatch / LsFlashWatch - and a brisk turn, never the calm one: at a calm
+		// wrist's 80-140 deg/s the half turn took two seconds, and the flash went off when it was
+		// side on)
+		bool flashTurn = LsFlashTurning();
+		if (flashTurn)
+			backAhead = true;
 		if (backAhead || m_lsBeamLock)
 			h.reactUntil = now;
 		else if (!fight && jump > 20.0f)

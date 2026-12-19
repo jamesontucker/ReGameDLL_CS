@@ -3425,8 +3425,17 @@ void P::Flights()
 		if (!gone)
 		{
 			t.pos = e->pev->origin;
-			gone = t.kind == WEAPON_SMOKEGRENADE ? (gpGlobals->time > e->pev->dmgtime + 0.2f && e->pev->velocity.IsLengthLessThan(1.0f))
-				: gpGlobals->time >= e->pev->dmgtime + 0.05f;
+			// (a smoke: where it went off - the game kicks it up and away then, but the cloud stays
+			// where it popped)
+			CGrenade *g = static_cast<CGrenade *>(e);
+			if (t.kind == WEAPON_SMOKEGRENADE && g->m_bDetonated)
+			{
+				t.pos = g->m_vSmokeDetonate;
+				gone = true;
+			}
+			else
+				gone = t.kind == WEAPON_SMOKEGRENADE ? (gpGlobals->time > e->pev->dmgtime + 0.2f && e->pev->velocity.IsLengthLessThan(1.0f))
+					: gpGlobals->time >= e->pev->dmgtime + 0.05f;
 		}
 		if (!gone)
 		{
@@ -4822,6 +4831,9 @@ void CCSBot::LsPlanTick()
 		P::Out(this, b, why);
 		return;
 	}
+	// (gone out of sight of its own flash: the plan waits there till it has popped, then goes in)
+	if (now < m_lsOwnFlashHideUntil)
+		return;
 	P::Drive(this, b);
 }
 
@@ -4918,16 +4930,12 @@ bool CCSBot::LsPlanAimTick()
 	return true;
 }
 
-// Its own flash is on its way: a look away from it, as with any it throws (the careless don't)
+// Its own flash is on its way: as with any it throws, its back to it till it pops (LsOwnFlashWatch)
 void CCSBot::LsPlanFlashed(int kind, const Vector &burst)
 {
-	if (kind != WEAPON_FLASHBANG || !(LsUtility() >= 0.45f || (LsMatch() && (!LsUtilityRated() || LsUtility() >= 0.25f)) || LsTrait(43) > 0.4f))
+	if (kind != WEAPON_FLASHBANG || LsZpOn())
 		return;
-	Vector away = GetEyePosition() - (burst - GetEyePosition()).Normalize() * 300.0f;
-	away.z = GetEyePosition().z - 40.0f;
 	m_lsNadeBurst = burst;
-	ClearLookAt();
-	SetLookAt("Loner-Strike: away from its flash", &away, PRIORITY_HIGH, 1.4f);
 	m_lsNadePhase = 3;
 	m_lsNadePhaseAt = gpGlobals->time;
 }

@@ -7305,8 +7305,88 @@ static void LsScanFlashes()
 	}
 }
 
-// A flashbang in front of it, in view and close, about to pop (anyone's but its own, which it
-// handles when it throws): the better players turn their back to it; newer ones eat it
+// Its own flash in the air: a person who throws one turns his back to it and, when it would pop in
+// his sight, steps back out of it (a flash in sight blinds a while even with his back turned) - till
+// it has gone off. How surely and how quickly by its utility (its skill when not rated): a good one
+// nearly always, at once; a newer one now and then late, or forgets and eats it. True while it is
+// seeing to one (the other flashes wait)
+bool CCSBot::LsOwnFlashWatch()
+{
+	float now = gpGlobals->time;
+	// (gone off - the game's next tenth of a second after the fuse - a moment ago: its back no
+	// longer needs to be to it)
+	if (m_lsOwnFlashHeld && now > m_lsOwnFlashPop + 0.2f)
+	{
+		m_lsOwnFlashHeld = false;
+		if (m_lookAtDesc && !Q_strcmp(m_lookAtDesc, "Loner-Strike: away from its flash"))
+			ClearLookAt();
+	}
+	LsScanFlashes();
+	const LsFlashSeen *mine = nullptr;
+	for (int i = 0; i < s_flashCount && !mine; i++)
+	{
+		if (!s_flashes[i].he && s_flashes[i].owner == edict())
+			mine = &s_flashes[i];
+	}
+	if (!mine || LsZpOn() || !IsAlive())
+		return false;
+	float left = mine->pop - now;
+	Vector eye = GetEyePosition();
+	Vector to = mine->at - eye;
+	float d = float(to.Length());
+	if (d > 1500.0f)
+		return false;
+	// (once a flash: turn or not, how soon, step out of its sight or not)
+	if (mine->pop != m_lsOwnFlashPop)
+	{
+		m_lsOwnFlashPop = mine->pop;
+		float u = LsUtility();
+		bool turns;
+		// (rated, Career: 10 turns about two times in three, 90 nearly always)
+		if (LsUtilityRated())
+			turns = RANDOM_FLOAT(0.0f, 1.0f) < 0.6f + 0.38f * u;
+		else
+			turns = u >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
+		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.5f) * (1.0f - u) : 1e9f;
+		m_lsOwnFlashCover = turns && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.65f * u;
+	}
+	if (now < m_lsOwnFlashTurnAt || left <= 0.0f)
+		return false;
+	// where it will go off: where it is now, and a little further on its way
+	Vector at = mine->at + mine->vel * Q_min(left, 0.2f);
+	to = at - eye;
+	d = float(to.Length());
+	if (d < 1.0f)
+		return true;
+	// its back to it, held till just after the pop (nothing else turns it back meanwhile; let go
+	// above, once it has gone off)
+	Vector away = eye - to * (200.0f / d);
+	away.z = eye.z;
+	m_lsOwnFlashHeld = true;
+	if (IsAimingAtEnemy())
+		LsUrgentTurn(away, left + 0.25f, nullptr);
+	else
+		SetLookAt("Loner-Strike: away from its flash", &away, PRIORITY_UNINTERRUPTABLE, 3.0f, false, 30.0f);
+	// and out of its sight, when it would see it go off and there's time to get there (where it
+	// goes off: where it was meant to, from the throw - it's in sight in its hand - else on its way)
+	if (m_lsOwnFlashCover && left > 0.35f)
+	{
+		m_lsOwnFlashCover = false;
+		Vector pop = (m_lsNadePhase == 3 && (m_lsNadeBurst - mine->at).IsLengthLessThan(1200.0f)) ? m_lsNadeBurst
+			: mine->at + mine->vel * left - Vector(0, 0, 200.0f * left * left);
+		TraceResult tr;
+		UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
+		if (tr.flFraction >= 1.0f && LsTakeCoverFrom(pop, 32.0f, false, left + 0.3f))
+		{
+			m_lsOwnFlashHideUntil = mine->pop + 0.15f;
+			LsWhy("out of sight of its own flash");
+		}
+	}
+	return true;
+}
+
+// A flashbang in front of it, in view and close, about to pop (anyone's but its own:
+// LsOwnFlashWatch): the better players turn their back to it; newer ones eat it
 void CCSBot::LsFlashWatch()
 {
 	LS_PROF("LsFlashWatch");
@@ -7324,6 +7404,8 @@ void CCSBot::LsFlashWatch()
 			LsWhy("back to where the flash came from");
 		}
 	}
+	if (LsFight() && LsOwnFlashWatch())
+		return;
 	if (!LsFight() || now < m_lsFlashCheckAt || now < m_lsFlashAwayUntil || IsBlind())
 		return;
 	m_lsFlashCheckAt = now + 0.1f;
