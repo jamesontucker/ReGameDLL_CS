@@ -1546,6 +1546,7 @@ public:
 	float m_lsOwnFlashPop = -1.0f;					// ...the one it made up its mind about (its pop time)
 	float m_lsOwnFlashTurnAt = 0.0f;				// ...when it turns away (a newer one a moment late; never: it forgot)
 	bool m_lsOwnFlashCover = false;					// ...whether it steps out of its sight
+	int m_lsOwnFlashLooks = 0;						// ...how often it has checked whether it will see it pop
 	bool m_lsOwnFlashHeld = false;					// ...its back to it now (let go once it has popped)
 	float m_lsOwnFlashHideUntil = 0.0f;				// ...gone out of its sight till then (a plan waits for it)
 	float m_lsFlashPopAt = -999.0f;					// a flash it saw go off (or a teammate's, called out): when and where
@@ -2676,6 +2677,7 @@ bool LsLastStand();									// the mode is Last Stand (ls_mode set laststand): i
 bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw);	// where a grenade thrown with that view goes off (cs_bot_ls_nades.cpp)
+Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);	// ...one in the air, from where it is now
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
 float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)

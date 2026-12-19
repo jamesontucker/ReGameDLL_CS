@@ -4609,6 +4609,15 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 			ok = false;
 			b->svUnsafe = true;
 		}
+		// (a flash: one that goes off out of its own sight, round the corner, if one of the first few
+		// does - the better its utility, the more surely; it would blind it with its back turned)
+		if (ok && b->svKind == WEAPON_FLASHBANG && k < 4 && RANDOM_FLOAT(0.0f, 1.0f) < me->LsUtility())
+		{
+			TraceResult sight;
+			UTIL_TraceLine(me->GetEyePosition(), burst + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, me->edict(), &sight);
+			if (sight.flFraction >= 1.0f && (burst - me->GetEyePosition()).IsLengthLessThan(1400.0f))
+				ok = false;
+		}
 		if (!ok)
 		{
 			// (a teammate in the way of it: once more round, then never mind)
@@ -4875,6 +4884,9 @@ bool CCSBot::LsPlanIdle()
 	// (a mode's goals, or its plugin, do the moving)
 	if (ModeKind(m_iTeam) == MK_POSTS || ModeKind(m_iTeam) == MK_LAYER)
 		return false;
+	// (gone out of sight of its own flash: it waits there till it has popped - LsPlanTick too)
+	if (gpGlobals->time < m_lsOwnFlashHideUntil)
+		return true;
 	return P::Drive(this, P::Of(this));
 }
 

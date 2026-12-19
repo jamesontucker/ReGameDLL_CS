@@ -7349,6 +7349,7 @@ bool CCSBot::LsOwnFlashWatch()
 			turns = u >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
 		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.5f) * (1.0f - u) : 1e9f;
 		m_lsOwnFlashCover = turns && RANDOM_FLOAT(0.0f, 1.0f) < 0.3f + 0.65f * u;
+		m_lsOwnFlashLooks = 0;
 	}
 	if (now < m_lsOwnFlashTurnAt || left <= 0.0f)
 		return false;
@@ -7367,19 +7368,23 @@ bool CCSBot::LsOwnFlashWatch()
 		LsUrgentTurn(away, left + 0.25f, nullptr);
 	else
 		SetLookAt("Loner-Strike: away from its flash", &away, PRIORITY_UNINTERRUPTABLE, 3.0f, false, 30.0f);
-	// and out of its sight, when it would see it go off and there's time to get there (where it
-	// goes off: where it was meant to, from the throw - it's in sight in its hand - else on its way)
-	if (m_lsOwnFlashCover && left > 0.35f)
+	// and out of its sight, when it would see it go off and there's time to get there: where it
+	// goes off worked out from the grenade itself, as it flies (what it meant isn't where it goes;
+	// looked at again just past halfway, as a bounce can bring it into sight)
+	if (m_lsOwnFlashCover && left > 0.35f && (m_lsOwnFlashLooks == 0 || (m_lsOwnFlashLooks == 1 && left < 0.7f)))
 	{
-		m_lsOwnFlashCover = false;
-		Vector pop = (m_lsNadePhase == 3 && (m_lsNadeBurst - mine->at).IsLengthLessThan(1200.0f)) ? m_lsNadeBurst
-			: mine->at + mine->vel * left - Vector(0, 0, 200.0f * left * left);
+		m_lsOwnFlashLooks++;
+		Vector pop = LsNadeFlightFrom(this, WEAPON_FLASHBANG, mine->at, mine->vel, 1.5f - left);
 		TraceResult tr;
 		UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
-		if (tr.flFraction >= 1.0f && LsTakeCoverFrom(pop, 32.0f, false, left + 0.3f))
+		if (tr.flFraction >= 1.0f && (pop - eye).IsLengthLessThan(1400.0f))
 		{
-			m_lsOwnFlashHideUntil = mine->pop + 0.15f;
-			LsWhy("out of sight of its own flash");
+			m_lsOwnFlashCover = false;
+			if (LsTakeCoverFrom(pop, 32.0f, false, left + 0.3f))
+			{
+				m_lsOwnFlashHideUntil = mine->pop + 0.3f;
+				LsWhy("out of sight of its own flash");
+			}
 		}
 	}
 	return true;

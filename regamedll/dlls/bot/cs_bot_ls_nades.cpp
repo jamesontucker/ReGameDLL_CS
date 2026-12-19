@@ -136,8 +136,13 @@ Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
 	UTIL_TraceLine(eye, pos, ignore_monsters, me->edict(), &tr);
 	if (tr.flFraction < 1.0f)
 		return eye;
+	return LsNadeFlightFrom(me, id, pos, fwd * speed, 0.0f);
+}
 
-	Vector vel = fwd * speed;
+// ...and one already in the air: from where it is, at this speed, this long after it left the hand
+Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0)
+{
+	TraceResult tr;
 	const float gravity = (id == WEAPON_HEGRENADE ? 0.55f : 0.5f) * 800.0f;
 	const float backoff = (id == WEAPON_HEGRENADE) ? 1.3f : 1.2f;	// 2 - friction
 	// (the server's frame: how small a bounce still leaves the floor, and how far it slides)
@@ -145,7 +150,7 @@ Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
 	bool bounced = false;
 	int touches = 0;
 
-	for (float t = 0.0f; t < 4.0f;)
+	for (float t = t0; t < 4.0f;)
 	{
 		if (t >= 1.5f && id != WEAPON_SMOKEGRENADE)
 			break;
@@ -453,6 +458,22 @@ void CCSBot::LsNadeStart(int id, const Vector &aim, float pause, bool asked)
 	// (told to save them: only one that's asked for)
 	if (!asked && LsApiNoNades(this))
 		return;
+	// (a flash that would go off in its own sight, near enough to blind it even with its back turned:
+	// someone who knows his grenades pops it round the corner or doesn't throw that one - the better
+	// its utility, the more surely)
+	if (id == WEAPON_FLASHBANG && !asked && LsFight() && !LsZpOn())
+	{
+		Vector eye = GetEyePosition();
+		Vector ang = UTIL_VecToAngles(aim - eye);
+		Vector pop = LsNadeFlight(this, id, -float(ang.x), float(ang.y));
+		TraceResult tr;
+		UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
+		if (tr.flFraction >= 1.0f && (pop - eye).IsLengthLessThan(900.0f) && RANDOM_FLOAT(0.0f, 1.0f) < 0.85f * LsUtility())
+		{
+			LsWhy("flash: it would go off in its own sight");
+			return;
+		}
+	}
 	if (!IsUsingGrenade() || GetActiveWeapon()->m_iId != id)
 		SelectItem(LsNadeName(id));
 	m_lsNadeId = id;
