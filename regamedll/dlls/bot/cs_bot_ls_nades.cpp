@@ -158,7 +158,9 @@ Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0)
 		float dt = bounced ? 0.02f : 0.07f;
 		Vector next = pos + vel * dt - Vector(0, 0, 0.5f * gravity * dt * dt);
 		vel.z -= gravity * dt;
-		UTIL_TraceLine(pos, next, ignore_monsters, me->edict(), &tr);
+		// (people in the way too: a grenade bounces off a teammate's back - a flash into the back of
+		// the one in front pops at the thrower's feet)
+		UTIL_TraceLine(pos, next, dont_ignore_monsters, me->edict(), &tr);
 		if (tr.fStartSolid)
 			return pos;
 		t += dt * Q_max(0.0f, float(tr.flFraction));

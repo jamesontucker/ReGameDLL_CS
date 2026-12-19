@@ -7396,7 +7396,7 @@ bool CCSBot::LsOwnFlashWatch()
 bool CCSBot::LsFlashBlindsMe(const Vector &pop)
 {
 	Vector eye = GetEyePosition();
-	if ((pop - eye).IsLengthGreaterThan(900.0f))
+	if ((pop - eye).IsLengthGreaterThan(1100.0f))
 		return false;
 	TraceResult tr;
 	UTIL_TraceLine(eye, pop + Vector(0, 0, 8.0f), ignore_monsters, ignore_glass, ENT(pev), &tr);
