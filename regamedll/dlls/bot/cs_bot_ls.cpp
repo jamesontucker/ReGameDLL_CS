@@ -7342,12 +7342,13 @@ bool CCSBot::LsOwnFlashWatch()
 		m_lsOwnFlashPop = mine->pop;
 		float u = LsUtility();
 		bool turns;
-		// (rated, Career: 10 turns about three times in four, 90 nearly always)
+		// (rated, Career: nearly everyone turns - a 10 is clumsy about it, late and now and then not
+		// at all; a 90 at once)
 		if (LsUtilityRated())
-			turns = RANDOM_FLOAT(0.0f, 1.0f) < 0.7f + 0.28f * u;
+			turns = RANDOM_FLOAT(0.0f, 1.0f) < 0.88f + 0.12f * u;
 		else
 			turns = u >= 0.45f || LsMatch() || LsTrait(43) > 0.4f;
-		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.5f) * (1.0f - u) : 1e9f;
+		m_lsOwnFlashTurnAt = turns ? now + RANDOM_FLOAT(0.0f, 0.6f) * (1.0f - u) : 1e9f;
 		m_lsOwnFlashCover = turns && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * u;
 		m_lsOwnFlashLooks = 0;
 	}

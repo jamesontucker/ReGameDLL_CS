@@ -124,13 +124,18 @@ float CCSBot::LsNadeUse()
 // way: smokes from the same spot went off 150 units from where they were meant to, every time)
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw)
 {
+	return LsNadeFlightAt(me, id, me->GetEyePosition(), pitch, yaw);
+}
+
+// ...thrown from eyes somewhere else (a spot it could step to)
+Vector LsNadeFlightAt(CCSBot *me, int id, const Vector &eye, float pitch, float yaw)
+{
 	// (as the grenade code turns the view into a throw: aimed up a little, faster aimed higher)
 	float tp = (pitch < 0.0f) ? -10.0f + pitch * (80.0f / 90.0f) : -10.0f + pitch * (100.0f / 90.0f);
 	float speed = Q_min(750.0f, (90.0f - tp) * 6.0f);
 	UTIL_MakeVectors(Vector(tp, yaw, 0.0f));
 	Vector fwd = gpGlobals->v_forward;
 
-	Vector eye = me->GetEyePosition();
 	Vector pos = eye + fwd * 16.0f;
 	TraceResult tr;
 	UTIL_TraceLine(eye, pos, ignore_monsters, me->edict(), &tr);

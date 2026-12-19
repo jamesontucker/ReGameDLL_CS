@@ -291,6 +291,8 @@ struct LsPlans
 		int sv = SV_NONE, svStop = 0, svKind = 0, svSaved = 0, svBit = 0, svTry = 0, failed = 0;
 		bool svOnGo = false, letGo = false, svUnsafe = false;
 		bool svCareful = false, svBlinds = false;	// (a flash: it won't throw one that blinds it; and one would)
+		bool svSpotTried = false, svSpotOn = false;	// (a flash: a spot by cover looked for; going there)
+		Vector svSpot;
 		float svAt = 0.0f, svUntil = 0.0f, svPhaseAt = 0.0f, svPickAt = 0.0f;
 		float errYaw = 0.0f, errPitch = 0.0f, errSpeed = 1.0f;
 		Vector svTo;
@@ -378,6 +380,7 @@ struct LsPlans
 	static void Hold(CCSBot *me, Bot *b);
 	static Vector CrossfireSpot(CCSBot *me, Bot *b, Stop &st);
 	static bool Drive(CCSBot *me, Bot *b);
+	static bool FlashSpot(CCSBot *me, const Stop &st, const Stop *to, Vector *out);
 	static bool ClaimThrow(CCSBot *me, Bot *b);
 	static bool ThrowTick(CCSBot *me, Bot *b);
 	static void ThrowEnd(CCSBot *me, Bot *b, const char *how);
@@ -4468,6 +4471,7 @@ bool P::ClaimThrow(CCSBot *me, Bot *b)
 	b->svTry = 0;
 	b->svUnsafe = false;
 	b->svBlinds = false;
+	b->svSpotTried = b->svSpotOn = false;
 	b->svCareful = RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * skill;
 	b->letGo = false;
 	// (how well it throws: its hand is off by this much, the same way as any of its grenades)
@@ -4510,6 +4514,106 @@ void P::ThrowEnd(CCSBot *me, Bot *b, const char *how)
 	if (!me->m_lsNadePhase && me->IsUsingGrenade())
 		me->EquipBestWeapon(MUST_EQUIP);
 	me->StandUp();
+}
+
+// Where a flash thrown from these eyes at the target goes off (the closest of its arcs, within 260)
+static bool FlashFrom(CCSBot *me, const Vector &eye, const Vector &target, Vector *burst)
+{
+	float yaw = float(atan2f(target.y - eye.y, target.x - eye.x) * (180.0f / 3.14159265f));
+	float best = 260.0f;
+	bool found = false;
+	for (float pitch = 15.0f; pitch >= -55.0f; pitch -= 5.0f)
+	{
+		Vector end = LsNadeFlightAt(me, WEAPON_FLASHBANG, eye, pitch, yaw);
+		float d = float((end - target).Length());
+		if (d < best)
+		{
+			best = d;
+			*burst = end;
+			found = true;
+		}
+	}
+	return found;
+}
+
+// Somewhere a step from there (within reach, not toward it) a head is out of that pop's sight
+static bool HiddenNear(CNavArea *start, const Vector &at, const Vector &pop, float reach)
+{
+	CNavArea *queue[32];
+	int head = 0, tail = 0;
+	queue[tail++] = start;
+	float popD = float((at - pop).Length());
+	TraceResult tr;
+	while (head < tail)
+	{
+		CNavArea *area = queue[head++];
+		Vector c = *area->GetCenter();
+		float d = float((c - at).Length2D());
+		if (d > reach)
+			continue;
+		if (d >= 32.0f && (c - pop).Length() > popD - 100.0f)
+		{
+			UTIL_TraceLine(pop + Vector(0, 0, 17.0f), c + Vector(0, 0, 62.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+			if (tr.flFraction < 1.0f)
+				return true;
+		}
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+		{
+			for (int i = 0; i < area->GetAdjacentCount((NavDirType)dir) && tail < 32; i++)
+			{
+				CNavArea *adj = area->GetAdjacentArea((NavDirType)dir, i);
+				bool seen = false;
+				for (int j = 0; j < tail && !seen; j++)
+					seen = queue[j] == adj;
+				if (adj && !seen)
+					queue[tail++] = adj;
+			}
+		}
+	}
+	return false;
+}
+
+// A flash from where it stands would blind it (in its sight, no cover a step away): a spot close by - the
+// edge of a corner or wall - that still gets the flash there and has cover a step back from it
+bool P::FlashSpot(CCSBot *me, const Stop &st, const Stop *to, Vector *out)
+{
+	Vector target, burst;
+	if (!StretchTarget(me, st, to, 1.0f, &target) || !FlashFrom(me, me->GetEyePosition(), target, &burst) || !me->LsFlashBlindsMe(burst))
+		return false;
+	CNavArea *start = me->GetLastKnownArea();
+	if (!start)
+		return false;
+	CNavArea *queue[24];
+	int head = 0, tail = 0;
+	queue[tail++] = start;
+	float eyeUp = float(me->pev->view_ofs.z);
+	while (head < tail)
+	{
+		CNavArea *area = queue[head++];
+		Vector c = *area->GetCenter();
+		float d = float((c - me->pev->origin).Length2D());
+		if (area != start && d <= 220.0f && !me->LsBadArea(area)
+			&& FlashFrom(me, c + Vector(0, 0, eyeUp), target, &burst) && me->LsFlashSafe(burst, false) && HiddenNear(area, c, burst, 170.0f))
+		{
+			*out = c;
+			return true;
+		}
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+		{
+			for (int i = 0; i < area->GetAdjacentCount((NavDirType)dir) && tail < 24; i++)
+			{
+				CNavArea *adj = area->GetAdjacentArea((NavDirType)dir, i);
+				if (!adj || (*adj->GetCenter() - me->pev->origin).Length2D() > 260.0f)
+					continue;
+				bool seen = false;
+				for (int j = 0; j < tail && !seen; j++)
+					seen = queue[j] == adj;
+				if (!seen)
+					queue[tail++] = adj;
+			}
+		}
+	}
+	return false;
 }
 
 // A spot some way along the next stretch (as the app draws it)
@@ -4583,6 +4687,31 @@ bool P::ThrowTick(CCSBot *me, Bot *b)
 		// ---- just a flash, smoke or HE toward the next stretch: the grenade out, where it is
 		if (now < b->svAt)
 			return true;
+		// (a rated thrower's flash that would blind it from here: from the edge of cover nearby
+		// instead, where a step back takes it out of the pop's sight)
+		if (b->svKind == WEAPON_FLASHBANG && !b->svSpotTried && me->LsUtilityRated() && b->svCareful)
+		{
+			b->svSpotTried = true;
+			const Stop &st = g.stops[b->svStop];
+			const Stop *to = b->svStop + 1 < (int)g.stops.size() ? &g.stops[b->svStop + 1] : nullptr;
+			b->svSpotOn = FlashSpot(me, st, to, &b->svSpot);
+			if (b->svSpotOn)
+			{
+				me->MoveTo(&b->svSpot, FASTEST_ROUTE);
+				b->nextTry = now + 1.0f;
+				b->svUntil = now + 9.0f;
+				Note("flashspot team=%s bot=\"%s\" dist=%.0f", TeamName(me->m_iTeam), STRING(me->pev->netname), float((b->svSpot - me->pev->origin).Length2D()));
+			}
+		}
+		if (b->svSpotOn && (b->svSpot - me->pev->origin).Length2D() > 24.0f && now < b->svUntil - 4.0f)
+		{
+			if (!me->IsMovingTo() && now >= b->nextTry)
+			{
+				me->MoveTo(&b->svSpot, FASTEST_ROUTE);
+				b->nextTry = now + 1.0f;
+			}
+			return true;
+		}
 		me->SelectItem(b->svKind == WEAPON_FLASHBANG ? "weapon_flashbang" : b->svKind == WEAPON_SMOKEGRENADE ? "weapon_smokegrenade" : "weapon_hegrenade");
 		me->m_lsNadePhase = CCSBot::LS_NADE_PLAN;
 		*t = Throw();

@@ -2679,6 +2679,7 @@ bool LsOwnMemory();
 bool LsHeSafe(CCSBot *me, const Vector &burst);
 Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw);	// where a grenade thrown with that view goes off (cs_bot_ls_nades.cpp)
 Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);	// ...one in the air, from where it is now
+Vector LsNadeFlightAt(CCSBot *me, int id, const Vector &eye, float pitch, float yaw);	// ...thrown from eyes somewhere else
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
 float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)
