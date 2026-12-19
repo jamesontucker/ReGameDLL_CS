@@ -128,7 +128,11 @@ bool PlaceDirectory::Load(SteamFile *file)
 		if (TheBotPhrases->IsValid() && place == UNDEFINED_PLACE)
 			place = TheBotPhrases->AddSilentPlace(placeName);
 
-		AddPlace(place);
+		// Loner-Strike: kept in its slot, known or not - areas name their place by its position in
+		// the file's list. AddPlace skips an unknown name (no BotChatter.db: only the built-in list)
+		// and a repeat, and every later entry then named the area one place along: mirage's A site
+		// read "BombsiteB", inferno's sites "CTSpawn"
+		m_directory.push_back(place);
 	}
 
 	return true;
