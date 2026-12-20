@@ -103,7 +103,10 @@ void CCSBot::LsPistolCombo()
 	}
 
 	// what's left: a vest (with more start money than usual, or when nothing above fitted), then bullets
-	if (!hadArmor && buy("vest", vest) && m_iAccount >= flash && nades && RANDOM_FLOAT(0.0f, 1.0f) < skill)
+	if (!hadArmor && LsArmorBuyable() && buy("vest", vest) && m_iAccount >= flash && nades && RANDOM_FLOAT(0.0f, 1.0f) < skill)
+		buy("flash", flash);
+	// (Loner-Strike: no armor for sale, mp_ls_buy_armor 0: a grenade if nothing above fitted)
+	else if (!LsArmorBuyable() && !what[0] && nades)
 		buy("flash", flash);
 	if (TheCSBots()->AllowPistols() && RANDOM_FLOAT(0.0f, 1.0f) < 0.5f + 0.45f * skill)
 		ClientCommand("secammo");

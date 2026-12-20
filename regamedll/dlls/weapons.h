@@ -2161,6 +2161,18 @@ void AnnounceFlashInterval(float interval, float offset = 0);
 int MaxAmmoCarry(const char *szName);
 int MaxAmmoCarry(WeaponIdType ammoType);
 
+// Loner-Strike: mode rules for bots and players alike (ls_modecvars.cpp)
+bool LsArmorBuyable();					// mp_ls_buy_armor
+int LsNadeCarry(WeaponIdType id);		// mp_ls_he_carry / _flash_ / _smoke_ (1..10); -1: not a grenade
+int LsNadeCarry(const char *ammo);
+int LsNadeCarryOverride(WeaponIdType id);	// (the same, -1 at the stock count)
+int LsNadeCarryOverride(const char *ammo);
+int LsNadeCarryStock(WeaponIdType id);
+void LsArmorRefused(CBasePlayer *pPlayer);
+void LsModeCarrySignon();
+void LsModeCvarsFrame();
+void LsModeCvarsInitHUD(CBasePlayer *pPlayer);
+
 void ClearMultiDamage();
 void ApplyMultiDamage(entvars_t *pevInflictor, entvars_t *pevAttacker);
 void AddMultiDamage(entvars_t *pevInflictor, CBaseEntity *pEntity, float flDamage, int bitsDamageType);

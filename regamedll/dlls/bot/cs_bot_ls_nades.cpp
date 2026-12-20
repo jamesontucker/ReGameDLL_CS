@@ -959,7 +959,8 @@ enum { LS_BUY = 0, LS_SAVE = 1, LS_FORCE = 2 };
 // What a rifle and armour cost each side (an AK or M4 and a vest)
 static int LsDecentBuy(int team)
 {
-	return (team == CT) ? 3750 : 3150;
+	// (Loner-Strike: a mode that sells no armor, mp_ls_buy_armor 0: the rifle alone)
+	return ((team == CT) ? 3750 : 3150) - (LsArmorBuyable() ? 0 : KEVLAR_PRICE);
 }
 
 // the round the last pistol round was (LsTeamPlan: the one after is a force)
@@ -1239,7 +1240,7 @@ void CCSBot::LsBuyForce()
 	bool lsNoSmg = LsHuman(LSH_ECON) && RANDOM_FLOAT(0.0f, 1.0f) < 0.15f + 0.75f * LsHumanEcon();
 	for (int pass = 0; pass < 2 && !m_bHasPrimary; pass++)
 	{
-		int budget = m_iAccount - (pass == 0 ? 650 : 0);
+		int budget = m_iAccount - (pass == 0 && LsArmorBuyable() ? 650 : 0);	// (no armor for sale: nothing kept for it)
 		if (lsNoSmg)
 		{
 			// a cheap rifle if it fits, else the pistol force
@@ -1252,17 +1253,25 @@ void CCSBot::LsBuyForce()
 				// (a custom pistol it keeps: armor only, its pistol stays - S-038)
 				if (LsKeptCustomPistol(this))
 				{
-					if (m_iAccount >= 650)
+					if (m_iAccount >= 650 && LsArmorBuyable())
 					{
 						ClientCommand("vest");
 						PrintIfWatched("Force buy: armor, its own pistol kept.\n");
 					}
 				}
-				else if (m_iAccount >= 650 + 650 && TheCSBots()->AllowPistols())
+				else if (m_iAccount >= 650 + 650 && TheCSBots()->AllowPistols() && LsArmorBuyable())
 				{
 					ClientCommand("vest");
 					ClientCommand("deagle");
 					PrintIfWatched("Force buy: Deagle and armour.\n");
+				}
+				else if (m_iAccount >= 650 && TheCSBots()->AllowPistols() && !LsArmorBuyable() && !LsKeptCustomPistol(this))
+				{
+					// (no armor for sale: the Deagle, and a grenade with what's left)
+					ClientCommand("deagle");
+					if (TheCSBots()->AllowGrenades() && m_iAccount >= HEGRENADE_PRICE)
+						ClientCommand("hegren");
+					PrintIfWatched("Force buy: Deagle (no armor for sale).\n");
 				}
 				break;
 			}
@@ -1638,6 +1647,9 @@ bool CCSBot::LsBuyPistolRound()
 	// magazine: fewer run dry and end up with the knife)
 	// (after the pistol it buys, not before: bought first they went into the pistol it then
 	// dropped)
+	// (Loner-Strike: a mode that sells no armor, mp_ls_buy_armor 0: the vest ones take one of the others)
+	if (!LsArmorBuyable() && t < 0.35f)
+		t = 0.35f + t * (0.65f / 0.35f);
 	int style = LsStyle();
 	bool spare = (style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER || LsSkill() > 0.65f) && LsTrait(49) < 0.5f
 		&& TheCSBots()->AllowPistols();

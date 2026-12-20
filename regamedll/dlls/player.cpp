@@ -7613,6 +7613,7 @@ void EXT_FUNC CBasePlayer::__API_HOOK(UpdateClientData)()
 
 			g_pGameRules->InitHUD(this);
 			m_fGameHUDInitialized = TRUE;
+			LsModeCvarsInitHUD(this);	// Loner-Strike: grenade carry limits changed since the signon (ls_modecvars.cpp)
 
 			if (g_pGameRules->IsMultiplayer())
 			{
@@ -10470,6 +10471,13 @@ bool EXT_FUNC CBasePlayer::__API_HOOK(HasRestrictItem)(ItemID item, ItemRestType
 	// Loner-Strike: a bot a plugin told to pick no guns up (ls_bot nopickup; cs_bot_ls_api.cpp)
 	if (type == ITEM_TYPE_TOUCHED && item >= ITEM_SHIELDGUN && item <= ITEM_P90 && IsBot() && LsApiNoPickup(this))
 		return true;
+	// Loner-Strike: no armor for sale in this mode (mp_ls_buy_armor 0, ls_modecvars.cpp): the menu, vest / vesthelm,
+	// autobuy, rebuy and bots all buy through here
+	if (type == ITEM_TYPE_BUYING && (item == ITEM_KEVLAR || item == ITEM_ASSAULT) && !LsArmorBuyable())
+	{
+		LsArmorRefused(this);
+		return true;
+	}
 	return false;
 }
 
