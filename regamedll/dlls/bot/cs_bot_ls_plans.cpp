@@ -688,6 +688,45 @@ static void NoWayAdd(const CNavArea *area)
 		s_noWay.push_back(area);
 }
 
+// (what Start's searches found for a stop - a way to it from the side's spawn, a spot moved to, none - kept for
+// the nav it was found on: each Start used to search again, up to about 55 a side, every round and on every
+// switch, finish and call; the answer only changes with the nav. STAB BR-6)
+enum { SWAY_OK, SWAY_MOVED, SWAY_NONE };
+struct StopWay
+{
+	Vector at, to;
+	const CNavArea *home, *area;
+	int kind;
+};
+static std::vector<StopWay> s_stopWays;
+static int s_stopWaysNavLoads = -1;
+
+static StopWay *StopWayFind(const Vector &at, const CNavArea *home)
+{
+	if (s_stopWaysNavLoads != g_lsNavLoads)
+	{
+		s_stopWays.clear();
+		s_stopWaysNavLoads = g_lsNavLoads;
+	}
+	for (StopWay &w : s_stopWays)
+		if (w.home == home && w.at == at)
+			return &w;
+	return nullptr;
+}
+
+static void StopWayAdd(const Vector &at, const CNavArea *home, int kind, const Vector &to, const CNavArea *area)
+{
+	if (StopWayFind(at, home) || s_stopWays.size() >= 4096)
+		return;
+	StopWay w;
+	w.at = at;
+	w.to = to;
+	w.home = home;
+	w.area = area;
+	w.kind = kind;
+	s_stopWays.push_back(w);
+}
+
 static Vector OnNav(const Vector &at)
 {
 	CNavArea *area = TheNavAreaGrid.GetNavArea(&at);
@@ -1928,12 +1967,23 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 			Vector at = s.plan.groups[g].stops[k].at;
 			if (NoWay(at))
 				continue;
+			if (const StopWay *w = StopWayFind(at, homeArea))
+			{
+				if (w->kind == SWAY_MOVED)
+					s.plan.groups[g].stops[k].at = w->to;
+				else if (w->kind == SWAY_NONE)
+					NoWayAdd(w->area);
+				continue;
+			}
 			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at);
 			Vector on = OnNav(at);
 			ShortestPathCost cost;
 			bool far = (on - at).IsLengthGreaterThan(300.0f);
 			if (!far && area && (area == homeArea || NavAreaBuildPath(homeArea, area, &on, cost)))
+			{
+				StopWayAdd(at, homeArea, SWAY_OK, at, area);
 				continue;
+			}
 			CNavArea *best = nullptr;
 			Vector bestAt;
 			float bestD = 250.0f;
@@ -1965,12 +2015,14 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 			}
 			if (best)
 			{
+				StopWayAdd(at, homeArea, SWAY_MOVED, bestAt, best);
 				s.plan.groups[g].stops[k].at = bestAt;
 				Note("moved team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f to=%.0f,%.0f,%.0f (no way onto it)", TeamName(team), p.name.c_str(), g, k,
 					at.x, at.y, at.z, bestAt.x, bestAt.y, bestAt.z);
 				continue;
 			}
 			NoWayAdd(area);
+			StopWayAdd(at, homeArea, SWAY_NONE, at, area);
 			Note("unreachable team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f (%s)", TeamName(team), p.name.c_str(), g, k, at.x, at.y, at.z,
 				far ? "off the nav" : "no way from the spawn");
 		}
