@@ -2642,6 +2642,10 @@ void P::Balance(int team)
 				if (!b || b->group != from || b->phase != PH_GO || b->stop > 1 || bots[i]->IsCarryingBomb())
 					continue;
 				Note("balance bot=\"%s\" from=%d to=%d (a person's with them)", STRING(bots[i]->pev->netname), from, to);
+				// (a throw it had claimed is its old group's: given up before it moves, as PassOn does - its svStop
+				// was read against the new group's stops, one past the end of a group with one - STAB BR-5)
+				if (b->sv != SV_NONE)
+					ThrowEnd(bots[i], b, "another group");
 				b->group = to;
 				b->slot = have[to];
 				b->stop = s.plan.groups[to].stops.size() > 1 ? 1 : 0;
