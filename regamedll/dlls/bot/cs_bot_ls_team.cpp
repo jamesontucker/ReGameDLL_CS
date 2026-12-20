@@ -402,7 +402,7 @@ static bool LsTeamPlayMode()
 	return true;
 }
 
-static void LsQuietContact(CCSBot *me);	// (below: bot_ls_afk_play)
+static void LsQuietContact(bool contact);	// (below: bot_ls_afk_play)
 
 void CCSBot::LsTeamTick()
 {
@@ -424,8 +424,9 @@ void CCSBot::LsTeamTick()
 	// (an entry and its trade partner: bot_ls_pairs)
 	LsPairTick();
 	// (the CTs' last sight or sound of a T: quiet Ts left, they go looking - LsStalemateTick)
+	// (a noise counts while it's fresh: one is remembered for 20 s)
 	if (m_iTeam == CT)
-		LsQuietContact(this);
+		LsQuietContact(IsEnemyVisible() || GetTimeSinceAttacked() < 1.0f || (IsNoiseHeard() && gpGlobals->time - m_noiseTimestamp < 3.0f));
 
 	// a site being hit (two teammates down by it within seconds, off the radar and the kill
 	// feed): a CT elsewhere goes over to help, or not, by who it is - team players and the
@@ -2551,14 +2552,14 @@ CBasePlayer *LsBombAfk()
 }
 
 // A CT that sees a T, is shot at or hears one: the Ts left aren't quiet
-static void LsQuietContact(CCSBot *me)
+static void LsQuietContact(bool contact)
 {
 	if (s_quietRound != LsRoundSerial())
 	{
 		s_quietRound = LsRoundSerial();
 		s_quietContactAt = gpGlobals->time;
 	}
-	if (me->IsEnemyVisible() || me->GetTimeSinceAttacked() < 1.0f || me->IsNoiseHeard())
+	if (contact)
 		s_quietContactAt = gpGlobals->time;
 }
 
@@ -2692,7 +2693,8 @@ void CCSBot::LsStalemateTick()
 	// (once a round, or once more as the last one alive; never over a person's order)
 	// (quiet Ts: again too, a hunt gives up after 30 s - dust2's T spawn is further than that from the CTs')
 	bool again = (mates == 0 || quiet) && (m_lsStaleLast != round || now - m_lsStaleLastAt > 20.0f);
-	if ((m_lsStaleRound == round && !again) || LsOrderActive() || FStrEq(m_lsPuppet.holdTag, "bc") || IsFollowing() || IsMovingTo() || IsNoiseHeard()
+	if ((m_lsStaleRound == round && !again) || LsOrderActive() || FStrEq(m_lsPuppet.holdTag, "bc") || IsFollowing() || IsMovingTo()
+		|| (IsNoiseHeard() && !(quiet && now - m_noiseTimestamp > 5.0f))
 		|| !(IsHiding() || m_state == &m_idleState))
 		return;
 	float aggro = LsAggro();

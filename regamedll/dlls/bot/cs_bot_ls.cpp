@@ -7876,7 +7876,15 @@ CNavArea *CCSBot::LsObjectiveHuntArea()
 	// not the site it held)
 	Vector huntTo;
 	bool afkHunt = LsAfkHunting();
-	if (afkHunt)
+	// (a CT going looking for the quiet Ts left - LsStalemateTick: their spawn is where one who never moved is,
+	// and the way there is where one hiding would be; a random walk forward missed him at inferno's T spawn
+	// for four minutes)
+	if (m_iTeam == CT && LsQuietPeopleLeft(10.0f))
+	{
+		huntTo = *theirs;
+		afkHunt = true;
+	}
+	else if (afkHunt)
 	{
 		huntTo = *theirs;
 		if (entindex() % 2 && TheCSBots()->GetZoneCount() > 1)
