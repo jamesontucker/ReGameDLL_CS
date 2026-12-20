@@ -2721,6 +2721,25 @@ void CCSBot::LsStalemateTick()
 	}
 	if (m_lsPuppet.any)
 		LsPuppetRelease();
+	// (quiet Ts: their spawn first - where one who never moved is standing; hunts from wherever it was went to and
+	// fro between mid and its own site on inferno and gave up after 30 s each, four minutes without finding him.
+	// There and nobody: hunting about)
+	const Vector *spawn = quiet ? LsEnemySpawn(m_iTeam) : nullptr;
+	if (spawn && (*spawn - pev->origin).Make2D().IsLengthGreaterThan(700.0f))
+	{
+		// (one of their spawn spots, at random: on the floor, where someone would stand)
+		Vector to = *spawn;
+		CBaseEntity *pSpot = nullptr;
+		int spots = 0;
+		while ((pSpot = UTIL_FindEntityByClassname(pSpot, "info_player_deathmatch")) != nullptr)
+			if (RANDOM_LONG(0, spots++) == 0)
+				to = pSpot->pev->origin;
+		SetTask(SEEK_AND_DESTROY);
+		MoveTo(&to, FASTEST_ROUTE);
+		Hurry(RANDOM_FLOAT(6.0f, 12.0f));
+		LsWhy("quiet Ts: to their spawn");
+		return;
+	}
 	Hunt();
 	Hurry(RANDOM_FLOAT(6.0f, 12.0f));
 	LsWhy("stalemate");
