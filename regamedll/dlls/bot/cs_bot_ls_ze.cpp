@@ -5371,9 +5371,19 @@ bool LsZeGuard(int index)
 // moment - a reaction's worth at its speed - and its fire is pushing them back; then on, firing as it goes, and back to
 // cover once it has the room again. Overrun - three on it, or badly hurt - it runs for a while)
 static float s_zeGuardOffUntil[MAX_CLIENTS + 1];
+// (coming means on its way: a way to the end at all - no walk distance is one behind a blown bridge or a shut
+// gate - and that way getting shorter, each zombie's sampled about once a second. A guard held 2.5-8 s at a time
+// for ones that couldn't reach it and lost most of its going for tens of seconds. STAB BR-9)
+static float s_zeComeLeft[MAX_CLIENTS + 1], s_zeComeAt[MAX_CLIENTS + 1];
+static bool s_zeComing[MAX_CLIENTS + 1];
+// (and a guard's holds a round, all told: s - after that it goes with the rest)
+static float s_zeGuardHeld[MAX_CLIENTS + 1];
+static int s_zeGuardHeldRound[MAX_CLIENTS + 1];
+static const float ZE_GUARD_HOLD_ROUND = 45.0f;
 static float ZeNearestComing(CCSBot *me, float mine, int *close)
 {
 	float best = 1.0e9f;
+	float now = gpGlobals->time;
 	*close = 0;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
@@ -5386,8 +5396,18 @@ static float ZeNearestComing(CCSBot *me, float mine, int *close)
 		if (d > 1400.0f)
 			continue;
 		float left = ZeLeft(p->pev->origin);
-		if (left >= 0.0f && left < mine - 100.0f)
+		if (left < 0.0f)
+			continue;	// (no way to the end from there: can't come)
+		if (left < mine - 100.0f)
 			continue;	// (ahead of it: the others' business)
+		if (now - s_zeComeAt[i] > 1.0f || now < s_zeComeAt[i])
+		{
+			s_zeComing[i] = s_zeComeAt[i] > 0.0f && now >= s_zeComeAt[i] && now - s_zeComeAt[i] < 3.0f && left < s_zeComeLeft[i] - 20.0f;
+			s_zeComeLeft[i] = left;
+			s_zeComeAt[i] = now;
+		}
+		if (!s_zeComing[i])
+			continue;	// (not closing: held back, or standing)
 		Vector eye = p->pev->origin + p->pev->view_ofs;
 		if (!me->IsVisible(&eye, false))
 			continue;
@@ -5453,10 +5473,18 @@ bool CCSBot::LsZeCover(const Vector &goal)
 		float d = ZeNearestComing(this, mine, &close);
 		if (d > 1100.0f || d < fall + 80.0f || close >= 3)
 			return false;
+		if (s_zeGuardHeldRound[me] != LsRoundSerial())
+		{
+			s_zeGuardHeldRound[me] = LsRoundSerial();
+			s_zeGuardHeld[me] = 0.0f;
+		}
+		if (s_zeGuardHeld[me] >= ZE_GUARD_HOLD_ROUND)
+			return false;
 		m_lsZeHoldFor = 4;
 		// (at most long enough for the gap to close twice over at its speed against the humans', a few seconds)
 		float vh = Q_max(150.0f, float(pev->maxspeed));
 		m_lsZeCoverUntil = now + Q_min(8.0f, Q_max(2.5f, 2.0f * d / Q_max(60.0f, vz)) + RANDOM_FLOAT(0.0f, 1.5f) * (vh < vz ? 1.0f : 0.5f));
+		s_zeGuardHeld[me] += m_lsZeCoverUntil - now;
 		m_lsZeRunUntil = 0.0f;
 		LsModeClearGoals(LS_GOAL_DEFEND, 0);
 		LsModeSetGoal(LS_GOAL_DEFEND, pev->origin, 100.0f, 0, 85, 0.0f);
