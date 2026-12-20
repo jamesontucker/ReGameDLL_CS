@@ -40,6 +40,9 @@
 *                         bomb, and goes to plant when the follow ends or under 35 s left
 *   bot_ls_gift_hold       1  a bomb handed to a person (dropbomb): the giver steps back off
 *                         it and no bot goes for it for 15 s, or while they're within 200
+*   bot_ls_afk_play        1  a person sitting on the bomb (not moved since the round began): the
+*                         Ts take a site, tell him, then go for the kills; and once the only Ts
+*                         left are people gone quiet, the CTs go looking instead of holding
 *   bot_ls_force_orders    1  ls_bot ... force (asked a third time): goto / follow / plant /
 *                         dropbomb done mid-fight, the fight broken off for a few seconds
 *   bot_ls_chatter_persona 1  the voice chatter by who each bot is (ls_bot chatter)
@@ -160,6 +163,7 @@ extern cvar_t cv_bot_ls_hack_test;	// bot/cs_bot_ls_hack.cpp
 extern cvar_t cv_bot_ls_melee, cv_bot_ls_melee_team, cv_bot_ls_hns_ledge;	// bot/cs_bot_ls_melee.cpp
 extern cvar_t cv_bot_ls_trade;	// bot/cs_bot_ls_team.cpp
 extern cvar_t cv_bot_ls_pairs;	// bot/cs_bot_ls_team.cpp
+extern cvar_t cv_bot_ls_afk_play;	// bot/cs_bot_ls_team.cpp
 
 void Bot_LsRegisterCVars()
 {
@@ -169,6 +173,7 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_melee);
 	CVAR_REGISTER(&cv_bot_ls_trade);
 	CVAR_REGISTER(&cv_bot_ls_pairs);
+	CVAR_REGISTER(&cv_bot_ls_afk_play);
 	CVAR_REGISTER(&cv_bot_ls_melee_team);
 	CVAR_REGISTER(&cv_bot_ls_hns_ledge);
 	CVAR_REGISTER(&cv_bot_ls_surf);
@@ -7873,6 +7878,37 @@ CNavArea *CCSBot::LsObjectiveHuntArea()
 		return nullptr;
 	float myHome = float((*own - pev->origin).Length2D());
 	const CCSBotManager::Zone *site = (m_iTeam == TERRORIST) ? LsTSite() : nullptr;
+	// (no bomb coming, out for the kills - bot_ls_afk_play: where the CTs are, the other site or their spawn,
+	// not the site it held)
+	Vector huntTo;
+	bool afkHunt = LsAfkHunting();
+	// (a CT going looking for the quiet Ts left - LsStalemateTick: their spawn is where one who never moved is,
+	// and the way there is where one hiding would be; a random walk forward missed him at inferno's T spawn
+	// for four minutes)
+	if (m_iTeam == CT && LsQuietPeopleLeft(10.0f))
+	{
+		huntTo = *theirs;
+		afkHunt = true;
+	}
+	else if (afkHunt)
+	{
+		huntTo = *theirs;
+		if (entindex() % 2 && TheCSBots()->GetZoneCount() > 1)
+		{
+			float far_ = -1.0f;
+			for (int z = 0; z < TheCSBots()->GetZoneCount(); z++)
+			{
+				const CCSBotManager::Zone *zone = TheCSBots()->GetZone(z);
+				float d = float((zone->m_center - pev->origin).Length2D());
+				if (zone != LsTSite() && d > far_)
+				{
+					far_ = d;
+					huntTo = zone->m_center;
+				}
+			}
+		}
+		site = nullptr;
+	}
 	static std::vector<CNavArea *> s_list;
 	static int s_serial = -1;
 	if (s_serial != g_lsNavLoads || (int)s_list.size() != n)
@@ -7900,7 +7936,9 @@ CNavArea *CCSBot::LsObjectiveHuntArea()
 			continue;
 		float score = Q_min(60.0f, gpGlobals->time - a->GetClearedTimestamp(m_iTeam - 1)) * 10.0f;
 		score += 0.3f * (home - myHome);
-		if (site)
+		if (afkHunt)
+			score -= 0.4f * float((c - huntTo).Length2D());
+		else if (site)
 			score -= 0.4f * float((c - site->m_center).Length2D());
 		else if (m_iTeam == TERRORIST)
 		{

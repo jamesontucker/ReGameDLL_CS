@@ -1188,6 +1188,8 @@ public:
 	float LsHealth() const { return 100.0f * float(pev->health) / Q_max(100.0f, float(pev->max_health)); }	// health out of 100, whatever its max (War3, SuperHero; a mod that raises health without the max counts as healthier)
 	void LsFloorGunTick();							// fy_ maps: no gun at the start of a round, it runs for one on the floor
 	void LsStalemateTick();						// rounds with no objective: a long quiet ends with someone going looking
+	void LsAfkBombTick();						// a person sitting on the bomb: the site, a word to him, then the kills (bot_ls_afk_play)
+	bool LsAfkHunting() const;					// ...and gone for the kills this round
 	const CCSBotManager::Zone *LsQuietZone();		// the bomb site with the fewest teammates at it (ties at random)
 	bool LsPlantHere();
 	const CCSBotManager::Zone *LsPlantOrder() const;	// where a person told it to plant, this round
@@ -1858,6 +1860,10 @@ private:
 	int m_lsStaleRound = -1;						// the round it went looking to end a stalemate
 	int m_lsStaleLast = -1;							// ...and as the last one alive (again every 20 s)
 	float m_lsStaleLastAt = -100.0f;
+	int m_lsAfkRound = -1;							// the round it last thought about a person sitting on the bomb (bot_ls_afk_play)
+	float m_lsAfkCheckAt = 0.0f;
+	float m_lsAfkSiteAt = -1.0f;					// ...when it got to the site with no bomb coming
+	bool m_lsAfkHunt = false;						// ...and went for the kills instead
 	EntityHandle<CBaseEntity> m_lsFloorGun;			// the one it's going for (others leave it to it)
 	// (end team members)
 	// Loner-Strike hacker (cs_bot_ls_hack.cpp): members (the kit stays until it's told again)
@@ -2685,6 +2691,9 @@ Vector LsNadeFlight(CCSBot *me, int id, float pitch, float yaw);	// where a gren
 Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);	// ...one in the air, from where it is now
 Vector LsNadeFlightAt(CCSBot *me, int id, const Vector &eye, float pitch, float yaw);	// ...thrown from eyes somewhere else
 bool LsBombGiftHeld();	// a bomb just handed to a person: no bot goes for it (bot_ls_gift_hold)
+CBasePlayer *LsBombAfk();	// the person on T sitting on the bomb (not moved since the round began), or none (bot_ls_afk_play)
+bool LsQuietPeopleLeft(float secs);	// the only Ts alive are people nobody on CT has seen or heard for secs
+void LsPlanCall(int team, CBasePlayer *pCaller, const char *call, const Vector *at);	// ls_call_t / ls_call_ct: a call for the plugins to say
 float LsScopeHelp();	// how much a scope steadies a bot's shot, by the difficulty (cs_bot_ls_snipe.cpp)
 float LsTimeLeft();	// the round's time left (a lot, when the round never runs out)
 int LsRoundSerial();

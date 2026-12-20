@@ -916,6 +916,15 @@ static void Call(int slot, const char *caller, const char *call, const std::stri
 	CVAR_SET_STRING(slot ? "ls_call_ct" : "ls_call_t", out);
 }
 
+// The same for the rest of the brain (cs_bot_ls_team.cpp: a person sitting on the bomb): "plant" (the site's
+// held, come plant it), "hunt" (no bomb coming: going for the kills); at: where, or none
+void LsPlanCall(int team, CBasePlayer *pCaller, const char *call, const Vector *at)
+{
+	if (!pCaller || (team != CT && team != TERRORIST))
+		return;
+	Call(team == CT ? 1 : 0, STRING(pCaller->pev->netname), call, at ? PlaceName(*at) : std::string());
+}
+
 // Reads bot_ls_knows' file again when it changed (each round's start)
 static void LoadKnows()
 {
@@ -3388,6 +3397,10 @@ void P::SideStep(int team)
 	// meeting at the plan's posts to take it back together - not each on its own from wherever it was)
 	else if (alive * 2 < s.startAlive && !(team == CT && alive >= 2 && ModeKind(team) == MK_NORMAL))
 		Drop(team, "half down");
+	// (the only Ts left are people nobody's seen or heard in a while - one afk at his spawn: holding the setup
+	// for the rest of the clock is five minutes of nothing; they go looking - LsStalemateTick)
+	else if (team == CT && ModeKind(team) == MK_NORMAL && LsQuietPeopleLeft(15.0f))
+		Drop(team, "the last Ts quiet");
 	else if (loose && now - s.looseAt > 10.0f)
 		Drop(team, "bomb dropped");
 	else if (team == TERRORIST && LsTimeLeft() < 35.0f)
@@ -5167,6 +5180,9 @@ void CCSBot::LsPlanTick()
 		why = "rotating";
 	else if (GetGameState()->IsLooseBombLocationKnown() && m_iTeam == CT)
 		why = "bomb's down";
+	// (the bomb's with a person who never moved: the site's been held for him long enough, it's the kills now)
+	else if (LsAfkHunting())
+		why = "no bomb coming";
 	if (why)
 	{
 		P::Out(this, b, why);

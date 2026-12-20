@@ -402,6 +402,8 @@ static bool LsTeamPlayMode()
 	return true;
 }
 
+static void LsQuietContact(bool contact);	// (below: bot_ls_afk_play)
+
 void CCSBot::LsTeamTick()
 {
 	LS_PROF("LsTeamTick");
@@ -421,6 +423,10 @@ void CCSBot::LsTeamTick()
 	}
 	// (an entry and its trade partner: bot_ls_pairs)
 	LsPairTick();
+	// (the CTs' last sight or sound of a T: quiet Ts left, they go looking - LsStalemateTick)
+	// (a noise counts while it's fresh: one is remembered for 20 s)
+	if (m_iTeam == CT)
+		LsQuietContact(IsEnemyVisible() || GetTimeSinceAttacked() < 1.0f || (IsNoiseHeard() && gpGlobals->time - m_noiseTimestamp < 3.0f));
 
 	// a site being hit (two teammates down by it within seconds, off the radar and the kill
 	// feed): a CT elsewhere goes over to help, or not, by who it is - team players and the
@@ -1426,6 +1432,9 @@ void CCSBot::LsExecuteTick()
 	// it off the bomb, the fetch check sent it back, and it went to and fro till the time ran
 	// out; with the bomb in hand it joins the push)
 	if (m_state == &m_fetchBombState)
+		return;
+	// (no bomb coming - a person sitting on it - and out for the kills: no going back to the site's push)
+	if (LsAfkHunting())
 		return;
 	int round = LsRoundSerial();
 	float now = gpGlobals->time;
@@ -2475,6 +2484,192 @@ void CCSBot::LsFloorGunTick()
 	LsWhy("floor-gun");
 }
 
+// ---- a person sitting on the bomb (bot_ls_afk_play) ---------------------------------------------------------
+// A person on T with the bomb who hasn't moved since the round began (gone from the keyboard, alt-tabbed, a
+// stand-in client): nobody can plant. Measured 2026-12-19 (bench, de_dust2, a stand-in on T that never moves):
+// the Ts went in without the bomb and died, and with only him left the CTs held their plan's spots for the rest
+// of the clock - four to five minutes of nothing, two rounds in five, as on the Coach night (14 kills in ten
+// minutes, a dropped bomb nobody alive to pick up). On a pub the others don't wait on him all round: they take
+// a site and tell him to come ("sector clear", gm_botchat's "plant it"), and when he still doesn't, they go for
+// the kills - the only way that round is won. The CTs: once the only Ts left are people nobody has seen or
+// heard in a while (the scoreboard says who's alive), they go looking (LsStalemateTick).
+cvar_t cv_bot_ls_afk_play = { "bot_ls_afk_play", "1", FCVAR_SERVER, 1.0f, nullptr };
+
+static int s_afkRound = -1;
+static int s_afkUid = 0;
+static Vector s_afkFrom;
+static float s_afkWatchAt = 0.0f;
+static bool s_afkMoved = false;
+static int s_afkCallRound[2] = { -1, -1 };	// (the round "plant" and "hunt" were called: once each)
+static int s_afkRadioRound = -1, s_afkHuntRadioRound = -1;	// (the round its radio went out: "sector clear", "storm the front")
+static int s_quietRound = -1;
+static float s_quietContactAt = 0.0f;
+
+static bool LsAfkScenario()
+{
+	return cv_bot_ls_afk_play.value > 0.0f && CSGameRules() && !CSGameRules()->IsFreezePeriod() && TheCSBots()
+		&& TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB && !TheCSBots()->IsBombPlanted() && !TheCSBots()->IsRoundOver();
+}
+
+CBasePlayer *LsBombAfk()
+{
+	if (!LsAfkScenario())
+		return nullptr;
+	float now = gpGlobals->time;
+	if (s_afkRound != LsRoundSerial())
+	{
+		s_afkRound = LsRoundSerial();
+		s_afkUid = 0;
+	}
+	CBasePlayer *pCarrier = nullptr;
+	for (int i = 1; i <= gpGlobals->maxClients && !pCarrier; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (p && !FNullEnt(p->pev) && !p->IsBot() && p->IsAlive() && p->m_iTeam == TERRORIST && p->m_bHasC4)
+			pCarrier = p;
+	}
+	if (!pCarrier)
+		return nullptr;
+	// (watched from the end of the freeze, or from when he got it: another carrier starts over)
+	int uid = GETPLAYERUSERID(pCarrier->edict());
+	if (uid != s_afkUid)
+	{
+		s_afkUid = uid;
+		s_afkFrom = pCarrier->pev->origin;
+		s_afkWatchAt = now;
+		s_afkMoved = false;
+	}
+	// (once he's gone somewhere he's playing, whatever he does after)
+	if (s_afkMoved || (pCarrier->pev->origin - s_afkFrom).Make2D().IsLengthGreaterThan(120.0f))
+	{
+		s_afkMoved = true;
+		return nullptr;
+	}
+	// (twenty seconds on the spot, no key pressed for ten of them)
+	if (now - s_afkWatchAt < 20.0f || now - pCarrier->m_fLastMovement < 10.0f)
+		return nullptr;
+	return pCarrier;
+}
+
+// A CT that sees a T, is shot at or hears one: the Ts left aren't quiet
+static void LsQuietContact(bool contact)
+{
+	if (s_quietRound != LsRoundSerial())
+	{
+		s_quietRound = LsRoundSerial();
+		s_quietContactAt = gpGlobals->time;
+	}
+	if (contact)
+		s_quietContactAt = gpGlobals->time;
+}
+
+static float LsQuietFor()
+{
+	return s_quietRound == LsRoundSerial() ? gpGlobals->time - s_quietContactAt : 0.0f;
+}
+
+bool LsQuietPeopleLeft(float secs)
+{
+	if (!LsAfkScenario() || s_quietRound != LsRoundSerial())
+		return false;
+	int people = 0;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || FNullEnt(p->pev) || !p->IsAlive() || p->m_iTeam != TERRORIST)
+			continue;
+		if (p->IsBot())
+			return false;
+		people++;
+	}
+	return people > 0 && LsQuietFor() >= secs;
+}
+
+bool CCSBot::LsAfkHunting() const
+{
+	return m_lsAfkHunt && m_iTeam == TERRORIST && m_lsAfkRound == LsRoundSerial();
+}
+
+// A T with the bomb sitting with a person who never moved: in the site it holds a while (the first one there
+// tells him), then - or with the clock getting short, or after a long wait elsewhere - out for the kills
+void CCSBot::LsAfkBombTick()
+{
+	float now = gpGlobals->time;
+	if (m_iTeam != TERRORIST || now < m_lsAfkCheckAt || !LsFight() || LsSolo() || !LsTeamGame() || !IsAlive())
+		return;
+	m_lsAfkCheckAt = now + 0.5f;
+	int round = LsRoundSerial();
+	if (m_lsAfkRound != round)
+	{
+		m_lsAfkRound = round;
+		m_lsAfkSiteAt = -1.0f;
+		m_lsAfkHunt = false;
+	}
+	CBasePlayer *pAfk = LsBombAfk();
+	if (!pAfk)
+	{
+		// (he's back: the round's the bomb's again - from wherever they are)
+		m_lsAfkHunt = false;
+		return;
+	}
+	if (m_lsAfkHunt || IsAttacking() || LsOrderActive() || IsCarryingBomb() || m_lsSaving)
+		return;
+	if (m_lsAfkSiteAt < 0.0f && IsAtBombsite())
+	{
+		m_lsAfkSiteAt = now;
+		// ("sector clear": come and plant - and the line for gm_botchat to say, once)
+		if (GetTimeSinceLastSawEnemy() > 5.0f && s_afkRadioRound != round)
+		{
+			float sent = m_lastRadioSentTimestamp;
+			SendRadioMessage(EVENT_RADIO_SECTOR_CLEAR);
+			if (m_lastRadioSentTimestamp != sent)
+				s_afkRadioRound = round;
+		}
+		if (s_afkCallRound[0] != round)
+		{
+			s_afkCallRound[0] = round;
+			LsPlanCall(TERRORIST, this, "plant", &pev->origin);
+		}
+	}
+	// (how long it holds for him: the careful longer, rushers hardly)
+	int style = LsStyle();
+	float hold = 12.0f + 18.0f * (1.0f - LsAggro()) + 10.0f * LsTrait(931);
+	if (style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER)
+		hold += 8.0f;
+	else if (style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER)
+		hold -= 8.0f;
+	float noticed = s_afkWatchAt + 20.0f;
+	bool held = m_lsAfkSiteAt >= 0.0f && now - m_lsAfkSiteAt > Q_max(5.0f, hold);
+	bool late = LsTimeLeft() < 70.0f + 40.0f * LsTrait(932);
+	bool long_ = now - noticed > 55.0f + 35.0f * LsTrait(933) + hold;
+	if (!held && !late && !long_)
+		return;
+	// (not straight out of a fight it's still in cover from)
+	if (IsHiding() && Q_min(GetTimeSinceLastSawEnemy(), GetTimeSinceAttacked()) < 6.0f)
+		return;
+	m_lsAfkHunt = true;
+	if (LsPuppetActive())
+		LsPuppetRelease();
+	if (IsFollowing())
+		StopFollowing();
+	SetTask(SEEK_AND_DESTROY);
+	Hunt();
+	LsWhy("no bomb coming: going for the kills");
+	if (s_afkCallRound[1] != round)
+	{
+		s_afkCallRound[1] = round;
+		LsPlanCall(TERRORIST, this, "hunt", nullptr);
+	}
+	// ("storm the front": the radio's odds are the radio's, so the next one out tries too, till one says it)
+	if (s_afkHuntRadioRound != round)
+	{
+		float sent = m_lastRadioSentTimestamp;
+		SendRadioMessage(EVENT_RADIO_STORM_THE_FRONT);
+		if (m_lastRadioSentTimestamp != sent)
+			s_afkHuntRadioRound = round;
+	}
+}
+
 // Rounds on a map with no objective (awp_, aim_, fy_ played in rounds): nothing makes anyone
 // move, and both sides can hold till the clock runs out. After a quiet spell the bold go
 // looking (sooner the bolder), and the last one alive on a side always does
@@ -2485,7 +2680,10 @@ void CCSBot::LsStalemateTick()
 	if (now < m_lsStaleCheckAt)
 		return;
 	m_lsStaleCheckAt = now + RANDOM_FLOAT(2.0f, 4.0f);
-	if (!LsFight() || LsSolo() || LsTeamGame() || !IsAlive() || IsAttacking() || IsHunting() || !CSGameRules() || CSGameRules()->IsFreezePeriod())
+	// (a bomb map's CTs too, once the only Ts left are people nobody's seen or heard in a while - bot_ls_afk_play;
+	// their plan's setup lets them go first, LsPlans::Step)
+	bool quiet = LsTeamGame() && m_iTeam == CT && LsQuietPeopleLeft(15.0f) && !LsPlanOn();
+	if (!LsFight() || LsSolo() || (LsTeamGame() && !quiet) || !IsAlive() || IsAttacking() || IsHunting() || !CSGameRules() || CSGameRules()->IsFreezePeriod())
 		return;
 	// (only a bot standing about or holding a spot: not one following someone, on its way
 	// somewhere or looking into a noise; and once a round)
@@ -2493,25 +2691,55 @@ void CCSBot::LsStalemateTick()
 	int mates = 0;
 	LsForTeammates(this, [&](CBasePlayer *) { mates++; });
 	// (once a round, or once more as the last one alive; never over a person's order)
-	bool again = mates == 0 && (m_lsStaleLast != round || now - m_lsStaleLastAt > 20.0f);
-	if ((m_lsStaleRound == round && !again) || LsOrderActive() || FStrEq(m_lsPuppet.holdTag, "bc") || IsFollowing() || IsMovingTo() || IsNoiseHeard()
+	// (quiet Ts: again too, a hunt gives up after 30 s - dust2's T spawn is further than that from the CTs')
+	bool again = (mates == 0 || quiet) && (m_lsStaleLast != round || now - m_lsStaleLastAt > 20.0f);
+	if ((m_lsStaleRound == round && !again) || LsOrderActive() || FStrEq(m_lsPuppet.holdTag, "bc") || IsFollowing() || IsMovingTo()
+		|| (IsNoiseHeard() && !(quiet && now - m_noiseTimestamp > 5.0f))
 		|| !(IsHiding() || m_state == &m_idleState))
 		return;
 	float aggro = LsAggro();
 	float wait = mates == 0 ? 20.0f : 35.0f + 45.0f * (1.0f - aggro) + 20.0f * LsTrait(85);
-	if (TheCSBots()->GetElapsedRoundTime() < wait || GetTimeSinceLastSawEnemy() < 12.0f || GetTimeSinceAttacked() < 8.0f)
+	// (quiet Ts on a bomb map: counted from the last sight or sound of them, and sooner - the clock's theirs to run
+	// down, but a pub's CTs don't sit out three minutes of it: "one left, where is he")
+	float waited = TheCSBots()->GetElapsedRoundTime();
+	if (quiet)
+	{
+		wait = mates == 0 ? 15.0f : 20.0f + 30.0f * (1.0f - aggro) + 15.0f * LsTrait(85);
+		waited = LsQuietFor();
+	}
+	if (waited < wait || GetTimeSinceLastSawEnemy() < 12.0f || GetTimeSinceAttacked() < 8.0f)
 		return;
-	// (the most patient never do, unless they're the last, or it's been two minutes)
-	if (mates > 0 && aggro < 0.3f && LsTrait(86) < 0.6f && TheCSBots()->GetElapsedRoundTime() < 120.0f + 60.0f * LsTrait(87))
+	// (the most patient never do, unless they're the last, or it's been two minutes - or, quiet Ts, the clock's short)
+	if (mates > 0 && aggro < 0.3f && LsTrait(86) < 0.6f
+		&& (quiet ? LsTimeLeft() > 75.0f + 30.0f * LsTrait(87) : TheCSBots()->GetElapsedRoundTime() < 120.0f + 60.0f * LsTrait(87)))
 		return;
 	m_lsStaleRound = round;
-	if (mates == 0)
+	if (mates == 0 || quiet)
 	{
 		m_lsStaleLast = round;
 		m_lsStaleLastAt = now;
 	}
 	if (m_lsPuppet.any)
 		LsPuppetRelease();
+	// (quiet Ts: their spawn first - where one who never moved is standing; hunts from wherever it was went to and
+	// fro between mid and its own site on inferno and gave up after 30 s each, four minutes without finding him.
+	// There and nobody: hunting about)
+	const Vector *spawn = quiet ? LsEnemySpawn(m_iTeam) : nullptr;
+	if (spawn && (*spawn - pev->origin).Make2D().IsLengthGreaterThan(700.0f))
+	{
+		// (one of their spawn spots, at random: on the floor, where someone would stand)
+		Vector to = *spawn;
+		CBaseEntity *pSpot = nullptr;
+		int spots = 0;
+		while ((pSpot = UTIL_FindEntityByClassname(pSpot, "info_player_deathmatch")) != nullptr)
+			if (RANDOM_LONG(0, spots++) == 0)
+				to = pSpot->pev->origin;
+		SetTask(SEEK_AND_DESTROY);
+		MoveTo(&to, FASTEST_ROUTE);
+		Hurry(RANDOM_FLOAT(6.0f, 12.0f));
+		LsWhy("quiet Ts: to their spawn");
+		return;
+	}
 	Hunt();
 	Hurry(RANDOM_FLOAT(6.0f, 12.0f));
 	LsWhy("stalemate");
