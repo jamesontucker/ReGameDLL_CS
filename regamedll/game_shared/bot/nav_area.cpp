@@ -131,6 +131,10 @@ bool HidingSpot::Load(SteamFile *file, unsigned int version)
 		|| !file->Read(&m_flags, sizeof(unsigned char)))
 		return false;
 
+	// Loner-Strike: a spot outside the world (or not a number) makes the nav corrupt (STAB BR-1)
+	if (!LsNavPosOk(&m_pos))
+		return false;
+
 	// update next ID to avoid ID collisions by later spots
 	if (m_id >= m_nextID) {
 		m_nextID = m_id + 1;
@@ -4400,7 +4404,7 @@ void EditNavAreas(NavEditCmdType cmd)
 					if (TheNavAreaList.empty())
 					{
 						// first add the areas to the grid
-						TheNavAreaGrid.Initialize(8192.0f, -8192.0f, 8192.0f, -8192.0f);
+						TheNavAreaGrid.Initialize(-8192.0f, 8192.0f, -8192.0f, 8192.0f);	// Loner-Strike: min first (it was inside out: a negative grid size)
 					}
 #endif
 
@@ -4917,18 +4921,37 @@ void CNavAreaGrid::Reset()
 }
 
 // Allocate the grid and define its extents
-void CNavAreaGrid::Initialize(float minX, float maxX, float minY, float maxY)
+// Loner-Strike: false (and no grid) when the extents aren't numbers, are inside out, or would size a grid past the
+// cap; the size used to come straight from a nav file's areas into new[] and a crafted one aborted the server
+// with bad_alloc (STAB BR-1). A world of +-32768 is 219 cells a side; the cap is far past any real map.
+bool CNavAreaGrid::Initialize(float minX, float maxX, float minY, float maxY)
 {
 	if (m_grid)
 		Reset();
 
+	const int LS_GRID_MAX_SIDE = 4096;
+	const int LS_GRID_MAX_CELLS = 4 * 1024 * 1024;
+
+	// comparisons only, so nan fails them; the sizes are worked out in double so they can't overflow first
+	double sizeX = (double(maxX) - double(minX)) / m_cellSize + 1.0;
+	double sizeY = (double(maxY) - double(minY)) / m_cellSize + 1.0;
+	if (!(sizeX >= 1.0 && sizeX <= LS_GRID_MAX_SIDE && sizeY >= 1.0 && sizeY <= LS_GRID_MAX_SIDE)
+		|| int(sizeX) * int(sizeY) > LS_GRID_MAX_CELLS)
+	{
+		CONSOLE_ECHO("ERROR: Navigation grid ( %g..%g, %g..%g ) is too big to make.\n", minX, maxX, minY, maxY);
+		m_minX = m_minY = 0.0f;
+		m_gridSizeX = m_gridSizeY = 0;
+		return false;
+	}
+
 	m_minX = minX;
 	m_minY = minY;
 
-	m_gridSizeX = int((maxX - minX) / m_cellSize + 1);
-	m_gridSizeY = int((maxY - minY) / m_cellSize + 1);
+	m_gridSizeX = int(sizeX);
+	m_gridSizeY = int(sizeY);
 
 	m_grid = new NavAreaList[m_gridSizeX * m_gridSizeY];
+	return true;
 }
 
 // Add an area to the grid
@@ -4987,7 +5010,7 @@ void CNavAreaGrid::RemoveNavArea(CNavArea *area)
 	int hiX = WorldToGridX(extent->hi.x);
 	int hiY = WorldToGridY(extent->hi.y);
 
-	for (int y = loY; y <= hiY; y++)
+	for (int y = loY; y <= hiY && m_grid; y++)	// Loner-Strike: no grid, nothing in it to take out
 	{
 		for (int x = loX; x <= hiX; x++)
 		{

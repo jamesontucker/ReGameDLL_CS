@@ -477,14 +477,25 @@ static void ZeRead()
 		bool under = false;
 		for (auto &h : s_zeHurts)
 			under = under || (c->x >= h.lo.x && c->x <= h.hi.x && c->y >= h.lo.y && c->y <= h.hi.y && c->z + 36.0f < h.lo.z - 8.0f);
+		// (its box first: a model trace only for a hurt the area's middle is near - every area against every
+		// killing hurt was ~300k traces a round on a big map. STAB BR-7)
 		bool killed = false;
 		for (CBaseEntity *pK : killers)
+		{
+			const Vector &lo = pK->pev->absmin, &hi = pK->pev->absmax;
+			if (c->x < lo.x - 1.0f || c->x > hi.x + 1.0f || c->y < lo.y - 1.0f || c->y > hi.y + 1.0f || c->z + 20.0f < lo.z - 1.0f || c->z + 4.0f > hi.z + 1.0f)
+				continue;
 			killed = killed || ZeInBrush(pK, *c + Vector(0, 0, 20)) || ZeInBrush(pK, *c + Vector(0, 0, 4));
+		}
 		if (!inBrush && !under && !killed)
 			spared.push_back(area);
 		boxed += inBox ? 1 : 0;
 	}
-	// (patches: areas joined walking)
+	// (patches: areas joined walking; each spared area's place in the list by an index, not a search of it -
+	// that was the square of the spared count)
+	std::map<const CNavArea *, size_t> sparedAt;
+	for (size_t i = 0; i < spared.size(); i++)
+		sparedAt[spared[i]] = i;
 	std::vector<int> patch(spared.size(), -1);
 	int best = -1;
 	float bestSize = 0.0f;
@@ -504,12 +515,17 @@ static void ZeRead()
 			{
 				const NavConnectList *list = spared[k]->GetAdjacentList(NavDirType(dir));
 				for (auto &conn : *list)
-					for (size_t j = 0; j < spared.size(); j++)
-						if (patch[j] < 0 && spared[j] == conn.area)
-						{
-							patch[j] = int(i);
-							todo.push_back(j);
-						}
+				{
+					auto it = sparedAt.find(conn.area);
+					if (it == sparedAt.end())
+						continue;
+					size_t j = it->second;
+					if (patch[j] < 0)
+					{
+						patch[j] = int(i);
+						todo.push_back(j);
+					}
+				}
 			}
 		}
 		(void)size;
@@ -4995,12 +5011,35 @@ static std::vector<CNavArea *> s_zeLeftAll;
 static std::vector<float> s_zeLeft;
 static Vector s_zeLeftFor;
 static int s_zeLeftNav = -1;
+// (the links into each area, kept for the nav and its links as they are: a ride's links add connections after the
+// load, so the count of them is part of the key. Each walk used to build it again, with its heap allocations. STAB BR-10)
+static std::vector<std::vector<int>> s_zeInto;
+static int s_zeIntoNav = -1;
+static size_t s_zeIntoLinks = 0;
+
+static size_t ZeLinkCount()
+{
+	size_t c = 0;
+	for (CNavArea *a : TheNavAreaList)
+	{
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			c += a->GetAdjacentCount((NavDirType)dir);
+		c += a->GetLadderList(LADDER_UP)->size() * 8 + a->GetLadderList(LADDER_DOWN)->size();
+	}
+	return c;
+}
+
 static void ZeLeftBuild(const Vector &goal)
 {
 	s_zeLeftFor = goal;
 	s_zeLeftNav = g_lsNavLoads;
-	s_zeLeftAll.assign(TheNavAreaList.begin(), TheNavAreaList.end());
-	std::sort(s_zeLeftAll.begin(), s_zeLeftAll.end());
+	size_t links = ZeLinkCount();
+	bool fresh = s_zeIntoNav != g_lsNavLoads || s_zeIntoLinks != links || s_zeLeftAll.size() != TheNavAreaList.size();
+	if (fresh)
+	{
+		s_zeLeftAll.assign(TheNavAreaList.begin(), TheNavAreaList.end());
+		std::sort(s_zeLeftAll.begin(), s_zeLeftAll.end());
+	}
 	size_t n = s_zeLeftAll.size();
 	s_zeLeft.assign(n, -1.0f);
 	Vector g = goal;
@@ -5011,8 +5050,12 @@ static void ZeLeftBuild(const Vector &goal)
 		auto it = std::lower_bound(s_zeLeftAll.begin(), s_zeLeftAll.end(), a);
 		return (a && it != s_zeLeftAll.end() && *it == a) ? int(it - s_zeLeftAll.begin()) : -1;
 	};
-	// (the links into each area)
-	std::vector<std::vector<int>> into(n);
+	std::vector<std::vector<int>> &into = s_zeInto;
+	if (fresh)
+	{
+	s_zeIntoNav = g_lsNavLoads;
+	s_zeIntoLinks = links;
+	into.assign(n, std::vector<int>());
 	for (size_t i = 0; i < n; i++)
 	{
 		CNavArea *a = s_zeLeftAll[i];
@@ -5041,6 +5084,7 @@ static void ZeLeftBuild(const Vector &goal)
 			if (j >= 0)
 				into[j].push_back(int(i));
 		}
+	}
 	}
 	typedef std::pair<float, int> QE;
 	std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
@@ -5137,19 +5181,26 @@ struct ZeLeftKept
 	float usedAt = -1.0f;
 	std::vector<float> left;
 };
-static ZeLeftKept s_zeLeftKept[4];
+// (8: the moving ride middle, the boarding point, a presser's switch, the pack's goal and the bots' run goals took
+// turns in 4 and each miss was a whole walk - STAB BR-10)
+static const int ZE_LEFT_KEPT = 8;
+static ZeLeftKept s_zeLeftKept[ZE_LEFT_KEPT];
 static void ZeLeftEnsure(const Vector &goal)
 {
 	if (s_zeLeftNav == g_lsNavLoads && (s_zeLeftFor - goal).IsLengthLessThan(300.0f))
 		return;
 	// (the one in hand put back, then a kept one for this goal taken out, or a new one built)
 	int put = -1;
-	for (int i = 0; i < 4 && put < 0; i++)
+	for (int i = 0; i < ZE_LEFT_KEPT && put < 0; i++)
 		if (s_zeLeftKept[i].nav != g_lsNavLoads)
 			put = i;
-	for (int i = 0; i < 4 && put < 0; i++)
-		if (i == 3 || s_zeLeftKept[i].usedAt <= Q_min(Q_min(s_zeLeftKept[0].usedAt, s_zeLeftKept[1].usedAt), Q_min(s_zeLeftKept[2].usedAt, s_zeLeftKept[3].usedAt)))
-			put = i;
+	if (put < 0)
+	{
+		put = 0;
+		for (int i = 1; i < ZE_LEFT_KEPT; i++)
+			if (s_zeLeftKept[i].usedAt < s_zeLeftKept[put].usedAt)
+				put = i;
+	}
 	if (s_zeLeftNav == g_lsNavLoads)
 	{
 		ZeLeftKept &k = s_zeLeftKept[put];
@@ -5158,7 +5209,7 @@ static void ZeLeftEnsure(const Vector &goal)
 		k.usedAt = gpGlobals->time;
 		k.left.swap(s_zeLeft);
 	}
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < ZE_LEFT_KEPT; i++)
 	{
 		ZeLeftKept &k = s_zeLeftKept[i];
 		if (k.nav == g_lsNavLoads && (k.goal - goal).IsLengthLessThan(300.0f) && k.left.size() == s_zeLeftAll.size())
@@ -5355,9 +5406,19 @@ bool LsZeGuard(int index)
 // moment - a reaction's worth at its speed - and its fire is pushing them back; then on, firing as it goes, and back to
 // cover once it has the room again. Overrun - three on it, or badly hurt - it runs for a while)
 static float s_zeGuardOffUntil[MAX_CLIENTS + 1];
+// (coming means on its way: a way to the end at all - no walk distance is one behind a blown bridge or a shut
+// gate - and that way getting shorter, each zombie's sampled about once a second. A guard held 2.5-8 s at a time
+// for ones that couldn't reach it and lost most of its going for tens of seconds. STAB BR-9)
+static float s_zeComeLeft[MAX_CLIENTS + 1], s_zeComeAt[MAX_CLIENTS + 1];
+static bool s_zeComing[MAX_CLIENTS + 1];
+// (and a guard's holds a round, all told: s - after that it goes with the rest)
+static float s_zeGuardHeld[MAX_CLIENTS + 1];
+static int s_zeGuardHeldRound[MAX_CLIENTS + 1];
+static const float ZE_GUARD_HOLD_ROUND = 45.0f;
 static float ZeNearestComing(CCSBot *me, float mine, int *close)
 {
 	float best = 1.0e9f;
+	float now = gpGlobals->time;
 	*close = 0;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
@@ -5370,8 +5431,18 @@ static float ZeNearestComing(CCSBot *me, float mine, int *close)
 		if (d > 1400.0f)
 			continue;
 		float left = ZeLeft(p->pev->origin);
-		if (left >= 0.0f && left < mine - 100.0f)
+		if (left < 0.0f)
+			continue;	// (no way to the end from there: can't come)
+		if (left < mine - 100.0f)
 			continue;	// (ahead of it: the others' business)
+		if (now - s_zeComeAt[i] > 1.0f || now < s_zeComeAt[i])
+		{
+			s_zeComing[i] = s_zeComeAt[i] > 0.0f && now >= s_zeComeAt[i] && now - s_zeComeAt[i] < 3.0f && left < s_zeComeLeft[i] - 20.0f;
+			s_zeComeLeft[i] = left;
+			s_zeComeAt[i] = now;
+		}
+		if (!s_zeComing[i])
+			continue;	// (not closing: held back, or standing)
 		Vector eye = p->pev->origin + p->pev->view_ofs;
 		if (!me->IsVisible(&eye, false))
 			continue;
@@ -5437,10 +5508,18 @@ bool CCSBot::LsZeCover(const Vector &goal)
 		float d = ZeNearestComing(this, mine, &close);
 		if (d > 1100.0f || d < fall + 80.0f || close >= 3)
 			return false;
+		if (s_zeGuardHeldRound[me] != LsRoundSerial())
+		{
+			s_zeGuardHeldRound[me] = LsRoundSerial();
+			s_zeGuardHeld[me] = 0.0f;
+		}
+		if (s_zeGuardHeld[me] >= ZE_GUARD_HOLD_ROUND)
+			return false;
 		m_lsZeHoldFor = 4;
 		// (at most long enough for the gap to close twice over at its speed against the humans', a few seconds)
 		float vh = Q_max(150.0f, float(pev->maxspeed));
 		m_lsZeCoverUntil = now + Q_min(8.0f, Q_max(2.5f, 2.0f * d / Q_max(60.0f, vz)) + RANDOM_FLOAT(0.0f, 1.5f) * (vh < vz ? 1.0f : 0.5f));
+		s_zeGuardHeld[me] += m_lsZeCoverUntil - now;
 		m_lsZeRunUntil = 0.0f;
 		LsModeClearGoals(LS_GOAL_DEFEND, 0);
 		LsModeSetGoal(LS_GOAL_DEFEND, pev->origin, 100.0f, 0, 85, 0.0f);

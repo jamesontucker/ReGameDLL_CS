@@ -321,6 +321,20 @@ void CNavArea::Save(int fd, unsigned int version)
 	_write(fd, &entry, sizeof(entry));
 }
 
+// Loner-Strike: a nav from elsewhere (a server's map copy, the nav pack) can say anything. A coordinate must be
+// a real number inside the world's reach, or the grid it sizes asks for gigabytes and the server aborts
+// (STAB BR-1, 2026-12-20). Comparisons only: nan fails both, inf fails the range.
+static const float LS_NAV_COORD_MAX = 65536.0f;
+static inline bool LsNavCoordOk(float v)
+{
+	return v >= -LS_NAV_COORD_MAX && v <= LS_NAV_COORD_MAX;
+}
+
+bool LsNavPosOk(const Vector *v)
+{
+	return LsNavCoordOk(v->x) && LsNavCoordOk(v->y) && LsNavCoordOk(v->z);
+}
+
 // Every read stops at the end of the file, so a corrupt count can't run a loop past the data
 bool CNavArea::Load(SteamFile *file, unsigned int version)
 {
@@ -347,6 +361,13 @@ bool CNavArea::Load(SteamFile *file, unsigned int version)
 	// load heights of implicit corners
 	if (!file->Read(&m_neZ, sizeof(float)) || !file->Read(&m_swZ, sizeof(float)))
 		return false;
+
+	// Loner-Strike: refuse an area outside the world (or not a number); the load fails and the map runs without a nav
+	if (!LsNavPosOk(&m_extent.lo) || !LsNavPosOk(&m_extent.hi) || !LsNavCoordOk(m_neZ) || !LsNavCoordOk(m_swZ))
+	{
+		CONSOLE_ECHO("ERROR: Navigation Area #%u has an extent outside the world.\n", m_id);
+		return false;
+	}
 
 	// load connections (IDs) to adjacent areas
 	// in the enum order NORTH, EAST, SOUTH, WEST
@@ -379,7 +400,7 @@ bool CNavArea::Load(SteamFile *file, unsigned int version)
 		Vector pos;
 		for (int h = 0; h < hidingSpotCount; h++)
 		{
-			if (!file->Read(&pos, 3 * sizeof(float)))
+			if (!file->Read(&pos, 3 * sizeof(float)) || !LsNavPosOk(&pos))	// Loner-Strike: and inside the world
 				return false;
 
 			// create new hiding spot and put on master list
@@ -477,6 +498,9 @@ bool CNavArea::Load(SteamFile *file, unsigned int version)
 
 		encounter.toDir = static_cast<NavDirType>(dir);
 
+		// Loner-Strike: a side that isn't one of the four is read past and the encounter dropped, not used
+		bool dirsOk = (unsigned)encounter.fromDir < NUM_DIRECTIONS && (unsigned)encounter.toDir < NUM_DIRECTIONS;
+
 		// read list of spots along this path
 		unsigned char spotCount = 0;
 		if (!file->Read(&spotCount, sizeof(unsigned char)))
@@ -497,7 +521,8 @@ bool CNavArea::Load(SteamFile *file, unsigned int version)
 			encounter.spotList.push_back(order);
 		}
 
-		m_spotEncounterList.push_back(encounter);
+		if (dirsOk)
+			m_spotEncounterList.push_back(encounter);
 	}
 
 	if (version >= NAV_VERSION)
@@ -950,7 +975,14 @@ NavErrorType LoadNavigationMap()
 	}
 
 	// add the areas to the grid
-	TheNavAreaGrid.Initialize(extent.lo.x, extent.hi.x, extent.lo.y, extent.hi.y);
+	// Loner-Strike: a grid too big to make fails the load (logged), the map runs without a nav - never an abort
+	if (!TheNavAreaGrid.Initialize(extent.lo.x, extent.hi.x, extent.lo.y, extent.hi.y))
+	{
+		CONSOLE_ECHO("ERROR: Navigation file '%s' is corrupt (its areas span more than a world).\n", filename);
+		DestroyNavigationMap();
+		placeDirectory.Reset();
+		return NAV_CORRUPT_DATA;
+	}
 
 	for (auto area : TheNavAreaList) {
 		TheNavAreaGrid.AddNavArea(area);

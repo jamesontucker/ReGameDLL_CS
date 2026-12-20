@@ -154,6 +154,7 @@ static const char *const s_slotName[PB_SLOTS] = { "pistol", "won", "lost", "gun"
 
 static const int MAX_PLANS = 128, MAX_GROUPS = 5, MAX_STOPS = 12, MAX_THROWS = 64, MAX_FINISH = 6, MAX_BOOK = 64;	// (a group a player; the era books hold 64+ plans)
 static const int MAX_FILE = 256 * 1024;
+static const int MAX_SWITCHES = 3;	// (else and if switches a side makes in a round - STAB BR-3)
 static const int NAME_LEN = 40;
 
 struct LsPlans
@@ -271,6 +272,10 @@ struct LsPlans
 		float youAt[LS_PEOPLE] = {};
 		Vector youFrom[LS_PEOPLE];
 		bool youDone[LS_PEOPLE] = {}, youKept[LS_PEOPLE] = {};
+		// (the plans this round has run, by plain name, and the switches it made: a switch never goes back to
+		// one, and there are only so many - two plans whose else is each other flipped five times a second)
+		std::vector<std::string> used;
+		int switches = 0;
 	};
 	// what it remembers from round to round
 	struct Memory
@@ -683,6 +688,45 @@ static void NoWayAdd(const CNavArea *area)
 		s_noWay.push_back(area);
 }
 
+// (what Start's searches found for a stop - a way to it from the side's spawn, a spot moved to, none - kept for
+// the nav it was found on: each Start used to search again, up to about 55 a side, every round and on every
+// switch, finish and call; the answer only changes with the nav. STAB BR-6)
+enum { SWAY_OK, SWAY_MOVED, SWAY_NONE };
+struct StopWay
+{
+	Vector at, to;
+	const CNavArea *home, *area;
+	int kind;
+};
+static std::vector<StopWay> s_stopWays;
+static int s_stopWaysNavLoads = -1;
+
+static StopWay *StopWayFind(const Vector &at, const CNavArea *home)
+{
+	if (s_stopWaysNavLoads != g_lsNavLoads)
+	{
+		s_stopWays.clear();
+		s_stopWaysNavLoads = g_lsNavLoads;
+	}
+	for (StopWay &w : s_stopWays)
+		if (w.home == home && w.at == at)
+			return &w;
+	return nullptr;
+}
+
+static void StopWayAdd(const Vector &at, const CNavArea *home, int kind, const Vector &to, const CNavArea *area)
+{
+	if (StopWayFind(at, home) || s_stopWays.size() >= 4096)
+		return;
+	StopWay w;
+	w.at = at;
+	w.to = to;
+	w.home = home;
+	w.area = area;
+	w.kind = kind;
+	s_stopWays.push_back(w);
+}
+
 static Vector OnNav(const Vector &at)
 {
 	CNavArea *area = TheNavAreaGrid.GetNavArea(&at);
@@ -726,9 +770,9 @@ static std::string PlaceName(const Vector &at)
 	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&p);
 	if (!a || !a->GetPlace())
 		return "";
-	const char *name = TheBotPhrases ? TheBotPhrases->IDToName(a->GetPlace()) : nullptr;
-	if (!name)
-		name = TheNavAreaGrid.IDToName(a->GetPlace());
+	// (as the nav loaded it: the fallback table only when there are no phrases - with them loaded, a miss in their
+	// list read the fallback's name for that number, another place. STAB BR-13)
+	const char *name = LsPlaceName(a->GetPlace());
 	std::string out;
 	for (const char *c = name; c && *c && out.size() < 40; c++)
 		if (isalnum((unsigned char)*c))
@@ -1473,6 +1517,24 @@ void P::Parse(const std::string &text)
 			p.least = Q_min(2, size);
 	}
 	s_plans.erase(std::remove_if(s_plans.begin(), s_plans.end(), [](const Plan &p) { return p.groups.empty(); }), s_plans.end());
+	// (an else that comes back round to its own plan - A's else B, B's else A - is cut where the loop closes, at
+	// the plan that's first in the file; the rest of the chain stays. STAB BR-3)
+	int loops = 0;
+	for (Plan &p : s_plans)
+	{
+		Plan *at = p.other.empty() ? nullptr : Find(p.team, p.other);
+		for (size_t steps = 0; at && steps <= s_plans.size(); steps++)
+		{
+			if (at == &p)
+			{
+				if (++loops <= 10)
+					CONSOLE_ECHO("Loner-Strike: maps/%s.lsp plan \"%s\": its else comes back round to it; that else is left out.\n", s_map, p.name.c_str());
+				p.other.clear();
+				break;
+			}
+			at = at->other.empty() ? nullptr : Find(at->team, at->other);
+		}
+	}
 	CONSOLE_ECHO("Loner-Strike: tactics for %s: %d plans, %d saved throws%s.\n", s_map, (int)s_plans.size(), (int)s_throws.size(),
 		bad ? UTIL_VarArgs(", %d lines skipped", bad) : "");
 }
@@ -1884,6 +1946,13 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 		s.first = p.name;
 	s.plan = p;
 	s.plan.deadline = LsDoctrineDeadline(team, p.when != PW_ANY || p.buy != 0, p.deadline);	// (era timing: cs_bot_ls_doctrine.cpp)
+	// (a plan started after its deadline - a switch or a finish late in the round - has none: it would be gone by
+	// at its first step and hand straight on again. STAB BR-3)
+	if (s.plan.deadline > 0.0f && RoundTime() > s.plan.deadline)
+		s.plan.deadline = 0.0f;
+	std::string used = Plain(p.name.c_str());
+	if (std::find(s.used.begin(), s.used.end(), used) == s.used.end())
+		s.used.push_back(used);
 	s.on = true;
 	s.assigned = false;
 	// (a stop the nav has no way to from the side's spawn - a post inside a shut cell block, a typo: noted once,
@@ -1898,12 +1967,23 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 			Vector at = s.plan.groups[g].stops[k].at;
 			if (NoWay(at))
 				continue;
+			if (const StopWay *w = StopWayFind(at, homeArea))
+			{
+				if (w->kind == SWAY_MOVED)
+					s.plan.groups[g].stops[k].at = w->to;
+				else if (w->kind == SWAY_NONE)
+					NoWayAdd(w->area);
+				continue;
+			}
 			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&at);
 			Vector on = OnNav(at);
 			ShortestPathCost cost;
 			bool far = (on - at).IsLengthGreaterThan(300.0f);
 			if (!far && area && (area == homeArea || NavAreaBuildPath(homeArea, area, &on, cost)))
+			{
+				StopWayAdd(at, homeArea, SWAY_OK, at, area);
 				continue;
+			}
 			CNavArea *best = nullptr;
 			Vector bestAt;
 			float bestD = 250.0f;
@@ -1935,12 +2015,14 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 			}
 			if (best)
 			{
+				StopWayAdd(at, homeArea, SWAY_MOVED, bestAt, best);
 				s.plan.groups[g].stops[k].at = bestAt;
 				Note("moved team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f to=%.0f,%.0f,%.0f (no way onto it)", TeamName(team), p.name.c_str(), g, k,
 					at.x, at.y, at.z, bestAt.x, bestAt.y, bestAt.z);
 				continue;
 			}
 			NoWayAdd(area);
+			StopWayAdd(at, homeArea, SWAY_NONE, at, area);
 			Note("unreachable team=%s plan=\"%s\" group=%d stop=%d at=%.0f,%.0f,%.0f (%s)", TeamName(team), p.name.c_str(), g, k, at.x, at.y, at.z,
 				far ? "off the nav" : "no way from the spawn");
 		}
@@ -2612,6 +2694,10 @@ void P::Balance(int team)
 				if (!b || b->group != from || b->phase != PH_GO || b->stop > 1 || bots[i]->IsCarryingBomb())
 					continue;
 				Note("balance bot=\"%s\" from=%d to=%d (a person's with them)", STRING(bots[i]->pev->netname), from, to);
+				// (a throw it had claimed is its old group's: given up before it moves, as PassOn does - its svStop
+				// was read against the new group's stops, one past the end of a group with one - STAB BR-5)
+				if (b->sv != SV_NONE)
+					ThrowEnd(bots[i], b, "another group");
 				b->group = to;
 				b->slot = have[to];
 				b->stop = s.plan.groups[to].stops.size() > 1 ? 1 : 0;
@@ -3252,6 +3338,15 @@ bool P::SwitchTo(int team, const std::string &name, const char *why)
 	Plan *p = Find(team, name);
 	if (!p || p->name == s.plan.name)
 		return false;
+	// (never back to a plan this round has run, and only so many switches a round: a loop through elses or ifs,
+	// whatever the file says, can't reset the side every step - STAB BR-3)
+	if (s.switches >= MAX_SWITCHES || std::find(s.used.begin(), s.used.end(), Plain(p->name.c_str())) != s.used.end())
+	{
+		Note("switch-refused team=%s from=\"%s\" to=\"%s\" why=%s switches=%d time=%.1f", TeamName(team), s.plan.name.c_str(), p->name.c_str(), why,
+			s.switches, RoundTime());
+		return false;
+	}
+	s.switches++;
 	Plan to = *p;
 	Note("switch team=%s from=\"%s\" to=\"%s\" why=%s time=%.1f", TeamName(team), s.plan.name.c_str(), to.name.c_str(), why, RoundTime());
 	Start(team, to, why, true);
@@ -3418,12 +3513,10 @@ void P::SideStep(int team)
 				going = false;
 		}
 		s.plan.deadline = going ? s.plan.deadline : 0.0f;
+		// (a switch it may not make - back to a plan it ran, or past the round's switches - finishes or drops)
 		Plan *o = s.plan.other.empty() ? nullptr : Find(team, s.plan.other);
-		if (!going && o)
-		{
-			SwitchTo(team, s.plan.other, "deadline");
+		if (!going && o && SwitchTo(team, s.plan.other, "deadline"))
 			return;
-		}
 		if (!going && s.plan.finish.empty())
 		{
 			Drop(team, "deadline");

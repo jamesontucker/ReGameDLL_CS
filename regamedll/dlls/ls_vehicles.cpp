@@ -55,10 +55,16 @@ bool LsVehOn()
 	return ls_vehicles.value > 0.0f;
 }
 
+// (a new map, the same one again too: its clock starts over - LsVehFrame looks once a second. A changelevel to the
+// same map kept the wrecks, undrivable and smoking, till the first restart. STAB BR-11)
+static float s_vehMapTime = 0.0f;
+
 static void CheckMap()
 {
 	const char *map = STRING(gpGlobals->mapname);
-	if (Q_strcmp(map, s_vehMap))
+	bool again = gpGlobals->time < s_vehMapTime - 1.0f;
+	s_vehMapTime = gpGlobals->time;
+	if (Q_strcmp(map, s_vehMap) || again)
 	{
 		Q_strlcpy(s_vehMap, map);
 		for (auto &v : s_veh)

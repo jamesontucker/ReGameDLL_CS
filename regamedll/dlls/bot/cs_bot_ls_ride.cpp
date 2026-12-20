@@ -222,6 +222,14 @@ static int Index(const CNavArea *area)
 	return -1;
 }
 
+// The mover an area is on top of (-1 none, or an area the read doesn't know: Index -1 - a nav reloaded since, or
+// two areas with one ID - was s_ghostOf[-1]. STAB BR-12)
+static int GhostOf(const CNavArea *area)
+{
+	int i = Index(area);
+	return i >= 0 && i < int(s_ghostOf.size()) ? s_ghostOf[i] : -1;
+}
+
 // The mover's box were its origin there
 static void BoxAt(const Mover &m, const Vector &origin, Vector *lo, Vector *hi)
 {
@@ -1527,7 +1535,7 @@ static void Begin(CCSBot *me, RBot &b, int k)
 	b.to = l.to;
 	b.joy = false;
 	b.stay = false;
-	b.boardFrom = s_movers[l.mover].stops[l.from].boardAt[0];
+	b.boardFrom = s_movers[l.mover].stops[l.from].boardAt.empty() ? s_movers[l.mover].stops[l.from].origin : s_movers[l.mover].stops[l.from].boardAt[0];
 	for (size_t j = 0; j < s_movers[l.mover].stops[l.from].board.size(); j++)
 		if (s_movers[l.mover].stops[l.from].board[j] == l.aFrom)
 			b.boardFrom = s_movers[l.mover].stops[l.from].boardAt[j];
@@ -2078,7 +2086,7 @@ static bool AwayGoal(CCSBot *me, const Vector &danger, Vector *goal)
 	for (int tries = 0; tries < 40; tries++)
 	{
 		CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-		if (s_ghostOf[Index(a)] >= 0)
+		if (GhostOf(a) >= 0)
 			continue;
 		const Vector &c = *a->GetCenter();
 		float dMe = (c - me->pev->origin).Length(), dDanger = (c - danger).Length();
@@ -2529,7 +2537,7 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 				for (int tries = 0; tries < 12 && !far; tries++)
 				{
 					CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-					if ((*a->GetCenter() - me->pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+					if ((*a->GetCenter() - me->pev->origin).IsLengthGreaterThan(1200.0f) && GhostOf(a) < 0)
 						far = a;
 				}
 				if (far)
@@ -2789,7 +2797,7 @@ void CCSBot::LsRideTick()
 					for (int tries = 0; tries < 12 && !far; tries++)
 					{
 						CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-						if ((*a->GetCenter() - pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+						if ((*a->GetCenter() - pev->origin).IsLengthGreaterThan(1200.0f) && GhostOf(a) < 0)
 							far = a;
 					}
 					if (!far)
@@ -2837,7 +2845,7 @@ void CCSBot::LsRideTick()
 					break;
 				}
 				const Stop &s = s_movers[s_links[k].mover].stops[s_links[k].from];
-				if ((pev->origin - s.boardAt[0]).IsLengthLessThan(900.0f))
+				if (!s.boardAt.empty() && (pev->origin - s.boardAt[0]).IsLengthLessThan(900.0f))
 				{
 					// (Death Race: death crates on the ride's way - in its doorway, in the shaft it goes down - are a wall of its own,
 					// waited at, shot or opened by someone riding into them; once the way is clear, a spot on it clear of them)
@@ -3054,7 +3062,7 @@ void CCSBot::LsRideTick()
 				if (m_path[i].ladder || A == B)
 					continue;
 				int k = LinkOf(B, A);
-				if (k >= 0 && s_links[k].mover != b.mover && !GoesBack(this, k) && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
+				if (k >= 0 && s_links[k].mover != b.mover && !GoesBack(this, k) && !s_movers[s_links[k].mover].stops[s_links[k].from].boardAt.empty() && (pev->origin - s_movers[s_links[k].mover].stops[s_links[k].from].boardAt[0]).IsLengthLessThan(900.0f))
 					take = k;
 			}
 			if (take >= 0)
@@ -3080,7 +3088,7 @@ void CCSBot::LsRideTick()
 		// (a ferry: on as it comes in, all of them at once - a fall costs little, waiting for it to be right there let on
 		// one or two a trip)
 		bool ferry = false;
-		if (m.ferry && there)
+		if (m.ferry && there && !(m.stillSince > 0.0f && now - m.stillSince > 3.0f))	// (not one the map stopped: STAB BR-8)
 		{
 			Vector to = m.stops[b.from].origin - pM->pev->origin;
 			float d = float(to.Length());
@@ -3170,6 +3178,13 @@ void CCSBot::LsRideTick()
 			if (DotProduct(to, pM->pev->velocity) < 0.0f && to.IsLengthGreaterThan(130.0f))
 			{
 				SetPhase(this, b, P_WAIT, "ride: missed it");
+				break;
+			}
+			// (stopped short of the dock by the map, or never got on: back to waiting, which has its timeouts - the edge
+			// hold kept it at the edge till the round's rebuild. STAB BR-8)
+			if ((m.stillSince > 0.0f && now - m.stillSince > 3.0f) || now - b.since > 15.0f)
+			{
+				SetPhase(this, b, P_WAIT, "ride: the ferry stopped short");
 				break;
 			}
 		}
@@ -3927,7 +3942,7 @@ void CCSBot::LsRideTick()
 						for (int tries = 0; tries < 6; tries++)
 						{
 							CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-							if (s_ghostOf[Index(a)] >= 0 || (*a->GetCenter() - v->pev->origin).IsLengthLessThan(1000.0f))
+							if (GhostOf(a) >= 0 || (*a->GetCenter() - v->pev->origin).IsLengthLessThan(1000.0f))
 								continue;
 							if (PlanDrive(v, *a->GetCenter(), r2) && (r2.back() - v->pev->origin).Make2D().IsLengthGreaterThan(800.0f))
 							{
@@ -4807,6 +4822,96 @@ static void GoneTestStep()
 	s_goneTestStage = 0;
 }
 
+// A stop learned mid-route, put in the mover's order (index *after*, at most the end): the bots' stop numbers
+// past it and the ride links' move up one in the same step, so no link points at the new stop, which has no
+// boarding till the rebuild - its boardAt[0] was an empty vector's (STAB BR-2). The stop's index back.
+static int InsertStop(int mi, int after, const Stop &s)
+{
+	Mover &m = s_movers[mi];
+	int at = Q_min(after, int(m.stops.size()));
+	m.stops.insert(m.stops.begin() + at, s);
+	m.jump.insert(m.jump.begin() + Q_min(after, int(m.jump.size())), 0);
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+		if (s_bot[i].mover == mi)
+		{
+			if (s_bot[i].from >= at)
+				s_bot[i].from++;
+			if (s_bot[i].to >= at)
+				s_bot[i].to++;
+		}
+	for (Link &l : s_links)
+		if (l.mover == mi)
+		{
+			l.from += l.from >= at ? 1 : 0;
+			l.to += l.to >= at ? 1 : 0;
+		}
+	return at;
+}
+
+// (tests) ls_ride stoptest: InsertStop on a made-up mover - a loop A, B and one with stops A, B, C - a stop learned
+// after each stop in turn: every ride link must still run between the same two boarded stops. The made-up
+// mover and its links are taken out again before it returns.
+static void StopTest()
+{
+	int fails = 0, cases = 0;
+	for (int n = 2; n <= 3; n++)
+		for (int last = 0; last < n; last++)
+		{
+			int mi = int(s_movers.size());
+			size_t links0 = s_links.size();
+			s_movers.push_back(Mover());
+			Mover &m = s_movers.back();
+			Q_strlcpy(m.name, "stoptest");
+			m.loop = true;
+			for (int k = 0; k < n; k++)
+			{
+				Stop st;
+				st.origin = Vector(1000.0f * k, 0.0f, 0.0f);
+				st.rest = true;
+				st.board.push_back(k);
+				st.boardAt.push_back(st.origin + Vector(0.0f, 64.0f, 0.0f));
+				m.stops.push_back(st);
+				m.jump.push_back(0);
+			}
+			for (int k = 0; k < n; k++)
+			{
+				Link l;
+				l.mover = mi;
+				l.from = k;
+				l.to = (k + 1) % n;
+				l.aFrom = k;
+				l.aTo = (k + 1) % n;
+				l.cost = 0.0f;
+				s_links.push_back(l);
+			}
+			Stop mid;
+			mid.origin = Vector(1000.0f * last + 500.0f, 0.0f, 0.0f);
+			mid.rest = true;
+			mid.seen = true;
+			int at = InsertStop(mi, last + 1, mid);
+			cases++;
+			bool ok = at == last + 1 && (int)s_movers[mi].stops.size() == n + 1 && (int)s_movers[mi].jump.size() == n + 1;
+			for (size_t k = links0; k < s_links.size(); k++)
+			{
+				const Link &l = s_links[k];
+				const Mover &mm = s_movers[mi];
+				bool good = l.from >= 0 && l.from < (int)mm.stops.size() && l.to >= 0 && l.to < (int)mm.stops.size()
+					&& !mm.stops[l.from].boardAt.empty() && !mm.stops[l.to].boardAt.empty()
+					&& mm.stops[l.from].board[0] == l.aFrom && mm.stops[l.to].board[0] == l.aTo;
+				if (!good)
+				{
+					ok = false;
+					CONSOLE_ECHO("ls_ride stoptest: %d stops, new one after %d: link %d -> %d (areas %d -> %d) no longer runs between its stops\n", n, last,
+						l.from, l.to, l.aFrom, l.aTo);
+				}
+			}
+			fails += ok ? 0 : 1;
+			s_links.resize(links0);
+			s_movers.pop_back();
+		}
+	CONSOLE_ECHO("ls_ride stoptest: %d of %d cases %s\n", cases - fails, cases, fails ? "right - FAIL" : "right - PASS");
+}
+
 void LsRideStep()
 {
 	GoneTestStep();
@@ -4859,21 +4964,8 @@ void LsRideStep()
 			s.rest = true;
 			s.seen = true;
 			// (in its order: after the last stop it was at)
-			int after = m.lastStop >= 0 ? m.lastStop + 1 : int(m.stops.size());
-			m.stops.insert(m.stops.begin() + Q_min(after, int(m.stops.size())), s);
-			m.jump.insert(m.jump.begin() + Q_min(after, int(m.jump.size())), 0);
-			at = Q_min(after, int(m.stops.size()) - 1);
+			at = InsertStop(int(&m - &s_movers[0]), m.lastStop >= 0 ? m.lastStop + 1 : int(m.stops.size()), s);
 			s_rebuildAt = now + 1.0f;
-			// (the bots' stop numbers past it moved up one)
-			int mi = int(&m - &s_movers[0]);
-			for (int i = 1; i <= MAX_CLIENTS; i++)
-				if (s_bot[i].mover == mi)
-				{
-					if (s_bot[i].from >= at)
-						s_bot[i].from++;
-					if (s_bot[i].to >= at)
-						s_bot[i].to++;
-				}
 			if (cv_bot_ls_trace.value > 0.0f)
 				CONSOLE_ECHO("ls_ride: %.1f %s '%s' stands still at %.0f %.0f %.0f: a stop\n", now, s_kindName[m.kind], m.name, p->pev->origin.x, p->pev->origin.y, p->pev->origin.z);
 		}
@@ -5223,6 +5315,11 @@ void LsRideCommand()
 		}
 		return;
 	}
+	if (FStrEq(what, "stoptest"))
+	{
+		StopTest();
+		return;
+	}
 	// (tests) ls_ride go <mover> [stop] [bots]: the nearest bots off to ride it from that stop to its next
 	if (FStrEq(what, "go") && CMD_ARGC() > 2)
 	{
@@ -5265,7 +5362,7 @@ void LsRideCommand()
 			for (int tries = 0; tries < 16 && !far; tries++)
 			{
 				CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-				if ((*a->GetCenter() - p->pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+				if ((*a->GetCenter() - p->pev->origin).IsLengthGreaterThan(1200.0f) && GhostOf(a) < 0)
 					far = a;
 			}
 			if (!far)

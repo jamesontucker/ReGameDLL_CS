@@ -2505,6 +2505,44 @@ static int s_afkRadioRound = -1, s_afkHuntRadioRound = -1;	// (the round its rad
 static int s_quietRound = -1;
 static float s_quietContactAt = 0.0f;
 
+// A person who hasn't played since the round began: watched from the freeze's end (or from when he came into the
+// slot), never 120 units from where he stood then, no key or look for 10 s, and 20 s of it at least. Moving once
+// counts for the round. Not the quiet alone - a person lurking, holding an angle or alone on T is quiet too, and
+// the CTs leaving their setup for him handed him free plants (STAB BR-4).
+static int s_idleRound[MAX_CLIENTS + 1], s_idleUid[MAX_CLIENTS + 1];
+static Vector s_idleFrom[MAX_CLIENTS + 1], s_idleAng[MAX_CLIENTS + 1];
+static float s_idleAt[MAX_CLIENTS + 1], s_idleLookAt[MAX_CLIENTS + 1];
+static bool s_idleMoved[MAX_CLIENTS + 1];
+
+static bool LsPersonIdle(CBasePlayer *p)
+{
+	int i = p->entindex();
+	if (i < 1 || i > MAX_CLIENTS)
+		return false;
+	float now = gpGlobals->time;
+	int round = LsRoundSerial(), uid = GETPLAYERUSERID(p->edict());
+	if (s_idleRound[i] != round || s_idleUid[i] != uid)
+	{
+		s_idleRound[i] = round;
+		s_idleUid[i] = uid;
+		s_idleFrom[i] = p->pev->origin;
+		s_idleAt[i] = now;
+		s_idleMoved[i] = false;
+		s_idleAng[i] = p->pev->v_angle;
+		s_idleLookAt[i] = now;
+	}
+	if (!s_idleMoved[i] && (p->pev->origin - s_idleFrom[i]).Make2D().IsLengthGreaterThan(120.0f))
+		s_idleMoved[i] = true;
+	// (a look round - the mouse alone, holding an angle - is playing too; the engine's own check wants yaw and pitch both)
+	Vector d = p->pev->v_angle - s_idleAng[i];
+	if (Q_fabs(d.x) > 1.0f || Q_fabs(fmodf(d.y + 540.0f, 360.0f) - 180.0f) > 1.0f)
+	{
+		s_idleAng[i] = p->pev->v_angle;
+		s_idleLookAt[i] = now;
+	}
+	return !s_idleMoved[i] && now - s_idleAt[i] >= 20.0f && now - p->m_fLastMovement >= 10.0f && now - s_idleLookAt[i] >= 10.0f;
+}
+
 static bool LsAfkScenario()
 {
 	return cv_bot_ls_afk_play.value > 0.0f && CSGameRules() && !CSGameRules()->IsFreezePeriod() && TheCSBots()
@@ -2561,6 +2599,14 @@ static void LsQuietContact(bool contact)
 	}
 	if (contact)
 		s_quietContactAt = gpGlobals->time;
+	// (and how each person on T has been since the round began: run from every CT bot's think, so a few times a second)
+	if (CSGameRules() && !CSGameRules()->IsFreezePeriod())
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && !FNullEnt(p->pev) && !p->IsBot() && p->IsAlive() && p->m_iTeam == TERRORIST)
+				LsPersonIdle(p);
+		}
 }
 
 static float LsQuietFor()
@@ -2579,6 +2625,9 @@ bool LsQuietPeopleLeft(float secs)
 		if (!p || FNullEnt(p->pev) || !p->IsAlive() || p->m_iTeam != TERRORIST)
 			continue;
 		if (p->IsBot())
+			return false;
+		// (each of them AFK, not only unseen)
+		if (!LsPersonIdle(p))
 			return false;
 		people++;
 	}
