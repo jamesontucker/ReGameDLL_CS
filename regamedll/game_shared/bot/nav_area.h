@@ -191,6 +191,7 @@ private:
 
 typedef std::list<HidingSpot *> HidingSpotList;
 extern HidingSpotList TheHidingSpotList;
+bool LsNavPosOk(const Vector *v);	// Loner-Strike (nav_file.cpp): a real point inside the world, for loaded navs
 
 struct SpotOrder
 {
@@ -522,7 +523,7 @@ public:
 	~CNavAreaGrid();
 
 	void Reset();										// clear the grid to empty
-	void Initialize(float minX, float maxX, float minY, float maxY);			// clear and reset the grid to the given extents
+	bool Initialize(float minX, float maxX, float minY, float maxY);	// Loner-Strike: false = too big, no grid			// clear and reset the grid to the given extents
 	void AddNavArea(CNavArea *area);											// add an area to the grid
 	void RemoveNavArea(CNavArea *area);											// remove an area from the grid
 	unsigned int GetNavAreaCount() const { return m_areaCount; }				// return total number of nav areas
