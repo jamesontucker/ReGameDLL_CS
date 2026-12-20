@@ -1827,7 +1827,12 @@ bool CCSBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType route
 	// way over, and the bot pushed into the wall there, jumping, for minutes (ze_dustwood_lb: humans the map had
 	// teleported up past the lower yard, sent back to their ride's stop in it, jumped at the yard's wall till the
 	// round ended). The mode sees the path end short of its goal and repaths in its own time
-	if (!pathToGoalExists && goal && effectiveGoalArea && cv_bot_ls_path_short.value > 0.0f && !(LsZeOn() && (LsZeOff() & 256)))
+	// (not from a ride, nor from off the area the search began at: the mesh under a moving ride is where it boarded, and the
+	// "nearest point" from there was back the way it came - ze_dustwood_lb's heli riders, arrived at the end's island, walked
+	// back off the heli toward it and fell, the end never pressed. There the goal is gone for straight, as before)
+	bool lsOnRide = pev->groundentity && !FNullEnt(pev->groundentity) && pev->groundentity != ENT(0);
+	bool lsOffStart = !startArea->IsOverlapping(&pev->origin) && !(startArea->GetCenter() && (*startArea->GetCenter() - pev->origin).Make2D().IsLengthLessThan(48.0f));
+	if (!pathToGoalExists && goal && effectiveGoalArea && cv_bot_ls_path_short.value > 0.0f && !(LsZeOn() && (LsZeOff() & 256)) && !lsOnRide && !lsOffStart)
 	{
 		Vector nearest;
 		effectiveGoalArea->GetClosestPointOnArea(goal, &nearest);

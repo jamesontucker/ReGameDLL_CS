@@ -53,6 +53,8 @@ bool LsRideOn()
 	return cv_bot_ls_ride.value > 0.0f && !TheNavAreaList.empty() && gpGlobals->time >= 3.0f;
 }
 
+// (a ferry boarded only onto it: held at the edge while it closes a gap, a gap jumped while it opens one; 0 the old walk-on)
+cvar_t cv_bot_ls_ride_ferry_edge = { "bot_ls_ride_ferry_edge", "1", FCVAR_SERVER, 1.0f, nullptr };
 namespace LsRide
 {
 
@@ -1326,6 +1328,29 @@ static void SetPhase(CCSBot *me, RBot &b, int phase, const char *why)
 		me->LsWhy(why);
 		if (cv_bot_ls_trace.value > 0.0f)
 			CONSOLE_ECHO("ls_ride: %.1f %s %s\n", gpGlobals->time, STRING(me->pev->netname), why);
+		// (the trace: "#ride,time,id,mover,phase,from stop,why,bot xyz,feet,mover origin,mover speed,toward the stop,bot to its box,
+		// its floor there,on ground of" - what boarding a moving ride looked like when it went right or wrong)
+		if (cv_bot_ls_trace.value > 1.0f && b.mover >= 0 && b.mover < int(s_movers.size()) && s_movers[b.mover].ent)
+		{
+			extern void LsTraceLine(const char *line);
+			Mover &m = s_movers[b.mover];
+			CBaseEntity *pM = m.ent;
+			int st = b.from >= 0 && b.from < int(m.stops.size()) ? b.from : -1;
+			float toward = st >= 0 ? DotProduct(m.stops[st].origin - pM->pev->origin, pM->pev->velocity) : 0.0f;
+			float floor = st >= 0 ? pM->pev->origin.z + m.stops[st].floor : 0.0f;
+			CBaseEntity *pG = me->pev->groundentity ? CBaseEntity::Instance(me->pev->groundentity) : nullptr;
+			char w[96];
+			Q_strlcpy(w, why);
+			for (char *c = w; *c; c++)
+				if (*c == ',')
+					*c = ';';
+			char line[320];
+			Q_snprintf(line, sizeof(line), "#ride,%.2f,%d,%d,%d,%d,%s,%.0f %.0f %.0f,%.0f,%.0f %.0f %.0f,%.0f,%d,%.0f,%.0f,%s,%d,%d",
+				gpGlobals->time, me->entindex(), b.mover, phase, st, w, me->pev->origin.x, me->pev->origin.y, me->pev->origin.z, me->GetFeetZ(),
+				pM->pev->origin.x, pM->pev->origin.y, pM->pev->origin.z, float(pM->pev->velocity.Length()), toward > 0.0f ? 1 : 0,
+				Dist2D(me->pev->origin, pM->pev->absmin, pM->pev->absmax), floor, pG ? STRING(pG->pev->classname) : "-", int(m.ferry), int(m.heading));
+			LsTraceLine(line);
+		}
 	}
 }
 
@@ -3172,6 +3197,23 @@ void CCSBot::LsRideTick()
 			b.spot = Vector(clamp(float(pev->origin.x), float(flo.x), float(fhi.x)), clamp(float(pev->origin.y), float(flo.y), float(fhi.y)), pev->origin.z);
 			b.move = Dist2D(pev->origin, flo, fhi) > 22.0f;
 			b.jump = false;
+			// (up to the edge of the floor, not past it: where it docks can stand off the deck - the step to it was into
+			// ze_dustwood_lb's pit, six riders at a time)
+			if (b.move && cv_bot_ls_ride_ferry_edge.value > 0.0f && (pev->flags & FL_ONGROUND))
+			{
+				Vector dir = b.spot - pev->origin;
+				dir.z = 0.0f;
+				if (dir.IsLengthGreaterThan(1.0f))
+				{
+					dir = dir.Normalize();
+					TraceResult tg;
+					// (further ahead the faster it runs: it slides on a few steps once it stops)
+					Vector ahead = pev->origin + dir * (28.0f + 0.15f * float(pev->velocity.Make2D().Length()));
+					UTIL_TraceHull(ahead, ahead - Vector(0, 0, 40.0f), ignore_monsters, human_hull, ENT(pev), &tg);
+					if (!tg.fStartSolid && tg.flFraction >= 1.0f)
+						b.move = false;
+				}
+			}
 			break;
 		}
 		// (a door shut across the way on - a lift's cage: whatever opens it, pressed)
@@ -3257,6 +3299,39 @@ void CCSBot::LsRideTick()
 		}
 		// (a ferry right there: walked on - a jump from a stand falls short)
 		bool walkOn = m.ferry && !pev->velocity.Make2D().IsLengthGreaterThan(180.0f);
+		// (but only onto it: with open air between the edge and it, the step was into the pit - ze_dustwood_lb's humans
+		// walked off the deck as the platform came in, fell, and were teleported back to the start of the deck, five
+		// trips in six. Coming in: held at the edge till it's there; going: jumped across while the gap's a jump)
+		if (m.ferry && (pev->flags & FL_ONGROUND) && cv_bot_ls_ride_ferry_edge.value > 0.0f)
+		{
+			Vector dir = (b.spot - pev->origin);
+			dir.z = 0.0f;
+			if (dir.IsLengthGreaterThan(1.0f))
+			{
+				dir = dir.Normalize();
+				TraceResult tg;
+				Vector ahead = pev->origin + dir * (28.0f + 0.15f * float(pev->velocity.Make2D().Length()));
+				UTIL_TraceHull(ahead, ahead - Vector(0, 0, 40.0f), ignore_monsters, human_hull, ENT(pev), &tg);
+				CBaseEntity *pG = tg.pHit ? CBaseEntity::Instance(tg.pHit) : nullptr;
+				bool open = !tg.fStartSolid && tg.flFraction >= 1.0f && !(pG && pG == pM);
+				if (open)
+				{
+					float gap = Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) - 16.0f;
+					if (onWay || pM->pev->velocity.IsLengthLessThan(8.0f))
+					{
+						b.move = false;		// (on the edge: it closes the gap itself)
+						walkOn = true;
+						b.jump = false;
+					}
+					else if (gap < 90.0f)
+					{
+						walkOn = false;
+						b.jump = true;
+						b.hopAt = now;
+					}
+				}
+			}
+		}
 		// (a gap between the floor and it - its rails' trench: jumped across at the edge, not walked into. On
 		// ze_moon_palace_b3 the riders ran off the platform's edge into the trench and stood under the train till it went)
 		if (!b.jump && !walkOn && (pev->flags & FL_ONGROUND) && Q_fabs(top - GetFeetZ()) < 44.0f && Dist2D(pev->origin, pM->pev->absmin, pM->pev->absmax) < 96.0f)
