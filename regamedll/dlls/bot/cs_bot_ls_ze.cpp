@@ -5011,12 +5011,35 @@ static std::vector<CNavArea *> s_zeLeftAll;
 static std::vector<float> s_zeLeft;
 static Vector s_zeLeftFor;
 static int s_zeLeftNav = -1;
+// (the links into each area, kept for the nav and its links as they are: a ride's links add connections after the
+// load, so the count of them is part of the key. Each walk used to build it again, with its heap allocations. STAB BR-10)
+static std::vector<std::vector<int>> s_zeInto;
+static int s_zeIntoNav = -1;
+static size_t s_zeIntoLinks = 0;
+
+static size_t ZeLinkCount()
+{
+	size_t c = 0;
+	for (CNavArea *a : TheNavAreaList)
+	{
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			c += a->GetAdjacentCount((NavDirType)dir);
+		c += a->GetLadderList(LADDER_UP)->size() * 8 + a->GetLadderList(LADDER_DOWN)->size();
+	}
+	return c;
+}
+
 static void ZeLeftBuild(const Vector &goal)
 {
 	s_zeLeftFor = goal;
 	s_zeLeftNav = g_lsNavLoads;
-	s_zeLeftAll.assign(TheNavAreaList.begin(), TheNavAreaList.end());
-	std::sort(s_zeLeftAll.begin(), s_zeLeftAll.end());
+	size_t links = ZeLinkCount();
+	bool fresh = s_zeIntoNav != g_lsNavLoads || s_zeIntoLinks != links || s_zeLeftAll.size() != TheNavAreaList.size();
+	if (fresh)
+	{
+		s_zeLeftAll.assign(TheNavAreaList.begin(), TheNavAreaList.end());
+		std::sort(s_zeLeftAll.begin(), s_zeLeftAll.end());
+	}
 	size_t n = s_zeLeftAll.size();
 	s_zeLeft.assign(n, -1.0f);
 	Vector g = goal;
@@ -5027,8 +5050,12 @@ static void ZeLeftBuild(const Vector &goal)
 		auto it = std::lower_bound(s_zeLeftAll.begin(), s_zeLeftAll.end(), a);
 		return (a && it != s_zeLeftAll.end() && *it == a) ? int(it - s_zeLeftAll.begin()) : -1;
 	};
-	// (the links into each area)
-	std::vector<std::vector<int>> into(n);
+	std::vector<std::vector<int>> &into = s_zeInto;
+	if (fresh)
+	{
+	s_zeIntoNav = g_lsNavLoads;
+	s_zeIntoLinks = links;
+	into.assign(n, std::vector<int>());
 	for (size_t i = 0; i < n; i++)
 	{
 		CNavArea *a = s_zeLeftAll[i];
@@ -5057,6 +5084,7 @@ static void ZeLeftBuild(const Vector &goal)
 			if (j >= 0)
 				into[j].push_back(int(i));
 		}
+	}
 	}
 	typedef std::pair<float, int> QE;
 	std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
@@ -5153,19 +5181,26 @@ struct ZeLeftKept
 	float usedAt = -1.0f;
 	std::vector<float> left;
 };
-static ZeLeftKept s_zeLeftKept[4];
+// (8: the moving ride middle, the boarding point, a presser's switch, the pack's goal and the bots' run goals took
+// turns in 4 and each miss was a whole walk - STAB BR-10)
+static const int ZE_LEFT_KEPT = 8;
+static ZeLeftKept s_zeLeftKept[ZE_LEFT_KEPT];
 static void ZeLeftEnsure(const Vector &goal)
 {
 	if (s_zeLeftNav == g_lsNavLoads && (s_zeLeftFor - goal).IsLengthLessThan(300.0f))
 		return;
 	// (the one in hand put back, then a kept one for this goal taken out, or a new one built)
 	int put = -1;
-	for (int i = 0; i < 4 && put < 0; i++)
+	for (int i = 0; i < ZE_LEFT_KEPT && put < 0; i++)
 		if (s_zeLeftKept[i].nav != g_lsNavLoads)
 			put = i;
-	for (int i = 0; i < 4 && put < 0; i++)
-		if (i == 3 || s_zeLeftKept[i].usedAt <= Q_min(Q_min(s_zeLeftKept[0].usedAt, s_zeLeftKept[1].usedAt), Q_min(s_zeLeftKept[2].usedAt, s_zeLeftKept[3].usedAt)))
-			put = i;
+	if (put < 0)
+	{
+		put = 0;
+		for (int i = 1; i < ZE_LEFT_KEPT; i++)
+			if (s_zeLeftKept[i].usedAt < s_zeLeftKept[put].usedAt)
+				put = i;
+	}
 	if (s_zeLeftNav == g_lsNavLoads)
 	{
 		ZeLeftKept &k = s_zeLeftKept[put];
@@ -5174,7 +5209,7 @@ static void ZeLeftEnsure(const Vector &goal)
 		k.usedAt = gpGlobals->time;
 		k.left.swap(s_zeLeft);
 	}
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < ZE_LEFT_KEPT; i++)
 	{
 		ZeLeftKept &k = s_zeLeftKept[i];
 		if (k.nav == g_lsNavLoads && (k.goal - goal).IsLengthLessThan(300.0f) && k.left.size() == s_zeLeftAll.size())
