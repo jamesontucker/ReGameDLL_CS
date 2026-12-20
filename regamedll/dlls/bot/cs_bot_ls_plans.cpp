@@ -770,9 +770,9 @@ static std::string PlaceName(const Vector &at)
 	CNavArea *a = TheNavAreaGrid.GetNearestNavArea(&p);
 	if (!a || !a->GetPlace())
 		return "";
-	const char *name = TheBotPhrases ? TheBotPhrases->IDToName(a->GetPlace()) : nullptr;
-	if (!name)
-		name = TheNavAreaGrid.IDToName(a->GetPlace());
+	// (as the nav loaded it: the fallback table only when there are no phrases - with them loaded, a miss in their
+	// list read the fallback's name for that number, another place. STAB BR-13)
+	const char *name = LsPlaceName(a->GetPlace());
 	std::string out;
 	for (const char *c = name; c && *c && out.size() < 40; c++)
 		if (isalnum((unsigned char)*c))
