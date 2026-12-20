@@ -3080,7 +3080,7 @@ void CCSBot::LsRideTick()
 		// (a ferry: on as it comes in, all of them at once - a fall costs little, waiting for it to be right there let on
 		// one or two a trip)
 		bool ferry = false;
-		if (m.ferry && there)
+		if (m.ferry && there && !(m.stillSince > 0.0f && now - m.stillSince > 3.0f))	// (not one the map stopped: STAB BR-8)
 		{
 			Vector to = m.stops[b.from].origin - pM->pev->origin;
 			float d = float(to.Length());
@@ -3170,6 +3170,13 @@ void CCSBot::LsRideTick()
 			if (DotProduct(to, pM->pev->velocity) < 0.0f && to.IsLengthGreaterThan(130.0f))
 			{
 				SetPhase(this, b, P_WAIT, "ride: missed it");
+				break;
+			}
+			// (stopped short of the dock by the map, or never got on: back to waiting, which has its timeouts - the edge
+			// hold kept it at the edge till the round's rebuild. STAB BR-8)
+			if ((m.stillSince > 0.0f && now - m.stillSince > 3.0f) || now - b.since > 15.0f)
+			{
+				SetPhase(this, b, P_WAIT, "ride: the ferry stopped short");
 				break;
 			}
 		}
