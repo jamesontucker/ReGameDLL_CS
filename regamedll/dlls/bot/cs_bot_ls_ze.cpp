@@ -477,14 +477,25 @@ static void ZeRead()
 		bool under = false;
 		for (auto &h : s_zeHurts)
 			under = under || (c->x >= h.lo.x && c->x <= h.hi.x && c->y >= h.lo.y && c->y <= h.hi.y && c->z + 36.0f < h.lo.z - 8.0f);
+		// (its box first: a model trace only for a hurt the area's middle is near - every area against every
+		// killing hurt was ~300k traces a round on a big map. STAB BR-7)
 		bool killed = false;
 		for (CBaseEntity *pK : killers)
+		{
+			const Vector &lo = pK->pev->absmin, &hi = pK->pev->absmax;
+			if (c->x < lo.x - 1.0f || c->x > hi.x + 1.0f || c->y < lo.y - 1.0f || c->y > hi.y + 1.0f || c->z + 20.0f < lo.z - 1.0f || c->z + 4.0f > hi.z + 1.0f)
+				continue;
 			killed = killed || ZeInBrush(pK, *c + Vector(0, 0, 20)) || ZeInBrush(pK, *c + Vector(0, 0, 4));
+		}
 		if (!inBrush && !under && !killed)
 			spared.push_back(area);
 		boxed += inBox ? 1 : 0;
 	}
-	// (patches: areas joined walking)
+	// (patches: areas joined walking; each spared area's place in the list by an index, not a search of it -
+	// that was the square of the spared count)
+	std::map<const CNavArea *, size_t> sparedAt;
+	for (size_t i = 0; i < spared.size(); i++)
+		sparedAt[spared[i]] = i;
 	std::vector<int> patch(spared.size(), -1);
 	int best = -1;
 	float bestSize = 0.0f;
@@ -504,12 +515,17 @@ static void ZeRead()
 			{
 				const NavConnectList *list = spared[k]->GetAdjacentList(NavDirType(dir));
 				for (auto &conn : *list)
-					for (size_t j = 0; j < spared.size(); j++)
-						if (patch[j] < 0 && spared[j] == conn.area)
-						{
-							patch[j] = int(i);
-							todo.push_back(j);
-						}
+				{
+					auto it = sparedAt.find(conn.area);
+					if (it == sparedAt.end())
+						continue;
+					size_t j = it->second;
+					if (patch[j] < 0)
+					{
+						patch[j] = int(i);
+						todo.push_back(j);
+					}
+				}
 			}
 		}
 		(void)size;
