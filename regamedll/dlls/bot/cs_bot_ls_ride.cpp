@@ -222,6 +222,14 @@ static int Index(const CNavArea *area)
 	return -1;
 }
 
+// The mover an area is on top of (-1 none, or an area the read doesn't know: Index -1 - a nav reloaded since, or
+// two areas with one ID - was s_ghostOf[-1]. STAB BR-12)
+static int GhostOf(const CNavArea *area)
+{
+	int i = Index(area);
+	return i >= 0 && i < int(s_ghostOf.size()) ? s_ghostOf[i] : -1;
+}
+
 // The mover's box were its origin there
 static void BoxAt(const Mover &m, const Vector &origin, Vector *lo, Vector *hi)
 {
@@ -2078,7 +2086,7 @@ static bool AwayGoal(CCSBot *me, const Vector &danger, Vector *goal)
 	for (int tries = 0; tries < 40; tries++)
 	{
 		CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-		if (s_ghostOf[Index(a)] >= 0)
+		if (GhostOf(a) >= 0)
 			continue;
 		const Vector &c = *a->GetCenter();
 		float dMe = (c - me->pev->origin).Length(), dDanger = (c - danger).Length();
@@ -2529,7 +2537,7 @@ static bool VcFoot(CCSBot *me, RBot &b, float now)
 				for (int tries = 0; tries < 12 && !far; tries++)
 				{
 					CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-					if ((*a->GetCenter() - me->pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+					if ((*a->GetCenter() - me->pev->origin).IsLengthGreaterThan(1200.0f) && GhostOf(a) < 0)
 						far = a;
 				}
 				if (far)
@@ -2789,7 +2797,7 @@ void CCSBot::LsRideTick()
 					for (int tries = 0; tries < 12 && !far; tries++)
 					{
 						CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-						if ((*a->GetCenter() - pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+						if ((*a->GetCenter() - pev->origin).IsLengthGreaterThan(1200.0f) && GhostOf(a) < 0)
 							far = a;
 					}
 					if (!far)
@@ -3934,7 +3942,7 @@ void CCSBot::LsRideTick()
 						for (int tries = 0; tries < 6; tries++)
 						{
 							CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-							if (s_ghostOf[Index(a)] >= 0 || (*a->GetCenter() - v->pev->origin).IsLengthLessThan(1000.0f))
+							if (GhostOf(a) >= 0 || (*a->GetCenter() - v->pev->origin).IsLengthLessThan(1000.0f))
 								continue;
 							if (PlanDrive(v, *a->GetCenter(), r2) && (r2.back() - v->pev->origin).Make2D().IsLengthGreaterThan(800.0f))
 							{
@@ -5354,7 +5362,7 @@ void LsRideCommand()
 			for (int tries = 0; tries < 16 && !far; tries++)
 			{
 				CNavArea *a = s_areas[RANDOM_LONG(0, int(s_areas.size()) - 1)];
-				if ((*a->GetCenter() - p->pev->origin).IsLengthGreaterThan(1200.0f) && s_ghostOf[Index(a)] < 0)
+				if ((*a->GetCenter() - p->pev->origin).IsLengthGreaterThan(1200.0f) && GhostOf(a) < 0)
 					far = a;
 			}
 			if (!far)
