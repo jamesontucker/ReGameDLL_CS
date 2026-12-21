@@ -85,6 +85,16 @@ cvar_t cv_ls_plan_ev = { "ls_plan_ev", "", 0, 0.0f, nullptr };
 // bot_ls_you_kind: the person's starting position (awp, entry, support, lurk, anchor): a plan's group
 // of that kind is theirs and the bots fill the rest; empty, a person's just counted where they are.
 cvar_t cv_bot_ls_caller = { "bot_ls_caller", "", 0, 0.0f, nullptr };
+// The caller's game sense (LsCallers): his skill, his calling experience (ls_bot caller) and his personality shape the
+// round's call - how much he reads into the other side, how often he repeats himself, his style. 0: r14's calls
+cvar_t cv_bot_ls_caller_read = { "bot_ls_caller_read", "1", FCVAR_SERVER, 0.0f, nullptr };
+// Chemistry (ls_bot chem, Career's rounds played together): mates who know each other trade, cross and meet up a
+// little better and follow the call a little more surely. 0: ignored
+cvar_t cv_bot_ls_chem = { "bot_ls_chem", "1", FCVAR_SERVER, 0.0f, nullptr };
+// (testing only - a sim's arms: "<t> <ct>" every caller's read 0-1 / -1 his own, and optionally a style for each,
+// aggressive|careful|creative|balanced; bot_ls_chem_test "<t> <ct>" every bot's chemistry 0-100 / -1 its own)
+cvar_t cv_bot_ls_caller_test = { "bot_ls_caller_test", "", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_chem_test = { "bot_ls_chem_test", "", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_you_kind = { "bot_ls_you_kind", "", 0, 0.0f, nullptr };
 // (for plugins: "<serial> <group> <place>" the person's group this round and the place it goes to;
 // "<serial> <caller>|<call>|<place>" a call the caller makes mid-round: rotate, save, plant)
@@ -209,6 +219,12 @@ struct LsPlans
 		int site = -1;				// where most of it goes
 		int least = 0, extras = 0, buy = 0, limit = 0;
 		float deadline = 0.0f;
+		// (what a caller reads into it - worked out once it's read: how fast it goes, -1 a slow, patient one, 1 a rush
+		// (for CTs, 1 a forward, aggressive setup, -1 a passive one or a stack); the site a small part of it shows itself
+		// at while the rest goes to the other (a fake, a show), -1 none; how many end up at each site)
+		float pace = 0.0f;
+		int fake = -1;
+		int heads[4] = {};
 	};
 	struct Throw
 	{
@@ -276,6 +292,14 @@ struct LsPlans
 		// one, and there are only so many - two plans whose else is each other flipped five times a second)
 		std::vector<std::string> used;
 		int switches = 0;
+		// what this side found out about the other this round, for the caller's read of them (LsCallers below): the
+		// ones it saw at each site before the plant (bits by player), kills and deaths there, its first contact
+		unsigned int seen[4] = {};
+		int siteKills[4] = {}, siteDeaths[4] = {};
+		float firstContact = -1.0f;
+		// the caller's pick, for the record: who, how well he reads the game, his style, why, and what was a poor call
+		std::string caller, callStyle, callWhy, callBad;
+		float callQ = -1.0f;
 	};
 	// what it remembers from round to round
 	struct Memory
@@ -431,6 +455,7 @@ static int s_flying = 0;
 static int s_evSerial = 0;
 static int s_fought[3] = { -1, -1, -1 };	// the site the last rounds were about (-1 neither)
 static int s_planted = -1;		// the site the bomb went down at this round
+static float s_plantedAt = -1.0f;	// and when, in the round
 // each person's last parts on each side (the way and the end of the group they were given, newest first): a part
 // they just played is less likely to come up again, the way a real team moves its entry and support around
 static const int YOU_HIST = 3;
@@ -1262,6 +1287,78 @@ P::Plan *P::Match(int team, const char *words)
 	return best;
 }
 
+// ---- what a caller reads into a plan ----------------------------------------------------------
+
+// a whole word of a name (Plain)
+static bool HasWord(const std::string &plain, const char *const *words)
+{
+	std::string padded = " " + plain + " ";
+	for (; *words; words++)
+		if (padded.find(std::string(" ") + *words + " ") != std::string::npos)
+			return true;
+	return false;
+}
+
+// Plan::pace, fake, heads: by the words people name plans with first (the era books say "rush", "slow", "fake",
+// "stack", "push"), then by its shape - its waits and meetings, its walkers, its deadline
+static void PlanRead(P::Plan &p)
+{
+	static const char *const fastT[] = { "rush", "fast", "blitz", "storm", "quick", "early", "zerg", nullptr };
+	static const char *const slowT[] = { "slow", "default", "spread", "wait", "creep", "late", "contain", "collapse", "pick", nullptr };
+	static const char *const fakeT[] = { "fake", "show", "diversion", "feint", "decoy", nullptr };
+	static const char *const pushCT[] = { "push", "aggressive", "forward", "control", "early", "squeeze", "rush", "fast", nullptr };
+	static const char *const backCT[] = { "stack", "passive", "retake", "conservative", "save", "hugging", "hug", "back", "heavy", "hold", nullptr };
+	std::string n = Plain(p.name.c_str());
+	float pace = 0.0f;
+	for (int z = 0; z < 4; z++)
+		p.heads[z] = 0;
+	float waits = 0.0f;
+	int meets = 0, walkers = 0, size = 0;
+	for (const P::Group &g : p.groups)
+	{
+		size += g.count;
+		if (g.site >= 0 && g.site < 4)
+			p.heads[g.site] += g.count;
+		walkers += g.walk ? g.count : 0;
+		for (size_t k = 1; k < g.stops.size(); k++)
+		{
+			const P::Stop &st = g.stops[k];
+			if (st.act != PA_WAIT)
+				continue;
+			if (st.meet >= 0)
+				meets++;
+			waits += st.secs + (st.until > 0.0f ? Q_min(st.until, 40.0f) * 0.5f : 0.0f);
+		}
+	}
+	if (p.team == CT)
+	{
+		pace += HasWord(n, pushCT) ? 0.7f : 0.0f;
+		pace -= HasWord(n, backCT) ? 0.6f : 0.0f;
+	}
+	else
+	{
+		pace += HasWord(n, fastT) ? 0.7f : 0.0f;
+		pace -= HasWord(n, slowT) ? 0.6f : 0.0f;
+		pace -= Q_min(0.6f, waits / 25.0f + 0.12f * float(meets));
+		pace -= size > 0 ? 0.4f * float(walkers) / float(size) : 0.0f;
+		if (!meets && waits <= 0.0f)
+			pace += 0.3f;
+		if (p.deadline > 0.0f)
+			pace += p.deadline <= 45.0f ? 0.2f : p.deadline >= 80.0f ? -0.2f : 0.0f;
+	}
+	p.pace = clamp(pace, -1.0f, 1.0f);
+	// (a fake: a few show themselves at one site while the plan's weight goes to the other - by name or by its shape)
+	p.fake = -1;
+	if (p.team == TERRORIST && p.site >= 0)
+	{
+		for (const P::Group &g : p.groups)
+			if (g.site >= 0 && g.site != p.site && g.count <= 2 && size >= 4)
+				p.fake = g.site;
+		if (p.fake < 0 && HasWord(n, fakeT) && TheCSBots() && TheCSBots()->GetZoneCount() == 2)
+			p.fake = 1 - p.site;
+	}
+}
+
 void P::Parse(const std::string &text)
 {
 	s_plans.clear();
@@ -1515,6 +1612,7 @@ void P::Parse(const std::string &text)
 		// (a plan for a few isn't picked for one, unless it says so)
 		if (p.least <= 0)
 			p.least = Q_min(2, size);
+		PlanRead(p);
 	}
 	s_plans.erase(std::remove_if(s_plans.begin(), s_plans.end(), [](const Plan &p) { return p.groups.empty(); }), s_plans.end());
 	// (an else that comes back round to its own plan - A's else B, B's else A - is cut where the loop closes, at
@@ -1733,6 +1831,460 @@ static bool Allowed(const P::Plan &p)
 	return true;
 }
 
+// ---- the caller ----------------------------------------------------------------------------
+//
+// A side's caller reads the other side as a real one does: where they were found or fought at each site, how they
+// hit or retake, how fast their rounds go - kept for the half (a new half, a new map: it starts over). How well he
+// reads it, and how much he acts on it, is his game sense: skill, calling experience (Career's, ls_bot caller) and
+// teamwork. A sharp caller weighs what just happened, counters a stack, fakes toward where he's been read and hits
+// the other site, changes the pace after fast rounds, and as a CT adds to a site lost twice; a raw one misreads,
+// repeats himself, tilts into forces and gets read. His personality is his style: an aggressive one leans to fast
+// hits and forces, a careful one to defaults and late executes, a creative one to fakes and switch-ups. All of it
+// tendencies on the book's own weights, never a script: the book's plans are still all it calls.
+
+static const int SITES = 4;
+struct LsOpp
+{
+	int rounds = 0;
+	float found[SITES] = {};	// how many of them this side found at each site before the plant (a stack, or where they hit)
+	float hit[SITES] = {};		// (CTs) how often the Ts' round went to each site
+	float edge[SITES] = {};		// fights at each site: its kills less its deaths there (a weak spot of theirs)
+	int lostRow[SITES] = {};	// (CTs) rounds lost in a row at each site
+	float theirPace = 0.0f;		// how fast the Ts' rounds have been, -1 slow .. 1 fast (the Ts: their own)
+	int mine[3] = { -1, -1, -1 };	// (Ts) the sites of their last rounds, newest first, and whether they won them
+	bool mineWon[3] = {};
+	std::string lastPlan;		// the plan the side began its last round with, and whether it lost
+	bool lastLost = false;
+};
+static LsOpp s_opp[2];
+
+struct LsCaller
+{
+	CCSBot *bot = nullptr;
+	std::string name;
+	float q = 0.5f, xp = 50.0f;					// how well he reads the game 0-1; his calling experience 0-100
+	float aggr = 0.5f, care = 0.5f, creative = 0.3f;	// his style, as tendencies 0-1
+	bool tilty = false;
+	const char *style = "balanced";
+};
+
+// What the caller makes of the other side this round: his read of LsOpp, off by more the rawer he is
+struct LsRead
+{
+	float found[SITES] = {}, hit[SITES] = {}, edge[SITES] = {};
+	float pace = 0.0f;
+	int rounds = 0, zones = 0;
+};
+static LsCaller s_caller[2];
+static LsRead s_read[2];
+static int s_callRound[2] = { -1, -1 };
+static bool s_calling = false;		// (Weight's: the pick is the caller's)
+
+static bool CallerRead()
+{
+	return cv_bot_ls_caller_read.value > 0.0f;
+}
+
+// ("<t> <ct> [t style] [ct style]": a sim's override, -1 his own)
+static void CallerTest(int slot, float *q, std::string *style)
+{
+	const char *c = cv_bot_ls_caller_test.string;
+	if (!c || !*c)
+		return;
+	char buf[96];
+	Q_strlcpy(buf, c);
+	char *tok[4] = {};
+	int n = 0;
+	for (char *t = strtok(buf, " "); t && n < 4; t = strtok(nullptr, " "))
+		tok[n++] = t;
+	if (n > slot)
+	{
+		float v = Q_atof(tok[slot]);
+		if (v >= 0.0f && v <= 1.0f)
+			*q = v;
+	}
+	if (n > slot + 2)
+		*style = tok[slot + 2];
+}
+
+static LsCaller CallerOf(int team)
+{
+	LsCaller c;
+	CCSBot *bots[MAX_CLIENTS];
+	int n = P::Members(team, bots, MAX_CLIENTS);
+	float best = -1.0f;
+	for (int i = 0; i < n; i++)
+	{
+		if (!bots[i]->IsAlive())
+			continue;
+		float sc = 0.5f * bots[i]->LsSkill() + bots[i]->LsTeamwork() + (NamedCaller(bots[i]) ? 100.0f : 0.0f);
+		if (sc > best)
+		{
+			best = sc;
+			c.bot = bots[i];
+		}
+	}
+	if (!c.bot)
+		return c;
+	CCSBot *b = c.bot;
+	c.name = CleanName(STRING(b->pev->netname));
+	float skill = b->LsSkill(), team_ = b->LsTeamwork();
+	// (not told - outside Career: as much as a player of his level has usually called)
+	c.xp = b->LsCallerXp() >= 0.0f ? b->LsCallerXp() : 20.0f + 60.0f * skill;
+	c.q = clamp(0.5f * skill + 0.35f * c.xp / 100.0f + 0.15f * team_, 0.0f, 1.0f);
+	int style = b->LsStyle();
+	bool rusher = style == LS_STYLE_RUSHER || style == LS_STYLE_KNIFER;
+	bool careful = style == LS_STYLE_CAREFUL || style == LS_STYLE_CAMPER || style == LS_STYLE_AWPER;
+	bool odd = style == LS_STYLE_LURKER || style == LS_STYLE_NINJA || style == LS_STYLE_ROAMER || style == LS_STYLE_NADER || style == LS_STYLE_WEIRDGUN;
+	c.aggr = clamp(b->LsAggro() + (rusher ? 0.2f : careful ? -0.2f : 0.0f), 0.0f, 1.0f);
+	c.care = clamp(1.0f - c.aggr + (careful ? 0.15f : 0.0f), 0.0f, 1.0f);
+	c.creative = clamp(0.25f + (odd ? 0.4f : 0.0f) + (b->LsHumor() >= 2 ? 0.15f : 0.0f) + 0.2f * (b->LsTrait(141) - 0.5f), 0.0f, 1.0f);
+	c.tilty = b->LsTemper() >= 2;
+	std::string forced;
+	CallerTest(P::Slot(team), &c.q, &forced);
+	if (forced == "aggressive")
+		c.aggr = 0.9f, c.care = 0.1f, c.creative = 0.25f;
+	else if (forced == "careful")
+		c.aggr = 0.15f, c.care = 0.9f, c.creative = 0.25f;
+	else if (forced == "creative")
+		c.aggr = 0.5f, c.care = 0.5f, c.creative = 0.9f;
+	else if (forced == "balanced")
+		c.aggr = 0.5f, c.care = 0.5f, c.creative = 0.3f;
+	float dA = c.aggr - 0.5f, dC = c.care - 0.5f, dK = c.creative - 0.5f;
+	c.style = dK >= 0.1f && dK >= dA && dK >= dC ? "creative" : dA >= 0.12f && dA >= dC ? "aggressive" : dC >= 0.12f ? "careful" : "balanced";
+	return c;
+}
+
+// The caller's read, made once a round: what he makes of each number is off by up to (1 - his read) of it
+static void MakeRead(int team)
+{
+	int k = P::Slot(team);
+	const LsOpp &o = s_opp[k];
+	LsRead &r = s_read[k];
+	const LsCaller &c = s_caller[k];
+	r = LsRead();
+	r.rounds = o.rounds;
+	r.zones = TheCSBots() ? Q_min(TheCSBots()->GetZoneCount(), SITES) : 0;
+	float off = 1.0f - c.q;
+	for (int z = 0; z < SITES; z++)
+	{
+		r.found[z] = Q_max(0.0f, o.found[z] + RANDOM_FLOAT(-1.1f, 1.1f) * off);
+		r.hit[z] = clamp(o.hit[z] + RANDOM_FLOAT(-0.45f, 0.45f) * off, 0.0f, 1.0f);
+		r.edge[z] = o.edge[z] + RANDOM_FLOAT(-1.0f, 1.0f) * off;
+	}
+	r.pace = clamp(o.theirPace + RANDOM_FLOAT(-0.6f, 0.6f) * off, -1.0f, 1.0f);
+}
+
+// (the other site a plan doesn't go to with the most on it, by the read; -1 none)
+static int ReadOther(const LsRead &r, int site, const float *v)
+{
+	int best = -1;
+	for (int z = 0; z < r.zones; z++)
+		if (z != site && (best < 0 || v[z] > v[best]))
+			best = z;
+	return best;
+}
+
+// How much the caller's game sense and style make of a plan, on top of its book weight (why: the reasons, each with
+// the factor it came to, for the log)
+static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
+{
+	int k = P::Slot(team);
+	const LsCaller &c = s_caller[k];
+	const LsRead &r = s_read[k];
+	const LsOpp &o = s_opp[k];
+	const P::Memory &m = s_mem[k];
+	float q = c.q, f = 1.0f;
+	auto add = [&](const char *reason, int site, float x) {
+		x = Q_max(0.05f, x);
+		f *= x;
+		if (why && (x > 1.08f || x < 0.92f))
+		{
+			char one[64];
+			Q_snprintf(one, sizeof(one), "%s%s%s%s*%.2f", why->empty() ? "" : ",", reason, site >= 0 ? ":" : "", site >= 0 ? UTIL_VarArgs("%c", 'a' + site) : "", x);
+			*why += one;
+		}
+	};
+	// what it did last time it ran, read as well as he reads (a sharp one keeps a winner, drops a loser; a raw one
+	// shrugs either off and goes back to what he knows)
+	for (const P::Result &res : s_results)
+	{
+		if (res.team != team || res.name != p.name || !res.uses)
+			continue;
+		if (res.wonLast)
+			add("kept-winner", -1, 1.1f + 0.4f * q);
+		else if (res.lostRow >= 2)
+			add("dropped-loser", -1, 0.8f - 0.5f * q);
+		else
+			add("lost-once", -1, 1.0f - 0.25f * q);
+	}
+	if (!o.lastPlan.empty() && o.lastPlan == p.name)
+		add("habit", -1, 1.0f + 1.0f * (1.0f - q) - (o.lastLost ? 0.3f * q : 0.0f));
+	// his style: the pace he likes, fakes and switch-ups
+	float a = c.aggr - c.care;
+	if (Q_fabs(p.pace) > 0.15f)
+		add(p.pace * a > 0.0f ? "style-pace" : "off-style-pace", -1, 1.0f + 0.45f * a * p.pace);
+	if (p.fake >= 0)
+		add("creative-fake", -1, 1.0f + 0.7f * Q_max(0.0f, c.creative - 0.3f));
+	bool ran = false;
+	for (const P::Result &res : s_results)
+		ran |= res.team == team && res.name == p.name && res.uses > 0;
+	if (!ran && r.rounds >= 3)
+		add("switch-up", -1, 1.0f + 0.35f * c.creative);
+	// a broke round: force or save, by temper - and a raw or tilty one two rounds down forces and rushes
+	if (kind == PW_BROKE && p.buy == G_CHEAP)
+		add("force", -1, 1.0f + 0.6f * Q_max(0.0f, a));
+	if (kind == PW_BROKE && p.buy == G_SAVE)
+		add("save", -1, 1.0f + 0.5f * Q_max(0.0f, -a));
+	if (m.losses >= 2 && (c.tilty || q < 0.4f))
+	{
+		float t = 1.0f - q;
+		if (p.buy == G_CHEAP)
+			add("tilt-force", -1, 1.0f + 1.2f * t);
+		else if (p.buy == G_SAVE)
+			add("tilt-nosave", -1, 1.0f - 0.5f * t);
+		if (p.pace > 0.2f)
+			add("tilt-fast", -1, 1.0f + 0.6f * t);
+	}
+	// the read: nothing to go on for the first two rounds of a half
+	if (r.rounds < 2 || r.zones < 2 || p.site < 0 || p.site >= r.zones)
+		return f;
+	if (team == TERRORIST)
+	{
+		// (a stack: more of them found at one site than at the other - hit the other, or fake toward it first)
+		int other = ReadOther(r, p.site, r.found);
+		float d = r.found[p.site] - r.found[other];
+		if (d >= 0.9f)
+			add("avoid-stack", p.site, 1.0f - 0.55f * q);
+		else if (d <= -0.9f)
+		{
+			add("counter-stack", other, 1.0f + 1.2f * q);
+			if (p.fake == other)
+				add("fake-into-read", other, 1.0f + q * (0.6f + 0.8f * c.creative));
+		}
+		// (read: the last two rounds at one site, both lost - they're waiting there now)
+		if (o.mine[0] >= 0 && o.mine[0] == o.mine[1] && !o.mineWon[0] && !o.mineWon[1])
+		{
+			int z = o.mine[0];
+			if (p.site == z)
+				add("were-read", z, 1.0f - 0.4f * q);
+			else if (p.fake == z)
+				add("fake-where-read", z, 1.0f + 0.6f * q * (0.5f + c.creative));
+			else
+				add("away-from-read", z, 1.0f + 0.3f * q);
+		}
+		// (a site where they've been losing their fights)
+		if (r.edge[p.site] > 1.0f)
+			add("weak-side", p.site, 1.0f + 0.3f * q * Q_min(2.0f, r.edge[p.site]) / 2.0f);
+		// (the pace: slow after fast rounds, fast after slow; a raw one keeps going the same way)
+		if (r.pace > 0.35f && p.pace < -0.2f)
+			add("slow-after-fast", -1, 1.0f + 0.8f * q);
+		else if (r.pace < -0.35f && p.pace > 0.2f)
+			add("fast-after-slow", -1, 1.0f + 0.8f * q);
+		else if (Q_fabs(r.pace) > 0.35f && p.pace * r.pace > 0.04f)
+			add("same-pace", -1, 1.0f + 0.4f * (1.0f - q));
+	}
+	else
+	{
+		int other = ReadOther(r, p.site, r.hit);
+		int more = p.heads[p.site] - p.heads[other];
+		// (a site lost twice in a row: more on it - a raw one only after the third)
+		for (int z = 0; z < r.zones; z++)
+		{
+			if (o.lostRow[z] < (q >= 0.5f ? 2 : 3))
+				continue;
+			int zo = ReadOther(r, z, r.hit);
+			if (p.heads[z] > p.heads[zo])
+				add("stack-lost-site", z, 1.0f + 1.3f * q);
+			else if (p.heads[z] <= 1)
+				add("thin-on-lost-site", z, 1.0f - 0.5f * q);
+		}
+		// (where they've been hitting)
+		float dh = r.hit[p.site] - r.hit[other];
+		if (dh > 0.3f && more > 0)
+			add("read-hits", p.site, 1.0f + 0.8f * q * dh);
+		// (their pace: against rushes a setup that sits back, against slow rounds one that takes space early)
+		if (r.pace > 0.35f && p.pace < -0.2f)
+			add("vs-rush", -1, 1.0f + 0.5f * q);
+		else if (r.pace < -0.35f && p.pace > 0.2f)
+			add("push-vs-slow", -1, 1.0f + 0.6f * q);
+		if (c.creative > 0.5f && (p.heads[p.site] >= 4))
+			add("creative-stack", p.site, 1.0f + 0.4f * c.creative);
+	}
+	return f;
+}
+
+// What was a poor call, by what was really known (for the record and the tests, never for the pick): a plan that
+// lost its last two run again; Ts into the site the other side has been stacking; CTs not adding to a site lost twice
+static std::string BadCall(int team, const P::Plan &p)
+{
+	int k = P::Slot(team);
+	const LsOpp &o = s_opp[k];
+	std::string bad;
+	for (const P::Result &res : s_results)
+		if (res.team == team && res.name == p.name && res.lostRow >= 2)
+			bad += "repeat-loser";
+	int zones = TheCSBots() ? Q_min(TheCSBots()->GetZoneCount(), SITES) : 0;
+	if (o.rounds >= 2 && zones >= 2 && p.site >= 0 && p.site < zones)
+	{
+		if (team == TERRORIST)
+		{
+			for (int z = 0; z < zones; z++)
+				if (z != p.site && o.found[p.site] - o.found[z] >= 1.0f)
+				{
+					bad += bad.empty() ? "into-stack" : "+into-stack";
+					break;
+				}
+		}
+		else
+			for (int z = 0; z < zones; z++)
+				if (o.lostRow[z] >= 2)
+				{
+					int more = 0;
+					for (int y = 0; y < zones; y++)
+						if (y != z)
+							more = Q_max(more, p.heads[y]);
+					if (p.heads[z] <= more)
+						bad += bad.empty() ? "no-adjust" : "+no-adjust";
+				}
+	}
+	return bad;
+}
+
+// The round's caller and his read (once a round a side)
+static void CallerReady(int team)
+{
+	int k = P::Slot(team);
+	if (s_callRound[k] == LsRoundSerial() && s_caller[k].bot)
+		return;
+	s_callRound[k] = LsRoundSerial();
+	s_caller[k] = CallerOf(team);
+	MakeRead(team);
+}
+
+// The pick from here is the caller's (bot_ls_caller_read; a side with no bot to call it: as before)
+static void CallerOn(int team)
+{
+	s_calling = false;
+	if (!CallerRead())
+		return;
+	CallerReady(team);
+	s_calling = s_caller[P::Slot(team)].bot != nullptr;
+}
+
+// A round's end: what each side found out goes into its read of the other
+static void OppRound(int winner)
+{
+	if (!winner || !TheCSBots())
+		return;
+	int zones = Q_min(TheCSBots()->GetZoneCount(), SITES);
+	const P::Side &t = s_side[0], &ct = s_side[1];
+	auto pop = [](unsigned int v) { int n = 0; for (; v; v &= v - 1) n++; return n; };
+	// (where the Ts' round went: the plant, else where the CTs saw the most of them, else the first death's site)
+	int hit = s_planted;
+	if (hit < 0)
+	{
+		int most = 0;
+		for (int z = 0; z < zones; z++)
+			if (pop(ct.seen[z]) > most)
+			{
+				most = pop(ct.seen[z]);
+				hit = z;
+			}
+	}
+	if (hit < 0)
+		hit = s_fought[0];
+	// (how fast the Ts' round was: the plant's time, else their first contact)
+	float pace = 0.0f;
+	if (s_planted >= 0 && s_plantedAt > 0.0f)
+		pace = clamp((55.0f - s_plantedAt) / 15.0f, -1.0f, 1.0f);
+	else if (t.firstContact >= 0.0f)
+		pace = clamp((33.5f - t.firstContact) / 11.5f, -1.0f, 1.0f);
+	for (int k = 0; k < 2; k++)
+	{
+		LsOpp &o = s_opp[k];
+		const P::Side &s = s_side[k];
+		o.rounds++;
+		for (int z = 0; z < zones; z++)
+		{
+			// (the Ts only learn about a site they went to or saw them at: one they never went near tells them
+			// nothing, it isn't empty; the CTs see the Ts' every round - none at a site is news too)
+			if (k == 1 || z == hit || pop(s.seen[z]) > 0)
+				o.found[z] = 0.55f * o.found[z] + 0.45f * float(pop(s.seen[z]));
+			o.edge[z] = 0.6f * o.edge[z] + 0.4f * float(s.siteKills[z] - s.siteDeaths[z]);
+			if (k == 1)
+				o.hit[z] = 0.6f * o.hit[z] + 0.4f * (z == hit ? 1.0f : 0.0f);
+		}
+		o.theirPace = 0.5f * o.theirPace + 0.5f * pace;
+		bool won = winner == P::TeamOf(k);
+		// (a loss at a site adds to its run and ends the other's; a win there ends its run)
+		if (k == 1 && hit >= 0 && hit < zones)
+		{
+			if (!won)
+				for (int z = 0; z < zones; z++)
+					o.lostRow[z] = z == hit ? o.lostRow[z] + 1 : 0;
+			else
+				o.lostRow[hit] = 0;
+		}
+		if (k == 0)
+		{
+			o.mine[2] = o.mine[1], o.mineWon[2] = o.mineWon[1];
+			o.mine[1] = o.mine[0], o.mineWon[1] = o.mineWon[0];
+			o.mine[0] = hit, o.mineWon[0] = won;
+		}
+		o.lastPlan = s.first;
+		o.lastLost = !won;
+	}
+}
+
+// A new half or map: the read starts over
+static void OppReset(int slot)
+{
+	s_opp[slot] = LsOpp();
+	// (the Ts expect the usual two a site till they've seen otherwise)
+	if (slot == 0)
+		for (int z = 0; z < SITES; z++)
+			s_opp[slot].found[z] = 2.0f;
+}
+
+// ---- chemistry -------------------------------------------------------------------------------
+
+// How well a bot knows tonight's mates, as an edge: -0.4 (a new face) .. 0.6 (a core that's played for years),
+// 0 when nobody said (outside Career) or it's off
+static float ChemE(CBasePlayer *p)
+{
+	if (!p || !p->IsBot() || cv_bot_ls_chem.value <= 0.0f)
+		return 0.0f;
+	float c = static_cast<CCSBot *>(p)->LsChemRaw();
+	const char *t = cv_bot_ls_chem_test.string;
+	if (t && *t && (p->m_iTeam == CT || p->m_iTeam == TERRORIST))
+	{
+		float v[2] = { -1.0f, -1.0f };
+		if (sscanf(t, "%f %f", &v[0], &v[1]) >= 1 && v[P::Slot(p->m_iTeam)] >= 0.0f)
+			c = Q_min(100.0f, v[P::Slot(p->m_iTeam)]);
+	}
+	if (!(c >= 0.0f))
+		return 0.0f;
+	return c / 100.0f - 0.4f;
+}
+
+// between two: the two's together
+static float PairChem(CBasePlayer *a, CBasePlayer *b)
+{
+	return 0.5f * (ChemE(a) + ChemE(b));
+}
+
+// a side's, all its bots'
+static float SideChem(int team)
+{
+	CCSBot *bots[MAX_CLIENTS];
+	int n = P::Members(team, bots, MAX_CLIENTS);
+	float sum = 0.0f;
+	for (int i = 0; i < n; i++)
+		sum += ChemE(bots[i]);
+	return n ? sum / float(n) : 0.0f;
+}
+
 bool P::Fits(const Plan &p, int kind)
 {
 	return p.often > 0 && (p.when == PW_ANY || p.when == kind) && Allowed(p);
@@ -1743,6 +2295,10 @@ float P::Weight(const Plan &p, int kind)
 	if (!Fits(p, kind))
 		return 0.0f;
 	float w = float(p.often) * (p.when == PW_ANY ? 1.0f : 2.0f) * (p.hasHit ? 3.0f : 1.0f);
+	// (the caller's pick: his read of the last rounds instead of the same for everyone, and the sharper he is the
+	// fewer long shots he takes)
+	if (s_calling)
+		return powf(w * CallFactor(p.team, p, kind, nullptr), 0.7f + 0.8f * s_caller[Slot(p.team)].q);
 	for (const Result &r : s_results)
 	{
 		if (r.team != p.team || r.name != p.name)
@@ -1845,7 +2401,11 @@ bool P::PickBook(int team, int kind, Plan **out, std::string *why)
 		float total = 0.0f;
 		auto weight = [&](const BookLine *l) {
 			Plan *p = l->name.empty() ? nullptr : Find(team, l->name);
-			return p ? (float)Q_max(1, p->often) : 2.0f;
+			float w = p ? (float)Q_max(1, p->often) : 2.0f;
+			// (the caller's pick: LsCallers)
+			if (s_calling)
+				w = powf(w * (p ? CallFactor(team, *p, kind, nullptr) : 1.0f), 0.7f + 0.8f * s_caller[Slot(team)].q);
+			return w;
 		};
 		for (const BookLine *l : lines)
 			total += weight(l);
@@ -1875,6 +2435,7 @@ void P::Pick(int team)
 		m.pistolRound = LsRoundSerial();
 		m.losses = 0;
 		m.orderAt = 0;
+		OppReset(Slot(team));
 		s_fought[0] = s_fought[1] = s_fought[2] = -1;
 		for (Result &r : s_results)
 			if (r.team == team)
@@ -1902,6 +2463,7 @@ void P::Pick(int team)
 		}
 		else if (force == 3)
 		{
+			CallerOn(team);
 			if (!PickBook(team, kind, &plan, &why))
 			{
 				plan = PickWeighted(team, kind);
@@ -1922,6 +2484,7 @@ void P::Pick(int team)
 		bool strict = LsMatch() && !s_book[Slot(team)].lines.empty();
 		if (always || strict || RANDOM_FLOAT(0.0f, 1.0f) < 0.6f)
 		{
+			CallerOn(team);
 			// (a match keeps to its playbook; on a pub it's a habit, not a rule)
 			if (!((strict || RANDOM_FLOAT(0.0f, 1.0f) < 0.7f) && PickBook(team, kind, &plan, &why)))
 			{
@@ -1930,6 +2493,23 @@ void P::Pick(int team)
 			}
 		}
 	}
+	// (the caller's reasons for it, for the log and the record)
+	Side &cs = s_side[Slot(team)];
+	if (s_calling)
+	{
+		const LsCaller &c = s_caller[Slot(team)];
+		cs.caller = c.name;
+		cs.callQ = c.q;
+		cs.callStyle = c.style;
+		cs.callWhy.clear();
+		cs.callBad.clear();
+		if (plan)
+		{
+			CallFactor(team, *plan, kind, &cs.callWhy);
+			cs.callBad = BadCall(team, *plan);
+		}
+	}
+	s_calling = false;
 	if (plan)
 	{
 		Start(team, *plan, why.c_str(), false);
@@ -2052,7 +2632,12 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	// (the team's site for the round is the plan's: everything else goes by that)
 	if (team == TERRORIST && p.site >= 0)
 		LsTSiteSet(p.site);
-	Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f", TeamName(team), p.name.c_str(), why, LsRoundMoney(team), RoundTime());
+	if (!keepRecord && s.callQ >= 0.0f)
+		Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f caller=\"%s\" q=%.2f style=%s pace=%.2f site=%d fake=%d call=%s bad=%s", TeamName(team), p.name.c_str(), why,
+			LsRoundMoney(team), RoundTime(), s.caller.c_str(), s.callQ, s.callStyle.c_str(), p.pace, p.site, p.fake, s.callWhy.empty() ? "-" : s.callWhy.c_str(),
+			s.callBad.empty() ? "-" : s.callBad.c_str());
+	else
+		Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f", TeamName(team), p.name.c_str(), why, LsRoundMoney(team), RoundTime());
 }
 
 // ---- who goes where ------------------------------------------------------------------------
@@ -2214,6 +2799,9 @@ void P::Assign(int team, bool midRound)
 		if (me->LsOrderActive() || me->LsStuntActive() || me->m_bIsVIP)
 			continue;
 		int odds = FriendOdds(me, s.odds);
+		// (one who knows the team goes along with its call a little more often; a new face a little less)
+		if (odds < 100)
+			odds = clamp(odds + int(20.0f * ChemE(me)), 0, 100);
 		if (odds < 100 && RANDOM_LONG(1, 100) > odds)
 			continue;
 		bots.push_back(me);
@@ -2766,7 +3354,7 @@ bool P::WaitOver(CCSBot *me, Bot *b)
 	if (st.secs > 0.0f)
 	{
 		float k = Knows(me, s.plan.name);
-		float off = (1.0f - k) * 0.4f * (float((b->uid * 7 + b->stop * 13) % 21) / 10.0f - 1.0f);
+		float off = (1.0f - k) * 0.4f * (float((b->uid * 7 + b->stop * 13) % 21) / 10.0f - 1.0f) * clamp(1.0f - 0.6f * ChemE(me), 0.5f, 1.3f);
 		if (now - b->hereAt >= st.secs * (1.0f + off))
 			return true;
 	}
@@ -2930,7 +3518,7 @@ void P::Rotate(CCSBot **bots, int n)
 			continue;
 		}
 		// (a newer player doesn't always read it)
-		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()))
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()) + 0.12f * ChemE(bots[i]))
 			continue;
 		bots[i]->LsPlanRotate(hot);
 		Out(bots[i], b, "rotating on info");
@@ -3239,7 +3827,8 @@ void P::Meetings(int team)
 				kn++;
 			}
 		k = kn ? k / kn : 1.0f;
-		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f)) * (0.45f + 0.55f * k);
+		// (a team that's played together a long time waits for each other a little longer: they trust the rest are coming)
+		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f)) * (0.45f + 0.55f * k) * (1.0f + 0.3f * SideChem(team));
 	}
 	bool rest = need > there && there + fighting == need && there * 2 >= need && now - since > 4.0f;
 	bool early = Ended(s, bits, since);
@@ -3286,12 +3875,30 @@ void P::Finish(int team, bool must)
 		return;
 	Plan *best = nullptr;
 	float bestScore = -1e9f;
+	// (the caller's game sense: his read of the game and his calling experience, not his aim, decide how much is
+	// guesswork; and his read of the other side and his style come into it - LsCallers)
+	bool read = CallerRead();
+	LsCaller cr;
+	if (read)
+	{
+		CallerReady(team);
+		cr = s_caller[Slot(team)].bot == caller ? s_caller[Slot(team)] : CallerOf(team);
+		if (cr.bot != caller)
+			read = false;
+	}
+	const LsRead &rd = s_read[Slot(team)];
+	const Plan *from = Find(team, s.first);
+	std::string bestWhy;
 	for (const std::string &name : s.plan.finish)
 	{
 		Plan *p = Find(team, name);
 		if (!p || p->name == s.plan.name)
 			continue;
-		float score = RANDOM_FLOAT(0.0f, 0.8f) * (1.3f - caller->LsSkill()) + 0.2f * float(p->often);
+		float noise = RANDOM_FLOAT(0.0f, 0.8f) * (1.3f - (read ? cr.q : caller->LsSkill()));
+		float score = noise + 0.2f * float(p->often);
+		char parts[200];
+		Q_snprintf(parts, sizeof(parts), "guess:%.2f,often:%.2f", noise, 0.2f * float(p->often));
+		std::string why = parts;
 		if (p->site >= 0)
 		{
 			const Vector c = TheCSBots()->GetZone(p->site)->m_center;
@@ -3312,11 +3919,40 @@ void P::Finish(int team, bool must)
 					if ((d - c).IsLengthLessThan(1300.0f))
 						known -= 1.0f;
 			score += (team == TERRORIST ? -0.8f : 0.8f) * known - walk / 4000.0f;
+			Q_snprintf(parts, sizeof(parts), ",known:%.2f,walk:%.2f", (team == TERRORIST ? -0.8f : 0.8f) * known, -walk / 4000.0f);
+			why += parts;
+			if (read && rd.rounds >= 2 && rd.zones >= 2 && p->site < rd.zones)
+			{
+				int other = ReadOther(rd, p->site, rd.found);
+				float add = 0.0f;
+				if (team == TERRORIST)
+				{
+					// (the read of the half: away from a stack; from a fake or a show toward it, the other site)
+					float d = rd.found[p->site] - rd.found[other];
+					add -= 0.35f * cr.q * clamp(d, -2.0f, 2.0f);
+					if (from && from->site >= 0 && from->site != p->site && from->site == other && d <= -0.9f)
+						add += 0.4f * cr.q * (0.5f + cr.creative);
+					// (a creative one likes to switch it up; an aggressive one goes the fast way)
+					if (from && from->site >= 0 && from->site != p->site)
+						add += 0.2f * cr.creative;
+					add += 0.15f * (cr.aggr - cr.care) * p->pace;
+				}
+				else
+				{
+					// (CTs: toward a site lost twice in a row)
+					if (s_opp[1].lostRow[p->site] >= 2)
+						add += 0.3f * cr.q;
+				}
+				score += add;
+				Q_snprintf(parts, sizeof(parts), ",read:%.2f", add);
+				why += parts;
+			}
 		}
 		if (score > bestScore)
 		{
 			bestScore = score;
 			best = p;
+			bestWhy = why;
 		}
 	}
 	if (!best)
@@ -3325,8 +3961,8 @@ void P::Finish(int team, bool must)
 		return;
 	}
 	Plan to = *best;
-	Note("finish team=%s from=\"%s\" to=\"%s\" caller=\"%s\" time=%.1f", TeamName(team), s.plan.name.c_str(), to.name.c_str(),
-		STRING(caller->pev->netname), RoundTime());
+	Note("finish team=%s from=\"%s\" to=\"%s\" caller=\"%s\" time=%.1f q=%.2f why=%s", TeamName(team), s.plan.name.c_str(), to.name.c_str(),
+		STRING(caller->pev->netname), RoundTime(), read ? cr.q : caller->LsSkill(), bestWhy.c_str());
 	Start(team, to, "finish", true);
 	Assign(team, true);
 }
@@ -3576,6 +4212,7 @@ void P::NewRound()
 	}
 	s_ended = false;
 	s_planted = -1;
+	s_plantedAt = -1.0f;
 	for (int k = 0; k < 2; k++)
 	{
 		if (s_side[k].on || (k ? cv_ls_plan_ct : cv_ls_plan_t).string[0])
@@ -3633,6 +4270,15 @@ static std::string Json(const P::Side &s)
 		Q_snprintf(buf, sizeof(buf), ",\"drop\":\"%s\",\"drop_at\":%.1f,\"drop_spot\":[%.0f,%.0f,%.0f]", s.drop.c_str(), s.dropTime, s.dropAt.x, s.dropAt.y, s.dropAt.z);
 		out += buf;
 	}
+	// (the caller's pick: who, his read, his style, why, a poor call; and what this side found at each site)
+	if (s.callQ >= 0.0f)
+	{
+		Q_snprintf(buf, sizeof(buf), ",\"caller\":\"%s\",\"q\":%.2f,\"style\":\"%s\",\"bad\":\"%s\",\"call\":\"", s.caller.c_str(), s.callQ, s.callStyle.c_str(), s.callBad.c_str());
+		out += buf + s.callWhy + "\"";
+	}
+	auto pop = [](unsigned int v) { int n = 0; for (; v; v &= v - 1) n++; return n; };
+	Q_snprintf(buf, sizeof(buf), ",\"seen\":[%d,%d],\"contact\":%.1f", pop(s.seen[0]), pop(s.seen[1]), s.firstContact);
+	out += buf;
 	return out + "}";
 }
 
@@ -3649,6 +4295,7 @@ void P::EndRound(int winner)
 		s_fought[2] = s_fought[1];
 		s_fought[1] = s_fought[0];
 		s_fought[0] = s_planted >= 0 ? s_planted : first.died ? NearSite(first.deathAt, 1500.0f) : -1;
+		OppRound(winner);
 	}
 	for (int k = 0; k < 2; k++)
 	{
@@ -3782,6 +4429,9 @@ void P::NewMap()
 		s_ended = true;
 		s_simLeft = 0;
 		s_fought[0] = s_fought[1] = s_fought[2] = -1;
+		OppReset(0);
+		OppReset(1);
+		s_callRound[0] = s_callRound[1] = -1;
 		s_flying = 0;
 		s_plans.clear();
 		s_throws.clear();
@@ -3799,6 +4449,36 @@ void P::NewMap()
 			s_bots[i] = Bot();
 			s_thrown[i] = Thrown();
 		}
+	}
+}
+
+// What each side sees of the other at the sites before the plant (the first minute), plan or no plan: for its
+// caller's read of them (LsCallers)
+static void Observe()
+{
+	if (!TheCSBots() || TheCSBots()->IsRoundOver() || CSGameRules()->IsFreezePeriod() || TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB)
+		return;
+	float t = P::RoundTime();
+	bool early = !TheCSBots()->IsBombPlanted() && t < 60.0f;
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || !p->IsBot() || !p->IsAlive() || (p->m_iTeam != CT && p->m_iTeam != TERRORIST))
+			continue;
+		CCSBot *me = static_cast<CCSBot *>(p);
+		if (!me->IsEnemyVisible())
+			continue;
+		CBasePlayer *e = me->GetEnemy();
+		if (!e || !e->IsPlayer())
+			continue;
+		P::Side &s = s_side[P::Slot(p->m_iTeam)];
+		if (s.firstContact < 0.0f)
+			s.firstContact = t;
+		if (!early)
+			continue;
+		int z = NearSite(e->pev->origin, 1400.0f);
+		if (z >= 0 && z < SITES)
+			s.seen[z] |= 1u << (e->entindex() & 31);
 	}
 }
 
@@ -3828,6 +4508,7 @@ void P::Step()
 	}
 	if (!s_picked)
 		return;
+	Observe();
 	for (int k = 0; k < 2; k++)
 		SideStep(TeamOf(k));
 }
@@ -4018,7 +4699,7 @@ Vector P::CrossfireSpot(CCSBot *me, Bot *b, Stop &st)
 	if (!st.hasLook)
 		return stop;
 	const Vector eyeUp(0, 0, 54.0f);
-	struct Mate { Vector at, look; bool same, seesMine; };
+	struct Mate { Vector at, look; bool same, seesMine; float chem; };
 	std::vector<Mate> mates;
 	int coming = 0;
 	Side &side = s_side[Slot(me->m_iTeam)];
@@ -4038,12 +4719,12 @@ Vector P::CrossfireSpot(CCSBot *me, Bot *b, Stop &st)
 		if (o->group == b->group && o->stop <= b->stop && !(o->stop == b->stop && o->holdSpot))
 			coming++;
 		else if (o->group == b->group && o->stop == b->stop && o->holdSpot)
-			mates.push_back({ o->holdAt, st.look, true, true });
+			mates.push_back({ o->holdAt, st.look, true, true, PairChem(me, p) });
 		else if (o->holdSpot && o->group < (int)side.plan.groups.size() && o->stop < (int)side.plan.groups[o->group].stops.size()
 			&& (o->holdAt - stop).IsLengthLessThan(1000.0f))
 		{
 			const Stop &their = side.plan.groups[o->group].stops[o->stop];
-			Mate m = { o->holdAt, their.hasLook ? their.look : o->holdAt + eyeUp, false, false };
+			Mate m = { o->holdAt, their.hasLook ? their.look : o->holdAt + eyeUp, false, false, PairChem(me, p) };
 			m.seesMine = clear(o->holdAt + eyeUp, st.look);
 			mates.push_back(m);
 		}
@@ -4110,6 +4791,8 @@ Vector P::CrossfireSpot(CCSBot *me, Bot *b, Stop &st)
 				skip = true;
 				break;
 			}
+			// (mates who know each other cover each other's angle a little more surely)
+			float was = score;
 			if (m.same)
 			{
 				if (DotProduct(mine, dir(m.at)) > 0.866f)
@@ -4130,6 +4813,8 @@ Vector P::CrossfireSpot(CCSBot *me, Bot *b, Stop &st)
 				if (d <= 400.0f)
 					score += 100.0f;
 			}
+			if (score > was)
+				score = was + (score - was) * (1.0f + 0.5f * m.chem);
 		}
 		if (skip)
 			continue;
@@ -4376,14 +5061,16 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 		CCSBot *me = static_cast<CCSBot *>(p);
 		Bot *b = Of(me);
 		float d = float((me->pev->origin - victim->pev->origin).Length());
-		if (d > 1100.0f || !me->IsAlive())
+		// (mates who've played together a long time know where the other one is, and trade him a little more surely)
+		float pc = PairChem(me, victim);
+		if (d > 1100.0f * (1.0f + 0.15f * pc) || !me->IsAlive())
 			continue;
 		// (the ones near that don't: why, for the record)
 		const char *no = !b ? "not on the plan" : b->phase >= PH_DONE ? "done" : me->IsAttacking() ? "fighting" : me->IsEnemyVisible() ? "sees one"
 			: b->sv != SV_NONE ? "throwing" : nullptr;
 		float skill = me->LsSkill();
 		// (a newer one doesn't always take it in)
-		if (!no && RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill)
+		if (!no && RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill + 0.15f * pc)
 			no = "missed it";
 		if (no)
 		{
@@ -4436,7 +5123,7 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 	for (int k = 0; k < swings; k++)
 	{
 		Bot *b = Of(swing[k]);
-		b->swingAt = now + Q_min(1.0f, far - eta[k]) + RANDOM_FLOAT(0.0f, 0.15f) + 0.3f * (1.0f - swing[k]->LsSkill());
+		b->swingAt = now + Q_min(1.0f, far - eta[k]) + RANDOM_FLOAT(0.0f, 0.15f) + Q_max(0.0f, 0.3f * (1.0f - swing[k]->LsSkill()) - 0.25f * PairChem(swing[k], victim));
 		b->tradeUntil = Q_max(b->tradeUntil, b->swingAt + eta[k] + 2.0f);
 		Vector here = swing[k]->pev->origin;
 		swing[k]->Hide(&here, b->swingAt - now + 0.1f, true);
@@ -5425,6 +6112,10 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_plans_file);
 	CVAR_REGISTER(&cv_bot_ls_plan_friends);
 	CVAR_REGISTER(&cv_bot_ls_caller);
+	CVAR_REGISTER(&cv_bot_ls_caller_read);
+	CVAR_REGISTER(&cv_bot_ls_chem);
+	CVAR_REGISTER(&cv_bot_ls_caller_test);
+	CVAR_REGISTER(&cv_bot_ls_chem_test);
 	CVAR_REGISTER(&cv_bot_ls_knows);
 	CVAR_REGISTER(&cv_bot_ls_dryrun);
 	CVAR_REGISTER(&cv_ls_plan_rec_t);
@@ -5482,7 +6173,10 @@ void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther
 		break;
 	case EVENT_BOMB_PLANTED:
 		if (pEntity)
+		{
 			s_planted = ZoneAt(pEntity->pev->origin);
+			s_plantedAt = P::RoundTime();
+		}
 		break;
 	case EVENT_PLAYER_DIED:
 	{
@@ -5492,6 +6186,17 @@ void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther
 		P::Side &s = s_side[P::Slot(p->m_iTeam)];
 		s.deaths++;
 		s.deathSpots.push_back(p->pev->origin);
+		// (a fight at a site: for each caller's read of the other side)
+		int fz = NearSite(p->pev->origin, 1400.0f);
+		if (fz >= 0 && fz < SITES)
+		{
+			s.siteDeaths[fz]++;
+			s_side[1 - P::Slot(p->m_iTeam)].siteKills[fz]++;
+		}
+		if (s.firstContact < 0.0f)
+			s.firstContact = P::RoundTime();
+		if (s_side[1 - P::Slot(p->m_iTeam)].firstContact < 0.0f)
+			s_side[1 - P::Slot(p->m_iTeam)].firstContact = P::RoundTime();
 		s_side[1 - P::Slot(p->m_iTeam)].killAt = gpGlobals->time;
 		s.contactAt = gpGlobals->time;
 		// (its throw dies with it: someone else's now)

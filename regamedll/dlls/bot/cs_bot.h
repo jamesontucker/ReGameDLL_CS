@@ -1120,6 +1120,10 @@ public:
 	bool LsUtilityRated() const;					// the app sent one (Career): in a match it still shows (LsMatch evens out the rest)
 	float LsNadeHand();								// how far off its grenades go, 0 (where it meant) - 1 (a dozen degrees): cs_bot_ls_nades.cpp
 	void LsSetUtility(float u) { m_lsUtility = u; }
+	void LsSetCallerXp(float xp) { m_lsCallerXp = xp; }		// calling experience 0-100 (ls_bot caller, Career): -1 not told
+	void LsSetChem(float c) { m_lsChem = c; }				// chemistry with tonight's mates 0-100 (ls_bot chem, Career): -1 not told
+	float LsCallerXp() const { return m_lsCallerXp; }
+	float LsChemRaw() const { return m_lsChem; }
 	float LsExecPatience();
 	CCSBot *LsBombFetcher();						// the one T bot that goes for a dropped bomb now							// seconds it waits at an execute's stage before calling the go							// the profile's skill, leaned toward who the bot is
 	// Loner-Strike team (cs_bot_ls_team.cpp)
@@ -1781,6 +1785,8 @@ private:
 	int m_lsHumor = 1;								// 0 none, 1 dry, 2 goofy, 3 troll
 	int m_lsSkillTrait = -1;						// gm_people's skill: 0 newbie .. 3 pro, -1 not told
 	float m_lsUtility = -1.0f;						// its grenade rating 0-1 (ls_bot utility, from Career via gm_people): -1 not told
+	float m_lsCallerXp = -1.0f;						// how much it has called, 0-100 (ls_bot caller, from Career via gm_people): -1 not told
+	float m_lsChem = -1.0f;							// how well it knows tonight's mates, 0-100 (ls_bot chem): -1 not told (neutral)
 	// Loner-Strike team (cs_bot_ls_team.cpp): members
 	float m_lsRotateAt = 0.0f;						// going to a teammate's call then (after a look)
 	Vector m_lsRotateTo;

@@ -1571,6 +1571,26 @@ void Bot_LsServerCommand()
 		return;
 	}
 
+	// ls_bot <index> caller <0-100>: how much it has called (Career's calling experience, through gm_people): a
+	// caller's reads of the other side get sharper with it (cs_bot_ls_plans.cpp); -1: not told, judged by its skill
+	// ls_bot <index> chem <0-100>: how well it knows tonight's mates (Career's chemistry, rounds played together):
+	// trades, crossfires, meetings and following the call a little better or worse; -1: not told, neutral
+	if (FStrEq(CMD_ARGV(2), "caller") || FStrEq(CMD_ARGV(2), "chem"))
+	{
+		int index = Q_atoi(CMD_ARGV(1));
+		CBasePlayer *pPlayer = (index >= 1 && index <= gpGlobals->maxClients) ? UTIL_PlayerByIndex(index) : nullptr;
+		if (pPlayer && pPlayer->IsBot())
+		{
+			float v = LsArg(3, -1.0f);
+			v = !(v >= 0.0f) ? -1.0f : Q_min(100.0f, v);	// (nan: not told)
+			if (FStrEq(CMD_ARGV(2), "caller"))
+				static_cast<CCSBot *>(pPlayer)->LsSetCallerXp(v);
+			else
+				static_cast<CCSBot *>(pPlayer)->LsSetChem(v);
+		}
+		return;
+	}
+
 	// ls_bot <index> chatter <talk 0-4> <temper 0-2> <warmth 0-2> <humor 0-3> <tryhard 0|1>: how it
 	// talks on the voice chatter (gm_people, with the persona); chatter -1: back to the stock way
 	if (FStrEq(CMD_ARGV(2), "chatter"))
