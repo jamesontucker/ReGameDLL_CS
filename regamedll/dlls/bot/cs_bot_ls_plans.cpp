@@ -3245,6 +3245,9 @@ void P::Assign(int team, bool midRound)
 			b.stop = midRound ? JoinStop(gs[g], me->pev->origin, &cost) : gs[g].stops.size() > 1 ? 1 : 0;
 			b.dest = Spread(gs[g].stops[b.stop].at, b.slot);
 			b.startAt = now + late[g] + behind + (k == 0 ? 0.0f : RANDOM_FLOAT(0.15f, 0.45f) * float(Q_min((int)k, 4)));
+			// (a call mid-round: a new face takes a moment longer to take it in)
+			if (midRound)
+				b.startAt += Q_max(0.0f, -ChemE(me)) * RANDOM_FLOAT(0.5f, 2.0f);
 			who += (k ? "," : "") + std::string(STRING(me->pev->netname));
 		}
 		Note("group team=%s group=%d \"%s\" bots=%d who=%s", TeamName(team), g, gs[g].name.c_str(), (int)in.size(), who.c_str());
@@ -5352,7 +5355,7 @@ bool P::Drive(CCSBot *me, Bot *b)
 		{
 			// (everyone to their own moment: the better ones are quick)
 			if (b->startAt < now - 3.0f)
-				b->startAt = now + RANDOM_FLOAT(0.05f, 0.3f) + RANDOM_FLOAT(0.0f, 0.8f) * (1.0f - me->LsSkill());
+				b->startAt = now + RANDOM_FLOAT(0.05f, 0.3f) + RANDOM_FLOAT(0.0f, 0.8f) * (1.0f - me->LsSkill()) * clamp(1.0f - 0.5f * ChemE(me), 0.7f, 1.2f);
 			if (now < b->startAt)
 				return true;
 			if (b->sv != SV_NONE && b->svOnGo)
