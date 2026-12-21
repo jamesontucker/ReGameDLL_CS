@@ -112,7 +112,7 @@ extern cvar_t cv_bot_ls_deathrace;	// bot/cs_bot_ls_deathrace.cpp
 extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
-extern cvar_t cv_bot_ls_snipe_trap, cv_bot_ls_snipe_edge, cv_bot_ls_snipe_offangle;	// bot/cs_bot_ls_snipe.cpp
+extern cvar_t cv_bot_ls_snipe_trap, cv_bot_ls_snipe_edge, cv_bot_ls_snipe_offangle, cv_bot_ls_snipe_gap, cv_bot_ls_snipe_flinch;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_awp, cv_bot_ls_awp_call, cv_bot_ls_awp_peek, cv_bot_ls_awp_nades, cv_bot_ls_awp_lane, cv_bot_ls_awp_trade;	// bot/cs_bot_ls_awp.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_hurtzone, cv_bot_ls_hurtzone_rescue;	// bot/cs_bot_ls_mapio.cpp
@@ -210,6 +210,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_snipe_trap);	// (cs_bot_ls_snipe.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe_edge);
 	CVAR_REGISTER(&cv_bot_ls_snipe_offangle);
+	CVAR_REGISTER(&cv_bot_ls_snipe_gap);
+	CVAR_REGISTER(&cv_bot_ls_snipe_flinch);
 	CVAR_REGISTER(&cv_bot_ls_awp);	// (cs_bot_ls_awp.cpp)
 	CVAR_REGISTER(&cv_bot_ls_awp_call);
 	CVAR_REGISTER(&cv_bot_ls_awp_peek);

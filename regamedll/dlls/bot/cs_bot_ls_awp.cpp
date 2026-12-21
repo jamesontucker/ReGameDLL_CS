@@ -23,7 +23,9 @@ cvar_t cv_bot_ls_awp_call = { "bot_ls_awp_call", "1", FCVAR_SERVER, 1.0f, nullpt
 cvar_t cv_bot_ls_awp_peek = { "bot_ls_awp_peek", "1", FCVAR_SERVER, 1.0f, nullptr };		// no dry peek into a known one's line
 cvar_t cv_bot_ls_awp_nades = { "bot_ls_awp_nades", "1", FCVAR_SERVER, 1.0f, nullptr };	// a smoke or a flash on it before crossing
 cvar_t cv_bot_ls_awp_lane = { "bot_ls_awp_lane", "1", FCVAR_SERVER, 1.0f, nullptr };		// across its line fast, never standing in it
-cvar_t cv_bot_ls_awp_trade = { "bot_ls_awp_trade", "1", FCVAR_SERVER, 1.0f, nullptr };	// an AWP kill traded on the bolt
+// (an AWP kill traded on the bolt: a teammate close by re-peeks. Off by default: on dust2 and inferno it traded no more AWP
+// kills than without it - 0/16 and 1/16 against 0/19 and 1/16 - the brain's own trades already go)
+cvar_t cv_bot_ls_awp_trade = { "bot_ls_awp_trade", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 namespace
 {

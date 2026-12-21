@@ -36,6 +36,11 @@ cvar_t cv_bot_ls_snipe_edge = { "bot_ls_snipe_edge", "1", FCVAR_SERVER, 1.0f, nu
 // (the CTs' opening hold off the Ts' AWP's line once it's known; 0 stays)
 cvar_t cv_bot_ls_snipe_offangle = { "bot_ls_snipe_offangle", "1", FCVAR_SERVER, 1.0f, nullptr };
 cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (running across a long way off, about to be out of view - a gap, a doorway: the shot now rather than waiting for them to
+// stop; 0 waits as r13 did - for measuring it)
+cvar_t cv_bot_ls_snipe_gap = { "bot_ls_snipe_gap", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (a sniper whose view a hit has knocked lets it settle before the shot; 0 shoots through it, as r13)
+cvar_t cv_bot_ls_snipe_flinch = { "bot_ls_snipe_flinch", "1", FCVAR_SERVER, 1.0f, nullptr };
 
 namespace
 {
@@ -790,9 +795,225 @@ bool CCSBot::LsOpeningResume()
 }
 
 // Where this side has seen enemies (each think)
+// ---- ls_snipe holdtest: a still, visible target at mid and long range has to get the shot -------------------------------
+// A T bot with an AWP, scoped, and a CT bot standing still in plain view of it, at about 800 units and then about 1400
+// (two nav spots that see each other's chest and head, found on the map): the hold-fire rules must let the shot go within
+// a moment of the crosshair being on the chest (three shots at each range, the bolt between), and the shot must hit. Both
+// are held in place and can't be hurt by anyone else while it runs; the target's health is put back after each shot.
+// Run it with mp_freezetime 0 mid-round on a test server: "ls_snipe holdtest", the result in the console (PASS/FAIL)
+namespace
+{
+struct HoldTest
+{
+	int s = 0, e = 0;				// sniper, target (entindex)
+	int stage = -1;					// 0 mid, 1 long, -1 not running
+	Vector sAt[2], eAt[2];
+	float range[2] = {};
+	float shotAt = 0.0f, t0 = 0.0f, firstAt[2] = { -1.0f, -1.0f };
+	int shots[2] = {}, hits[2] = {}, taken[2] = {};
+	float sTake = 0.0f, eTake = 0.0f;
+};
+HoldTest s_ht;
+bool s_htCalling = false;	// (the test's own call to the hold rules; the bot's own shots wait while it runs)
+
+bool HtPair(float lo, float hi, Vector *a, Vector *b)
+{
+	int n = 0;
+	for (CNavArea *x : TheNavAreaList)
+	{
+		if ((x->GetAttributes() & (NAV_CROUCH | NAV_JUMP)) || x->GetSizeX() < 32.0f || x->GetSizeY() < 32.0f || ++n > 400)
+			continue;
+		Vector p = *x->GetCenter();
+		for (CNavArea *y : TheNavAreaList)
+		{
+			if ((y->GetAttributes() & (NAV_CROUCH | NAV_JUMP)) || y->GetSizeX() < 32.0f || y->GetSizeY() < 32.0f)
+				continue;
+			Vector q = *y->GetCenter();
+			float d = float((q - p).Length());
+			if (d < lo || d > hi || Q_fabs(q.z - p.z) > 120.0f)
+				continue;
+			Vector eye = p + Vector(0, 0, HalfHumanHeight + 17.0f);
+			if (Clear(eye, q + Vector(0, 0, HalfHumanHeight)) && Clear(eye, q + Vector(0, 0, HalfHumanHeight + 22.0f))
+				&& Clear(eye, q + Vector(0, 0, HalfHumanHeight - 26.0f)))
+			{
+				*a = p;
+				*b = q;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void HtEnd(const char *why)
+{
+	CBasePlayer *S = UTIL_PlayerByIndex(s_ht.s), *E = UTIL_PlayerByIndex(s_ht.e);
+	if (S)
+		S->pev->takedamage = s_ht.sTake;
+	if (E)
+	{
+		E->pev->takedamage = s_ht.eTake;
+		E->pev->health = Q_max(E->pev->health, 100.0f);
+	}
+	bool pass = !why;
+	for (int k = 0; k < 2; k++)
+		pass = pass && s_ht.taken[k] == 3 && s_ht.hits[k] == 3;
+	CONSOLE_ECHO("ls_snipe holdtest: mid %.0f u: taken %d/3 (first after %.2f s), hit %d/%d; long %.0f u: taken %d/3 (first after %.2f s), hit %d/%d%s%s - %s\n",
+		s_ht.range[0], s_ht.taken[0], s_ht.firstAt[0], s_ht.hits[0], s_ht.shots[0], s_ht.range[1], s_ht.taken[1], s_ht.firstAt[1], s_ht.hits[1], s_ht.shots[1],
+		why ? ": " : "", why ? why : "", pass ? "PASS" : "FAIL");
+	s_ht.stage = -1;
+}
+} // namespace
+
+void LsSnipeCommand()
+{
+	const char *what = CMD_ARGC() > 1 ? CMD_ARGV(1) : "";
+	if (!FStrEq(what, "holdtest"))
+	{
+		CONSOLE_ECHO("ls_snipe holdtest: a still, visible target at mid and long range has to get the shot (mp_freezetime 0, mid-round)\n");
+		return;
+	}
+	if (s_ht.stage >= 0)
+	{
+		CONSOLE_ECHO("ls_snipe holdtest: already running\n");
+		return;
+	}
+	s_ht = HoldTest();
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		if (!p || !p->IsAlive() || !p->IsBot())
+			continue;
+		if (p->m_iTeam == TERRORIST && !s_ht.s)
+			s_ht.s = i;
+		else if (p->m_iTeam == CT && !s_ht.e)
+			s_ht.e = i;
+	}
+	if (!s_ht.s || !s_ht.e)
+	{
+		CONSOLE_ECHO("ls_snipe holdtest: needs a live T bot and a live CT bot - FAIL\n");
+		return;
+	}
+	if (!HtPair(700.0f, 900.0f, &s_ht.sAt[0], &s_ht.eAt[0]) || !HtPair(1250.0f, 1600.0f, &s_ht.sAt[1], &s_ht.eAt[1]))
+	{
+		CONSOLE_ECHO("ls_snipe holdtest: no pair of spots in plain view of each other at 700-900 and 1250-1600 units on this map - FAIL\n");
+		return;
+	}
+	for (int k = 0; k < 2; k++)
+		s_ht.range[k] = float((s_ht.eAt[k] - s_ht.sAt[k]).Length());
+	CBasePlayer *S = UTIL_PlayerByIndex(s_ht.s), *E = UTIL_PlayerByIndex(s_ht.e);
+	s_ht.sTake = S->pev->takedamage;
+	s_ht.eTake = E->pev->takedamage;
+	s_ht.stage = 0;
+	s_ht.t0 = gpGlobals->time;
+	CONSOLE_ECHO("ls_snipe holdtest: %s with an AWP against %s, %.0f then %.0f units\n", STRING(S->pev->netname), STRING(E->pev->netname), s_ht.range[0], s_ht.range[1]);
+}
+
+// Each think of the test's sniper (from LsSnipeTick): both held on their spots, the crosshair on the target's chest; the
+// hold-fire rules say when the shot goes, and the shot's checked
+void CCSBot::LsSnipeHoldTestTick()
+{
+	if (s_ht.stage < 0 || entindex() != s_ht.s)
+		return;
+	CBasePlayer *E = UTIL_PlayerByIndex(s_ht.e);
+	float now = gpGlobals->time;
+	if (!E || !E->IsAlive() || !IsAlive())
+	{
+		HtEnd("a player died or left (someone else's shot?)");
+		return;
+	}
+	if (now - s_ht.t0 > 30.0f)
+	{
+		HtEnd("timed out");
+		return;
+	}
+	int k = s_ht.stage;
+	Vector feetS = s_ht.sAt[k], feetE = s_ht.eAt[k];
+	pev->takedamage = DAMAGE_NO;
+	E->pev->takedamage = DAMAGE_YES;
+	UTIL_SetOrigin(pev, feetS + Vector(0, 0, HalfHumanHeight));
+	pev->velocity = g_vecZero;
+	UTIL_SetOrigin(E->pev, feetE + Vector(0, 0, HalfHumanHeight));
+	E->pev->velocity = g_vecZero;
+	// the AWP out and scoped
+	CBasePlayerWeapon *gun = GetActiveWeapon();
+	if (!gun || gun->m_iId != WEAPON_AWP)
+	{
+		if (!HasNamedPlayerItem("weapon_awp"))
+			GiveNamedItem("weapon_awp");
+		SelectItem("weapon_awp");
+		return;
+	}
+	if (gun->m_iClip < 1)
+		gun->m_iClip = 10;
+	// the crosshair on the chest
+	Vector eye = GetEyePosition(), chest = E->pev->origin + Vector(0, 0, 8.0f);
+	Vector ang = UTIL_VecToAngles(chest - eye);
+	ang.x = -ang.x;
+	pev->v_angle = ang;
+	pev->angles = Vector(0, ang.y, 0);
+	pev->fixangle = 1;
+	pev->punchangle = g_vecZero;
+	m_lookYawVel = m_lookPitchVel = 0.0f;
+	m_enemy = E;
+	if (now - s_ht.shotAt < 1.6f || gun->m_flNextPrimaryAttack > UTIL_WeaponTimeBase())
+		return;
+	if (pev->fov == DEFAULT_FOV || m_iFOV == DEFAULT_FOV)
+	{
+		m_iFOV = 40;
+		pev->fov = 40;
+		s_ht.shotAt = now - 1.0f;	// (a moment scoped before the clock starts)
+		return;
+	}
+	// the hold rules: the first frame they let it go, the shot (it must come within a moment of a clean look)
+	float since = now - Q_max(s_ht.shotAt + 1.6f, s_ht.t0);
+	s_htCalling = true;
+	bool hold = LsSnipeHoldFire();
+	s_htCalling = false;
+	if (!hold)
+	{
+		if (s_ht.firstAt[k] < 0.0f)
+			s_ht.firstAt[k] = since;
+		if (since <= 0.35f)
+			s_ht.taken[k]++;
+		s_ht.shots[k]++;
+		E->pev->health = 1000.0f;	// (an AWP hit takes 115 and more: it must live through it to be held for the next)
+		E->pev->armorvalue = 0.0f;
+		s_htCalling = true;
+		gun->PrimaryAttack();	// (the bullet's traced now: a hit shows on the target's health at once)
+		s_htCalling = false;
+		if (E->pev->health < 1000.0f || !E->IsAlive())
+			s_ht.hits[k]++;
+		if (E->IsAlive())
+			E->pev->health = 100.0f;
+		s_ht.shotAt = now;
+		if (s_ht.shots[k] >= 3)
+		{
+			if (k == 1)
+				HtEnd(nullptr);
+			else
+				s_ht.stage = 1;
+		}
+		return;
+	}
+	if (since > 2.5f)
+	{
+		s_ht.shots[k]++;
+		s_ht.shotAt = now;
+		if (s_ht.shots[k] >= 3)
+		{
+			if (k == 1)
+				HtEnd(nullptr);
+			else
+				s_ht.stage = 1;
+		}
+	}
+}
+
 void CCSBot::LsSnipeTick()
 {
 	MapCheck();
+	LsSnipeHoldTestTick();
 	int team = m_iTeam == CT ? 1 : 0;
 	Claim &c = s_claim[entindex()];
 	float now = gpGlobals->time;
@@ -1636,6 +1857,9 @@ bool CCSBot::LsSnipeIdle()
 // swinging, or on someone running across - a person waits for it, the better ones longer; a new player fires
 bool CCSBot::LsSnipeHoldFire()
 {
+	// (ls_snipe holdtest's sniper: only the test fires)
+	if (s_ht.stage >= 0 && entindex() == s_ht.s && !s_htCalling)
+		return true;
 	if (LsScopeHelp() <= 0.0f || !IsUsingScope() || !m_enemy.IsValid() || LsZpOn())
 		return false;
 	Claim &c = s_claim[entindex()];
@@ -1656,11 +1880,22 @@ bool CCSBot::LsSnipeHoldFire()
 		TraceResult tr;
 		UTIL_TraceLine(eye, eye + fwd * (range - 40.0f), ignore_monsters, edict(), &tr);
 		if (tr.flFraction < 1.0f && !(tr.pHit && FClassnameIs(tr.pHit, "func_breakable")))
+		{
+			c.holdSince = now;	// (the wait for the crosshair to settle starts once the line's open: r14's first cut let the
+								// time spent at a wall count, and fired the instant the line opened, crosshair still moving)
 			return true;
+		}
 	}
 	// only an edge of them showing a long way off - a shoulder past a door, a gap: the shot at the middle of them goes into
 	// what's in front of them (traced: a third of the long AWP shots, nearly all misses); it waits for more of them
 	if (cv_bot_ls_snipe_edge.value > 0.0f && range > 700.0f && skill > 0.2f && !Clear(eye, m_enemy->pev->origin) && !Clear(eye, m_enemy->pev->origin + Vector(0, 0, 22.0f)))
+	{
+		c.holdSince = now;
+		return true;
+	}
+	// its view knocked by a hit (a flinch: up to 12 degrees, gone in about half a second): the better ones let it settle,
+	// not a shot that goes where the flinch put it
+	if (cv_bot_ls_snipe_flinch.value > 0.0f && skill > 0.3f && pev->punchangle.Length() > 1.5f + 4.0f * (1.0f - skill))
 		return true;
 	if (now - c.holdSince > 0.3f + 1.7f * skill)
 	{
@@ -1682,7 +1917,7 @@ bool CCSBot::LsSnipeHoldFire()
 		Vector v = m_enemy->pev->velocity;
 		v.z = 0.0f;
 		Vector across(-fwd.y, fwd.x, 0.0f);
-		bool going = !Clear(eye, m_enemy->pev->origin + v * 0.3f);
+		bool going = cv_bot_ls_snipe_gap.value > 0.0f && !Clear(eye, m_enemy->pev->origin + v * 0.3f);
 		if (!going && Q_fabs(DotProduct(v, across)) > 140.0f && now - c.holdSince < 0.9f)
 			return true;
 	}
@@ -1915,13 +2150,16 @@ void CCSBot::LsShotNote()
 		CBasePlayer *prev = m_lsShotFoe ? UTIL_PlayerByIndex(m_lsShotFoe) : nullptr;
 		bool hit = prev && (!prev->IsAlive() || prev->pev->health < m_lsShotFoeHp);
 		best = m_lsShotFoe ? UTIL_PlayerByIndex(m_lsShotFoe) : nullptr;
-		LsTraceNote(UTIL_VarArgs("sniper shot: %s, %s %.0f, showed %s, %s, saw them %.1f s ago, %s", why, best ? "at" : "-", range, showed,
-			IsEnemyVisible() ? "enemy in view" : "enemy not in view", GetTimeSinceLastSawEnemy(), hit ? "hit" : "missed"));
+		LsTraceNote(UTIL_VarArgs("sniper shot: %s, %s %.0f, showed %s, %s, saw them %.1f s ago, punch %.1f, hit %.1f s ago, turning %.0f, speed %.0f, %s", why, best ? "at" : "-", range, showed,
+			IsEnemyVisible() ? "enemy in view" : "enemy not in view", GetTimeSinceLastSawEnemy(), m_lsShotPunch, Q_min(99.0f, GetTimeSinceAttacked()), m_lsShotTurn, m_lsShotSpeed, hit ? "hit" : "missed"));
 	}
 	m_lsShotClip = clip;
 	m_lsShotGun = id;
 	// (who's nearest the crosshair now, and their health: next frame's shot is judged by it)
 	m_lsShotFoe = 0;
+	m_lsShotPunch = float(pev->punchangle.Length());
+	m_lsShotTurn = Q_fabs(m_lookYawVel);
+	m_lsShotSpeed = float(pev->velocity.Length2D());
 	if (IsUsingSniperRifle())
 	{
 		Vector eye = GetEyePosition();

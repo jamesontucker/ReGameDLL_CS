@@ -310,6 +310,7 @@ const LsBotCommand g_LsBotCommands[] =
 	{ "ls_drace",	LsDraceCommand },		// what the brain knows of a Death Race map (cs_bot_ls_deathrun.cpp, cs_bot_ls_deathrace.cpp)
 	{ "ls_air",		LsAirCommand },			// air movement's test bench (cs_bot_ls_airmove.cpp)
 	{ "ls_ride",	LsRideCommand },		// trains, lifts and vehicles the bots ride (cs_bot_ls_ride.cpp)
+	{ "ls_snipe",	LsSnipeCommand },		// the snipers' hold-fire test (cs_bot_ls_snipe.cpp)
 	{ "ls_io",		LsIoCommand },			// what the brain read of a map's wiring (cs_bot_ls_mapio.cpp)
 	{ "ls_mode",	Bot_LsModeCommand },	// game modes tell the bots (cs_bot_ls_modes.cpp)
 	{ "ls_weapon",	LsWeaponCommand },		// custom weapons (cs_bot_ls_weapons.cpp)

@@ -2173,9 +2173,11 @@ public:
 	int m_lsShotClip = -1, m_lsShotGun = 0, m_lsShotFoe = 0;
 	float m_lsShotFoeHp = 0.0f, m_lsShotFoeRange = 0.0f;
 	int m_lsShotFoeShow = 0;
+	float m_lsShotPunch = 0.0f, m_lsShotTurn = 0.0f, m_lsShotSpeed = 0.0f;	// (trace: the view's knock, its turn and its speed the frame before a shot)
 	void LsShotTag(const char *why) { m_lsShotWhy = why; m_lsShotWhyAt = gpGlobals->time; }
 	void LsShotNote();
-	bool LsOpeningOffAngle(const Vector &threat, const char *how);	// the opening hold off their AWP's line (cs_bot_ls_snipe.cpp)
+	bool LsOpeningOffAngle(const Vector &threat, const char *how);
+	void LsSnipeHoldTestTick();						// ls_snipe holdtest's sniper, each think (cs_bot_ls_snipe.cpp)	// the opening hold off their AWP's line (cs_bot_ls_snipe.cpp)
 	bool LsIoDropMeant() const;					// its path goes down here on purpose (a drop the nav means), not off an edge by mistake
 	bool LsHnsDropMeant() const;					// Hide and Seek's ledge guard: its path drops here - not down a ladder (cs_bot_ls_melee.cpp)
 	bool LsHnsLadderDown(float *forward, float *strafe);	// Hide and Seek: down the ladder its path takes off a roof, the ledge guard's way (cs_bot_ls_melee.cpp)
@@ -2596,6 +2598,7 @@ float LsRideCost(CCSBot *bot, const CNavArea *area, const CNavArea *fromArea, fl
 bool LsRideLink(const CNavArea *area, const CNavArea *fromArea);
 void LsRideStep();
 void LsRideCommand();
+void LsSnipeCommand();	// ls_snipe holdtest (cs_bot_ls_snipe.cpp)
 bool LsRideBusy(CBasePlayer *bot);
 float LsVehAimMul(CCSBot *me);	// (cs_bot_ls_ride.cpp: aiming from or at a moving vehicle)
 bool LsOnGun(CBasePlayer *p);	// (...a bot on a mounted gun: no weapon changes)
