@@ -2030,15 +2030,34 @@ void CCSBot::LsTradePeekTick()
 cvar_t cv_bot_ls_pairs = { "bot_ls_pairs", "1", FCVAR_SERVER, 1.0f, nullptr };	// entries with trade partners (0: everyone its own way, as before)
 
 static int s_pairFormed[2] = { -1, -1 };
+// (a plan's side: its players were left out of the round's pairs while the plan had them. bot_ls_plan_pairs 1: once the
+// plan's done with them - a null or a short plan's spots reached, a plan dropped - the free ones pair up, once a round)
+cvar_t cv_bot_ls_plan_pairs = { "bot_ls_plan_pairs", "0", FCVAR_SERVER, 0.0f, nullptr };
+static int s_pairMore[2] = { -1, -1 };
 
 bool CCSBot::LsPairMate() const
 {
 	return m_lsPairRound == LsRoundSerial() && m_lsPairLead.IsValid();
 }
 
-void CCSBot::LsPairsForm(int team, int round)
+void CCSBot::LsPairsForm(int team, int round, bool more)
 {
 	s_pairFormed[team == TERRORIST ? 0 : 1] = round;
+	// (more: only the ones not paired yet - the pairs there are stay as they are)
+	std::vector<CBasePlayer *> taken;
+	if (more)
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || FNullEnt(p->pev) || !p->IsBot() || p->m_iTeam != team)
+				continue;
+			CCSBot *b = static_cast<CCSBot *>(p);
+			if (b->m_lsPairRound == round && b->m_lsPairLead.IsValid())
+			{
+				taken.push_back(b);
+				taken.push_back(b->m_lsPairLead);
+			}
+		}
 	struct C { CCSBot *b; float entry, team; bool leadOnly, used; };
 	std::vector<C> c;
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -2047,6 +2066,8 @@ void CCSBot::LsPairsForm(int team, int round)
 		if (!p || FNullEnt(p->pev) || !p->IsBot() || !p->IsAlive() || p->m_iTeam != team)
 			continue;
 		CCSBot *b = static_cast<CCSBot *>(p);
+		if (more && std::find(taken.begin(), taken.end(), static_cast<CBasePlayer *>(b)) != taken.end())
+			continue;
 		b->m_lsPairRound = -1;
 		b->m_lsPairLead = nullptr;
 		b->m_lsPairWaits = 0;
@@ -2168,6 +2189,21 @@ void CCSBot::LsPairTick()
 	float now = gpGlobals->time;
 	if (s_pairFormed[m_iTeam == TERRORIST ? 0 : 1] != round && TheCSBots()->GetElapsedRoundTime() > 0.5f)
 		LsPairsForm(m_iTeam, round);
+	else if (cv_bot_ls_plan_pairs.value > 0.0f && s_pairMore[m_iTeam == TERRORIST ? 0 : 1] != round && LsPlansActive(m_iTeam) && !LsPlanOn()
+		&& m_lsPairRound != round && !TheCSBots()->IsBombPlanted() && TheCSBots()->GetElapsedRoundTime() > 3.0f && TheCSBots()->GetElapsedRoundTime() < 45.0f)
+	{
+		// (two or more of the side free of the plan and not paired: they pair up)
+		int free_ = 0;
+		LsForTeammates(this, [&](CBasePlayer *p) {
+			if (p->IsBot() && p->IsAlive() && !static_cast<CCSBot *>(p)->LsPlanOn() && static_cast<CCSBot *>(p)->m_lsPairRound != round)
+				free_++;
+		});
+		if (free_ >= 1)
+		{
+			s_pairMore[m_iTeam == TERRORIST ? 0 : 1] = round;
+			LsPairsForm(m_iTeam, round, true);
+		}
+	}
 
 	// an entry with a partner a long way behind (held up, a longer way round): a moment for him to catch
 	// up, now and then, early in the round, out of a fight

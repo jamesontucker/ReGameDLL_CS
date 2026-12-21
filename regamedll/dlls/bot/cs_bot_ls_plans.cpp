@@ -88,12 +88,21 @@ cvar_t cv_bot_ls_caller = { "bot_ls_caller", "", 0, 0.0f, nullptr };
 // The caller's game sense (LsCallers): his skill, his calling experience (ls_bot caller) and his personality shape the
 // round's call - how much he reads into the other side, how often he repeats himself, his style. 0: r14's calls
 cvar_t cv_bot_ls_caller_read = { "bot_ls_caller_read", "1", FCVAR_SERVER, 0.0f, nullptr };
-// Chemistry (ls_bot chem, Career's rounds played together): mates who know each other trade, cross and meet up a
-// little better and follow the call a little more surely. 0: ignored
+// Chemistry (ls_bot chem, Career's rounds played together): mates who know each other swing a trade and go from a
+// meeting a little more together and cover each other's angles a little better; a new face misses a trade, hesitates
+// on a mid-round call and goes along with a person's call a little more often. 0: ignored
 cvar_t cv_bot_ls_chem = { "bot_ls_chem", "1", FCVAR_SERVER, 0.0f, nullptr };
 // (testing only - a sim's arms: "<t> <ct>" every caller's read 0-1 / -1 his own, and optionally a style for each,
 // aggressive|careful|creative|balanced; bot_ls_chem_test "<t> <ct>" every bot's chemistry 0-100 / -1 its own)
 cvar_t cv_bot_ls_caller_test = { "bot_ls_caller_test", "", 0, 0.0f, nullptr };
+// A plan's own team play, each a switch (for measuring it against plain play): the CTs' rotation on info (Rotate), its fall
+// back when well down on the hit site, the CTs keeping their setup with two or more left, the CTs meeting at the plan's
+// posts after a plant, the plan's trades. 1: on (as before)
+cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_fallback = { "bot_ls_plan_fallback", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_cthold = { "bot_ls_plan_cthold", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_ctposts = { "bot_ls_plan_ctposts", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_trade = { "bot_ls_plan_trade", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_chem_test = { "bot_ls_chem_test", "", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_you_kind = { "bot_ls_you_kind", "", 0, 0.0f, nullptr };
 // (for plugins: "<serial> <group> <place>" the person's group this round and the place it goes to;
@@ -192,6 +201,7 @@ struct LsPlans
 		std::string name;
 		std::vector<Stop> stops, post;
 		int site = -1;				// the bomb site its last stop is in
+		int near = -1;				// (the site its last stop is nearest, in the zone or round it: a CT's spot by a site)
 		int kind = 0, pri = 5, gun = 0, job = 0;
 		bool need = false, walk = false, knife = false, stays = false;
 		std::string who;			// a bot by name
@@ -1318,10 +1328,11 @@ static void PlanRead(P::Plan &p)
 		p.heads[z] = 0;
 	float waits = 0.0f;
 	int meets = 0, walkers = 0, size = 0;
-	for (const P::Group &g : p.groups)
+	for (P::Group &g : p.groups)
 	{
 		size += g.count;
 		int z = g.site >= 0 ? g.site : NearSite(g.stops.back().at, 1600.0f);
+		g.near = z;
 		if (z >= 0 && z < 4)
 			p.heads[z] += g.count;
 		walkers += g.walk ? g.count : 0;
@@ -2323,16 +2334,6 @@ static float PairChem(CBasePlayer *a, CBasePlayer *b)
 	return 0.5f * (ChemE(a) + ChemE(b));
 }
 
-// a side's, all its bots'
-static float SideChem(int team)
-{
-	CCSBot *bots[MAX_CLIENTS];
-	int n = P::Members(team, bots, MAX_CLIENTS);
-	float sum = 0.0f;
-	for (int i = 0; i < n; i++)
-		sum += ChemE(bots[i]);
-	return n ? sum / float(n) : 0.0f;
-}
 
 bool P::Fits(const Plan &p, int kind)
 {
@@ -3454,7 +3455,7 @@ void P::Rotate(CCSBot **bots, int n)
 {
 	Side &s = s_side[1];
 	int zones = TheCSBots()->GetZoneCount();
-	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || zones < 2 || s.rotated)
+	if (TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || zones < 2 || s.rotated || cv_bot_ls_plan_rotate.value <= 0.0f)
 		return;
 	zones = Q_min(zones, (int)CCSBotManager::MAX_ZONES);
 	float now = gpGlobals->time;
@@ -3546,8 +3547,8 @@ void P::Rotate(CCSBot **bots, int n)
 		if (b && b->phase < PH_DONE && b->group < (int)s.plan.groups.size())
 		{
 			const Group &gr = s.plan.groups[b->group];
-			if (gr.stays && gr.site >= 0 && gr.site < zones)
-				kept[gr.site] = true;
+			if (gr.stays && gr.near >= 0 && gr.near < zones)
+				kept[gr.near] = true;
 		}
 	}
 	int here = 0;
@@ -3556,27 +3557,29 @@ void P::Rotate(CCSBot **bots, int n)
 		Bot *b = Of(bots[i]);
 		if (!b || b->phase >= PH_DONE || b->group >= (int)s.plan.groups.size())
 			continue;
+		// (a CT's spot is by a site, seldom in its bomb zone: the site it's nearest. By the zone alone, a setup's players
+		// round the other site never counted as kept there and all rotated, and the hit site's own were sent to it)
 		const Group &gr = s.plan.groups[b->group];
-		if (gr.site == hot)
+		if (gr.near == hot)
 		{
 			here++;
 			continue;
 		}
 		if (gr.stays || Busy(bots[i]))
 			continue;
-		if (gr.site >= 0 && gr.site < zones && !kept[gr.site])
+		if (gr.near >= 0 && gr.near < zones && !kept[gr.near])
 		{
-			kept[gr.site] = true;
+			kept[gr.near] = true;
 			continue;
 		}
 		// (a newer player doesn't always read it)
-		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()) + 0.12f * ChemE(bots[i]))
+		if (RANDOM_FLOAT(0.0f, 1.0f) > 0.55f + 0.45f * Q_max(bots[i]->LsSkill(), bots[i]->LsTeamwork()))
 			continue;
 		bots[i]->LsPlanRotate(hot);
 		Out(bots[i], b, "rotating on info");
 	}
 	// (the ones on the hit site, well down on numbers: back toward the help, out of its sight)
-	if (count[hot] < here + 2)
+	if (count[hot] < here + 2 || cv_bot_ls_plan_fallback.value <= 0.0f)
 		return;
 	const CCSBotManager::Zone *zone = TheCSBots()->GetZone(hot);
 	const Vector *spawn = LsEnemySpawn(TERRORIST);
@@ -3588,7 +3591,7 @@ void P::Rotate(CCSBot **bots, int n)
 	{
 		CCSBot *me = bots[i];
 		Bot *b = Of(me);
-		if (!b || b->phase >= PH_DONE || b->group >= (int)s.plan.groups.size() || s.plan.groups[b->group].site != hot
+		if (!b || b->phase >= PH_DONE || b->group >= (int)s.plan.groups.size() || s.plan.groups[b->group].near != hot
 			|| s.plan.groups[b->group].stays || me->IsAttacking() || me->IsEnemyVisible())
 			continue;
 		int style = me->LsStyle();
@@ -3734,7 +3737,7 @@ void P::Join(int team)
 bool P::Post(int team)
 {
 	Side &s = s_side[Slot(team)];
-	if (s.post || (team == CT && TheCSBots()->GetBombTimeLeft() < 28.0f))
+	if (s.post || (team == CT && (TheCSBots()->GetBombTimeLeft() < 28.0f || cv_bot_ls_plan_ctposts.value <= 0.0f)))
 		return false;
 	Plan after;
 	after.team = team;
@@ -3879,8 +3882,7 @@ void P::Meetings(int team)
 				kn++;
 			}
 		k = kn ? k / kn : 1.0f;
-		// (a team that's played together a long time waits for each other a little longer: they trust the rest are coming)
-		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f)) * (0.45f + 0.55f * k) * (1.0f + 0.3f * SideChem(team));
+		s.meetUntil = now + (s.post ? 8.0f : clamp(far_ * 1.5f / 220.0f + 5.0f, 6.0f, 24.0f)) * (0.45f + 0.55f * k);
 	}
 	bool rest = need > there && there + fighting == need && there * 2 >= need && now - since > 4.0f;
 	bool early = Ended(s, bits, since);
@@ -4178,7 +4180,7 @@ void P::SideStep(int team)
 	}
 	// (CTs keep their setup with two or more left: holding their spots, trading, and once the bomb's down
 	// meeting at the plan's posts to take it back together - not each on its own from wherever it was)
-	else if (alive * 2 < s.startAlive && !(team == CT && alive >= 2 && ModeKind(team) == MK_NORMAL))
+	else if (alive * 2 < s.startAlive && !(team == CT && alive >= 2 && ModeKind(team) == MK_NORMAL && cv_bot_ls_plan_cthold.value > 0.0f))
 		Drop(team, "half down");
 	// (the only Ts left are people nobody's seen or heard in a while - one afk at his spawn: holding the setup
 	// for the rest of the clock is five minutes of nothing; they go looking - LsStalemateTick)
@@ -5137,14 +5139,15 @@ void P::Trade(CBasePlayer *victim, CBasePlayer *killer)
 		float d = float((me->pev->origin - victim->pev->origin).Length());
 		// (mates who've played together a long time know where the other one is, and trade him a little more surely)
 		float pc = PairChem(me, victim);
-		if (d > 1100.0f * (1.0f + 0.15f * pc) || !me->IsAlive())
+		if (d > 1100.0f || !me->IsAlive())
 			continue;
 		// (the ones near that don't: why, for the record)
 		const char *no = !b ? "not on the plan" : b->phase >= PH_DONE ? "done" : me->IsAttacking() ? "fighting" : me->IsEnemyVisible() ? "sees one"
 			: b->sv != SV_NONE ? "throwing" : nullptr;
 		float skill = me->LsSkill();
 		// (a newer one doesn't always take it in)
-		if (!no && RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill + 0.15f * pc)
+		// (a new face, who doesn't know where the other one plays, takes it in a little less often)
+		if (!no && RANDOM_FLOAT(0.0f, 1.0f) > 0.45f + 0.5f * skill + 0.2f * Q_min(0.0f, pc))
 			no = "missed it";
 		if (no)
 		{
@@ -6189,6 +6192,11 @@ void LsPlansRegister()
 	CVAR_REGISTER(&cv_bot_ls_caller_read);
 	CVAR_REGISTER(&cv_bot_ls_chem);
 	CVAR_REGISTER(&cv_bot_ls_caller_test);
+	CVAR_REGISTER(&cv_bot_ls_plan_rotate);
+	CVAR_REGISTER(&cv_bot_ls_plan_fallback);
+	CVAR_REGISTER(&cv_bot_ls_plan_cthold);
+	CVAR_REGISTER(&cv_bot_ls_plan_ctposts);
+	CVAR_REGISTER(&cv_bot_ls_plan_trade);
 	CVAR_REGISTER(&cv_bot_ls_chem_test);
 	CVAR_REGISTER(&cv_bot_ls_knows);
 	CVAR_REGISTER(&cv_bot_ls_dryrun);
@@ -6289,7 +6297,7 @@ void LsPlansEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOther
 		}
 		// (the ones near on its side trade it: the killer's just shown where he is)
 		CBasePlayer *k = (pOther && pOther->IsPlayer()) ? static_cast<CBasePlayer *>(pOther) : nullptr;
-		if (k && k->IsAlive() && k->m_iTeam != p->m_iTeam && s.on)
+		if (k && k->IsAlive() && k->m_iTeam != p->m_iTeam && s.on && cv_bot_ls_plan_trade.value > 0.0f)
 			P::Trade(p, k);
 		break;
 	}

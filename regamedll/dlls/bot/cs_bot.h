@@ -1134,7 +1134,7 @@ public:
 	bool LsTradeReact(CBasePlayer *pVictim, CBasePlayer *pKiller, const Vector &heard);	// ...the trade, by who it is (cs_bot_ls_team.cpp)
 	void LsTradePeekTick();							// ...the swing it decided on, when it's time
 	void LsPairTick();								// pairs: with its entry as his trade partner (bot_ls_pairs)
-	static void LsPairsForm(int team, int round);	// ...who goes with whom, at the start of a round
+	static void LsPairsForm(int team, int round, bool more = false);	// ...who goes with whom, at the start of a round
 	bool LsPairMate() const;						// someone's trade partner this round
 	EntityHandle<CBasePlayer> m_lsPairLead;			// (the one it goes with, this round)
 	int m_lsPairRound = -1;
