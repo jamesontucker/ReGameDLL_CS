@@ -2313,7 +2313,7 @@ static void OppReset(int slot)
 
 // ---- chemistry -------------------------------------------------------------------------------
 
-// How well a bot knows tonight's mates, as an edge: -0.4 (a new face) .. 0.6 (a core that's played for years),
+// How well a bot knows tonight's mates, as an edge: -0.12 (a new face) .. 0.18 (a core that's played for years),
 // 0 when nobody said (outside Career) or it's off
 static float ChemE(CBasePlayer *p)
 {
@@ -2323,13 +2323,32 @@ static float ChemE(CBasePlayer *p)
 	const char *t = cv_bot_ls_chem_test.string;
 	if (t && *t && (p->m_iTeam == CT || p->m_iTeam == TERRORIST))
 	{
-		float v[2] = { -1.0f, -1.0f };
-		if (sscanf(t, "%f %f", &v[0], &v[1]) >= 1 && v[P::Slot(p->m_iTeam)] >= 0.0f)
-			c = Q_min(100.0f, v[P::Slot(p->m_iTeam)]);
+		// ("<t> <ct> [name=value ...]": a side's, then a bot's by a part of its name)
+		char buf[160];
+		Q_strlcpy(buf, t);
+		int side = 0;
+		std::string me = Plain(STRING(p->pev->netname));
+		for (char *tok = strtok(buf, " "); tok; tok = strtok(nullptr, " "))
+		{
+			char *eq = strchr(tok, '=');
+			if (!eq)
+			{
+				float v = Q_atof(tok);
+				if (side++ == P::Slot(p->m_iTeam) && v >= 0.0f)
+					c = Q_min(100.0f, v);
+				continue;
+			}
+			*eq = '\0';
+			std::string who = Plain(tok);
+			if (!who.empty() && me.find(who) != std::string::npos && Q_atof(eq + 1) >= 0.0f)
+				c = Q_min(100.0f, (float)Q_atof(eq + 1));
+		}
 	}
 	if (!(c >= 0.0f))
 		return 0.0f;
-	return c / 100.0f - 0.4f;
+	// (a little: full chemistry against none is worth a few points of rounds, about what a few points of skill are -
+	// a much better recruit is still worth bringing in. At 1.0 it was 8-11 points on dust2 and inferno: too much)
+	return (c / 100.0f - 0.4f) * 0.3f;
 }
 
 // between two: the two's together
