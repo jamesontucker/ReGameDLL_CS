@@ -4190,6 +4190,28 @@ void P::NewRound()
 	s_round = LsRoundSerial();
 	s_beganAt = gpGlobals->time;
 	s_picked = false;
+	// (the teams swapped sides - a half with no pistol round to mark it, a sim's swap: each side's read of the other
+	// starts over, it's someone else now)
+	{
+		static std::vector<int> s_wasT;
+		std::vector<int> nowT;
+		int same = 0;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || FNullEnt(p->edict()) || p->m_iTeam != TERRORIST)
+				continue;
+			nowT.push_back(Uid(p));
+			same += std::find(s_wasT.begin(), s_wasT.end(), Uid(p)) != s_wasT.end() ? 1 : 0;
+		}
+		if (s_wasT.size() >= 2 && nowT.size() >= 2 && same * 2 < (int)nowT.size())
+		{
+			OppReset(0);
+			OppReset(1);
+			Note("read-reset (the sides swapped: %d of %d Ts were Ts last round)", same, (int)nowT.size());
+		}
+		s_wasT = nowT;
+	}
 	// (each bot once a map, for the record: who it is - a sim's numbers by skill and style)
 	static std::vector<int> s_told;
 	static int s_toldFor = -1;
