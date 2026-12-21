@@ -847,6 +847,24 @@ bool HtPair(float lo, float hi, Vector *a, Vector *b)
 	return false;
 }
 
+// Standing upright on the floor under a nav spot, still, on the ground
+void HtStand(CBasePlayer *p, const Vector &feet)
+{
+	if (p->pev->flags & FL_DUCKING)
+	{
+		p->pev->flags &= ~FL_DUCKING;
+		UTIL_SetSize(p->pev, VEC_HULL_MIN, VEC_HULL_MAX);
+		p->pev->view_ofs = VEC_VIEW;
+	}
+	p->pev->button &= ~IN_DUCK;
+	TraceResult tr;
+	Vector top = feet + Vector(0, 0, HalfHumanHeight + 24.0f), bottom = feet + Vector(0, 0, HalfHumanHeight - 64.0f);
+	UTIL_TraceHull(top, bottom, ignore_monsters, human_hull, p->edict(), &tr);
+	UTIL_SetOrigin(p->pev, tr.fStartSolid ? feet + Vector(0, 0, HalfHumanHeight) : tr.vecEndPos);
+	p->pev->velocity = g_vecZero;
+	p->pev->flags |= FL_ONGROUND;
+}
+
 void HtEnd(const char *why)
 {
 	CBasePlayer *S = UTIL_PlayerByIndex(s_ht.s), *E = UTIL_PlayerByIndex(s_ht.e);
@@ -933,10 +951,11 @@ void CCSBot::LsSnipeHoldTestTick()
 	Vector feetS = s_ht.sAt[k], feetE = s_ht.eAt[k];
 	pev->takedamage = DAMAGE_NO;
 	E->pev->takedamage = DAMAGE_YES;
-	UTIL_SetOrigin(pev, feetS + Vector(0, 0, HalfHumanHeight));
-	pev->velocity = g_vecZero;
-	UTIL_SetOrigin(E->pev, feetE + Vector(0, 0, HalfHumanHeight));
-	E->pev->velocity = g_vecZero;
+	// (both standing, on the floor - not crouched with a standing body's height under them, nor a little above the floor:
+	// in the air the AWP's spread is 0.85 and every shot misses; the first cut placed them so, and a crouched sniper missed
+	// all six shots of a run)
+	HtStand(this, feetS);
+	HtStand(E, feetE);
 	// the AWP out and scoped
 	CBasePlayerWeapon *gun = GetActiveWeapon();
 	if (!gun || gun->m_iId != WEAPON_AWP)
