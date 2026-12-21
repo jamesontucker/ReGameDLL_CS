@@ -633,6 +633,27 @@ NavErrorType CNavArea::PostLoad()
 		}
 	}
 
+	// (Loner-Strike: whatever named an area or a hiding spot the file doesn't have is dropped here, not left pointing at
+	// nothing - a crafted or broken .nav from a downloaded map, an area id changed, had every link to it null, and the first
+	// path through one crashed the server; the stock loader only said so and went on)
+	if (error != NAV_OK)
+	{
+		for (int d = 0; d < NUM_DIRECTIONS; d++)
+			m_connect[d].remove_if([](const NavConnect &c) { return c.area == nullptr; });
+		int kept = 0;
+		for (int a = 0; a < m_approachCount; a++)
+		{
+			const ApproachInfo &ap = m_approach[a];
+			if ((ap.here.id && !ap.here.area) || (ap.prev.id && !ap.prev.area) || (ap.next.id && !ap.next.area))
+				continue;
+			m_approach[kept++] = ap;
+		}
+		m_approachCount = (unsigned char)kept;
+		m_spotEncounterList.remove_if([](const SpotEncounter &e) { return !e.from.area || !e.to.area; });
+		for (auto &spote : m_spotEncounterList)
+			spote.spotList.remove_if([](const SpotOrder &o) { return o.spot == nullptr; });
+	}
+
 	// build overlap list
 	// TODO: Optimize this
 	for (auto area : TheNavAreaList)
