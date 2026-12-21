@@ -98,7 +98,11 @@ cvar_t cv_bot_ls_caller_test = { "bot_ls_caller_test", "", 0, 0.0f, nullptr };
 // A plan's own team play, each a switch (for measuring it against plain play): the CTs' rotation on info (Rotate), its fall
 // back when well down on the hit site, the CTs keeping their setup with two or more left, the CTs meeting at the plan's
 // posts after a plant, the plan's trades. 1: on (as before)
-cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "1", FCVAR_SERVER, 0.0f, nullptr };
+// (bot_ls_plan_rotate off by default: tactics5's books, 120 rounds an arm, CT win with it off against on - mirage 51.7% against
+// 39.2%, contra 37.5% against 33.6%; plain play 36.7% and 45.4%. On, a full rotation went at nearly every round's first
+// sight of two Ts - 123 in 120 rounds on mirage - and fakes pulled the setup off its sites; off, the brain's own read of a
+// hit (LsTeamTick: two down by a site, decided by who each CT is) still sends the free ones)
+cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "0", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_plan_fallback = { "bot_ls_plan_fallback", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_plan_cthold = { "bot_ls_plan_cthold", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_plan_ctposts = { "bot_ls_plan_ctposts", "1", FCVAR_SERVER, 0.0f, nullptr };
