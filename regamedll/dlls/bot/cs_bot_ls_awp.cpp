@@ -333,8 +333,12 @@ void CCSBot::LsAwpTick()
 			how = "on the bolt";
 		else if (IsAttacking())
 			how = "fighting";
+		else if (now - k.at < 0.6f || (UTIL_PlayerByIndex(k.who) && IsVisible(UTIL_PlayerByIndex(k.who), true)))
+			how = "spotted it";	// (the line found it, not it the line: the sighting itself)
 		else if (m_lsJumpPeek || now < m_lsJiggleUntil)
 			how = "jiggle";
+		else if (m.mode == M_FAST || now - m.decidedAt < 8.0f)
+			how = "after deciding";
 		else
 			how = "dry";
 		LsTraceNote(UTIL_VarArgs("awp lane: into %d's line %s, %s, at %.0f, speed %.0f", k.who, known ? "known" : "team knew",
@@ -465,7 +469,7 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 
 	if (rushed || !s || now < m.checkAt || m_isWaitingBehindFriend || IsOnLadder())
 		return false;
-	m.checkAt = now + 0.2f;
+	m.checkAt = now + 0.15f;
 
 	// the first point of the path ahead (within a few strides) in a known one's line, while it isn't in it now
 	Vector feet = Feet(this);
@@ -475,7 +479,22 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 	Vector prev = feet;
 	int slot = -1;
 	Vector edge;
-	for (int i = m_pathIndex; i < m_pathLength && along < 260.0f; i++)
+	// (where it's actually heading first - a swing, a step off the path's line - then the path itself)
+	Vector vel = pev->velocity;
+	vel.z = 0.0f;
+	if (vel.Length2D() > 60.0f)
+		for (float t : { 0.25f, 0.5f })
+		{
+			Vector at = feet + vel * t;
+			int j = LsAwpLineAt(at, false);
+			if (j >= 0)
+			{
+				slot = j;
+				edge = at;
+				break;
+			}
+		}
+	for (int i = m_pathIndex; slot < 0 && i < m_pathLength && along < 260.0f; i++)
 	{
 		Vector p = m_path[i].pos;
 		// (a point a stride past the last, so a long segment's crossing isn't missed)
