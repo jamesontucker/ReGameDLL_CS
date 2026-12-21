@@ -225,6 +225,8 @@ struct LsPlans
 		float pace = 0.0f;
 		int fake = -1;
 		int heads[4] = {};
+		int at = -1;				// (the site most of it ends nearest, inside the bomb zone or not: a CT setup's spots
+									// are round a site, seldom in it)
 	};
 	struct Throw
 	{
@@ -1299,7 +1301,9 @@ static bool HasWord(const std::string &plain, const char *const *words)
 	return false;
 }
 
-// Plan::pace, fake, heads: by the words people name plans with first (the era books say "rush", "slow", "fake",
+static int NearSite(const Vector &at, float within);
+
+// Plan::pace, fake, heads, at: by the words people name plans with first (the era books say "rush", "slow", "fake",
 // "stack", "push"), then by its shape - its waits and meetings, its walkers, its deadline
 static void PlanRead(P::Plan &p)
 {
@@ -1317,8 +1321,9 @@ static void PlanRead(P::Plan &p)
 	for (const P::Group &g : p.groups)
 	{
 		size += g.count;
-		if (g.site >= 0 && g.site < 4)
-			p.heads[g.site] += g.count;
+		int z = g.site >= 0 ? g.site : NearSite(g.stops.back().at, 1600.0f);
+		if (z >= 0 && z < 4)
+			p.heads[z] += g.count;
 		walkers += g.walk ? g.count : 0;
 		for (size_t k = 1; k < g.stops.size(); k++)
 		{
@@ -1347,15 +1352,22 @@ static void PlanRead(P::Plan &p)
 			pace += p.deadline <= 45.0f ? 0.2f : p.deadline >= 80.0f ? -0.2f : 0.0f;
 	}
 	p.pace = clamp(pace, -1.0f, 1.0f);
+	p.at = p.site;
+	for (int z = 0; z < 4; z++)
+		if (p.heads[z] > 0 && (p.at < 0 || p.heads[z] > p.heads[p.at]))
+			p.at = z;
 	// (a fake: a few show themselves at one site while the plan's weight goes to the other - by name or by its shape)
 	p.fake = -1;
-	if (p.team == TERRORIST && p.site >= 0)
+	if (p.team == TERRORIST && p.at >= 0)
 	{
 		for (const P::Group &g : p.groups)
-			if (g.site >= 0 && g.site != p.site && g.count <= 2 && size >= 4)
-				p.fake = g.site;
+		{
+			int z = g.site >= 0 ? g.site : NearSite(g.stops.back().at, 1600.0f);
+			if (z >= 0 && z != p.at && g.count <= 2 && size >= 4)
+				p.fake = z;
+		}
 		if (p.fake < 0 && HasWord(n, fakeT) && TheCSBots() && TheCSBots()->GetZoneCount() == 2)
-			p.fake = 1 - p.site;
+			p.fake = 1 - p.at;
 	}
 }
 
@@ -2047,15 +2059,15 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 			add("tilt-fast", -1, 1.0f + 0.6f * t);
 	}
 	// the read: nothing to go on for the first two rounds of a half
-	if (r.rounds < 2 || r.zones < 2 || p.site < 0 || p.site >= r.zones)
+	if (r.rounds < 2 || r.zones < 2 || p.at < 0 || p.at >= r.zones)
 		return f;
 	if (team == TERRORIST)
 	{
 		// (a stack: more of them found at one site than at the other - hit the other, or fake toward it first)
-		int other = ReadOther(r, p.site, r.found);
-		float d = r.found[p.site] - r.found[other];
+		int other = ReadOther(r, p.at, r.found);
+		float d = r.found[p.at] - r.found[other];
 		if (d >= 0.9f)
-			add("avoid-stack", p.site, 1.0f - 0.55f * q);
+			add("avoid-stack", p.at, 1.0f - 0.55f * q);
 		else if (d <= -0.9f)
 		{
 			add("counter-stack", other, 1.0f + 1.2f * q);
@@ -2066,7 +2078,7 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 		if (o.mine[0] >= 0 && o.mine[0] == o.mine[1] && !o.mineWon[0] && !o.mineWon[1])
 		{
 			int z = o.mine[0];
-			if (p.site == z)
+			if (p.at == z)
 				add("were-read", z, 1.0f - 0.4f * q);
 			else if (p.fake == z)
 				add("fake-where-read", z, 1.0f + 0.6f * q * (0.5f + c.creative));
@@ -2074,8 +2086,8 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 				add("away-from-read", z, 1.0f + 0.3f * q);
 		}
 		// (a site where they've been losing their fights)
-		if (r.edge[p.site] > 1.0f)
-			add("weak-side", p.site, 1.0f + 0.3f * q * Q_min(2.0f, r.edge[p.site]) / 2.0f);
+		if (r.edge[p.at] > 1.0f)
+			add("weak-side", p.at, 1.0f + 0.3f * q * Q_min(2.0f, r.edge[p.at]) / 2.0f);
 		// (the pace: slow after fast rounds, fast after slow; a raw one keeps going the same way)
 		if (r.pace > 0.35f && p.pace < -0.2f)
 			add("slow-after-fast", -1, 1.0f + 0.8f * q);
@@ -2086,8 +2098,8 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 	}
 	else
 	{
-		int other = ReadOther(r, p.site, r.hit);
-		int more = p.heads[p.site] - p.heads[other];
+		int other = ReadOther(r, p.at, r.hit);
+		int more = p.heads[p.at] - p.heads[other];
 		// (a site lost twice in a row: more on it - a raw one only after the third)
 		for (int z = 0; z < r.zones; z++)
 		{
@@ -2100,16 +2112,16 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 				add("thin-on-lost-site", z, 1.0f - 0.5f * q);
 		}
 		// (where they've been hitting)
-		float dh = r.hit[p.site] - r.hit[other];
+		float dh = r.hit[p.at] - r.hit[other];
 		if (dh > 0.3f && more > 0)
-			add("read-hits", p.site, 1.0f + 0.8f * q * dh);
+			add("read-hits", p.at, 1.0f + 0.8f * q * dh);
 		// (their pace: against rushes a setup that sits back, against slow rounds one that takes space early)
 		if (r.pace > 0.35f && p.pace < -0.2f)
 			add("vs-rush", -1, 1.0f + 0.5f * q);
 		else if (r.pace < -0.35f && p.pace > 0.2f)
 			add("push-vs-slow", -1, 1.0f + 0.6f * q);
-		if (c.creative > 0.5f && (p.heads[p.site] >= 4))
-			add("creative-stack", p.site, 1.0f + 0.4f * c.creative);
+		if (c.creative > 0.5f && (p.heads[p.at] >= 4))
+			add("creative-stack", p.at, 1.0f + 0.4f * c.creative);
 	}
 	return f;
 }
@@ -2125,12 +2137,12 @@ static std::string BadCall(int team, const P::Plan &p)
 		if (res.team == team && res.name == p.name && res.lostRow >= 2)
 			bad += "repeat-loser";
 	int zones = TheCSBots() ? Q_min(TheCSBots()->GetZoneCount(), SITES) : 0;
-	if (o.rounds >= 2 && zones >= 2 && p.site >= 0 && p.site < zones)
+	if (o.rounds >= 2 && zones >= 2 && p.at >= 0 && p.at < zones)
 	{
 		if (team == TERRORIST)
 		{
 			for (int z = 0; z < zones; z++)
-				if (z != p.site && o.found[p.site] - o.found[z] >= 1.0f)
+				if (z != p.at && o.found[p.at] - o.found[z] >= 1.0f)
 				{
 					bad += bad.empty() ? "into-stack" : "+into-stack";
 					break;
@@ -2633,8 +2645,8 @@ void P::Start(int team, const Plan &p, const char *why, bool keepRecord)
 	if (team == TERRORIST && p.site >= 0)
 		LsTSiteSet(p.site);
 	if (!keepRecord && s.callQ >= 0.0f)
-		Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f caller=\"%s\" q=%.2f style=%s pace=%.2f site=%d fake=%d call=%s bad=%s", TeamName(team), p.name.c_str(), why,
-			LsRoundMoney(team), RoundTime(), s.caller.c_str(), s.callQ, s.callStyle.c_str(), p.pace, p.site, p.fake, s.callWhy.empty() ? "-" : s.callWhy.c_str(),
+		Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f caller=\"%s\" q=%.2f style=%s pace=%.2f site=%d heads=%d/%d fake=%d call=%s bad=%s", TeamName(team), p.name.c_str(), why,
+			LsRoundMoney(team), RoundTime(), s.caller.c_str(), s.callQ, s.callStyle.c_str(), p.pace, p.at, p.heads[0], p.heads[1], p.fake, s.callWhy.empty() ? "-" : s.callWhy.c_str(),
 			s.callBad.empty() ? "-" : s.callBad.c_str());
 	else
 		Note("pick team=%s plan=\"%s\" why=%s kind=%d time=%.1f", TeamName(team), p.name.c_str(), why, LsRoundMoney(team), RoundTime());
