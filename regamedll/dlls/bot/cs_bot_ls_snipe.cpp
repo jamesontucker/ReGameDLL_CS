@@ -1904,6 +1904,41 @@ bool CCSBot::LsSnipeHoldFire()
 	if (now - c.holdLast > 1.0f)
 		c.holdSince = now;
 	c.holdLast = now;
+	// (Zombie Escape: r13's order, untouched - the settle timer first, the wall after it. There the AWP and scout are for
+	// knocking zombies back through fences and gaps, not for a duel: the edge rule and the wall check before the timer were
+	// made for classic, and on dustwood they went with fewer escapes - 3 of 9 rounds against r13's 4 of 6)
+	if (LsZeOn())
+	{
+		if (now - c.holdSince > 0.3f + 1.7f * skill)
+		{
+			c.holdSince = now + 0.2f;
+			return false;
+		}
+		UTIL_MakeVectors(pev->v_angle);
+		Vector zf = gpGlobals->v_forward;
+		Vector zat = eye + zf * range;
+		float zlo = m_enemy->pev->origin.z - 30.0f * (1.0f - 0.6f * skill), zhi = m_enemy->pev->origin.z + m_enemy->pev->view_ofs.z + 6.0f - 8.0f * skill;
+		if (zat.z < zlo || zat.z > zhi)
+			return true;
+		if (Q_fabs(m_lookYawVel) > 12.0f + 30.0f * (1.0f - skill))
+			return true;
+		if (skill > 0.2f)
+		{
+			TraceResult tr;
+			UTIL_TraceLine(eye, eye + zf * (range - 40.0f), ignore_monsters, edict(), &tr);
+			if (tr.flFraction < 1.0f && !(tr.pHit && FClassnameIs(tr.pHit, "func_breakable")))
+				return true;
+		}
+		if (skill > 0.45f && range > 800.0f)
+		{
+			Vector v = m_enemy->pev->velocity;
+			v.z = 0.0f;
+			Vector across(-zf.y, zf.x, 0.0f);
+			if (Q_fabs(DotProduct(v, across)) > 140.0f && now - c.holdSince < 0.9f)
+				return true;
+		}
+		return false;
+	}
 	UTIL_MakeVectors(pev->v_angle);
 	Vector fwd = gpGlobals->v_forward;
 	// the wall, the door in front of them: no shot - however long it's waited (a long wait used to let one go into
