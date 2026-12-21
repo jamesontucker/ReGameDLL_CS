@@ -68,6 +68,8 @@ struct Mine
 	const char *fastWhy = "";			// (trace: why it went across)
 	bool exposed = false;				// in a known one's line now
 	int exposedSlot = -1;
+	float exposedAt = 0.0f;				// (trace: since when, and how long it stood still in it)
+	float stillFor = 0.0f;
 	float stillSince = -1.0f;
 	float offAt = -999.0f;
 	float tradeAt = 0.0f, tradeUntil = 0.0f;
@@ -179,6 +181,13 @@ void AwpRemember(int team, CBasePlayer *pAwper, const Vector &spot, bool fromKil
 		CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&spot);
 		pFinder->GetChatter()->SpottedSniper(area ? area->GetPlace() : UNDEFINED_PLACE);
 	}
+}
+
+// The AWPer's bolt coming back: it fired within the last secs (a time from before a map change doesn't count)
+bool Bolt(int who, float secs)
+{
+	float d = gpGlobals->time - ((who >= 1 && who <= MAX_CLIENTS) ? s_shotAt[who] : -999.0f);
+	return d >= 0.0f && d < secs;
 }
 
 bool On()
@@ -324,6 +333,15 @@ void CCSBot::LsAwpTick()
 	bool known = slot >= 0 && s_side[SideOf(m_iTeam)].k[slot].knows[me] <= now;
 	bool was = m.exposed;
 	m.exposed = slot >= 0 && known;
+	if (m.exposed && !was)
+	{
+		m.exposedAt = now;
+		m.stillFor = 0.0f;
+	}
+	else if (m.exposed && pev->velocity.Length2D() < 40.0f && !IsAttacking())
+		m.stillFor += gpGlobals->frametime;
+	else if (was && !m.exposed && IsAlive())
+		LsTraceNote(UTIL_VarArgs("awp lane: out of a known line after %.1f s, %.1f s of it standing", now - m.exposedAt, m.stillFor));
 	if (slot >= 0 && !was && m.exposedSlot != slot)
 	{
 		const Known &k = s_side[SideOf(m_iTeam)].k[slot];
@@ -332,7 +350,7 @@ void CCSBot::LsAwpTick()
 			how = "behind a smoke";
 		else if (now - m_lsFlashPopAt < 1.6f && (m_lsFlashPopPos - k.spot).IsLengthLessThan(900.0f) && Clear(m_lsFlashPopPos, k.spot + Vector(0, 0, EYE)))
 			how = "after a flash";
-		else if (now - s_shotAt[k.who] < BOLT)
+		else if (Bolt(k.who, BOLT))
 			how = "on the bolt";
 		else if (IsAttacking())
 			how = "fighting";
@@ -434,7 +452,7 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 	{
 		const Known *k = (s && m.slot >= 0) ? &s->k[m.slot] : nullptr;
 		bool gone = !k || !Live(*k);
-		bool bolt = k && now - s_shotAt[k->who] < BOLT - 0.2f;
+		bool bolt = k && Bolt(k->who, BOLT - 0.2f);
 		bool late = TheCSBots()->IsBombPlanted() || (CSGameRules() && CSGameRules()->GetRoundRemainingTime() < 25.0f);
 		bool smoked = k && Smoked(*k, m.edge);
 		if (rushed || gone)
@@ -536,7 +554,7 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 	m.edge = edge;
 
 	// already safe to go: smoked, the bolt, a flash just went off on it
-	if (Smoked(k, edge) || now - s_shotAt[k.who] < BOLT - 0.2f)
+	if (Smoked(k, edge) || Bolt(k.who, BOLT - 0.2f))
 	{
 		m.mode = M_FAST;
 		m.modeUntil = now + 2.5f;
