@@ -342,6 +342,15 @@ bool CNavArea::Load(SteamFile *file, unsigned int version)
 	if (!file->Read(&m_id, sizeof(unsigned int)))
 		return false;
 
+	// (Loner-Strike: an id far out of range - a crafted or broken .nav from a downloaded map - is a corrupt file: tables the
+	// brain keeps by area id would be sized by it, and m_nextID below wraps at UINT_MAX. The bot's own navs number their
+	// areas from 1 up; a million is far past any real map)
+	if (m_id > 1000000u)
+	{
+		CONSOLE_ECHO("ERROR: Navigation Area id %u is out of range.\n", m_id);
+		return false;
+	}
+
 	// update nextID to avoid collisions
 	if (m_id >= m_nextID)
 		m_nextID = m_id + 1;
