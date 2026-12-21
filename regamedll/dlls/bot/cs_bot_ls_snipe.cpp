@@ -39,8 +39,9 @@ cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", FCVAR_SERVER, 1.0f, nu
 // (running across a long way off, about to be out of view - a gap, a doorway: the shot now rather than waiting for them to
 // stop; 0 waits as r13 did - for measuring it)
 cvar_t cv_bot_ls_snipe_gap = { "bot_ls_snipe_gap", "1", FCVAR_SERVER, 1.0f, nullptr };
-// (a sniper whose view a hit has knocked lets it settle before the shot; 0 shoots through it, as r13)
-cvar_t cv_bot_ls_snipe_flinch = { "bot_ls_snipe_flinch", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (a sniper whose view a hit has knocked lets it settle before the shot; 0 shoots through it, as r13. Off by default: in the
+// sniper A/B the view's knock at the shot was 0.5 degrees or less on 143 of 144 shots - it never came into it)
+cvar_t cv_bot_ls_snipe_flinch = { "bot_ls_snipe_flinch", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 namespace
 {
@@ -810,6 +811,7 @@ struct HoldTest
 	Vector sAt[2], eAt[2];
 	float range[2] = {};
 	float shotAt = 0.0f, t0 = 0.0f, firstAt[2] = { -1.0f, -1.0f };
+	float readyAt = -1.0f;			// (AWP out, scoped, bolt back, crosshair on the chest: the clock for the shot starts)
 	int shots[2] = {}, hits[2] = {}, taken[2] = {};
 	float sTake = 0.0f, eTake = 0.0f;
 };
@@ -939,9 +941,14 @@ void CCSBot::LsSnipeHoldTestTick()
 	CBasePlayerWeapon *gun = GetActiveWeapon();
 	if (!gun || gun->m_iId != WEAPON_AWP)
 	{
+		// (a rifle in the slot: dropped, or the AWP can't be picked up)
+		CBasePlayerItem *prim = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
+		if (prim && prim->m_iId != WEAPON_AWP)
+			DropPlayerItem(STRING(prim->pev->classname));
 		if (!HasNamedPlayerItem("weapon_awp"))
 			GiveNamedItem("weapon_awp");
 		SelectItem("weapon_awp");
+		s_ht.readyAt = -1.0f;
 		return;
 	}
 	if (gun->m_iClip < 1)
@@ -957,16 +964,21 @@ void CCSBot::LsSnipeHoldTestTick()
 	m_lookYawVel = m_lookPitchVel = 0.0f;
 	m_enemy = E;
 	if (now - s_ht.shotAt < 1.6f || gun->m_flNextPrimaryAttack > UTIL_WeaponTimeBase())
+	{
+		s_ht.readyAt = -1.0f;
 		return;
+	}
 	if (pev->fov == DEFAULT_FOV || m_iFOV == DEFAULT_FOV)
 	{
 		m_iFOV = 40;
 		pev->fov = 40;
-		s_ht.shotAt = now - 1.0f;	// (a moment scoped before the clock starts)
+		s_ht.readyAt = -1.0f;
 		return;
 	}
 	// the hold rules: the first frame they let it go, the shot (it must come within a moment of a clean look)
-	float since = now - Q_max(s_ht.shotAt + 1.6f, s_ht.t0);
+	if (s_ht.readyAt < 0.0f)
+		s_ht.readyAt = now;
+	float since = now - s_ht.readyAt;
 	s_htCalling = true;
 	bool hold = LsSnipeHoldFire();
 	s_htCalling = false;
@@ -982,6 +994,7 @@ void CCSBot::LsSnipeHoldTestTick()
 		s_htCalling = true;
 		gun->PrimaryAttack();	// (the bullet's traced now: a hit shows on the target's health at once)
 		s_htCalling = false;
+		s_ht.readyAt = -1.0f;
 		if (E->pev->health < 1000.0f || !E->IsAlive())
 			s_ht.hits[k]++;
 		if (E->IsAlive())
@@ -1000,6 +1013,7 @@ void CCSBot::LsSnipeHoldTestTick()
 	{
 		s_ht.shots[k]++;
 		s_ht.shotAt = now;
+		s_ht.readyAt = -1.0f;
 		if (s_ht.shots[k] >= 3)
 		{
 			if (k == 1)

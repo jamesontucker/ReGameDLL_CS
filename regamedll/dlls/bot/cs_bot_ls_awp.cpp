@@ -9,7 +9,9 @@
 *     at it first, takes another way, or swings across fast - a newer player now and then just walks out;
 *   - inside its line nobody stands about: across fast, and one left standing in it gets out of it;
 *   - an AWP kill gets traded: a teammate close by re-peeks while the bolt's coming back.
-*   Each by a cvar (bot_ls_awp_*), all on; bot_ls_awp 0 is r13's behavior. What the team knows is
+*   Each by a cvar (bot_ls_awp_*). On by default: the callouts (and what the team knows). Off by default, as measured in
+*   the per-switch A/B (see each cvar): the edge habits (peek, lane; nades is part of peek's choice) and the trade.
+*   bot_ls_awp 0 is r13's behavior. What the team knows is
 *   kept either way, so the trace (bot_ls_trace) can say how bots walk into a known AWP's line.
 *
 */
@@ -19,12 +21,21 @@
 extern cvar_t cv_bot_ls_trace;
 
 cvar_t cv_bot_ls_awp = { "bot_ls_awp", "1", FCVAR_SERVER, 1.0f, nullptr };				// 0: none of the below (as r13)
-cvar_t cv_bot_ls_awp_call = { "bot_ls_awp_call", "1", FCVAR_SERVER, 1.0f, nullptr };		// seen ones called out to the team
-cvar_t cv_bot_ls_awp_peek = { "bot_ls_awp_peek", "1", FCVAR_SERVER, 1.0f, nullptr };		// no dry peek into a known one's line
-cvar_t cv_bot_ls_awp_nades = { "bot_ls_awp_nades", "1", FCVAR_SERVER, 1.0f, nullptr };	// a smoke or a flash on it before crossing
-cvar_t cv_bot_ls_awp_lane = { "bot_ls_awp_lane", "1", FCVAR_SERVER, 1.0f, nullptr };		// across its line fast, never standing in it
-// (an AWP kill traded on the bolt: a teammate close by re-peeks. Off by default: on dust2 and inferno it traded no more AWP
-// kills than without it - 0/16 and 1/16 against 0/19 and 1/16 - the brain's own trades already go)
+// (seen ones called out to the team: in the A/B the bots knew of the AWP in 90% of their moments in its line against 74%,
+// and dry peeks were 0.63 a round against 1.67)
+cvar_t cv_bot_ls_awp_call = { "bot_ls_awp_call", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (no dry peek into a known one's line: at its edge a wait, a grenade first, another way or a fast swing. Off by default:
+// in the per-switch A/B (dust2, inferno, aztec; 4 runs, 27 against 31 rounds) dry peeks were no fewer with it (0.63 against
+// 0.65 a round - the fast crossings do that much on their own) and AWP deaths went up, 2.74 a round against 2.03)
+cvar_t cv_bot_ls_awp_peek = { "bot_ls_awp_peek", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (a smoke or a flash on it before crossing - part of bot_ls_awp_peek's choice at the edge, so nothing while that's off. With
+// it on: 16 crossings after its own grenade against 7 without, AWP deaths 2.74 a round against 3.10)
+cvar_t cv_bot_ls_awp_nades = { "bot_ls_awp_nades", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (across its line fast, never standing in it. Off by default: in the A/B the time standing in known lines was no shorter
+// with it - 0.8 s a round against 0.6 - and AWP deaths 2.74 a round against 2.43)
+cvar_t cv_bot_ls_awp_lane = { "bot_ls_awp_lane", "0", FCVAR_SERVER, 0.0f, nullptr };
+// (an AWP kill traded on the bolt: a teammate close by re-peeks. Off by default: over dust2, inferno and aztec it traded 6 of
+// 74 AWP kills against 3 of 78 without it - not clearly more; the brain's own trades already go)
 cvar_t cv_bot_ls_awp_trade = { "bot_ls_awp_trade", "0", FCVAR_SERVER, 0.0f, nullptr };
 
 namespace
@@ -448,6 +459,10 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 			return false;
 		}
 	}
+
+	// (neither habit on: nothing to do at an edge - not even the looking)
+	if (cv_bot_ls_awp_peek.value <= 0.0f && cv_bot_ls_awp_lane.value <= 0.0f && m.mode == M_NONE)
+		return false;
 
 	bool rushed = IsAttacking() || GetTimeSinceAttacked() < 2.0f || IsEnemyVisible() || LsOpeningOn() || IsUsingLadder()
 		|| m_state == &m_plantBombState || m_state == &m_defuseBombState || IsEscapingFromBomb() || GetHostageEscortCount() > 0
