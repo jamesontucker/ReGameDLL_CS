@@ -2057,12 +2057,14 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 	{
 		if (res.team != team || res.name != p.name || !res.uses)
 			continue;
+		// (its record on this map: a sharp one goes back to what's been winning and away from what hasn't - a raw one
+		// hardly looks)
+		if (res.won + res.lost >= 2)
+			add("record", -1, powf(2.0f * float(res.won + 1) / float(res.won + res.lost + 2), 1.6f * q));
 		if (res.wonLast)
-			add("kept-winner", -1, 1.1f + 0.4f * q);
+			add("kept-winner", -1, 1.0f + 0.3f * q);
 		else if (res.lostRow >= 2)
-			add("dropped-loser", -1, 0.8f - 0.5f * q);
-		else
-			add("lost-once", -1, 1.0f - 0.25f * q);
+			add("dropped-loser", -1, 1.0f - 0.45f * q);
 	}
 	if (!o.lastPlan.empty() && o.lastPlan == p.name)
 		add("habit", -1, 1.0f + 1.0f * (1.0f - q) - (o.lastLost ? 0.3f * q : 0.0f));
