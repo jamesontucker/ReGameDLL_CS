@@ -111,6 +111,8 @@ void CCSBot::OnEvent(GameEventType event, CBaseEntity *pEntity, CBaseEntity *pOt
 	}
 
 	// Loner-Strike: a teammate down: the radar shows where, the kill feed with what
+	if (event == EVENT_PLAYER_DIED && pPlayer && pPlayer != this && pPlayer->IsPlayer() && LsFight() && pOther && pOther->IsPlayer())
+		LsAwpDied(pPlayer, static_cast<CBasePlayer *>(pOther));	// (an AWP kill: where from, a trade - cs_bot_ls_awp.cpp)
 	if (event == EVENT_PLAYER_DIED && pPlayer && pPlayer != this && pPlayer->IsPlayer() && LsFight())
 		LsFeed(pPlayer, (pOther && pOther->IsPlayer()) ? static_cast<CBasePlayer *>(pOther) : nullptr);
 

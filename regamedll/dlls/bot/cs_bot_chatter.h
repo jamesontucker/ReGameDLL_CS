@@ -542,7 +542,7 @@ public:
 	void FriendlyFire();
 
 #ifdef REGAMEDLL_ADD
-	void SpottedSniper(void);
+	void SpottedSniper(Place place = UNDEFINED_PLACE);	// (Loner-Strike: with where it is)
 	void FriendSpottedSniper(void);
 #endif
 	bool SeesAtLeastOneEnemy() const { return m_seeAtLeastOneEnemy; }

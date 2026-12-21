@@ -1563,6 +1563,13 @@ public:
 	float m_lsAwaySince = 0.0f;
 	bool LsLadderExposed() const;					// enemies about: a ladder is a bad place to be
 	bool LsAwpKnownToward(const Vector &dir2d) const;	// an AWPer known (heard, the feed) roughly that way
+	// Loner-Strike: the other side's AWP (cs_bot_ls_awp.cpp, bot_ls_awp_*): known spots, callouts, no dry peeks, trades
+	int LsAwpLineAt(const Vector &feet, bool teamKnows);	// a known AWPer's line there (its slot, -1 none)
+	bool LsAwpKnownAt(const Vector &dir2d) const;	// one it's been told of or seen, roughly that way
+	bool LsAwpInLine() const;						// standing in a known one's line now
+	void LsAwpDied(CBasePlayer *pVictim, CBasePlayer *pKiller);	// a teammate killed by one: remembered, traded
+	void LsAwpTick();								// each think: seen ones remembered and called; out of a line; a trade
+	bool LsAwpLaneMoves(Vector *goal);				// path movement: the edge of a known line ahead (true: holding there)
 	bool m_lsJumpPeek = false;						// this corner's jiggle is a jump-peek (baiting an AWP)
 	void LsHurtCallTick();
 	bool m_lsTap = false;						// a semi-automatic's trigger: pressed on every other think, let go between
@@ -2767,6 +2774,7 @@ void LsZpReset();						// a new map, ls_mode reset all
 void LsZeCommand();						// ls_mode ze ...
 void LsZeReset();
 bool LsZeOn();
+void LsAwpShot(CBasePlayer *pShooter);	// an AWP fired (heard): the bolt's coming back (cs_bot_ls_awp.cpp)
 int LsZeOff();	// newer ZE moves switched off for tests (bot_ls_ze_off bits)
 void LsModePlayerGone(int index);		// a player left: their role and ties forgotten (client.cpp)
 bool LsModeCosts();						// any avoid, block or zone set (path costs to add)

@@ -1601,6 +1601,10 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	// initialize "adjusted" goal to current goal
 	Vector adjustedGoal = m_goalPosition;
 
+	// Loner-Strike: the edge of a known AWP's line ahead: a wait, a grenade first, another way or across fast (bot_ls_awp_peek)
+	if (LsAwpLaneMoves(&adjustedGoal))
+		return PROGRESSING;
+
 	// Loner-Strike: a blind corner ahead: a jiggle peek, a wide swing or the outside line
 	if (LsCornerMoves(&adjustedGoal))
 		return PROGRESSING;

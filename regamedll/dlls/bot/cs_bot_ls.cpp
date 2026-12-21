@@ -113,6 +113,7 @@ extern cvar_t cv_bot_ls_soccer;	// bot/cs_bot_ls_soccer.cpp
 extern cvar_t cv_bot_ls_snipe, cv_bot_ls_snipe_open;	// bot/cs_bot_ls_snipe.cpp
 extern cvar_t cv_bot_ls_nadewar;	// bot/cs_bot_ls_nadewar.cpp
 extern cvar_t cv_bot_ls_snipe_trap, cv_bot_ls_snipe_edge, cv_bot_ls_snipe_offangle;	// bot/cs_bot_ls_snipe.cpp
+extern cvar_t cv_bot_ls_awp, cv_bot_ls_awp_call, cv_bot_ls_awp_peek, cv_bot_ls_awp_nades, cv_bot_ls_awp_lane, cv_bot_ls_awp_trade;	// bot/cs_bot_ls_awp.cpp
 extern cvar_t cv_bot_ls_mapio;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_hurtzone, cv_bot_ls_hurtzone_rescue;	// bot/cs_bot_ls_mapio.cpp
 extern cvar_t cv_bot_ls_mapio_test;
@@ -209,6 +210,12 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_snipe_trap);	// (cs_bot_ls_snipe.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe_edge);
 	CVAR_REGISTER(&cv_bot_ls_snipe_offangle);
+	CVAR_REGISTER(&cv_bot_ls_awp);	// (cs_bot_ls_awp.cpp)
+	CVAR_REGISTER(&cv_bot_ls_awp_call);
+	CVAR_REGISTER(&cv_bot_ls_awp_peek);
+	CVAR_REGISTER(&cv_bot_ls_awp_nades);
+	CVAR_REGISTER(&cv_bot_ls_awp_lane);
+	CVAR_REGISTER(&cv_bot_ls_awp_trade);
 	CVAR_REGISTER(&cv_bot_ls_nav_course);
 	CVAR_REGISTER(&cv_bot_ls_drtest);
 	CVAR_REGISTER(&cv_bot_ls_drtest2);
@@ -1066,6 +1073,9 @@ bool CCSBot::LsUpdatePause()
 
 	// only when nothing is going on (and not stuck: getting free comes first)
 	if (IsAttacking() || GetTimeSinceLastSawEnemy() < 8.0f || IsOnLadder() || IsCarryingBomb() || LsBusy() || m_isStuck)
+		return false;
+	// (never a stop in a known AWP's line: cs_bot_ls_awp.cpp)
+	if (cv_bot_ls_awp.value > 0.0f && cv_bot_ls_awp_lane.value > 0.0f && LsAwpInLine())
 		return false;
 
 	// the bomb is down, or the clock nearly out: no time for that
@@ -3842,6 +3852,8 @@ void CCSBot::LsHeard(GameEventType event, CBasePlayer *pPlayer, float dist)
 			m_lsSniperHeardAt = now;
 			if (pShot->m_iId == WEAPON_AWP || pShot->m_iId == WEAPON_SCOUT)
 				m_lsSniperShotAt = now;
+			if (pShot->m_iId == WEAPON_AWP)
+				LsAwpShot(pPlayer);
 		}
 	}
 	// (a plugin's hold or look gives way to an enemy heard close by)
@@ -7617,7 +7629,7 @@ bool CCSBot::LsAwpKnownToward(const Vector &dir2d) const
 	else if (m_lsFeedSniper && now - m_lsFeedAt < 20.0f)
 		spot = m_lsFeedSpot;
 	else
-		return false;
+		return cv_bot_ls_awp.value > 0.0f && LsAwpKnownAt(dir2d);	// (one seen or called out this round: cs_bot_ls_awp.cpp)
 	Vector to = spot - pev->origin;
 	to.z = 0.0f;
 	float len = float(to.Length2D());

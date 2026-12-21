@@ -470,6 +470,7 @@ void CCSBot::Update()
 	LsDoorButton();
 	LsRushHoldTick();
 	LsHurtCallTick();
+	LsAwpTick();	// Loner-Strike: the other side's AWP (bot_ls_awp)
 	LsFlashWatch();
 	LsPublishState();
 	LsAimMapTick();

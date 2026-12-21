@@ -1810,7 +1810,7 @@ void BotChatterInterface::FriendSpottedSniper(void)
 /**
  * Warn of an enemy sniper
  */
-void BotChatterInterface::SpottedSniper(void)
+void BotChatterInterface::SpottedSniper(Place place)
 {
 	if (!m_warnSniperTimer.IsElapsed())
 	{
@@ -1825,6 +1825,9 @@ void BotChatterInterface::SpottedSniper(void)
 
 	BotStatement* say = new BotStatement(this, REPORT_INFORMATION, 10.0f);
 
+	// (Loner-Strike: where - "Long. Sniper!")
+	if (place != UNDEFINED_PLACE)
+		SayWhere(say, place);
 	say->AppendPhrase(TheBotPhrases->GetPhrase("SniperWarning"));
 	say->AttachMeme(new BotWarnSniperMeme());
 
