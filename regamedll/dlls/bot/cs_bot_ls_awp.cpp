@@ -74,6 +74,7 @@ struct Mine
 	float offAt = -999.0f;
 	float tradeAt = 0.0f, tradeUntil = 0.0f;
 	bool tradeMoved = false;
+	float tradeRepathAt = 0.0f;
 	Vector tradeTo, tradeLook;
 	float sightAt = 0.0f;
 	float noteAt = -999.0f;
@@ -265,9 +266,9 @@ void CCSBot::LsAwpDied(CBasePlayer *pVictim, CBasePlayer *pKiller)
 	AwpRemember(m_iTeam, pKiller, pKiller->pev->origin, true, near ? this : nullptr, cv_bot_ls_awp_call.value > 0.0f && On());
 
 	// the trade: close, free, not already fighting - the better ones and the team players more
-	if (!On() || cv_bot_ls_awp_trade.value <= 0.0f || !near || IsAttacking() || !LsFree() || LsRushing())
+	if (!On() || cv_bot_ls_awp_trade.value <= 0.0f || !near || IsAttacking() || !LsFree())
 		return;
-	if ((pVictim->pev->origin - pev->origin).IsLengthGreaterThan(850.0f))
+	if ((pVictim->pev->origin - pev->origin).IsLengthGreaterThan(700.0f))
 		return;
 	if (s_tradeDeath[vi] != pVictim->m_fDeadTime)
 	{
@@ -288,7 +289,7 @@ void CCSBot::LsAwpDied(CBasePlayer *pVictim, CBasePlayer *pKiller)
 	Mine &m = s_mine[entindex()];
 	s_traders[vi]++;
 	m.tradeAt = now + 0.15f + 0.45f * (1.0f - skill) + RANDOM_FLOAT(0.0f, 0.2f);
-	m.tradeUntil = m.tradeAt + 3.0f;
+	m.tradeUntil = m.tradeAt + 2.8f;
 	m.tradeMoved = false;
 	m.tradeTo = pVictim->pev->origin;
 	m.tradeLook = pKiller->pev->origin + Vector(0, 0, EYE);
@@ -372,18 +373,22 @@ void CCSBot::LsAwpTick()
 	if (!On())
 		return;
 
-	// a trade: to where they died, looking where the shot came from (the fight takes over when it shows)
+	// a trade: to where they died, looking where the shot came from, kept on it however the other habits pull
+	// (the fight takes over when the AWPer shows)
 	if (m.tradeUntil > 0.0f)
 	{
-		if (now >= m.tradeUntil || IsAttacking() || !LsFree())
+		if (now >= m.tradeUntil || IsAttacking() || m_state == &m_plantBombState || m_state == &m_defuseBombState || IsEscapingFromBomb()
+			|| LsPuppetActive() || LsOrderActive() || IsUsingLadder())
 			m.tradeUntil = 0.0f;
 		else if (now >= m.tradeAt)
 		{
-			if (!m.tradeMoved)
+			if (!m.tradeMoved || (!IsMovingTo() && now >= m.tradeRepathAt))
 			{
+				m.tradeRepathAt = now + 0.4f;
+				if (!m.tradeMoved)
+					LsWhy("awp trade: re-peek on the bolt");
 				m.tradeMoved = true;
 				MoveTo(&m.tradeTo, FASTEST_ROUTE);
-				LsWhy("awp trade: re-peek on the bolt");
 			}
 			Hurry(1.0f);
 			Run();
