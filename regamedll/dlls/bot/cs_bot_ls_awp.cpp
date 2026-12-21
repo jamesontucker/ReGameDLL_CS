@@ -62,7 +62,10 @@ struct Mine
 	Vector edge;						// the first point of its path in that one's line
 	float decidedAt = -999.0f;			// (one decision per edge: not again for a few seconds)
 	Vector decidedEdge;
-	float goAt = 0.0f;					// after its own grenade: across then
+	float goAt = 0.0f;					// after its own grenade: across then at the latest
+	float nadeAt = 0.0f;				// (when it went for it, and which)
+	int nadeId = 0;
+	const char *fastWhy = "";			// (trace: why it went across)
 	bool exposed = false;				// in a known one's line now
 	int exposedSlot = -1;
 	float stillSince = -1.0f;
@@ -337,6 +340,8 @@ void CCSBot::LsAwpTick()
 			how = "spotted it";	// (the line found it, not it the line: the sighting itself)
 		else if (m_lsJumpPeek || now < m_lsJiggleUntil)
 			how = "jiggle";
+		else if ((m.mode == M_FAST || now - m.decidedAt < 8.0f) && (!Q_strcmp(m.fastWhy, "after its grenade") || !Q_strcmp(m.fastWhy, "smoked")))
+			how = "after its own smoke or flash";
 		else if (m.mode == M_FAST || now - m.decidedAt < 8.0f)
 			how = "after deciding";
 		else
@@ -437,7 +442,7 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 			m.mode = M_NONE;
 			return false;
 		}
-		if (bolt || late || smoked || (m.mode == M_NADE && now >= m.goAt && m_lsNadePhase == 0) || now >= m.modeUntil)
+		if (bolt || late || smoked || (m.mode == M_NADE && m_lsNadePhase == 0 && (now >= m.goAt || (m.nadeId == WEAPON_FLASHBANG && m_lsFlashPopAt > m.nadeAt))) || now >= m.modeUntil)
 		{
 			const char *why = bolt ? "on the bolt" : late ? "no time" : smoked ? "smoked" : m.mode == M_NADE ? "after its grenade" : "done waiting";
 			// (waited it out: some go another way instead)
@@ -455,6 +460,7 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 			}
 			m.mode = M_FAST;
 			m.modeUntil = now + 2.5f;
+			m.fastWhy = why;
 			LsTraceNote(UTIL_VarArgs("awp lane: across %d's line fast (%s)", k->who, why));
 			Hurry(0.5f);
 			Run();
@@ -534,7 +540,8 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 	{
 		m.mode = M_FAST;
 		m.modeUntil = now + 2.5f;
-		LsTraceNote(UTIL_VarArgs("awp lane: across %d's line fast (%s)", k.who, Smoked(k, edge) ? "smoked" : "on the bolt"));
+		m.fastWhy = Smoked(k, edge) ? "smoked" : "on the bolt";
+		LsTraceNote(UTIL_VarArgs("awp lane: across %d's line fast (%s)", k.who, m.fastWhy));
 		return false;
 	}
 
@@ -548,7 +555,8 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 		{
 			m.mode = M_FAST;
 			m.modeUntil = now + 2.5f;
-			LsTraceNote(UTIL_VarArgs("awp lane: across %d's line fast (%s)", k.who, LsRushing() ? "rushing" : "no peek"));
+			m.fastWhy = LsRushing() ? "rushing" : "no peek";
+			LsTraceNote(UTIL_VarArgs("awp lane: across %d's line fast (%s)", k.who, m.fastWhy));
 		}
 		else
 			LsTraceNote(UTIL_VarArgs("awp lane: walks into %d's line", k.who));
@@ -571,8 +579,10 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 			{
 				LsNadeStart(WEAPON_SMOKEGRENADE, aim, RANDOM_FLOAT(4.0f, 8.0f));
 				m.mode = M_NADE;
-				m.goAt = now + 3.2f;
-				m.modeUntil = now + 6.0f;
+				m.nadeAt = now;
+				m.nadeId = WEAPON_SMOKEGRENADE;
+				m.goAt = now + 5.0f;	// (out, thrown, landed and up: across once it's on the line, else then)
+				m.modeUntil = now + 6.5f;
 				LsTraceNote(UTIL_VarArgs("awp lane: smoke on %d's line first", k.who));
 				return true;
 			}
@@ -582,7 +592,9 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 		{
 			LsNadeStart(WEAPON_FLASHBANG, aim, RANDOM_FLOAT(3.0f, 6.0f));
 			m.mode = M_NADE;
-			m.goAt = now + 1.9f;
+			m.nadeAt = now;
+			m.nadeId = WEAPON_FLASHBANG;
+			m.goAt = now + 3.0f;	// (across as it pops, else then)
 			m.modeUntil = now + 4.5f;
 			LsTraceNote(UTIL_VarArgs("awp lane: flash on %d first", k.who));
 			return true;
@@ -607,6 +619,7 @@ bool CCSBot::LsAwpLaneMoves(Vector *goal)
 	{
 		m.mode = M_FAST;
 		m.modeUntil = now + 2.5f;
+		m.fastWhy = "swing";
 		LsTraceNote(UTIL_VarArgs("awp lane: across %d's line fast (swing)", k.who));
 		return false;
 	}
