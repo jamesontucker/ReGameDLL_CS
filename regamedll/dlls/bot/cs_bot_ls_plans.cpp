@@ -3245,6 +3245,15 @@ void P::Assign(int team, bool midRound)
 			float cost;
 			b.stop = midRound ? JoinStop(gs[g], me->pev->origin, &cost) : gs[g].stops.size() > 1 ? 1 : 0;
 			b.dest = Spread(gs[g].stops[b.stop].at, b.slot);
+			// (a group with nowhere to go - only where it sets off from: a null setup, "stay in spawn" - is done from the
+			// start. Walking it to that spot first kept its players "on the plan" through the round's first seconds, when
+			// the brain's own once-a-round habits are decided (the AWPer's opening hold, the trade pairs): a null CT plan
+			// lost 11-16 points to plain play on mirage and contra)
+			if (!midRound && gs[g].stops.size() <= 1)
+			{
+				b.phase = PH_DONE;
+				Note("done team=%s bot=\"%s\" group=%d time=%.1f (nowhere to go)", TeamName(team), STRING(me->pev->netname), g, RoundTime());
+			}
 			b.startAt = now + late[g] + behind + (k == 0 ? 0.0f : RANDOM_FLOAT(0.15f, 0.45f) * float(Q_min((int)k, 4)));
 			// (a call mid-round: a new face takes a moment longer to take it in)
 			if (midRound)
