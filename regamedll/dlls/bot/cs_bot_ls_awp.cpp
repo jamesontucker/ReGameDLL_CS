@@ -208,6 +208,13 @@ bool On()
 {
 	return cv_bot_ls_awp.value > 0.0f;
 }
+
+// The modes it's for: team games with guns, not every man for himself, nor zombies (whose humans' AWP kills taught the
+// zombies AWP spots in r14's first cut: on zp5 they jiggle-peeked corners and got stuck where they never had)
+bool Mode()
+{
+	return LsFight() && !LsSolo() && LsZpOn() == false && LsZeOn() == false;
+}
 } // namespace
 
 // A known AWPer in its line here (for this bot: one it's been told of or seen), the slot (-1 none)
@@ -231,6 +238,8 @@ int CCSBot::LsAwpLineAt(const Vector &feet, bool teamKnows)
 
 bool CCSBot::LsAwpKnownAt(const Vector &dir2d) const
 {
+	if (!Mode())
+		return false;
 	const Side &s = s_side[SideOf(m_iTeam) < 0 ? 0 : SideOf(m_iTeam)];
 	if (SideOf(m_iTeam) < 0 || s.round != LsRoundSerial())
 		return false;
@@ -269,7 +278,7 @@ void CCSBot::LsAwpDied(CBasePlayer *pVictim, CBasePlayer *pKiller)
 	if (!pVictim || !pKiller || pKiller == pVictim || !IsAlive() || pVictim->m_iTeam != m_iTeam || !IsEnemy(pKiller))
 		return;
 	CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(pKiller->m_pActiveItem);
-	if (!pGun || pGun->m_iId != WEAPON_AWP || !LsFight() || LsSolo() || !LsTeamGame())
+	if (!pGun || pGun->m_iId != WEAPON_AWP || !Mode() || !LsTeamGame())
 		return;
 	float now = gpGlobals->time;
 	int vi = pVictim->entindex();
@@ -315,7 +324,7 @@ void CCSBot::LsAwpTick()
 {
 	LS_PROF("LsAwpTick");
 	int me = entindex();
-	if (me < 1 || me > MAX_CLIENTS || !LsFight() || LsSolo() || !LsTeamGame() || LsZpOn() || LsZeOn())
+	if (me < 1 || me > MAX_CLIENTS || !Mode() || !LsTeamGame())
 		return;
 	Mine &m = s_mine[me];
 	float now = gpGlobals->time;
@@ -437,7 +446,7 @@ void CCSBot::LsAwpTick()
 bool CCSBot::LsAwpLaneMoves(Vector *goal)
 {
 	int me = entindex();
-	if (!On() || me < 1 || me > MAX_CLIENTS || !LsFight() || LsSolo() || !LsTeamGame() || LsZpOn() || LsZeOn() || !HasPath())
+	if (!On() || me < 1 || me > MAX_CLIENTS || !Mode() || !LsTeamGame() || !HasPath())
 		return false;
 	Mine &m = s_mine[me];
 	float now = gpGlobals->time;
