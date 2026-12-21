@@ -102,7 +102,7 @@ cvar_t cv_bot_ls_caller_test = { "bot_ls_caller_test", "", 0, 0.0f, nullptr };
 // 39.2%, contra 37.5% against 33.6%; plain play 36.7% and 45.4%. On, a full rotation went at nearly every round's first
 // sight of two Ts - 123 in 120 rounds on mirage - and fakes pulled the setup off its sites; off, the brain's own read of a
 // hit (LsTeamTick: two down by a site, decided by who each CT is) still sends the free ones)
-cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_plan_fallback = { "bot_ls_plan_fallback", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_plan_cthold = { "bot_ls_plan_cthold", "1", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_plan_ctposts = { "bot_ls_plan_ctposts", "1", FCVAR_SERVER, 0.0f, nullptr };
