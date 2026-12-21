@@ -131,7 +131,7 @@ Vector Feet(CBasePlayer *p)
 	return p->pev->origin - Vector(0, 0, (p->pev->flags & FL_DUCKING) ? 18.0f : 36.0f);
 }
 
-void Remember(int team, CBasePlayer *pAwper, const Vector &spot, bool fromKill, CCSBot *pFinder, bool call)
+void AwpRemember(int team, CBasePlayer *pAwper, const Vector &spot, bool fromKill, CCSBot *pFinder, bool call)
 {
 	Side *s = SideFor(team);
 	if (!s || !pAwper)
@@ -211,7 +211,7 @@ bool CCSBot::LsAwpKnownAt(const Vector &dir2d) const
 	float now = gpGlobals->time;
 	for (const Known &k : s.k)
 	{
-		if (!Live(k) || k.knows[entindex()] > now)
+		if (!Live(k) || k.knows[const_cast<CCSBot *>(this)->entindex()] > now)
 			continue;
 		Vector to = k.spot - pev->origin;
 		to.z = 0.0f;
@@ -224,7 +224,7 @@ bool CCSBot::LsAwpKnownAt(const Vector &dir2d) const
 
 bool CCSBot::LsAwpInLine() const
 {
-	int i = entindex();
+	int i = const_cast<CCSBot *>(this)->entindex();
 	return i >= 1 && i <= MAX_CLIENTS && s_mine[i].exposed;
 }
 
@@ -250,7 +250,7 @@ void CCSBot::LsAwpDied(CBasePlayer *pVictim, CBasePlayer *pKiller)
 	s_shotAt[pKiller->entindex()] = now;
 	bool near = (pVictim->pev->origin - pev->origin).IsLengthLessThan(1500.0f) || IsVisible(&pVictim->pev->origin, false);
 	// (the first bot told of the death makes the team's note; the callout's the victim's last words)
-	Remember(m_iTeam, pKiller, pKiller->pev->origin, true, near ? this : nullptr, cv_bot_ls_awp_call.value > 0.0f && On());
+	AwpRemember(m_iTeam, pKiller, pKiller->pev->origin, true, near ? this : nullptr, cv_bot_ls_awp_call.value > 0.0f && On());
 
 	// the trade: close, free, not already fighting - the better ones and the team players more
 	if (!On() || cv_bot_ls_awp_trade.value <= 0.0f || !near || IsAttacking() || !LsFree() || LsRushing())
@@ -311,7 +311,7 @@ void CCSBot::LsAwpTick()
 			CBasePlayerWeapon *pGun = static_cast<CBasePlayerWeapon *>(p->m_pActiveItem);
 			if (!pGun || pGun->m_iId != WEAPON_AWP || !IsVisible(p, true))
 				continue;
-			Remember(m_iTeam, p, p->pev->origin, false, this, cv_bot_ls_awp_call.value > 0.0f && On());
+			AwpRemember(m_iTeam, p, p->pev->origin, false, this, cv_bot_ls_awp_call.value > 0.0f && On());
 		}
 	}
 
