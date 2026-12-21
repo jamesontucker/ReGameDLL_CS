@@ -1997,6 +1997,39 @@ static int ReadOther(const LsRead &r, int site, const float *v)
 	return best;
 }
 
+// A site's letter as people call it (ls_sites: "<letter> <x> <y> ..."; the zone's own number as a letter without it)
+static char SiteLetter(int z)
+{
+	if (!TheCSBots() || z < 0 || z >= TheCSBots()->GetZoneCount())
+		return '?';
+	const Vector c = TheCSBots()->GetZone(z)->m_center;
+	static cvar_t *sites = nullptr;
+	if (!sites)
+		sites = CVAR_GET_POINTER("ls_sites");
+	char best = char('a' + z);
+	float bestD = 1e9f;
+	if (sites && sites->string)
+	{
+		char buf[128];
+		Q_strlcpy(buf, sites->string);
+		char *letter = strtok(buf, " ");
+		while (letter)
+		{
+			char *x = strtok(nullptr, " "), *y = x ? strtok(nullptr, " ") : nullptr;
+			if (!y)
+				break;
+			float d = Q_fabs(Q_atof(x) - c.x) + Q_fabs(Q_atof(y) - c.y);
+			if (d < bestD)
+			{
+				bestD = d;
+				best = letter[0];
+			}
+			letter = strtok(nullptr, " ");
+		}
+	}
+	return best;
+}
+
 // How much the caller's game sense and style make of a plan, on top of its book weight (why: the reasons, each with
 // the factor it came to, for the log)
 static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
@@ -2013,7 +2046,8 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 		if (why && (x > 1.08f || x < 0.92f))
 		{
 			char one[64];
-			Q_snprintf(one, sizeof(one), "%s%s%s%s*%.2f", why->empty() ? "" : ",", reason, site >= 0 ? ":" : "", site >= 0 ? UTIL_VarArgs("%c", 'a' + site) : "", x);
+			char at[3] = { ':', SiteLetter(site), 0 };
+			Q_snprintf(one, sizeof(one), "%s%s%s*%.2f", why->empty() ? "" : ",", reason, site >= 0 ? at : "", x);
 			*why += one;
 		}
 	};
@@ -2060,7 +2094,7 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 	}
 	// the read: nothing to go on for the first two rounds of a half
 	if (r.rounds < 2 || r.zones < 2 || p.at < 0 || p.at >= r.zones)
-		return f;
+		return clamp(f, 0.25f, 3.0f);
 	if (team == TERRORIST)
 	{
 		// (a stack: more of them found at one site than at the other - hit the other, or fake toward it first)
@@ -2123,7 +2157,8 @@ static float CallFactor(int team, const P::Plan &p, int kind, std::string *why)
 		if (c.creative > 0.5f && (p.heads[p.at] >= 4))
 			add("creative-stack", p.at, 1.0f + 0.4f * c.creative);
 	}
-	return f;
+	// (a tendency, never a script: however strong the read, every play in the slot keeps a chance)
+	return clamp(f, 0.25f, 3.0f);
 }
 
 // What was a poor call, by what was really known (for the record and the tests, never for the pick): a plan that
