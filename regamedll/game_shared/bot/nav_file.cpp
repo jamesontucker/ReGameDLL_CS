@@ -559,7 +559,8 @@ NavErrorType CNavArea::PostLoad()
 		{
 			auto id = connect.id;
 			connect.area = TheNavAreaGrid.GetNavAreaByID(id);
-			if (id && !connect.area)
+			// (Loner-Strike: a link to id 0 resolves to nothing as well - corrupt too, and dropped below)
+			if (!connect.area)
 			{
 				CONSOLE_ECHO("ERROR: Corrupt navigation data. Cannot connect Navigation Areas.\n");
 				error = NAV_CORRUPT_DATA;
@@ -633,10 +634,10 @@ NavErrorType CNavArea::PostLoad()
 		}
 	}
 
-	// (Loner-Strike: whatever named an area or a hiding spot the file doesn't have is dropped here, not left pointing at
-	// nothing - a crafted or broken .nav from a downloaded map, an area id changed, had every link to it null, and the first
+	// (Loner-Strike: whatever named an area or a hiding spot the file doesn't have - or id 0 for a link - is dropped here, not
+	// left pointing at nothing - a crafted or broken .nav from a downloaded map, an area id changed, had every link to it null, and the first
 	// path through one crashed the server; the stock loader only said so and went on)
-	if (error != NAV_OK)
+	// (unconditionally: whatever resolved to nothing goes, whether or not an error was said above)
 	{
 		for (int d = 0; d < NUM_DIRECTIONS; d++)
 			m_connect[d].remove_if([](const NavConnect &c) { return c.area == nullptr; });
