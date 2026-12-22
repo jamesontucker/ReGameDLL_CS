@@ -259,6 +259,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_learn_dbg);	// (cs_bot_learn.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_safe);	// (cs_bot_ls_ze.cpp)
 	CVAR_REGISTER(&cv_bot_ls_ze_cover);
+	extern cvar_t cv_bot_ls_ze_zombie_ladder_pass;
+	CVAR_REGISTER(&cv_bot_ls_ze_zombie_ladder_pass);	// (cs_bot_ls_ze.cpp)
 	extern cvar_t cv_bot_ls_ride_ferry_edge;
 	CVAR_REGISTER(&cv_bot_ls_ride_ferry_edge);	// (cs_bot_ls_ride.cpp)
 	extern cvar_t cv_bot_ls_ze_guard;

@@ -131,6 +131,7 @@ static std::vector<ZeSwitch> s_zeSw;
 bool LsZeGuard(int index);
 static float ZeZombieSpeed();
 extern cvar_t cv_bot_ls_ride_ferry_edge;	// (cs_bot_ls_ride.cpp)
+extern cvar_t cv_bot_ls_ze_zombie_ladder_pass;
 bool LsZeOn()
 {
 	return s_zeOn && LsZpOn();
@@ -5712,6 +5713,33 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 // Zombie Escape's humans walk through each other, as ZE servers' semiclip has it: one stopped in a single-file way (a ramp,
 // a beam) held up everyone behind it - ze_dustwood_lb's first ramp, whose lane a human standing beside it blocks, caught the
 // whole pack in most rounds. Two caught inside each other as one turns walk out of each other
+// (zombies on a ladder pass through each other too, and don't wait their turn at its foot; 0 solid, queued)
+cvar_t cv_bot_ls_ze_zombie_ladder_pass = { "bot_ls_ze_zombie_ladder_pass", "1", FCVAR_SERVER, 1.0f, nullptr };
+// (a player by a ladder's foot - within 96 of its bottom, from 120 under it to 80 over: kept a quarter second)
+static bool ZeAtLadderFoot(edict_t *e)
+{
+	static float s_at[MAX_CLIENTS + 1];
+	static bool s_foot[MAX_CLIENTS + 1];
+	int i = ENTINDEX(e);
+	if (i < 1 || i > MAX_CLIENTS)
+		return false;
+	float now = gpGlobals->time;
+	if (now >= s_at[i] && now - s_at[i] < 0.25f)
+		return s_foot[i];
+	s_at[i] = now;
+	s_foot[i] = false;
+	for (CNavLadder *L : TheNavLadderList)
+	{
+		float dz = e->v.origin.z - L->m_bottom.z;
+		if (dz > -120.0f && dz < 80.0f && (e->v.origin - L->m_bottom).Make2D().IsLengthLessThan(96.0f))
+		{
+			s_foot[i] = true;
+			break;
+		}
+	}
+	return s_foot[i];
+}
+
 bool LsZePass(edict_t *pA, edict_t *pB)
 {
 	if (!s_zeOn || cv_bot_ls_ze_pass.value <= 0.0f || !pA || !pB || pA == pB || !(pA->v.flags & FL_CLIENT) || !(pB->v.flags & FL_CLIENT))
@@ -5722,6 +5750,12 @@ bool LsZePass(edict_t *pA, edict_t *pB)
 	// (one above the other stays solid, as the semiclip people play with keeps it: a boost is standing on a teammate's head.
 	// Walked through from above as well, no boost anywhere worked: ze_moon_palace_b3's climbers fell through their bases,
 	// 632 "isn't happening" to none up in three rounds)
+	// (zombies on a ladder, or both at its foot: one under another climbs through, as ZE servers' team semiclip has it -
+	// solid, ze_jurassicpark4's pool had seven wedged at its ladder's foot in the water, one crouched under the others,
+	// none able to get on, for seven minutes of a round)
+	if (sa == LS_ZP_ZOMBIE && sb == LS_ZP_ZOMBIE && cv_bot_ls_ze_zombie_ladder_pass.value > 0.0f
+		&& (pA->v.movetype == MOVETYPE_FLY || pB->v.movetype == MOVETYPE_FLY || (ZeAtLadderFoot(pA) && ZeAtLadderFoot(pB))))
+		return true;
 	if (sa == LS_ZP_HUMAN && sb == LS_ZP_HUMAN)
 		return !(pA->v.absmin.z > pB->v.absmax.z - 8.0f || pB->v.absmin.z > pA->v.absmax.z - 8.0f);
 	return pA->v.absmin.x + 3.0f < pB->v.absmax.x - 3.0f && pA->v.absmax.x - 3.0f > pB->v.absmin.x + 3.0f
@@ -6072,7 +6106,7 @@ void LsZeBeamDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sho
 // that's waited a while shoves in; a human within reach comes first
 void CCSBot::LsZeZombieQueue()
 {
-	if (!s_zeOn || cv_bot_ls_ze_ladder_queue.value <= 0.0f || !IsAlive() || IsOnLadder() || !HasPath() || !LsZpZombie())
+	if (!s_zeOn || cv_bot_ls_ze_ladder_queue.value <= 0.0f || cv_bot_ls_ze_zombie_ladder_pass.value > 0.0f || !IsAlive() || IsOnLadder() || !HasPath() || !LsZpZombie())
 		return;
 	int me = entindex();
 	if (me < 1 || me > MAX_CLIENTS)
