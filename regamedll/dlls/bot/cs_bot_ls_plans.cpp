@@ -2,7 +2,8 @@
 *
 *   Loner-Strike: Tactics (maps/<map>.lsp) - plans people make for a map, that the bots carry out
 *   (with none: maps/<map>.<bot_ls_plans_fallback>.lsp when that's set - the app's era playbooks for the top bot styles;
-*   a file of the person's with only /savethrow throws in it plays that book too, with their throws)
+*   a file of the person's with only /savethrow throws in it plays that book too, with their throws. A side at a time:
+*   the person's plans for one side leave the other side the book's, unless their file says "replace both")
 *   (bot_ls_plans_file <name>: maps/<map>.<name>.lsp instead, read only - Career's per-night file)
 *   (the app's Tactics page; docs/notes/Tactics.md). No file, or bot_ls_plans 0: the bots play as
 *   they always did.
@@ -24,6 +25,8 @@
 *   if awp|died=2|kills=1|contact|quiet=50 [at=x,y,z] name=...   (found out - about there - it becomes that plan)
 *   book t|ct order|mix                 (the side's playbook: how its gun rounds go)
 *   book t|ct pistol|won|lost|gun|slump|last [name=...]   (no name: a round of normal play)
+*   replace both|sides                  (the file's plans replace the fallback book on both sides, or - the default -
+*                                        only on the sides it has plans or a book for)
 *   Anything else - another side, a word it doesn't know - is left alone.
 *
 *   ls_plan list | reload | throws | call <t|ct> <odds 0-100> <words> | go <t|ct> | forget <t|ct>
@@ -43,7 +46,7 @@
 
 cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", FCVAR_SERVER, 0.0f, nullptr };
 // a map with no maps/<map>.lsp of its own plays maps/<map>.<this>.lsp when it's set and there (the app's era
-// playbooks for the top bot styles: "era"; the person's own Tactics always win)
+// playbooks for the top bot styles: "era"; the person's own Tactics always win, a side at a time: ReadFile)
 cvar_t cv_bot_ls_plans_fallback = { "bot_ls_plans_fallback", "", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
 // (another plan file for this map: maps/<map>.<this>.lsp instead of maps/<map>.lsp, letters, digits and
@@ -1125,6 +1128,89 @@ static bool HasPlans(const std::string &text)
 	return false;
 }
 
+// The line's second word ("" when there's none)
+static std::string SecondWord(const std::string &text, size_t pos, size_t end)
+{
+	size_t s = text.find_first_not_of(" \t\r", pos);
+	if (s == std::string::npos || s >= end)
+		return "";
+	s = text.find_first_of(" \t\r", s);
+	if (s == std::string::npos || s >= end)
+		return "";
+	s = text.find_first_not_of(" \t\r", s);
+	if (s == std::string::npos || s >= end)
+		return "";
+	size_t e = text.find_first_of(" \t\r\n", s);
+	return text.substr(s, (e == std::string::npos || e > end ? end : e) - s);
+}
+
+// A side's bit (1 T, 2 CT) by a plan or book line's side word (a mode's own name for a side too: TeamWord)
+static int SideBit(const std::string &word)
+{
+	int team = TeamWord(word.c_str());
+	return team == TERRORIST ? 1 : team == CT ? 2 : 0;
+}
+
+// The sides a file has plans or a playbook for (bit 1 T, 2 CT: a plan or book line of that side), and whether
+// it says "replace both": then its plans replace the fallback book for both sides, as before 2.0's per-side rule
+static int PlanSides(const std::string &text, bool *both)
+{
+	int sides = 0;
+	*both = false;
+	size_t pos = 0;
+	while (pos < text.size())
+	{
+		size_t nl = text.find('\n', pos);
+		size_t end = nl == std::string::npos ? text.size() : nl;
+		std::string w = FirstWord(text, pos, end);
+		if (w == "plan" || w == "book")
+			sides |= SideBit(SecondWord(text, pos, end));
+		else if (w == "replace")
+			*both = SecondWord(text, pos, end) == "both";
+		pos = end + 1;
+	}
+	return sides;
+}
+
+// The fallback book's lines for some sides only (bit 1 T, 2 CT): each plan of those sides with every line under
+// it (its groups, stops, posts, who, finish, else and if lines: a plan's hand-offs name plans of its own side, so
+// they stay in the book), that side's book lines, and the book's throws (a throw id both have is the person's).
+// Its "lsp" line, the other side's plans and book, and anything else are left out.
+static void BookSides(const std::string &book, int want, std::string *out)
+{
+	int in = 0;		// (the side of the plan the lines belong to; 0: another side's, or none yet)
+	size_t pos = 0;
+	while (pos < book.size())
+	{
+		size_t nl = book.find('\n', pos);
+		size_t end = nl == std::string::npos ? book.size() : nl;
+		std::string w = FirstWord(book, pos, end);
+		bool keep = false;
+		if (w == "plan")
+		{
+			in = SideBit(SecondWord(book, pos, end)) & want;
+			keep = in != 0;
+		}
+		else if (w == "group" || w == "stop" || w == "post" || w == "who" || w == "finish" || w == "else" || w == "if")
+			keep = in != 0;
+		else if (w == "book")
+			keep = (SideBit(SecondWord(book, pos, end)) & want) != 0;
+		else if (w == "throw")
+			keep = true;
+		if (keep)
+		{
+			out->append(book, pos, end - pos);
+			*out += "\n";
+		}
+		pos = end + 1;
+	}
+}
+
+// Where each side's plans come from now (ReadFile; for the log and ls_plan list): "own", "book", "file" (another
+// plan file: bot_ls_plans_file), "" none
+static std::string s_from[2];
+static std::string s_fromBook;
+
 // The map's own file, maps/<map>.lsp: the person's (the app's Tactics page; /savethrow and /delthrow write it)
 bool P::ReadOwn(std::string *out)
 {
@@ -1133,21 +1219,39 @@ bool P::ReadOwn(std::string *out)
 	return LoadText(rel, out);
 }
 
-// The plans in play: bot_ls_plans_file's, else the map's own file, else the fallback book. A file of the
-// person's with no plans in it - only throws saved with /savethrow - doesn't turn the book off: its throws
-// are played with the book's plans (the book's lines after them; a throw id both have is the person's)
+// The plans in play: bot_ls_plans_file's, else the map's own file, else the fallback book, a side at a time.
+// The person's own file has plans for a side (a plan or book line of it): that side plays only theirs, and the
+// other side plays the fallback book's (its plans, their hand-offs and its book lines, never mixed with the
+// person's within a side). A file that says "replace both" plays only itself on both sides once it has plans
+// (before 2.0's per-side rule, every file did). A file of the person's with no plans in it - only throws saved
+// with /savethrow - doesn't turn the book off: its throws are played with the book's plans (the book's lines
+// after them; a throw id both have is the person's)
 bool P::ReadFile(std::string *out)
 {
 	char rel[128], other[40];
+	s_from[0] = s_from[1] = "";
+	s_fromBook = "";
 	OtherFile(other, sizeof(other));
 	if (other[0])
 	{
 		Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), other);
-		return LoadText(rel, out);
+		bool there = LoadText(rel, out);
+		if (there)
+			s_from[0] = s_from[1] = "file";
+		return there;
 	}
 	bool own = ReadOwn(out);
-	if (own && HasPlans(*out))
-		return true;
+	bool both = false;
+	int ownSides = own ? PlanSides(*out, &both) : 0;
+	bool plans = own && HasPlans(*out);
+	if (plans)
+	{
+		// (a plan line of another mode's side the brain doesn't know counts as no side: the book plays both)
+		for (int k = 0; k < 2; k++)
+			s_from[k] = (both || (ownSides & (1 << k))) ? "own" : "";
+		if (both || ownSides == 3)
+			return true;
+	}
 	const char *fb = cv_bot_ls_plans_fallback.string;
 	std::string book;
 	if (!fb || !fb[0] || Q_strlen(fb) >= 32 || Q_strchr(fb, '/') || Q_strchr(fb, '\\') || Q_strchr(fb, '.'))
@@ -1155,11 +1259,26 @@ bool P::ReadFile(std::string *out)
 	Q_snprintf(rel, sizeof(rel), "maps/%s.%s.lsp", STRING(gpGlobals->mapname), fb);
 	if (!LoadText(rel, &book))
 		return own;
+	s_fromBook = fb;
 	if (!own)
 	{
 		*out = book;
+		s_from[0] = s_from[1] = "book";
 		return true;
 	}
+	if (plans)
+	{
+		// the sides the person has no plans for: the book's, after the person's file
+		int want = 3 & ~ownSides;
+		if (!out->empty() && (*out)[out->size() - 1] != '\n')
+			*out += "\n";
+		BookSides(book, want, out);
+		for (int k = 0; k < 2; k++)
+			if (want & (1 << k))
+				s_from[k] = "book";
+		return true;
+	}
+	s_from[0] = s_from[1] = "book";
 	// (the book's body after the person's throws: its own "lsp" line left out; not a tactics file, not used)
 	size_t pos = 0;
 	while (pos < book.size())
@@ -1680,7 +1799,14 @@ void P::Load()
 	s_hash = h;
 	s_navLoads = g_lsNavLoads;
 	if (there)
+	{
 		Parse(text);
+		// (where each side's plans come from: the person's own file, the fallback book, another plan file)
+		auto from = [](int k) { return s_from[k] == "book" ? UTIL_VarArgs("book(%s)", s_fromBook.c_str()) : s_from[k].empty() ? "none" : s_from[k].c_str(); };
+		std::string t = from(0);
+		Note("file map=%s t=%s ct=%s", s_map, t.c_str(), from(1));
+		CONSOLE_ECHO("Loner-Strike: tactics for %s: T plays %s, CT plays %s.\n", s_map, t.c_str(), from(1));
+	}
 	else
 	{
 		s_plans.clear();
@@ -6981,6 +7107,8 @@ void Bot_LsPlanCommand()
 		for (int k = 0; k < 2 && !s_plans.empty(); k++)
 			if (const char *why = P::WhyNot(P::TeamOf(k)))
 				CONSOLE_ECHO("%s can't use plans now: %s\n", P::TeamName(P::TeamOf(k)), why);
+		CONSOLE_ECHO("Plans from: T %s, CT %s\n", s_from[0].empty() ? "none" : s_from[0] == "book" ? s_fromBook.c_str() : s_from[0].c_str(),
+			s_from[1].empty() ? "none" : s_from[1] == "book" ? s_fromBook.c_str() : s_from[1].c_str());
 		CONSOLE_ECHO("%d plans. Now: T %s, CT %s\n", (int)s_plans.size(), s_side[0].on ? s_side[0].plan.name.c_str() : "none", s_side[1].on ? s_side[1].plan.name.c_str() : "none");
 		return;
 	}
