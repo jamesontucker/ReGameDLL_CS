@@ -1818,6 +1818,11 @@ private:
 	float m_lsEmptyTagAt = 0.0f;					// out of bullets: when it next looks for a teammate to stay behind
 	int m_lsEmptyRound = -1;
 	bool m_lsEmptyBold = false;						// this round, out of bullets, it keeps on with the knife
+	bool m_lsEmptyStalker = false;					// this round, out of bullets, it creeps up on someone unaware for the knife
+	float m_lsEmptyStayFrom = 0.0f;					// out of bullets: when it first stayed by a teammate this round
+	float m_lsEmptyStayCap = 8.0f;					// and how long it stays by them before it goes on its own
+	void LsEmptyRoll();								// the round's out-of-bullets choices (once a round)
+	float LsEmptyEngageRange(CBasePlayer *pEnemy);	// out of bullets: how close someone must be for a knife fight
 	EntityHandle<CBaseEntity> m_lsSwapBox;		// the gun it's walking over to swap for
 	EntityHandle<CBaseEntity> m_lsSwapLast[4];	// the last few it went for (one try each)
 	float m_lsSwapLastAt[4] = {};

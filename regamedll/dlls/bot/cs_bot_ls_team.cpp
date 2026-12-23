@@ -364,11 +364,57 @@ void CCSBot::LsThreatTick()
 
 // Out of bullets, how likely it still goes in with the knife: a knifer often, a rusher or a bold
 // newer player now and then, nearly never a good careful one
+// (anyone a little: people don't all wait out a round with a knife; more the bolder, less the better)
 static float LsEmptyDare(const CCSBot *me)
 {
 	int style = me->LsStyle();
-	float base = style == LS_STYLE_KNIFER ? 0.5f : style == LS_STYLE_RUSHER ? 0.25f : 0.04f + 0.1f * me->LsAggro();
-	return base * (1.2f - me->LsSkill());
+	float floor = 0.15f + 0.3f * me->LsAggro();
+	float base = style == LS_STYLE_KNIFER ? 0.5f : style == LS_STYLE_RUSHER ? Q_max(0.3f, floor) : floor;
+	return base * (1.1f - 0.4f * me->LsSkill());
+}
+
+// The round's out-of-bullets choices, rolled once a round, each bot its own: whether it goes on with
+// the knife, whether it creeps up on someone with his back to it (the sneaky ones mostly, the good
+// ones often), and how long it waits by a teammate before going on (6-10 s)
+void CCSBot::LsEmptyRoll()
+{
+	int round = LsRoundSerial();
+	if (m_lsEmptyRound == round)
+		return;
+	m_lsEmptyRound = round;
+	m_lsEmptyBold = RANDOM_FLOAT(0.0f, 1.0f) < Q_min(1.0f, 2.0f * LsEmptyDare(this));
+	int style = LsStyle();
+	bool sneaky = style == LS_STYLE_LURKER || style == LS_STYLE_NINJA || style == LS_STYLE_KNIFER;
+	float stalk = sneaky ? 0.85f : Q_min(0.75f, 0.1f + 0.5f * LsSkill() + 0.15f * LsAggro());
+	m_lsEmptyStalker = RANDOM_FLOAT(0.0f, 1.0f) < stalk;
+	m_lsEmptyStayFrom = 0.0f;
+	m_lsEmptyStayCap = RANDOM_FLOAT(6.0f, 10.0f);
+}
+
+// Out of bullets, how close someone must be before it fights them with the knife rather than gets out
+// of their sight: right on top of it (250); one reloading, closer than he'd like - the bolder from
+// further; one with his back to it who hasn't hurt it lately, for a stalker (it walks up behind him -
+// the attack state's knife sneak)
+float CCSBot::LsEmptyEngageRange(CBasePlayer *pEnemy)
+{
+	float range = 250.0f;
+	if (!pEnemy || !pEnemy->IsAlive())
+		return range;
+	LsEmptyRoll();
+
+	CBasePlayerItem *pItem = pEnemy->m_pActiveItem;
+	if (pItem && pItem->IsWeapon() && static_cast<CBasePlayerWeapon *>(pItem)->m_fInReload)
+		range = Q_max(range, 250.0f + 450.0f * LsAggro() * (0.6f + 0.4f * LsSkill()));
+
+	if (m_lsEmptyStalker && !IsPlayerFacingMe(pEnemy) && !(GetAttacker() == pEnemy && GetTimeSinceAttacked() < 4.0f))
+	{
+		float yaw = pEnemy->pev->v_angle.y * float(M_PI / 180.0);
+		Vector2D facing(cosf(yaw), sinf(yaw));
+		Vector2D toMe = (pev->origin - pEnemy->pev->origin).Make2D().Normalize();
+		if (DotProduct(facing, toMe) < 0.2f)
+			range = Q_max(range, 550.0f + 200.0f * LsSkill());
+	}
+	return range;
 }
 
 // Team play is bomb and hostage rounds' (the pairs: an entry and his crossfire, held by the way in; the hostage holds and
@@ -891,14 +937,21 @@ void CCSBot::LsTeamTick()
 			while ((pBox = UTIL_FindEntityByClassname(pBox, "weaponbox")))
 			{
 				// (out of bullets: any gun at all, and from further off - with enemies about only one
-				// right there, a dive for it)
-				float reach = !empty ? 450.0f : GetTimeSinceLastSawEnemy() > 1.5f ? 900.0f : 350.0f;
-				if ((pBox->pev->origin - pev->origin).IsLengthGreaterThan(reach))
+				// right there, a dive for it; one it knows is there - where someone fell lately - out
+				// of sight too)
+				float reach = !empty ? 450.0f : GetTimeSinceLastSawEnemy() > 1.5f ? 1500.0f : 350.0f;
+				float boxDist = float((pBox->pev->origin - pev->origin).Length());
+				if (boxDist > reach)
 					continue;
 				bool good = empty;
 				for (const char *g : better)
 					good = good || FStrEq(STRING(pBox->pev->model), g);
-				if (!good || !FVisible(pBox->pev->origin + Vector(0, 0, 8)))
+				if (!good)
+					continue;
+				bool known = (!empty || boxDist <= 900.0f) && FVisible(pBox->pev->origin + Vector(0, 0, 8));
+				if (!known && empty && (LsRecentDeathNear(TERRORIST, pBox->pev->origin, 200.0f, 60.0f) || LsRecentDeathNear(CT, pBox->pev->origin, 200.0f, 60.0f)))
+					known = true;
+				if (!known)
 					continue;
 				// (not out in the spot a teammate just died in, for a better gun - with no bullets
 				// left, yes)
@@ -964,15 +1017,31 @@ void CCSBot::LsTeamTick()
 	// some rushers and bold newer players, keep on with the knife (decided once a round)
 	// (not while there's an enemy about: it stays in the cover it took until they're out of sight
 	// a while - back and forth between the cover and a teammate in a fight otherwise)
+	// (shot at with nothing to shoot back by someone it can't see, or isn't fighting: out of his line
+	// - not standing there; the one in view is the threat check's, cs_bot_update.cpp)
+	if (LsFight() && LsOutOfAmmo() && !LsWeaponModeOn() && !TheCSBots()->IsRoundOver() && !IsAttacking() && LsFree()
+		&& GetTimeSinceAttacked() < 1.0f && now - m_lsCoverPickAt > 2.0f && m_state != &m_plantBombState
+		&& m_state != &m_defuseBombState && !IsEscapingFromBomb() && !m_lsSwapBox.IsValid())
+	{
+		CBasePlayer *pShooter = GetAttacker();
+		if (pShooter && pShooter->IsAlive() && (pShooter->pev->origin - pev->origin).IsLengthGreaterThan(LsEmptyEngageRange(pShooter))
+			&& LsTakeCoverFrom(pShooter->pev->origin, 120.0f, false))
+			LsWhy("out of ammo: out of the line of fire");
+	}
+
+	// (after a plant it does what the bomb asks - a T by it, a CT to the defuse - not this)
 	if (LsFight() && LsTeamGame() && LsOutOfAmmo() && !LsWeaponModeOn() && !TheCSBots()->IsRoundOver() && !IsAttacking() && LsFree()
 		&& !LsOrderActive() && !IsCarryingBomb() && !m_lsSwapBox.IsValid() && m_state == &m_huntState && now >= m_lsEmptyTagAt
 		&& GetTimeSinceLastSawEnemy() > 4.0f && !TheCSBots()->IsBombPlanted())
 	{
 		m_lsEmptyTagAt = now + RANDOM_FLOAT(0.6f, 1.5f);
-		if (m_lsEmptyRound != round)
+		LsEmptyRoll();
+		// (waited by a teammate long enough this round: on with the knife, its own way - a gun off
+		// the floor, a creep up on someone - not a whole round on someone's heels)
+		if (!m_lsEmptyBold && m_lsEmptyStayFrom > 0.0f && now - m_lsEmptyStayFrom > m_lsEmptyStayCap)
 		{
-			m_lsEmptyRound = round;
-			m_lsEmptyBold = RANDOM_FLOAT(0.0f, 1.0f) < Q_min(1.0f, 2.0f * LsEmptyDare(this));
+			m_lsEmptyBold = true;
+			LsWhy("out of ammo: done waiting, on with the knife");
 		}
 		CBasePlayer *pMate = nullptr;
 		float best = 2500.0f;
@@ -984,6 +1053,8 @@ void CCSBot::LsTeamTick()
 				pMate = pPlayer;
 			}
 		});
+		if (!m_lsEmptyBold && pMate && m_lsEmptyStayFrom <= 0.0f)
+			m_lsEmptyStayFrom = now;
 		// (already just behind them: it waits there, not back and forth between them and the hunt)
 		if (!m_lsEmptyBold && pMate && best < 300.0f)
 		{
