@@ -579,6 +579,7 @@ private:
 	bool SkipsTarget(CBaseEntity *pOther) const { return pOther == m_skipTarget && gpGlobals->time < m_skipUntil; }
 	void Notice(CBaseEntity *pOther, bool alert);
 	void StartAttack();
+	float MeleeStartRange() const;	// where a melee one starts its swing (a lunger: further, by its speed)
 	void LandAttack();
 	void StartFlee(const Vector &from);
 	void GoHome();
@@ -674,6 +675,8 @@ private:
 	bool m_animMoving;
 	float m_attackFramerate;	// the swing played to fit the attack rate
 	float m_attackAnimEnd;
+	float m_swingUntil;			// ls_creature swing: held still, facing m_swingSpot, until then
+	Vector m_swingSpot;
 	Vector m_progressPos;		// stuck watch
 	float m_nextProgress;
 	int m_stuckSecs;
@@ -701,6 +704,7 @@ public:
 	void SetTier(int tier);				// 1..3 (0 = 1), on a live one too
 	void SetSpeedScale(float scale);	// times its normal walk and run (0.2..3), until it dies
 	void Resume();						// back to its own behaviour and home, no forced target
+	void Swing(const Vector &spot);		// ls_creature swing: face the spot and play its attack (no damage)
 	void PublishState();				// pev->iuser3 = its state (LsCreatureState), pev->enemy = whom it's after
 	bool Friendly() const { return m_friendly; }
 	bool Enraged() const { return m_enraged; }

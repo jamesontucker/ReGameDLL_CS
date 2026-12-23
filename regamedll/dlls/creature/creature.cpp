@@ -47,7 +47,7 @@ cvar_t ls_creature_budget    = { "ls_creature_budget", "40", 0, 40.0f, nullptr }
 cvar_t ls_creature_debug     = { "ls_creature_debug", "0", 0, 0.0f, nullptr };
 cvar_t ls_creature_last      = { "ls_creature_last", "0", 0, 0.0f, nullptr };		// the last one spawned (entity index), for plugins
 cvar_t ls_creature_alive     = { "ls_creature_alive", "0", 0, 0.0f, nullptr };		// how many are alive (all providers)
-cvar_t ls_creature_ver       = { "ls_creature_ver", "5", 0, 5.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack; 4: hates class:, ls_creature class; 5: fliers (movement = fly), projectiles, ls_creature info
+cvar_t ls_creature_ver       = { "ls_creature_ver", "6", 0, 6.0f, nullptr };	// 2: state in iuser3, target in enemy; behave default, speed, tier; 3: spread key, shockwave attack; 4: hates class:, ls_creature class; 5: fliers (movement = fly), projectiles, ls_creature info; 6: ls_creature swing
 cvar_t ls_creature_reserve   = { "ls_creature_reserve", "40 60", 0, 0.0f, nullptr };	// model and sound slots creatures always leave free
 cvar_t ls_creature_sounds    = { "ls_creature_sounds", "2", 0, 2.0f, nullptr };		// sounds of each kind a type keeps (idle, alert, ...)
 cvar_t ls_creature_skipped   = { "ls_creature_skipped", "", 0, 0.0f, nullptr };		// types left out this map for want of precache room
@@ -2606,6 +2606,10 @@ static bool LsIsHostilePlayer(CBaseEntity *pOther, int hates)
 	if (pPlayer->GetObserverMode() != OBS_NONE || (pPlayer->m_iTeam != TERRORIST && pPlayer->m_iTeam != CT))
 		return false;
 
+	// (downed in Last Stand, or otherwise notarget: not a target - it drops them and never picks them)
+	if (pPlayer->pev->flags & FL_NOTARGET)
+		return false;
+
 	int team = hates & LS_HATES_TEAM_MASK;
 	if (team == 1 && pPlayer->m_iTeam != TERRORIST)
 		return false;
@@ -3179,6 +3183,8 @@ void CLsCreature::Setup()
 	m_animMoving = false;
 	m_attackFramerate = 1.0f;
 	m_attackAnimEnd = 0.0f;
+	m_swingUntil = 0.0f;
+	m_swingSpot = g_vecZero;
 	m_stuckSecs = 0;
 	m_crumbCount = 0;
 	m_crumbNext = 0;
@@ -3751,14 +3757,53 @@ void CLsCreature::UpdateAnimation()
 		return;
 	}
 
-	// the run when the speed is nearer the run's than the walk's, feet matched to the ground
+	// the run when the speed is nearer the run's than the walk's, feet matched to the ground (with
+	// a margin either side of the middle: a speed wobbling about it doesn't flip walk and run)
 	int anim = LSAN_WALK;
-	if (m_hasRun && speed > (m_seqGround[LSAN_WALK] + m_seqGround[LSAN_RUN]) * 0.5f)
-		anim = LSAN_RUN;
+	if (m_hasRun)
+	{
+		float mid = (m_seqGround[LSAN_WALK] + m_seqGround[LSAN_RUN]) * 0.5f;
+		float margin = Q_max(12.0f, (m_seqGround[LSAN_RUN] - m_seqGround[LSAN_WALK]) * 0.15f);
+		bool running = (m_anim == LSAN_RUN);
+		if (speed > (running ? mid - margin : mid + margin))
+			anim = LSAN_RUN;
+	}
 
+	bool changed = (anim != m_anim);
 	SetAnim(anim);
 	float ground = m_seqGround[anim];
-	pev->framerate = (ground > 1.0f) ? clamp(speed / ground, 0.3f, 4.0f) : 1.0f;
+	float want = (ground > 1.0f) ? clamp(speed / ground, 0.3f, 4.0f) : 1.0f;
+	// (the playback rate eases toward the measured speed: a jittery speed doesn't stutter the feet)
+	float rate = (changed || pev->framerate <= 0.0f) ? want : pev->framerate + (want - pev->framerate) * 0.35f;
+	pev->framerate = clamp(rate, 0.3f, 4.0f);
+}
+
+// Swing at a spot (ls_creature swing): a mode doing the damage itself (Last Stand's gate) has it
+// face the spot and play its attack, held still for the swing; one after someone in reach, mid-swing,
+// flinching or dead ignores it
+void CLsCreature::Swing(const Vector &spot)
+{
+	const LsCreatureType *t = GetType();
+	float now = gpGlobals->time;
+	if (!t || !m_improv || m_mode == MODE_DEAD || m_mode == MODE_ATTACK || m_attackStart > 0.0f || t->fly
+		|| now < m_flinchUntil || now < m_swingUntil)
+		return;
+
+	m_swingSpot = spot;
+	m_improv->Stop();
+	pev->velocity.x = pev->velocity.y = 0.0f;
+	m_improv->FaceTo(spot);
+
+	SetAnim(LSAN_ATTACK, true);
+	float duration = GetSequenceDuration();
+	float rate = (t->attackRate > 0.0f) ? t->attackRate : 1.0f;
+	float period = 1.0f / (rate * m_animScale);
+	m_attackFramerate = (duration > 0.0f) ? clamp(duration / period, m_animScale, 3.0f) : m_animScale;
+	m_attackAnimEnd = now + ((duration > 0.0f) ? duration / m_attackFramerate : period);
+	m_attackAnimEnd = Q_min(m_attackAnimEnd, now + 1.5f);
+	m_swingUntil = m_attackAnimEnd;
+	pev->framerate = m_attackFramerate;
+	PlaySound(LSS_ATTACK);
 }
 
 void CLsCreature::SetTarget(CBaseEntity *pTarget)
@@ -5004,7 +5049,7 @@ void CLsCreature::UpdateChase()
 	float dz = Q_fabs(pTarget->pev->origin.z - pev->origin.z);
 	bool seenNow = sinceSeen < 0.4f;
 
-	if (t->attack == LSA_MELEE && dist <= t->attackRange && dz < 56.0f && seenNow)
+	if (t->attack == LSA_MELEE && dist <= MeleeStartRange() && dz < 56.0f && seenNow)
 	{
 		m_mode = MODE_ATTACK;
 		return;
@@ -5127,6 +5172,24 @@ void CLsCreature::UpdateChase()
 	}
 }
 
+// A small biter on the ground (the runner, the crabs, a snark) lunges: it starts its bite a stride
+// out while still coming - by its speed over the wind-up - and keeps closing through it, so the bite
+// lands as it reaches them instead of after it ran into their legs and stopped
+static bool LsLunges(const LsCreatureType *t)
+{
+	return t && t->attack == LSA_MELEE && t->moves && !t->fly && t->hullMax.z <= 40.0f;
+}
+
+float CLsCreature::MeleeStartRange() const
+{
+	const LsCreatureType *t = GetType();
+	if (!LsLunges(t))
+		return t->attackRange;
+
+	float closing = m_improv->GetActualVelocity().Make2D().Length();
+	return t->attackRange + clamp(closing * t->attackDelay, 0.0f, 64.0f);
+}
+
 void CLsCreature::StartAttack()
 {
 	const LsCreatureType *t = GetType();
@@ -5134,8 +5197,8 @@ void CLsCreature::StartAttack()
 	m_attackLanded = false;
 
 	// (planted for the swing from its first frame, not sliding into it; a flier's swoop goes on, and
-	// its mover eases it to a hover for a volley)
-	if (t->moves && !t->fly)
+	// its mover eases it to a hover for a volley; a lunger keeps coming)
+	if (t->moves && !t->fly && !LsLunges(t))
 	{
 		m_improv->Stop();
 		pev->velocity.x = pev->velocity.y = 0.0f;
@@ -5403,11 +5466,19 @@ void CLsCreature::UpdateAttack()
 	// it stands for the swing (no sliding at them mid-swing); between swings a melee one keeps
 	// close, and a target stepping well out of reach mid-swing breaks it off
 	float reachNow = Dist2D(pTarget);
+	bool lunge = LsLunges(t);
 	if (m_attackStart > 0.0f)
 	{
-		m_improv->Stop();
+		// (a lunger closes in through its wind-up, to touching)
+		if (lunge && !m_attackLanded && reachNow > 44.0f)
+		{
+			m_improv->Run();
+			m_improv->MoveTo(pTarget->pev->origin);
+		}
+		else
+			m_improv->Stop();
 		// (a blast once begun goes off wherever they went: stepping out of it is the dodge)
-		if (t->attack == LSA_MELEE && !m_attackLanded && reachNow > t->attackRange * 1.6f)
+		if (t->attack == LSA_MELEE && !m_attackLanded && reachNow > t->attackRange * 1.6f + (lunge ? 64.0f : 0.0f))
 		{
 			m_attackStart = 0.0f;
 			m_attackAnimEnd = 0.0f;
@@ -5429,7 +5500,7 @@ void CLsCreature::UpdateAttack()
 		float dist = Dist2D(pTarget);
 		bool seenNow = now - m_targetSeenAt < 0.4f;
 		float dz = Q_fabs(pTarget->pev->origin.z - pev->origin.z);
-		bool inReach = (t->attack == LSA_MELEE) ? (dist <= t->attackRange && dz < 56.0f)
+		bool inReach = (t->attack == LSA_MELEE) ? (dist <= MeleeStartRange() && dz < 56.0f)
 			: (t->attack == LSA_SHOCKWAVE) ? (dist <= t->attackRange * 1.25f && dz < t->blastRadius * 0.4f)
 			: (dist <= t->attackRange);
 
@@ -5598,6 +5669,20 @@ void CLsCreature::CreatureThinkBody()
 		m_improv->Stop();
 		UpdateAnimation();
 		return;
+	}
+
+	// (a swing at a gate - ls_creature swing - holds it still, facing it, while it plays; anyone
+	// in reach meanwhile ends it)
+	if (now < m_swingUntil)
+	{
+		if (m_mode != MODE_ATTACK)
+		{
+			m_improv->Stop();
+			m_improv->FaceTo(m_swingSpot);
+			UpdateAnimation();
+			return;
+		}
+		m_swingUntil = 0.0f;
 	}
 
 	if (t->fly)
@@ -6013,6 +6098,22 @@ void LsCreature_f()
 		return;
 	}
 
+	if (!Q_stricmp(cmd, "swing"))
+	{
+		// swing <ent|all|type> <x y z>: face the spot and play its attack (the mode does any damage)
+		if (CMD_ARGC() < 6)
+		{
+			CONSOLE_ECHO("usage: ls_creature swing <entity|all|type> <x y z>\n");
+			return;
+		}
+		Vector spot(Q_atof(CMD_ARGV(3)), Q_atof(CMD_ARGV(4)), Q_atof(CMD_ARGV(5)));
+		LsForEachMatching(CMD_ARGV(2), [&](ILsCreature *c) {
+			if (!Q_strcmp(c->Provider(), "ls") && c->Entity())
+				static_cast<CLsCreature *>(c->Entity())->Swing(spot);
+		});
+		return;
+	}
+
 	if (!Q_stricmp(cmd, "speed") || !Q_stricmp(cmd, "tier"))
 	{
 		// speed <ent|all|type> <0.2..3>: times its normal walk and run until it dies;
@@ -6195,6 +6296,7 @@ void LsCreature_f()
 	CONSOLE_ECHO("ls_creature spawn <type> <x> <y> <z> [yaw] [key=value ...]\n"
 		"ls_creature kill|remove <entity|all|type>\n"
 		"ls_creature target <entity|all|type> <entity index|0>\n"
+		"ls_creature swing <entity|all|type> <x y z>   (face it and play the attack; no damage)\n"
 		"ls_creature behave <entity|all|type> <idle|wander|patrol|guard|chase|flee> [x y z]\n"
 		"ls_creature adopt <classname> [type]\n"
 		"ls_creature class <player index> [class name]\n"
