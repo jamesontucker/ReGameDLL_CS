@@ -1505,6 +1505,16 @@ static void PlanRead(P::Plan &p)
 	}
 }
 
+// A side's plans read so far (the cap is a side's: the person's T plans and the book's CT ones together can be more
+// than one file's 128)
+static int Plans(int team)
+{
+	int n = 0;
+	for (const P::Plan &p : s_plans)
+		n += p.team == team;
+	return n;
+}
+
 void P::Parse(const std::string &text)
 {
 	s_plans.clear();
@@ -1573,7 +1583,7 @@ void P::Parse(const std::string &text)
 			other = !team && w.size() > 1;
 			if (other)
 				continue;
-			if (!team || name.empty() || (int)s_plans.size() >= MAX_PLANS || Find(team, name))
+			if (!team || name.empty() || Plans(team) >= MAX_PLANS || Find(team, name))
 				ok = false;
 			else
 			{
