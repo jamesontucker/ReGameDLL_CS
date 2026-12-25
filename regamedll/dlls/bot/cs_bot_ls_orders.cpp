@@ -61,17 +61,17 @@
 #include <vector>
 #include <algorithm>
 
-cvar_t cv_bot_ls_conga      = { "bot_ls_conga", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_exact_aim  = { "bot_ls_exact_aim", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_weaponlock = { "bot_ls_weaponlock", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_stunts     = { "bot_ls_stunts", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_face       = { "bot_ls_face", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_boost      = { "bot_ls_boost", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_duel       = { "bot_ls_duel", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_sprint     = { "bot_ls_sprint", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_shadow     = { "bot_ls_shadow", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_hidespot   = { "bot_ls_hidespot", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_seek       = { "bot_ls_seek", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_conga      = { "bot_ls_conga", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_exact_aim  = { "bot_ls_exact_aim", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_weaponlock = { "bot_ls_weaponlock", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_stunts     = { "bot_ls_stunts", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_face       = { "bot_ls_face", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_boost      = { "bot_ls_boost", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_duel       = { "bot_ls_duel", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_sprint     = { "bot_ls_sprint", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_shadow     = { "bot_ls_shadow", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_hidespot   = { "bot_ls_hidespot", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_seek       = { "bot_ls_seek", "1", 0, 0.0f, nullptr };
 cvar_t cv_ls_bot_ev         = { "ls_bot_ev", "", 0, 0.0f, nullptr };
 
 enum LsStuntMode

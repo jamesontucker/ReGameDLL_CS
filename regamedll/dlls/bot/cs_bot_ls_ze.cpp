@@ -39,41 +39,41 @@ bool LsNavStroll(class CNavArea *A, class CNavArea *B);	// (cs_bot_ls_deathrun.c
 // What the brain read of the map's end, for gm_ze: 1 the end spares somewhere on the nav (the escape), 0 it
 // kills everywhere the nav goes - a map made for a server plugin that rescues the humans at its end (ze_glacial_facility's
 // missing "copter"); -1 not read yet
-cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_safe = { "bot_ls_ze_safe", "-1", 0, 0.0f, nullptr };
 // the boost queue (bot_ls_ze_boostq): a second base starts beside the first once two wait on it, and a base that has put
 // someone up swaps with the next to come - it climbs, the newcomer holds (0: one base per ledge, staying). Off by default: not
 // shown to help - ze_moon_palace_b3 escaped 1 in 3 with it, 2 in 3 without (39 climbs against 68), ze_safe_base4 0 in 3 both ways
-cvar_t cv_bot_ls_ze_boostq = { "bot_ls_ze_boostq", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_boostq = { "bot_ls_ze_boostq", "0", 0, 0.0f, nullptr };
 // boosts over a thin wall (a fence, a parapet: 64 to 132 high, nothing to stand on at its top) - the base by the wall, a teammate
 // off its head over and down the far side (0: only ledges are boosted onto)
 // Off by default: no map needs it yet - ze_nuke_v1's wall, the one it was made for, has a player clip over it to the sky (refused,
 // rightly, as "something above the wall"); bot_ls_trace 2 lists what it tries
-cvar_t cv_bot_ls_ze_wallboost = { "bot_ls_ze_wallboost", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_wallboost = { "bot_ls_ze_wallboost", "0", 0, 0.0f, nullptr };
 // the escape's jobs given out as people do: when its button is due, the one nearest it (not in a fight at knife range) goes and
 // presses it, the others cover; once it's called, everyone who can make it gets on. Neither drops the job for a zombie further
 // off than a knife's reach - no ducking into cover, no turning to one running up (0: the old way, each fights where it is).
 // Off by default: on, ze_dustwood_lb's heli was called more often (3 rounds in 4, 1 off) but the escapes came out worse - 14 in
 // 28 rounds on dustwood, jurassicpark4 and armyescape with it, 18 in 28 without (the last 12 each, with the presser never taken
 // from the water: 7 against 9)
-cvar_t cv_bot_ls_ze_commit = { "bot_ls_ze_commit", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_ze_shut = { "bot_ls_ze_shut", "1", FCVAR_SERVER, 1.0f, nullptr };	// the way shut behind the humans (a door closed, a bridge blown)
-cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", FCVAR_SERVER, 1.0f, nullptr };	// humans walk through each other
-cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "2", FCVAR_SERVER, 2.0f, nullptr };	// (1 the back of the pack holds 3-5 s; 2 the rear guard, by the speeds; 0 off)
+cvar_t cv_bot_ls_ze_commit = { "bot_ls_ze_commit", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_shut = { "bot_ls_ze_shut", "1", 0, 1.0f, nullptr };	// the way shut behind the humans (a door closed, a bridge blown)
+cvar_t cv_bot_ls_ze_pass = { "bot_ls_ze_pass", "1", 0, 1.0f, nullptr };	// humans walk through each other
+cvar_t cv_bot_ls_ze_cover = { "bot_ls_ze_cover", "2", 0, 2.0f, nullptr };	// (1 the back of the pack holds 3-5 s; 2 the rear guard, by the speeds; 0 off)
 // (tests: newer ZE moves switched off, by bit - 1 zombies' step jumps, 2 the tuck on jumps over 40, 4 giving up a
 // boost, 8 the dear boost (2500, else 600), 16 no crouch before a jump up, 32 the deep-water rule for climbs out of water
 // (else any water), 64 humans' step jumps, 128 ledges climbed alone in steps kept as boosts, 256 a path with no way to its goal ending at the goal (past the mesh's nearest point), 1024 straight links up past a step's own area kept, 2048 low gaps not marked crouch, 4096 no cap on a round's pack waiting, 8192 no rush back once the escape ride's button is pressed, 16384 the old standing jump onto a base, 32768 breakables across the path only seen by the path's line, 65536 the escape ride's press by the old lone-waiter rule, 131072 level links a human gets stuck on not shared as bad, 262144 no walking closer to a barricade out of sight, 524288 boost climbers' give-up clock runs while queued, 1048576 a breakable wider than tall never a gate, 2097152 no escape press for two waiting a minute, 4194304 big barricades left while fighting, 8388608 no looking round for a barricade's brush from inside its box, 16777216 floors that break when run on not crouched across, 33554432 a breakable the way runs on can be a gate, 67108864 barricades shot whatever fragile floor lies behind, 134217728 barricades by a fragile floor shot on the move, 268435456 no clip check for a human standing still on its path, 536870912 a teleport link stood at never taken out, 1073741824 a drop stood at never taken out)
-cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_off = { "bot_ls_ze_off", "0", 0, 0.0f, nullptr };
 int LsZeOff() { return int(cv_bot_ls_ze_off.value); }	// the back of the pack covers the rest (LsZeCover)
 // (tests, off by default: a lower step beside a too-high rise first, crouching through low gaps, the running jump onto a boost's base - not shown to help)
-cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ze_steps = { "bot_ls_ze_steps", "0", 0, 0.0f, nullptr };
 // (what a path pays to go over a floor that breaks at a touch or a hit - the long way round if there is one; 0 off)
-cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "20000", FCVAR_SERVER, 20000.0f, nullptr };
+cvar_t cv_bot_ls_ze_fragile_cost = { "bot_ls_ze_fragile_cost", "20000", 0, 20000.0f, nullptr };
 // (humans queue at a ladder someone's on, guns back the way they came; 0 off)
 // (along the middle of a beam the nav marks precise; 0 off)
-cvar_t cv_bot_ls_ze_beam = { "bot_ls_ze_beam", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_ze_beam = { "bot_ls_ze_beam", "1", 0, 1.0f, nullptr };
 // (keeps a body off a deadly hurt that's always on - an electric fence - by its move, not only its path; 0 off)
-cvar_t cv_bot_ls_ze_fence = { "bot_ls_ze_fence", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t cv_bot_ls_ze_ladder_queue = { "bot_ls_ze_ladder_queue", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_ze_fence = { "bot_ls_ze_fence", "1", 0, 1.0f, nullptr };
+cvar_t cv_bot_ls_ze_ladder_queue = { "bot_ls_ze_ladder_queue", "1", 0, 1.0f, nullptr };
 static bool LsZeSteps() { return cv_bot_ls_ze_steps.value > 0.0f; }
 
 static bool s_zeOn = false;
@@ -1080,7 +1080,7 @@ static bool ZeGateLinkShut(const CNavArea *from, const CNavArea *to)
 // A nav ladder its generation got no height for (its top at its bottom - a breakable stood across it, ze_mario_tower_lg's
 // "ladder_mario_001" in front of the way up from its west teleports' landing): its func_ladder's height again, bottom to
 // the floor at its foot. Without it the way through those teleports never climbed and the bridge was the only way
-cvar_t cv_bot_ls_ze_ladder_mend = { "bot_ls_ze_ladder_mend", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_ze_ladder_mend = { "bot_ls_ze_ladder_mend", "1", 0, 1.0f, nullptr };
 static void ZeLadderMend()
 {
 	if (cv_bot_ls_ze_ladder_mend.value <= 0.0f)
@@ -1113,10 +1113,10 @@ static void ZeLadderMend()
 struct ZeClipLink { unsigned int from, to; };
 static std::vector<ZeClipLink> s_zeClipDear;
 static int s_zeClipDearFor = -1;
-cvar_t cv_bot_ls_ze_ride_alone = { "bot_ls_ze_ride_alone", "1", FCVAR_SERVER, 1.0f, nullptr };	// (the escape ride's start pressed by whoever's there when nobody else is near; 0 off)
-cvar_t cv_bot_ls_ze_end_step = { "bot_ls_ze_end_step", "1", FCVAR_SERVER, 1.0f, nullptr };	// (off an arrived ride straight into the end's trigger; 0 off)
-cvar_t cv_bot_ls_ze_gap_cost = { "bot_ls_ze_gap_cost", "1", FCVAR_SERVER, 1.0f, nullptr };	// (gap jumps dearer than walks; 0 off)
-cvar_t cv_bot_ls_ze_clip_cost = { "bot_ls_ze_clip_cost", "0", FCVAR_SERVER, 0.0f, nullptr };	// (off: 780 links on ze_blackmesa_cave, most of them good - round 46)
+cvar_t cv_bot_ls_ze_ride_alone = { "bot_ls_ze_ride_alone", "1", 0, 1.0f, nullptr };	// (the escape ride's start pressed by whoever's there when nobody else is near; 0 off)
+cvar_t cv_bot_ls_ze_end_step = { "bot_ls_ze_end_step", "1", 0, 1.0f, nullptr };	// (off an arrived ride straight into the end's trigger; 0 off)
+cvar_t cv_bot_ls_ze_gap_cost = { "bot_ls_ze_gap_cost", "1", 0, 1.0f, nullptr };	// (gap jumps dearer than walks; 0 off)
+cvar_t cv_bot_ls_ze_clip_cost = { "bot_ls_ze_clip_cost", "0", 0, 0.0f, nullptr };	// (off: 780 links on ze_blackmesa_cave, most of them good - round 46)
 static void ZeClipDearRead()
 {
 	s_zeClipDear.clear();
@@ -1565,7 +1565,7 @@ static CBasePlayer *ZeFocus()
 // Prints how far it got and the reached spot nearest the given point: what the nav learner missed, or a map no
 // player gets through either
 static bool s_floodBoost = false;	// (a teammate's boost - onto one crouched (92 up) or standing (128 up): tests, and learning with bot_ls_nav_boost)
-cvar_t cv_bot_ls_nav_boost = { "bot_ls_nav_boost", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_nav_boost = { "bot_ls_nav_boost", "0", 0, 0.0f, nullptr };
 // (the highest a crouch-jump goes in the flood: 56; Zombie Plague's climbs ask for 61 - a jump's 45 and the 18 a tuck lifts the
 // feet make 63 for a player)
 float g_lsBodyFloodJumpUp = 56.0f;
@@ -2658,7 +2658,7 @@ static bool ZeOverFragile(const CNavArea *area)
 // in already - ze_jurassicpark4's pool, whose one way out is a ladder, took the whole horde, each queued at its foot
 // (6700 s of zombie time a 15-minute run). Dearer the more are in there, so the others take the other ways when the
 // map has them; with none they still go (bot_ls_ze_crowd_cost a zombie past the first two; 0 off)
-cvar_t cv_bot_ls_ze_crowd_cost = { "bot_ls_ze_crowd_cost", "700", FCVAR_SERVER, 700.0f, nullptr };
+cvar_t cv_bot_ls_ze_crowd_cost = { "bot_ls_ze_crowd_cost", "700", 0, 700.0f, nullptr };
 static std::map<unsigned int, int> s_zeZombiesIn;
 static float s_zeZombiesAt = -1.0f;
 // (and the ones queued at a ladder's foot, counted on the area its top leads into: LsZeZombieQueue)
@@ -2696,7 +2696,7 @@ static float ZeCrowdCost(CCSBot *bot, const CNavArea *area)
 // A pit: a floor that, walked from, never gets back up where the drop into it came from - its ways out are ladders
 // (ze_jurassicpark4's pool: a dozen drops in, one ladder out). For a zombie a drop into one costs what the queue at
 // its ladder does, so the horde takes the way round when there is one (bot_ls_ze_pit_cost; 0 off)
-cvar_t cv_bot_ls_ze_pit_cost = { "bot_ls_ze_pit_cost", "2500", FCVAR_SERVER, 2500.0f, nullptr };
+cvar_t cv_bot_ls_ze_pit_cost = { "bot_ls_ze_pit_cost", "2500", 0, 2500.0f, nullptr };
 static std::map<long long, char> s_zePit;
 static int s_zePitFor = -1;
 static bool ZePit(const CNavArea *area, float fromZ)
@@ -5368,7 +5368,7 @@ static float ZeZombieSpeed()
 // The rear guard (bot_ls_ze_cover 2): a few of the human bots - the team players, the careful and the campers, the better
 // ones - cover for the round, as on a real ZE server some do and most run. Picked once a round from the humans then,
 // about one in five (one at least, four at most); the rest never stop for it
-cvar_t cv_bot_ls_ze_guard = { "bot_ls_ze_guard", "0.2", FCVAR_SERVER, 0.2f, nullptr };
+cvar_t cv_bot_ls_ze_guard = { "bot_ls_ze_guard", "0.2", 0, 0.2f, nullptr };
 static float s_zeGuardFor = -1.0f;
 static bool s_zeGuard[MAX_CLIENTS + 1];
 static void ZeGuardPick()
@@ -5714,7 +5714,7 @@ int CCSBot::LsZePathStep(int index, Vector *point)
 // a beam) held up everyone behind it - ze_dustwood_lb's first ramp, whose lane a human standing beside it blocks, caught the
 // whole pack in most rounds. Two caught inside each other as one turns walk out of each other
 // (zombies on a ladder pass through each other too, and don't wait their turn at its foot; 0 solid, queued)
-cvar_t cv_bot_ls_ze_zombie_ladder_pass = { "bot_ls_ze_zombie_ladder_pass", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_ze_zombie_ladder_pass = { "bot_ls_ze_zombie_ladder_pass", "1", 0, 1.0f, nullptr };
 // (a player by a ladder's foot - within 96 of its bottom, from 120 under it to 80 over: kept a quarter second)
 static bool ZeAtLadderFoot(edict_t *e)
 {
@@ -5913,7 +5913,7 @@ static bool ZeStepDrive(CCSBot *me, float *forward, float *strafe, unsigned shor
 // it's fighting - and up against the face it climbs out by (Half-Life's water jump: a wall at the waist, clear above).
 // Stock bots never press jump in water: a zombie under a human treading water at the surface swam round under it for
 // good, and a human that fell off a pier sank to the bottom (zm_zod_labtest's pool, ze_jurassicpark4's lake)
-cvar_t cv_bot_ls_swim = { "bot_ls_swim", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_swim = { "bot_ls_swim", "1", 0, 1.0f, nullptr };
 void LsSwimDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
 	if (!bot || !bot->IsBot() || !bot->IsAlive() || bot->pev->waterlevel < 2 || cv_bot_ls_swim.value <= 0.0f)

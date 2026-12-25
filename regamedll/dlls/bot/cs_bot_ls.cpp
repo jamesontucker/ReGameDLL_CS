@@ -77,28 +77,28 @@ int g_lsNavLoads = 0;	// navs loaded so far (nav_file.cpp counts them)
 #include <sys/time.h>
 #endif
 
-cvar_t cv_bot_ls_own_memory = { "bot_ls_own_memory", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_routes     = { "bot_ls_routes", "1.0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_lines      = { "bot_ls_lines", "1.0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_pauses     = { "bot_ls_pauses", "1.0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_solo       = { "bot_ls_solo", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_fight      = { "bot_ls_fight", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_match      = { "bot_ls_match", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_trace      = { "bot_ls_trace", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_own_memory = { "bot_ls_own_memory", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_routes     = { "bot_ls_routes", "1.0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_lines      = { "bot_ls_lines", "1.0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_pauses     = { "bot_ls_pauses", "1.0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_solo       = { "bot_ls_solo", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_fight      = { "bot_ls_fight", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_match      = { "bot_ls_match", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_trace      = { "bot_ls_trace", "0", 0, 0.0f, nullptr };
 // a person's orders (gm_botchat): the carrier follows / comes keeping the bomb; a bomb handed to a
 // person is left for them (the giver steps back, nobody fetches it); ls_bot ... force is done
 // mid-fight. Each 0: as before. (gm_botchat reads them too: an old game DLL has none)
-cvar_t cv_bot_ls_carrier_follow = { "bot_ls_carrier_follow", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_gift_hold      = { "bot_ls_gift_hold", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_force_orders   = { "bot_ls_force_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_carrier_follow = { "bot_ls_carrier_follow", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_gift_hold      = { "bot_ls_gift_hold", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_force_orders   = { "bot_ls_force_orders", "1", 0, 0.0f, nullptr };
 // with the bomb down, a T keeps to a person's order and takes new ones (0: dropped, as before)
-cvar_t cv_bot_ls_planted_orders = { "bot_ls_planted_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_planted_orders = { "bot_ls_planted_orders", "1", 0, 0.0f, nullptr };
 // "for <secs>" on follow / goto / hold: up to 300 s (0: the old limits - 60, 45, 30 s)
-cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_long_orders    = { "bot_ls_long_orders", "1", 0, 0.0f, nullptr };
 // the voice chatter by who each bot is (ls_bot chatter, from gm_people): 0 every bot the stock way
-cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_flash_hide = { "bot_ls_flash_hide", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_hide_repath = { "bot_ls_hide_repath", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_chatter_persona = { "bot_ls_chatter_persona", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_flash_hide = { "bot_ls_flash_hide", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_hide_repath = { "bot_ls_hide_repath", "1", 0, 1.0f, nullptr };
 // (each bomb site's real letter from the nav's place names, for plugins: "a x y b x y")
 cvar_t cv_ls_sites          = { "ls_sites", "", 0, 0.0f, nullptr };
 const char LS_PEEK[] = "Loner-Strike: peek";
@@ -142,8 +142,8 @@ extern cvar_t cv_bot_ls_nav_boost;
 extern cvar_t cv_bot_ls_learn_dbg;
 extern cvar_t cv_bot_ls_ride, cv_bot_ls_ride_joy, cv_bot_ls_drive, cv_bot_ls_vcombat;
 // (learning a nav: jump-down links up to this deep - a Zombie Escape map's drop out of the spawn; 0 the stock 200)
-cvar_t cv_bot_ls_fire_log = { "bot_ls_fire_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// (tests: subs.cpp FireTargets)
-cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_fire_log = { "bot_ls_fire_log", "0", 0, 0.0f, nullptr };	// (tests: subs.cpp FireTargets)
+cvar_t cv_bot_ls_nav_drop = { "bot_ls_nav_drop", "0", 0, 0.0f, nullptr };
 float LsNavDrop()
 {
 	return cv_bot_ls_nav_drop.value > DeathDrop ? cv_bot_ls_nav_drop.value : DeathDrop;

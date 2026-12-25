@@ -226,7 +226,8 @@ jobs:
             build-essential \
             libc6-dev libc6-dev-i386 \
             git cmake rsync \
-            g++ gcc
+            g++ gcc \
+            python3-minimal
 
       - name: Configure
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -280,6 +281,11 @@ jobs:
         shell: bash
         # (the signing keys are upstream's own: a fork builds unsigned)
         if: github.event_name != 'pull_request' && github.repository == 'rehlds/ReGameDLL_CS'
+
+      # Loner-Strike: the public settings (FCVAR_SERVER) stay small enough for a rules answer
+      # (A2S_RULES over 4096 bytes goes unanswered on a listed server; tests/rules_size.py)
+      - name: Public settings size
+        run: python3 tests/rules_size.py regamedll
 
       - name: Build and Run unittests
         run: |

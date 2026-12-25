@@ -43,12 +43,12 @@ bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 #include <map>
 
 // (the zombies' climbs: 1 Zombie Plague, 2 Zombie Escape too, 0 off)
-cvar_t cv_bot_ls_zp_climb = { "bot_ls_zp_climb", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_zp_climb = { "bot_ls_zp_climb", "1", 0, 0.0f, nullptr };
 // (zombies run down a human on the run - no flanking, pack or gap waits, sneaking or hidden ways behind one that's
 // moving: 1 in Zombie Escape, 2 in every zombie mode, 0 the old way. Zombie Plague's sims lost rounds with it on)
-cvar_t cv_bot_ls_zp_chase = { "bot_ls_zp_chase", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_zp_chase = { "bot_ls_zp_chase", "1", 0, 1.0f, nullptr };
 // (a zombie throws an infection bomb it has into a bunch of humans; 0 never)
-cvar_t cv_bot_ls_zp_infbomb = { "bot_ls_zp_infbomb", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_zp_infbomb = { "bot_ls_zp_infbomb", "1", 0, 1.0f, nullptr };
 static bool LsZpClimbsOn() { extern bool LsZeOn(); return cv_bot_ls_zp_climb.value >= (LsZeOn() ? 2.0f : 1.0f); }
 static bool s_zpOn = false;
 static int s_zpLast = 0;						// the last human (0 none)
@@ -2880,7 +2880,7 @@ bool CCSBot::LsZpLeapTry(CBasePlayer *pEnemy, const Vector &at, float range)
 // on it from within about 900, trading crouch-walk speed for staying in the push - on the ground only, never by a ledge
 // or a jump, up again within knife reach or about a second after the fire stops (bot_ls_zp_duck: 1 Zombie Escape, 2 every
 // zombie mode, 0 off)
-cvar_t cv_bot_ls_zp_duck = { "bot_ls_zp_duck", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_zp_duck = { "bot_ls_zp_duck", "1", 0, 1.0f, nullptr };
 static float s_zpDuckSeen[MAX_CLIENTS + 1];		// (last under fire or a gun on it, for the duck)
 static bool s_zpDucked[MAX_CLIENTS + 1];
 static float ZpDuckScale()

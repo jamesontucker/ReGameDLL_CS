@@ -31,7 +31,7 @@
 // Loner-Strike tests: bot_ls_learn_dbg "x1 y1 x2 y2" - the learner says why each step out of a node in that box
 // failed (a map whose nav stops short: what stopped it)
 extern cvar_t cv_bot_ls_nav_drop;
-cvar_t cv_bot_ls_learn_dbg = { "bot_ls_learn_dbg", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_learn_dbg = { "bot_ls_learn_dbg", "", 0, 0.0f, nullptr };
 // Loner-Strike: stairs steeper than the learner's straight look takes - badday's finish stairs rise 16 a tread 8 deep, two up
 // for one along, within a step each: the line between two samples 25 apart meets the treads' noses and the slope check reads
 // the risers, so no nav went up them though anyone walks them. Walked here as a player would, a few units at a time, a step

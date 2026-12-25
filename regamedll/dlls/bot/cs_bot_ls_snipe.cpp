@@ -24,24 +24,24 @@
 
 extern cvar_t cv_bot_ls_trace;
 
-cvar_t cv_bot_ls_snipe = { "bot_ls_snipe", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_snipe = { "bot_ls_snipe", "1", 0, 1.0f, nullptr };
 // (the opening hold: a sniper on a long line to where the other side walks and holds in the round's first seconds, there
 // before them - dust2's mid doors; 0 off, 2 one a side every round - for measuring it)
 // (holding an angle scoped: the shot as someone steps into the crosshair; 0 off)
 // (off by default: its shots hit 63%, but with it on the snipers got fewer kills - 3.8 a round against 4.3, T opening
 // holds 0.17 kills against 0.32 - measured 2026-12-09)
-cvar_t cv_bot_ls_snipe_trap = { "bot_ls_snipe_trap", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_snipe_trap = { "bot_ls_snipe_trap", "0", 0, 0.0f, nullptr };
 // (a long way off with only an edge of them showing: no shot yet; 0 the shot goes)
-cvar_t cv_bot_ls_snipe_edge = { "bot_ls_snipe_edge", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_snipe_edge = { "bot_ls_snipe_edge", "1", 0, 1.0f, nullptr };
 // (the CTs' opening hold off the Ts' AWP's line once it's known; 0 stays)
-cvar_t cv_bot_ls_snipe_offangle = { "bot_ls_snipe_offangle", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_snipe_offangle = { "bot_ls_snipe_offangle", "1", 0, 1.0f, nullptr };
+cvar_t cv_bot_ls_snipe_open = { "bot_ls_snipe_open", "1", 0, 1.0f, nullptr };
 // (running across a long way off, about to be out of view - a gap, a doorway: the shot now rather than waiting for them to
 // stop; 0 waits as r13 did - for measuring it)
-cvar_t cv_bot_ls_snipe_gap = { "bot_ls_snipe_gap", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_snipe_gap = { "bot_ls_snipe_gap", "1", 0, 1.0f, nullptr };
 // (a sniper whose view a hit has knocked lets it settle before the shot; 0 shoots through it, as r13. Off by default: in the
 // sniper A/B the view's knock at the shot was 0.5 degrees or less on 143 of 144 shots - it never came into it)
-cvar_t cv_bot_ls_snipe_flinch = { "bot_ls_snipe_flinch", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_snipe_flinch = { "bot_ls_snipe_flinch", "0", 0, 0.0f, nullptr };
 
 namespace
 {

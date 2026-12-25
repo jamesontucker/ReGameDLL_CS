@@ -39,7 +39,7 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_soccer = { "bot_ls_soccer", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_soccer = { "bot_ls_soccer", "1", 0, 1.0f, nullptr };
 
 // ---- the pitch: ball, goals, mascots ----------------------------------------------------------
 

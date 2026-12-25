@@ -500,11 +500,11 @@ void LsSurfCheck_f()
 // On a platform a couple of seconds: walks off toward the nearest ramp below. While it has an
 // enemy it keeps its own aim (it can shoot): the move is turned to match.
 
-cvar_t cv_bot_ls_surf = { "bot_ls_surf", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_surf_land = { "bot_ls_surf_land", "0", FCVAR_SERVER, 0.0f, nullptr };	// landing-aware air control: off (1 to try it - side by side on surf_ski_2 it halved the long runs: judged only at touchdown, it beats the line's own robust air moves)
+cvar_t cv_bot_ls_surf = { "bot_ls_surf", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_surf_land = { "bot_ls_surf_land", "0", 0, 0.0f, nullptr };	// landing-aware air control: off (1 to try it - side by side on surf_ski_2 it halved the long runs: judged only at touchdown, it beats the line's own robust air moves)
 // bot_ls_surf_build 1 (making the lines a map ships with, on a test server): explores four times as long with a bigger share of
 // each frame, then saves maps/<map>.lss whatever's there (a normal server never saves over one)
-cvar_t cv_bot_ls_surf_build = { "bot_ls_surf_build", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_surf_build = { "bot_ls_surf_build", "0", 0, 0.0f, nullptr };
 
 static double NowMs()
 {

@@ -25,10 +25,10 @@
 
 extern bool g_bClientPrintEnable;	// (client.cpp)
 
-cvar_t ls_buy_armor = { "mp_ls_buy_armor", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t ls_he_carry = { "mp_ls_he_carry", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t ls_flash_carry = { "mp_ls_flash_carry", "2", FCVAR_SERVER, 2.0f, nullptr };
-cvar_t ls_smoke_carry = { "mp_ls_smoke_carry", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t ls_buy_armor = { "mp_ls_buy_armor", "1", 0, 1.0f, nullptr };
+cvar_t ls_he_carry = { "mp_ls_he_carry", "1", 0, 1.0f, nullptr };
+cvar_t ls_flash_carry = { "mp_ls_flash_carry", "2", 0, 2.0f, nullptr };
+cvar_t ls_smoke_carry = { "mp_ls_smoke_carry", "1", 0, 1.0f, nullptr };
 
 struct LsCarry
 {

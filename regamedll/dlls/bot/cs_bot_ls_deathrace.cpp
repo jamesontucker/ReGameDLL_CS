@@ -25,7 +25,7 @@
 #include <vector>
 #include <algorithm>
 
-cvar_t cv_bot_ls_deathrace = { "bot_ls_deathrace", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_deathrace = { "bot_ls_deathrace", "0", 0, 0.0f, nullptr };
 
 extern cvar_t cv_bot_ls_trace;
 extern cvar_t cv_bot_ls_drtest3;	// (cs_bot_ls_deathrun.cpp: test bits, 256 the berth's 4 s repath off)

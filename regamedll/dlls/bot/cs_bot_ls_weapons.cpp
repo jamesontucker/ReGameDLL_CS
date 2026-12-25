@@ -33,7 +33,7 @@
 #include "precompiled.h"
 
 cvar_t cv_ls_weapon_ver = { "ls_weapon_ver", "1", 0, 1.0f, nullptr };	// gm_customweapons looks for this
-cvar_t cv_bot_ls_custom_weapons = { "bot_ls_custom_weapons", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_custom_weapons = { "bot_ls_custom_weapons", "1", 0, 1.0f, nullptr };
 
 static LsCustomWeapon s_lsw[LSW_MAX];
 static int s_lswCount = 0;

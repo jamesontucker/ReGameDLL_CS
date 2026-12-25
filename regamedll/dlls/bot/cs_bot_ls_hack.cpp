@@ -22,7 +22,7 @@
 #include "precompiled.h"
 
 // (for testing: "<letters> <level>" gives every bot that kit, "" leaves it to the plugin)
-cvar_t cv_bot_ls_hack_test = { "bot_ls_hack_test", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_hack_test = { "bot_ls_hack_test", "", 0, 0.0f, nullptr };
 
 void CCSBot::LsHackSet(const char *letters, int level)
 {

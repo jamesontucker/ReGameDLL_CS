@@ -413,7 +413,7 @@ bool LsLastStand()
 // pistol), and the ones beside a reloading defender take the creatures coming at it first. Each scales with skill
 // and personality: the newer ones back off late and clumsily, get tunnel vision and reload when the gun's dry.
 // 0: as before (a short step back, a reload in a gap)
-cvar_t cv_bot_ls_lst_defend = { "bot_ls_lst_defend", "7", FCVAR_SERVER, 7.0f, nullptr };
+cvar_t cv_bot_ls_lst_defend = { "bot_ls_lst_defend", "7", 0, 7.0f, nullptr };
 
 static bool LsLstDefend(int bit)
 {

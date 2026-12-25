@@ -18,8 +18,8 @@
 
 extern int g_lsNavLoads;
 
-cvar_t cv_bot_ls_airmove_hop = { "bot_ls_airmove_hop", "0", FCVAR_SERVER, 0.0f, nullptr };	// hopping along: 1 low gravity with air control (scoutzknivez), 2 zombie modes (3 both)
-cvar_t cv_bot_ls_airmove = { "bot_ls_airmove", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_airmove_hop = { "bot_ls_airmove_hop", "0", 0, 0.0f, nullptr };	// hopping along: 1 low gravity with air control (scoutzknivez), 2 zombie modes (3 both)
+cvar_t cv_bot_ls_airmove = { "bot_ls_airmove", "0", 0, 0.0f, nullptr };
 
 bool LsDrDeadlySpot(const Vector &floor);
 bool LsDrHolding(int idx);

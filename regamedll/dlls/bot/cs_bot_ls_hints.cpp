@@ -23,7 +23,7 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_hints = { "bot_ls_hints", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_hints = { "bot_ls_hints", "1", 0, 1.0f, nullptr };
 
 namespace
 {

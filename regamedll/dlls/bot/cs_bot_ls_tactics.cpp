@@ -12,11 +12,11 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_pistol_buy = { "bot_ls_pistol_buy", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t cv_bot_ls_ct_smoke = { "bot_ls_ct_smoke", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t cv_bot_ls_site_memory = { "bot_ls_site_memory", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_pistol_buy = { "bot_ls_pistol_buy", "1", 0, 1.0f, nullptr };
+cvar_t cv_bot_ls_ct_smoke = { "bot_ls_ct_smoke", "1", 0, 1.0f, nullptr };
+cvar_t cv_bot_ls_site_memory = { "bot_ls_site_memory", "1", 0, 1.0f, nullptr };
 // (2: every time one could, whoever it is - tests)
-cvar_t cv_bot_ls_fake_defuse = { "bot_ls_fake_defuse", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_fake_defuse = { "bot_ls_fake_defuse", "1", 0, 1.0f, nullptr };
 
 void LsTacticsRegisterCVars()
 {

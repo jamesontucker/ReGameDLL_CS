@@ -44,14 +44,14 @@
 #include <string>
 #include <algorithm>
 
-cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plans = { "bot_ls_plans", "1", 0, 0.0f, nullptr };
 // a map with no maps/<map>.lsp of its own plays maps/<map>.<this>.lsp when it's set and there (the app's era
 // playbooks for the top bot styles: "era"; the person's own Tactics always win, a side at a time: ReadFile)
-cvar_t cv_bot_ls_plans_fallback = { "bot_ls_plans_fallback", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plans_fallback = { "bot_ls_plans_fallback", "", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_throw_fix = { "bot_ls_throw_fix", "1", 0, 0.0f, nullptr };	// (testing: 0, a saved throw leaves as the bot's hand threw it)
 // (another plan file for this map: maps/<map>.<this>.lsp instead of maps/<map>.lsp, letters, digits and
 // underscores only; empty: the map's own. Career writes a night's two clans' plans there, one file a half)
-cvar_t cv_bot_ls_plans_file = { "bot_ls_plans_file", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plans_file = { "bot_ls_plans_file", "", 0, 0.0f, nullptr };
 // bot friends (gm_tactics): "<odds> <id> <id> ...": the listed bots go along with a person's call at these odds
 // instead of the team's (still never a guarantee; "" for no friends)
 cvar_t cv_bot_ls_plan_friends = { "bot_ls_plan_friends", "", 0, 0.0f, nullptr };
@@ -90,11 +90,11 @@ cvar_t cv_ls_plan_ev = { "ls_plan_ev", "", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_caller = { "bot_ls_caller", "", 0, 0.0f, nullptr };
 // The caller's game sense (LsCallers): his skill, his calling experience (ls_bot caller) and his personality shape the
 // round's call - how much he reads into the other side, how often he repeats himself, his style. 0: r14's calls
-cvar_t cv_bot_ls_caller_read = { "bot_ls_caller_read", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_caller_read = { "bot_ls_caller_read", "1", 0, 0.0f, nullptr };
 // Chemistry (ls_bot chem, Career's rounds played together): mates who know each other swing a trade and go from a
 // meeting a little more together and cover each other's angles a little better; a new face misses a trade, hesitates
 // on a mid-round call and goes along with a person's call a little more often. 0: ignored
-cvar_t cv_bot_ls_chem = { "bot_ls_chem", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_chem = { "bot_ls_chem", "1", 0, 0.0f, nullptr };
 // (testing only - a sim's arms: "<t> <ct>" every caller's read 0-1 / -1 his own, and optionally a style for each,
 // aggressive|careful|creative|balanced; bot_ls_chem_test "<t> <ct>" every bot's chemistry 0-100 / -1 its own)
 cvar_t cv_bot_ls_caller_test = { "bot_ls_caller_test", "", 0, 0.0f, nullptr };
@@ -105,11 +105,11 @@ cvar_t cv_bot_ls_caller_test = { "bot_ls_caller_test", "", 0, 0.0f, nullptr };
 // 39.2%, contra 37.5% against 33.6%; plain play 36.7% and 45.4%. On, a full rotation went at nearly every round's first
 // sight of two Ts - 123 in 120 rounds on mirage - and fakes pulled the setup off its sites; off, the brain's own read of a
 // hit (LsTeamTick: two down by a site, decided by who each CT is) still sends the free ones)
-cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_plan_fallback = { "bot_ls_plan_fallback", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_plan_cthold = { "bot_ls_plan_cthold", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_plan_ctposts = { "bot_ls_plan_ctposts", "1", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_plan_trade = { "bot_ls_plan_trade", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_rotate = { "bot_ls_plan_rotate", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_fallback = { "bot_ls_plan_fallback", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_cthold = { "bot_ls_plan_cthold", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_ctposts = { "bot_ls_plan_ctposts", "1", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_trade = { "bot_ls_plan_trade", "1", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_chem_test = { "bot_ls_chem_test", "", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_you_kind = { "bot_ls_you_kind", "", 0, 0.0f, nullptr };
 // (for plugins: "<serial> <group> <place>" the person's group this round and the place it goes to;

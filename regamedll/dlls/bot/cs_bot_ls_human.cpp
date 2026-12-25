@@ -72,12 +72,12 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_human = { "bot_ls_human", "3071", FCVAR_SERVER, 3071.0f, nullptr };
-cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
-cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
-cvar_t cv_bot_ls_human_hwin = { "bot_ls_human_hwin", "0.45", FCVAR_SERVER, 0.45f, nullptr };	// 1024: how long after a played step the stock footsteps still count (s; 0.8 swung dust2 to T +15 at 120 rounds)
-cvar_t cv_bot_ls_human_htest = { "bot_ls_human_htest", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 2 the 1024 footstep gate off
-cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", FCVAR_SERVER, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log), 2 also step counts (LS_STEPS)
+cvar_t cv_bot_ls_human = { "bot_ls_human", "3071", 0, 3071.0f, nullptr };
+cvar_t cv_bot_ls_human_side = { "bot_ls_human_side", "0", 0, 0.0f, nullptr };	// tests: 0 both, 1 Ts only, 2 CTs only
+cvar_t cv_bot_ls_human_sidebits = { "bot_ls_human_sidebits", "0", 0, 0.0f, nullptr };	// tests: the bits bot_ls_human_side applies to (0 all; the rest on both sides)
+cvar_t cv_bot_ls_human_hwin = { "bot_ls_human_hwin", "0.45", 0, 0.45f, nullptr };	// 1024: how long after a played step the stock footsteps still count (s; 0.8 swung dust2 to T +15 at 120 rounds)
+cvar_t cv_bot_ls_human_htest = { "bot_ls_human_htest", "0", 0, 0.0f, nullptr };	// tests: 2 the 1024 footstep gate off
+cvar_t cv_bot_ls_human_log = { "bot_ls_human_log", "0", 0, 0.0f, nullptr };	// tests: 1 logs each peek-noticing roll (LSN lines in the server log), 2 also step counts (LS_STEPS)
 
 void LsHumanRegister()
 {

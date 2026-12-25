@@ -1933,7 +1933,7 @@ void CCSBot::LsEarlyPick(CBasePlayer *pVictim, CBasePlayer *pKiller)
 		Hurry(RANDOM_FLOAT(8.0f, 14.0f));
 }
 
-cvar_t cv_bot_ls_trade = { "bot_ls_trade", "1", FCVAR_SERVER, 1.0f, nullptr };	// trades a teammate the way people do (0: as before)
+cvar_t cv_bot_ls_trade = { "bot_ls_trade", "1", 0, 1.0f, nullptr };	// trades a teammate the way people do (0: as before)
 
 // A teammate went down near it to someone it can't see: the trade, by who it is. A good, bold player swings
 // or wide-peeks the spot the shots came from within a second or so (with a teammate who's going for the
@@ -2098,12 +2098,12 @@ void CCSBot::LsTradePeekTick()
 // seeing him and where he looks, from another angle, not in front of him). Over at the plant, the
 // push into the site (the execute has its own trader), an order or a plan, or when the entry dies -
 // that's the trade (LsTradeReact, a partner peeks far more often)
-cvar_t cv_bot_ls_pairs = { "bot_ls_pairs", "1", FCVAR_SERVER, 1.0f, nullptr };	// entries with trade partners (0: everyone its own way, as before)
+cvar_t cv_bot_ls_pairs = { "bot_ls_pairs", "1", 0, 1.0f, nullptr };	// entries with trade partners (0: everyone its own way, as before)
 
 static int s_pairFormed[2] = { -1, -1 };
 // (a plan's side: its players were left out of the round's pairs while the plan had them. bot_ls_plan_pairs 1: once the
 // plan's done with them - a null or a short plan's spots reached, a plan dropped - the free ones pair up, once a round)
-cvar_t cv_bot_ls_plan_pairs = { "bot_ls_plan_pairs", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_plan_pairs = { "bot_ls_plan_pairs", "0", 0, 0.0f, nullptr };
 static int s_pairMore[2] = { -1, -1 };
 
 bool CCSBot::LsPairMate() const
@@ -2600,7 +2600,7 @@ void CCSBot::LsFloorGunTick()
 // a site and tell him to come ("sector clear", gm_botchat's "plant it"), and when he still doesn't, they go for
 // the kills - the only way that round is won. The CTs: once the only Ts left are people nobody has seen or
 // heard in a while (the scoreboard says who's alive), they go looking (LsStalemateTick).
-cvar_t cv_bot_ls_afk_play = { "bot_ls_afk_play", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_afk_play = { "bot_ls_afk_play", "1", 0, 1.0f, nullptr };
 
 static int s_afkRound = -1;
 static int s_afkUid = 0;

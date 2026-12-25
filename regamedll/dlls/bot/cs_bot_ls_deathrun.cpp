@@ -39,8 +39,8 @@
 #include <sys/time.h>
 #endif
 
-cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_deathrun = { "bot_ls_deathrun", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", 0, 1.0f, nullptr };
 // (temporary: features since the landing fix switched off by bit, for the deathrun_death bisect - 1 brake, 2 small-block pace, 4 unstack (snipe),
 // 8 gate, 16 T-side spot, 32 slant, 64 hole-ahead, 128 crowd run-up, 512 creep walk, 1024 rewired teleports; learner: 4096 edge search
 // and its link jumps, 8192 lip-to-lip reach, 16384 half-step landings, 32768 braked landing past a narrow floor, 65536 snapped gap seeds,
@@ -52,7 +52,7 @@ cvar_t cv_bot_ls_nav_course = { "bot_ls_nav_course", "1", FCVAR_SERVER, 1.0f, nu
 // 268435456 a link's edge search in play without the lip reach / tucked flat-out jump, 536870912 the first edge jump found, not the
 // shortest, 1073741824 gap links through a standing hurt kept; runtime 2048 no jump onto a low block in the way, 256 areas no body fits
 // in kept off (opt-in))
-cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", 0, 0.0f, nullptr };
 // (bot_ls_drtest2: more of the same, every bit of the first in use - 1 resting crusher areas not avoided, 2 no free seeds in a part-
 // blocked area for a link's edge search, 4 no padded-arc pass first, 8 backing up for a run-up off a small block, 16 an edge jump's line
 // squared only to 16 like the rest, 32 no brake while told to wait on a floor that ends ahead, 64 a full jump's pace not
@@ -69,7 +69,7 @@ cvar_t cv_bot_ls_drtest = { "bot_ls_drtest", "0", FCVAR_SERVER, 0.0f, nullptr };
 // 4194304 a hole ahead always waits its look-it-over pause, even on the move, 8388608 a full jump off a small block wants
 // a full run's pace, 16777216 no watchdog over a runner with no headway for 12 s, 33554432 the edge guard lets a stray jump
 // (the stock bot's stuck wiggle) go over a deadly edge)
-cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", 0, 0.0f, nullptr };
 // (bot_ls_drtest3: more of the same, a bit a fix - 1 a hole ahead is only looked for short of a next path point that has floor (temple's
 // strip: that point sits in its third hole, 200 on), 2 a jump at a gap ahead must land in an area nearer the end, never further along
 // the one it's on, 4 a hop onto still floor goes at any pace in its leeway, even short of the far floor's lip, 8 a full jump off a
@@ -80,20 +80,20 @@ cvar_t cv_bot_ls_drtest2 = { "bot_ls_drtest2", "0", FCVAR_SERVER, 0.0f, nullptr 
 // (bot_ls_drtest3, Death Race OPT-INs from the tracks, c12: 65536 tight lanes steered every frame on their line, 131072 and slowed to 85 under
 // 4 of room (lane jams in body-wide lanes with them on), 262144 a duck-jump too slow at its takeoff backs off 90 for a run-up, 524288 the
 // duck-jump queue and run-up/run-in, 1048576 a thin wall's hop judged by its traced flight with the run-up - all off by default)
-cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drtest3 = { "bot_ls_drtest3", "0", 0, 0.0f, nullptr };
 // (bot_ls_drwatch "x y z r": with the trace on, every door, wall and breakable round that spot into the trace as "#ent" lines
 // whenever its box or state changes, and each trap press - to see when a door really opens against the runners)
-cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drwatch = { "bot_ls_drwatch", "", 0, 0.0f, nullptr };
 // (bot_ls_drframes "x0 y0 x1 y1": with the trace on, every frame of a runner inside that box into the trace as a "#fr" line - where,
 // how fast, the keys it went out with, what the gap code has armed, the holds, brakes and the edge guard - to see a jump go wrong)
-cvar_t cv_bot_ls_drframes = { "bot_ls_drframes", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drframes = { "bot_ls_drframes", "", 0, 0.0f, nullptr };
 // (bot_ls_dr_linkms: ms a frame for the gap links' edge search worked out ahead, 0 none ahead; bot_ls_dr_linkms_wait: while a runner
 // waits at one not worked out yet)
-cvar_t cv_bot_ls_dr_linkms = { "bot_ls_dr_linkms", "0.5", FCVAR_SERVER, 0.5f, nullptr };		// ms a frame for the edge search ahead
-cvar_t cv_bot_ls_dr_linkms_wait = { "bot_ls_dr_linkms_wait", "3", FCVAR_SERVER, 3.0f, nullptr };	// ...while a runner waits on one
+cvar_t cv_bot_ls_dr_linkms = { "bot_ls_dr_linkms", "0.5", 0, 0.5f, nullptr };		// ms a frame for the edge search ahead
+cvar_t cv_bot_ls_dr_linkms_wait = { "bot_ls_dr_linkms_wait", "3", 0, 3.0f, nullptr };	// ...while a runner waits on one
 // (bot_ls_drcmd "x0 y0 x1 y1 ...", up to three boxes: Death Race tests - every command a runner inside that box sends, as a "drc" line: where, how fast, water,
 // the keys after each drive, its lane and look - to see a swimmer's drift a command at a time)
-cvar_t cv_bot_ls_drcmd = { "bot_ls_drcmd", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_drcmd = { "bot_ls_drcmd", "", 0, 0.0f, nullptr };
 void LsTraceLine(const char *line);	// (cs_bot_ls.cpp)
 static inline bool DrOff(int bit) { return (int(cv_bot_ls_drtest.value) & bit) != 0; }
 static inline bool Dr2Off(int bit) { return (int(cv_bot_ls_drtest2.value) & bit) != 0; }

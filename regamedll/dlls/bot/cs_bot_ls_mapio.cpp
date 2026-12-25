@@ -33,13 +33,13 @@
 #include "precompiled.h"
 
 // (Loner-Strike: drop-in links into a floor-wide teleport that has a floor under it too - Zombie Escape only; 0 off)
-cvar_t cv_bot_ls_tele_dropin = { "bot_ls_tele_dropin", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_tele_dropin = { "bot_ls_tele_dropin", "1", 0, 1.0f, nullptr };
 #include <vector>
 #include <algorithm>
 
-cvar_t cv_bot_ls_mapio = { "bot_ls_mapio", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_mapio = { "bot_ls_mapio", "0", 0, 0.0f, nullptr };
 // (tests: bots pick only arenas whose name or guns have this in them, e.g. "grenades", "shotgun", "he_")
-cvar_t cv_bot_ls_mapio_test = { "bot_ls_mapio_test", "", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_mapio_test = { "bot_ls_mapio_test", "", 0, 0.0f, nullptr };
 
 extern bool LsDrOn();
 extern cvar_t cv_bot_ls_trace;
@@ -3188,13 +3188,13 @@ CNavNode *LsIoSeedSearch(std::vector<int> &seeded)
 // before anything else (a button, a ride, an arena); one with nothing to do in it (waiting its turn at a button,
 // hunting about) doesn't wait there once it's counting down; and no path goes into one that's on or about to be.
 
-cvar_t cv_bot_ls_hurtzone = { "bot_ls_hurtzone", "1", FCVAR_SERVER, 1.0f, nullptr };	// 0: none of this (as before)
+cvar_t cv_bot_ls_hurtzone = { "bot_ls_hurtzone", "1", 0, 1.0f, nullptr };	// 0: none of this (as before)
 // (bot_ls_hurtzone_rescue: people shut in a zone counting down - the nearest goes out through an airlock at once and
 // presses it only from inside, the first out presses the button that moves most of the zone's edge before a gun, the
 // rest wait at the nearest shut way out. Off by default: on fun_allinone it didn't cut the wipes - 15-69 laser deaths in
 // 16 ten-minute runs over its versions against 0-34 without it; the airlock and the walk to an arena button took too long
 // (round start to the press 15-20 s of the 22), and crowds at the shut exits)
-cvar_t cv_bot_ls_hurtzone_rescue = { "bot_ls_hurtzone_rescue", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_hurtzone_rescue = { "bot_ls_hurtzone_rescue", "0", 0, 0.0f, nullptr };
 
 namespace LsHz
 {

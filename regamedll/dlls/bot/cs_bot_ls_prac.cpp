@@ -38,7 +38,7 @@
 #include <deque>
 #include <algorithm>
 
-cvar_t cv_bot_ls_practice = { "bot_ls_practice", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_practice = { "bot_ls_practice", "0", 0, 0.0f, nullptr };
 cvar_t cv_ls_prac_ver = { "ls_prac_ver", "1", 0, 1.0f, nullptr };
 cvar_t cv_ls_prac_ev = { "ls_prac_ev", "", 0, 0.0f, nullptr };
 cvar_t cv_ls_prac_test = { "ls_prac_test", "0", 0, 0.0f, nullptr };

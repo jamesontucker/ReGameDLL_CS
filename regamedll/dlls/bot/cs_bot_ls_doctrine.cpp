@@ -82,7 +82,7 @@
 // timed split (dust2 -0.4 over 240 r, inferno -1.9, nuke +1.6, train +3.3); all three together (192445): dust2 +4.8,
 // inferno +6.2, nuke -2.6 over 240 r. Left out: 65536 fake-defuse gate (inferno -10.7 over 240 r - noise, it touched 4
 // rounds - but over the line), 262144 dust2 B call (dust2 -5.3 over 240 r))
-cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "192445", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_doctrine = { "bot_ls_doctrine", "192445", 0, 0.0f, nullptr };
 
 void LsDoctrineRegister()
 {

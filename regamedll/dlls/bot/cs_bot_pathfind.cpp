@@ -30,7 +30,7 @@
 bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 int LsZeOff();
 // (a path with no way to its goal ends at the mesh's nearest point - 0: on to the goal past it, as stock)
-cvar_t cv_bot_ls_path_short = { "bot_ls_path_short", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_path_short = { "bot_ls_path_short", "1", 0, 1.0f, nullptr };
 bool LsZeWalksThrough(CBasePlayer *p);	// cs_bot_ls_ze.cpp
 
 

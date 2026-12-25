@@ -28,24 +28,24 @@
 // Last Stand (256, its own bit since the ls_lab pass: it was "the rest", 128, where both skills are off) has the stuck-link
 // cuts and the ladder queue on: no conflict - its holds (defend / capture goals) count as waiting, its barricades are
 // brush entities a cut never goes across, and creatures aren't bots. Its stuck lines log there now (bot_ls_stuck_log)
-cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "274", FCVAR_SERVER, 274.0f, nullptr };
-cvar_t cv_bot_ls_soft_crouch = { "bot_ls_soft_crouch", "62", FCVAR_SERVER, 62.0f, nullptr };
-cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", FCVAR_SERVER, 62.0f, nullptr };
-cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_stuck_cut = { "bot_ls_stuck_cut", "274", 0, 274.0f, nullptr };
+cvar_t cv_bot_ls_soft_crouch = { "bot_ls_soft_crouch", "62", 0, 62.0f, nullptr };
+cvar_t cv_bot_ls_break_aim = { "bot_ls_break_aim", "62", 0, 62.0f, nullptr };
+cvar_t cv_bot_ls_fragile_cost = { "bot_ls_fragile_cost", "0", 0, 0.0f, nullptr };
 // (what a path pays there, outside Zombie Escape - its own is bot_ls_ze_fragile_cost)
-cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", FCVAR_SERVER, 6000.0f, nullptr };
+cvar_t cv_bot_ls_fragile_amount = { "bot_ls_fragile_amount", "6000", 0, 6000.0f, nullptr };
 // (one at a time at a ladder a teammate's on, gun back the way it came - Zombie Escape's bot_ls_ze_ladder_queue: custom
 // Classic maps (bit 2) - de_rats4_final's ladders 19 crowdings in 10 min to 3, stuck time 501 s to 229, rounds and kills
 // holding; a link across a gap costs 250 + 4 x its width, unless it's a teleport or a ride - Zombie Escape's
 // bot_ls_ze_gap_cost: off everywhere, de_rats4_final's bots took long ways round (stuck 266 s to 657, kills 36 to 19))
-cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "258", FCVAR_SERVER, 258.0f, nullptr };
-cvar_t cv_bot_ls_gap_cost = { "bot_ls_gap_cost", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ladder_queue = { "bot_ls_ladder_queue", "258", 0, 258.0f, nullptr };
+cvar_t cv_bot_ls_gap_cost = { "bot_ls_gap_cost", "0", 0, 0.0f, nullptr };
 // (flat nav ladders - no height from the nav's generation - get their func_ladder's height back, once a nav: Zombie
 // Escape's bot_ls_ze_ladder_mend, by mode; off by default)
-cvar_t cv_bot_ls_ladder_mend = { "bot_ls_ladder_mend", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ladder_mend = { "bot_ls_ladder_mend", "0", 0, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
 // logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
-cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", 0, 0.0f, nullptr };
 
 void LsStuckRegister()
 {
@@ -284,7 +284,7 @@ static Vector s_stillAt[MAX_CLIENTS + 1];
 static unsigned int s_stillLink[MAX_CLIENTS + 1];	// (the link it's been at all that time: a new one restarts the clock)
 // (a step a crouch-jump should take that no body gets up - a clip over it, an overhang, a ledge higher than the nav
 // says: out like a clip, every mode; 0 the old way - a step up is never a bad link)
-cvar_t cv_bot_ls_stuck_nobody = { "bot_ls_stuck_nobody", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_stuck_nobody = { "bot_ls_stuck_nobody", "1", 0, 1.0f, nullptr };
 bool LsBodyFloodMove(const Vector &from, const Vector &to2, Vector *out, bool *crouch);	// (cs_bot_ls_ze.cpp)
 // (one try: from a standing origin toward a point on the area, a little past its near edge)
 static bool LsBodyCrossFrom(const Vector &at, const CNavArea *to, const Vector &aim)

@@ -32,10 +32,10 @@
 #include <vector>
 #include <algorithm>
 
-cvar_t cv_bot_ls_ride = { "bot_ls_ride", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_ride_joy = { "bot_ls_ride_joy", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_drive = { "bot_ls_drive", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t cv_bot_ls_vcombat = { "bot_ls_vcombat", "0", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_ls_ride = { "bot_ls_ride", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_ride_joy = { "bot_ls_ride_joy", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_drive = { "bot_ls_drive", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_vcombat = { "bot_ls_vcombat", "0", 0, 0.0f, nullptr };
 
 // the game's side of vehicle fights (ls_vehicles.cpp)
 bool LsVehWrecked(CBaseEntity *pEnt);
@@ -54,7 +54,7 @@ bool LsRideOn()
 }
 
 // (a ferry boarded only onto it: held at the edge while it closes a gap, a gap jumped while it opens one; 0 the old walk-on)
-cvar_t cv_bot_ls_ride_ferry_edge = { "bot_ls_ride_ferry_edge", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_ride_ferry_edge = { "bot_ls_ride_ferry_edge", "1", 0, 1.0f, nullptr };
 namespace LsRide
 {
 

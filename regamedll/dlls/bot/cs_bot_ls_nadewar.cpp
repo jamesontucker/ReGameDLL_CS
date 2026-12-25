@@ -29,7 +29,7 @@
 
 bool LsZeOn();	// (cs_bot_ls_ze.cpp)
 
-cvar_t cv_bot_ls_nadewar = { "bot_ls_nadewar", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_nadewar = { "bot_ls_nadewar", "1", 0, 1.0f, nullptr };
 
 const float LS_NW_FUSE = 1.5f;		// an HE goes off this long after the throw
 const float LS_NW_RADIUS = 350.0f;	// ...and hurts out to here (dmg 100 x 3.5)

@@ -19,9 +19,9 @@
 
 #include "precompiled.h"
 
-cvar_t ls_vehicles = { "mp_ls_vehicles", "0", FCVAR_SERVER, 0.0f, nullptr };
-cvar_t ls_mounted_belt = { "mp_ls_mounted_belt", "60", FCVAR_SERVER, 60.0f, nullptr };
-cvar_t ls_mounted_reload = { "mp_ls_mounted_reload", "3.5", FCVAR_SERVER, 3.5f, nullptr };
+cvar_t ls_vehicles = { "mp_ls_vehicles", "0", 0, 0.0f, nullptr };
+cvar_t ls_mounted_belt = { "mp_ls_mounted_belt", "60", 0, 60.0f, nullptr };
+cvar_t ls_mounted_reload = { "mp_ls_mounted_reload", "3.5", 0, 3.5f, nullptr };
 cvar_t ls_vehicles_log = { "mp_ls_vehicles_log", "0", 0, 0.0f, nullptr };	// (tests: each ram written to the console)
 
 struct LsVehState

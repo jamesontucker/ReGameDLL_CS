@@ -24,8 +24,8 @@
 
 #include "precompiled.h"
 
-cvar_t cv_bot_ls_melee = { "bot_ls_melee", "1", FCVAR_SERVER, 1.0f, nullptr };
-cvar_t cv_bot_ls_melee_team = { "bot_ls_melee_team", "0", FCVAR_SERVER, 0.0f, nullptr };	// 1 / 2: the Terrorists / the CTs only (tests: one side against the stock knife)
+cvar_t cv_bot_ls_melee = { "bot_ls_melee", "1", 0, 1.0f, nullptr };
+cvar_t cv_bot_ls_melee_team = { "bot_ls_melee_team", "0", 0, 0.0f, nullptr };	// 1 / 2: the Terrorists / the CTs only (tests: one side against the stock knife)
 
 static bool LsMeleeTeamOk(int team)
 {
@@ -244,7 +244,7 @@ bool CCSBot::LsMeleeTick(CBasePlayer *pEnemy)
 // falls to death in a chase came to more than one a round. A person running someone down on a roof keeps to it:
 // the move that way stops at an edge with a drop that would hurt badly (or one the brain's path doesn't mean to
 // take), as LsIoNoFall does on fun maps. Water below is fine. bot_ls_hns_ledge 0 turns it off (tests)
-cvar_t cv_bot_ls_hns_ledge = { "bot_ls_hns_ledge", "1", FCVAR_SERVER, 1.0f, nullptr };
+cvar_t cv_bot_ls_hns_ledge = { "bot_ls_hns_ledge", "1", 0, 1.0f, nullptr };
 
 // What's below a step that way: the drop to the floor there (9999: none within 1000), 0 for a wall
 static float LsHnsDropAhead(CCSBot *me, const Vector2D &dir)
