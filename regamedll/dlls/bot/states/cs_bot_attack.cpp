@@ -363,7 +363,10 @@ void AttackState::OnUpdate(CCSBot *me)
 		me->StandUp();
 		// (Loner-Strike: down to one crouched right by it - a stab from standing went over a hider tucked in
 		// a corner or a crouch hole, two seekers stood on top of him for seconds)
-		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f))
+		// (on its level only: a crouched hider 500 up, on a roof over a ladder, had seekers crouched at the ladder's foot,
+		// five at once for two minutes - crouched, they never got on it)
+		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f)
+			&& Q_fabs(pEnemy->pev->origin.z - me->pev->origin.z) < 48.0f)
 			me->Crouch();
 
 		// Loner-Strike: a zombie's run at them - where they're running to, not where they were
@@ -464,7 +467,10 @@ void AttackState::OnUpdate(CCSBot *me)
 		// (Loner-Strike: and still down to one crouched right by it - the path's step just stood it up again
 		// whenever no crouch area was coming: the crouch above never lasted to the next frame, and four
 		// seekers stood stabbing over a hider in a corner for seconds, the stab's line over his head)
-		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f))
+		// (on its level only: a crouched hider 500 up, on a roof over a ladder, had seekers crouched at the ladder's foot,
+		// five at once for two minutes - crouched, they never got on it)
+		if (me->LsKnifeChase() && (pEnemy->pev->flags & FL_DUCKING) && (pEnemy->pev->origin - me->pev->origin).Make2D().IsLengthLessThan(110.0f)
+			&& Q_fabs(pEnemy->pev->origin.z - me->pev->origin.z) < 48.0f)
 			me->Crouch();
 
 		return;
