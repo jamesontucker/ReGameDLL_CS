@@ -78,6 +78,7 @@ static int s_for = -1;							// the nav load they're for (-1 none read)
 static size_t s_checkAt = 0;					// (the next link to check)
 static int s_checkedGood = 0, s_checkedBad = 0, s_checkedRobust = 0, s_checkedDeadly = 0;
 static unsigned char s_fails[MAX_CLIENTS + 1][MAX_LINKS];
+static float s_teamUse[MAX_LINKS][2];			// (when someone of each team last took off on it)
 
 // (APPROACH: its brain walks it to the run-up; LINEUP: onto the line, by velocity; RUN: the run-up; AIR: the flight)
 enum { NONE, APPROACH, LINEUP, RUN, AIR, DONE };
@@ -250,6 +251,8 @@ static void Load()
 	s_from.clear();
 	s_for = g_lsNavLoads;
 	Q_memset(s_fails, 0, sizeof(s_fails));
+	for (int j = 0; j < MAX_LINKS; j++)
+		s_teamUse[j][0] = s_teamUse[j][1] = -99.0f;
 	for (Bot &b : s_bot)
 		b = Bot();
 	for (Track &t : s_track)
@@ -424,6 +427,20 @@ static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float 
 	if (k.bad >= 6 && k.bad > 2 * k.ok)
 		return -1.0f;					// (nobody makes it)
 	float extra = (60.0f + 25.0f * k.kind + 30.0f * float(3 - tier) * k.kind) * taste;
+	// (a team doesn't all file over one hop: a teammate on it now, or one just over it, and the walk round looks better -
+	// de_inferno's Ts queued over one hop by the pit, one at a time into A, and won 49% of rounds against 71% without it;
+	// 70% with that link out)
+	int team = bot->m_iTeam == TERRORIST ? 0 : 1;
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		if (i == idx || s_bot[i].link != j || s_bot[i].phase < APPROACH || s_bot[i].phase > AIR)
+			continue;
+		CBasePlayer *mate = UTIL_PlayerByIndex(i);
+		if (mate && mate->m_iTeam == bot->m_iTeam)
+			extra += 250.0f;
+	}
+	if (gpGlobals->time - s_teamUse[j][team] < 5.0f)
+		extra += 200.0f;
 	if (Deadly(k, bot->pev->health))
 	{
 		// (over a fall that kills: the best only, and dear even for them - for anyone, only the one way off where it stands)
@@ -745,6 +762,7 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			s.airAt = now;
 			s.duckAt = k.duck ? now + 0.1f : 0.0f;
 			s_took[k.kind]++;
+			s_teamUse[s.link][static_cast<CBasePlayer *>(bot)->m_iTeam == TERRORIST ? 0 : 1] = now;
 			*buttons |= IN_JUMP;		// (the jump's animation; the speed up is set here, pm_shared's jump does nothing in the air)
 			Seen(idx, s.link);
 			if (LogOn(2))
