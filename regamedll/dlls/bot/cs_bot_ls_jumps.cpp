@@ -38,6 +38,7 @@
 
 cvar_t cv_bot_ls_jumps = { "bot_ls_jumps", "0", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_jumps_log = { "bot_ls_jumps_log", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_jumps_sides = { "bot_ls_jumps_sides", "3", 0, 3.0f, nullptr };	// (tests: which teams take them, 1 T, 2 CT, 3 both)
 
 extern int g_lsNavLoads;
 extern cvar_t cv_ls_plan_mode;	// (cs_bot_ls_plans.cpp: the game mode's id)
@@ -88,7 +89,6 @@ struct Bot
 	float startAt = 0.0f, airAt = 0.0f, duckAt = 0.0f, keepAt = 0.0f, traceAt = 0.0f;
 	int coolLink = -1;
 	float coolUntil = 0.0f;
-	bool knifed = false;
 };
 static Bot s_bot[MAX_CLIENTS + 1];
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
@@ -393,6 +393,8 @@ bool CCSBot::LsJumpsOn()
 {
 	if (!Ready())
 		return false;
+	if (!(int(cv_bot_ls_jumps_sides.value) & (m_iTeam == TERRORIST ? 1 : m_iTeam == CT ? 2 : 0)))
+		return false;
 	// (zombie modes: the humans; zombies are gm_zchase's)
 	if (LsZpOn() && LsZpSide(entindex()) != LS_ZP_HUMAN)
 		return false;
@@ -409,6 +411,9 @@ bool CCSBot::LsJumpsOn()
 static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float taste)
 {
 	const Link &k = s_links[j];
+	// (let go of a moment ago - a fight, a new way: not again for a while)
+	if (s_bot[idx].coolLink == j && gpGlobals->time < s_bot[idx].coolUntil)
+		return -1.0f;
 	if (!k.good || k.kind > tier + 1)
 		return -1.0f;
 	// (the weaker know only the ones they've seen someone take, and only the ones that forgive a takeoff a little off)
@@ -557,11 +562,8 @@ static void Finish(CBasePlayer *bot, int result)
 	{
 		s_aborted++;
 		s.coolLink = s.link;
-		s.coolUntil = gpGlobals->time + 2.0f;
+		s.coolUntil = gpGlobals->time + 10.0f;
 	}
-	if (s.knifed && bot->IsBot())
-		static_cast<CCSBot *>(bot)->EquipBestWeapon();
-	s.knifed = false;
 	s.phase = DONE;
 	s.result = result;
 }
@@ -684,6 +686,12 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	// (on its way to the run-up its brain walks it)
 	if (s.phase == APPROACH || !ground)
 		return;
+	// (lining up and someone shows up: the fight first; on the run-up it's committed)
+	if (s.phase == LINEUP && bot->IsBot() && static_cast<CCSBot *>(bot)->IsEnemyVisible())
+	{
+		Finish(bot, R_ABORT);
+		return;
+	}
 	// (not on the takeoff's level - a roof over it, a floor under it: the path got here wrong)
 	if (Q_fabs(o.z - k.o.z) > 30.0f)
 	{
@@ -740,7 +748,8 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			*buttons |= IN_JUMP;		// (the jump's animation; the speed up is set here, pm_shared's jump does nothing in the air)
 			Seen(idx, s.link);
 			if (LogOn(2))
-				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d from %.0f %.0f %.0f at %.0f\n", STRING(bot->pev->netname), s.link, k.kind, tier, o.x, o.y, o.z, spd);
+				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f\n", STRING(bot->pev->netname), s.link, k.kind, tier,
+					int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, spd);
 		}
 		bot->pev->velocity = nv;
 		return;
@@ -795,7 +804,13 @@ int CCSBot::LsJumpPathBusy()
 			ResetStuckMonitor();
 			return 0;
 		}
-		if (result == R_MISSED || result == R_BAD)
+		if (result == R_ABORT && same)
+		{
+			// (let go of on the way - a fight, a frozen moment: a new way, this link out for it a while)
+			DestroyPath();
+			return 2;
+		}
+		if (result == R_MISSED || result == R_BAD || result == R_GAVEUP)
 		{
 			// (a miss: a new path from wherever it came down - back onto the mesh)
 			DestroyPath();
@@ -807,8 +822,6 @@ int CCSBot::LsJumpPathBusy()
 	// (a new path while it went to the run-up: let go; on the run-up or in the air it's committed)
 	if ((s.phase == APPROACH || s.phase == LINEUP) && !same)
 	{
-		if (s.knifed)
-			EquipBestWeapon();
 		s = Bot();
 		return 0;
 	}
@@ -906,29 +919,26 @@ bool CCSBot::LsJumpPathTick()
 			return true;
 		}
 		float now = gpGlobals->time;
-		if (s.coolLink == j && now < s.coolUntil)
-			return false;
 		Vector2D d(cosf(l.yaw * float(M_PI / 180.0)), sinf(l.yaw * float(M_PI / 180.0)));
 		Vector start(l.o.x - d.x * (l.run + 8.0f), l.o.y - d.y * (l.run + 8.0f), l.o.z);
 		if (Dist2D(pev->origin, start) > 300.0f && Dist2D(pev->origin, l.o) > 300.0f)
 			return false;
-		if (Q_fabs(pev->origin.z - l.o.z) > 60.0f || !(pev->flags & FL_ONGROUND) || IsOnLadder() || IsAttacking() || pev->waterlevel >= 2)
+		if (Q_fabs(pev->origin.z - l.o.z) > 60.0f || !(pev->flags & FL_ONGROUND) || IsOnLadder() || pev->waterlevel >= 2)
 			return false;
-		// (a gun slower than the run-up wants: the knife out for it, as people do - not with someone to shoot at)
-		bool knifed = false;
-		if (l.speed > pev->maxspeed + 1.0f && !IsUsingKnife())
+		// (not with a fight on or one just seen: people don't hop about with someone in their face - the walk round, a new path
+		// without this link a while; the gun stays out, the jump is taken with whatever it holds)
+		if (IsAttacking() || GetTimeSinceLastSawEnemy() < 3.0f)
 		{
-			if (IsEnemyVisible())
-				return false;
-			EquipKnife();
-			knifed = true;
+			s.coolLink = j;
+			s.coolUntil = now + 10.0f;
+			DestroyPath();
+			return true;
 		}
 		s = Bot();
 		s.phase = APPROACH;
 		s.link = j;
 		s.pathIdx = k;
 		s.startAt = s.keepAt = now;
-		s.knifed = knifed;
 		StandUp();
 		LsWhy("jumps: a trick jump ahead");
 		return false;
@@ -1076,4 +1086,5 @@ void LsJumpRegister()
 {
 	CVAR_REGISTER(&cv_bot_ls_jumps);
 	CVAR_REGISTER(&cv_bot_ls_jumps_log);
+	CVAR_REGISTER(&cv_bot_ls_jumps_sides);
 }
