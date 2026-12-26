@@ -1366,6 +1366,207 @@ inline bool IsValidArea(CNavArea *area)
 
 #ifdef REGAMEDLL_ADD
 
+// Loner-Strike: the areas a player's body gets to from the map's own spawns, and back. A nav is learned with point
+// traces, which go through a map's invisible walls (player clip), so its links run on past them: cs_assault's nav goes
+// past the fences into the street, and IsValidArea (a path over the links) took spots out there - players and bots put
+// behind the wall for the round (a player's report, mp_randomspawn 1: Battle Royale). So a link counts only where a
+// crouched player's hull gets through it, as gm's ls_navspawns.inc does: from one area's middle across the side they
+// share to the other's middle, a step, a jump and a crouch-jump up as well; doors and other brush entities count as open.
+// Ladders count. If nothing a body gets through joins the spawns, the old check stands
+#include <vector>
+#include <algorithm>
+namespace LsSpawnRegion
+{
+
+// A crouched body from floor point a to floor point b (heights at the floor), or a step, a jump, a crouch-jump over it
+static bool Walk(const Vector &a, const Vector &b)
+{
+	static const float LIFT[] = { 2.0f, 20.0f, 38.0f, 56.0f };
+	for (float lift : LIFT)
+	{
+		TraceResult tr;
+		UTIL_TraceHull(Vector(a.x, a.y, a.z + 18.0f + lift), Vector(b.x, b.y, b.z + 18.0f + lift), ignore_monsters, head_hull, nullptr, &tr);
+		if (tr.fStartSolid || tr.fAllSolid)
+			continue;
+		if (tr.flFraction >= 1.0f || (tr.pHit && ENTINDEX(tr.pHit) > 0))
+			return true;
+	}
+	return false;
+}
+
+// The middle of the side areas a and b share (or a's corner nearest b), 16 in toward a's middle, on a's floor
+static Vector EdgePoint(const CNavArea *a, const CNavArea *b)
+{
+	const Extent *ea = a->GetExtent(), *eb = b->GetExtent();
+	float x = (Q_max(ea->lo.x, eb->lo.x) + Q_min(ea->hi.x, eb->hi.x)) / 2.0f;
+	float y = (Q_max(ea->lo.y, eb->lo.y) + Q_min(ea->hi.y, eb->hi.y)) / 2.0f;
+	x = Q_max(ea->lo.x, Q_min(ea->hi.x, x));
+	y = Q_max(ea->lo.y, Q_min(ea->hi.y, y));
+	float cx = (ea->lo.x + ea->hi.x) / 2.0f, cy = (ea->lo.y + ea->hi.y) / 2.0f;
+	Vector p(x + Q_max(-16.0f, Q_min(16.0f, cx - x)), y + Q_max(-16.0f, Q_min(16.0f, cy - y)), 0.0f);
+	p.z = a->GetZ(&p);
+	return p;
+}
+
+// A body walks the link from a to b: a's middle, the side they share (at the higher floor of the two), b's middle
+static bool LinkWalk(const CNavArea *a, const CNavArea *b)
+{
+	Vector ma = *a->GetCenter(), mb = *b->GetCenter();
+	Vector pa = EdgePoint(a, b), pb = EdgePoint(b, a);
+	float z = Q_max(pa.z, pb.z);
+	if (!Walk(Vector(pa.x, pa.y, z), Vector(pb.x, pb.y, z)))
+		return false;
+	return Walk(ma, pa) && Walk(pb, mb);
+}
+
+struct Region
+{
+	std::vector<CNavArea *> areas;
+	std::vector<std::vector<int>> out, in;		// links and ladders, by area index
+	std::vector<std::vector<char>> ladderOut;	// (a ladder: no body check)
+	std::vector<std::vector<signed char>> tried;	// per out link: -1 not yet, 0 no, 1 yes
+	std::vector<int> seeds;
+	std::vector<char> mark;
+	std::vector<std::pair<const CNavArea *, int>> sorted;	// (area to index)
+
+	int IndexOf(const CNavArea *area, const std::vector<std::pair<const CNavArea *, int>> &sorted) const
+	{
+		auto it = std::lower_bound(sorted.begin(), sorted.end(), std::make_pair(area, -1));
+		return (it != sorted.end() && it->first == area) ? it->second : -1;
+	}
+
+	bool OutOk(int x, int k)
+	{
+		if (ladderOut[x][k])
+			return true;
+		if (tried[x][k] < 0)
+			tried[x][k] = LinkWalk(areas[x], areas[out[x][k]]) ? 1 : 0;
+		return tried[x][k] == 1;
+	}
+
+	// Marks (bit) every area reachable from the seeds - forward over the links out, or backward (the areas the seeds are
+	// reached from); walk: only over links a body gets through
+	void Flood(char bit, bool backward, bool walk)
+	{
+		std::vector<int> queue(seeds);
+		for (int s : seeds)
+			mark[s] |= bit;
+		for (size_t q = 0; q < queue.size(); q++)
+		{
+			int x = queue[q];
+			const std::vector<int> &next = backward ? in[x] : out[x];
+			for (int y : next)
+			{
+				if (mark[y] & bit)
+					continue;
+				if (walk)
+				{
+					// (backward: the link is y's, to x)
+					int from = backward ? y : x, to = backward ? x : y, k = -1;
+					for (size_t i = 0; i < out[from].size(); i++)
+						if (out[from][i] == to && (k < 0 || OutOk(from, int(i))))
+							k = int(i);
+					if (k < 0 || !OutOk(from, k))
+						continue;
+				}
+				mark[y] |= bit;
+				queue.push_back(y);
+			}
+		}
+	}
+};
+
+static Region s_region;
+static bool s_regionOn = false;
+
+// Works the region out for this nav (false: the old check stands - no spawns, or no link a body gets through)
+static bool Build()
+{
+	Region &r = s_region;
+	r = Region();
+	std::vector<std::pair<const CNavArea *, int>> &sorted = r.sorted;
+	for (CNavArea *area : TheNavAreaList)
+	{
+		sorted.push_back(std::make_pair((const CNavArea *)area, int(r.areas.size())));
+		r.areas.push_back(area);
+	}
+	std::sort(sorted.begin(), sorted.end());
+	size_t n = r.areas.size();
+	r.out.resize(n);
+	r.in.resize(n);
+	r.ladderOut.resize(n);
+	r.tried.resize(n);
+	r.mark.assign(n, 0);
+	for (size_t i = 0; i < n; i++)
+	{
+		CNavArea *area = r.areas[i];
+		auto link = [&](const CNavArea *to, bool ladder) {
+			int j = to ? r.IndexOf(to, sorted) : -1;
+			if (j < 0 || j == int(i))
+				return;
+			r.out[i].push_back(j);
+			r.ladderOut[i].push_back(ladder ? 1 : 0);
+			r.tried[i].push_back(-1);
+			r.in[j].push_back(int(i));
+		};
+		for (int dir = 0; dir < NUM_DIRECTIONS; dir++)
+			for (const NavConnect &c : *area->GetAdjacentList((NavDirType)dir))
+				link(c.area, false);
+		for (const CNavLadder *ladder : *area->GetLadderList(LADDER_UP))
+		{
+			link(ladder->m_topForwardArea, true);
+			link(ladder->m_topLeftArea, true);
+			link(ladder->m_topRightArea, true);
+			link(ladder->m_topBehindArea, true);
+		}
+		for (const CNavLadder *ladder : *area->GetLadderList(LADDER_DOWN))
+			link(ladder->m_bottomArea, true);
+	}
+	for (const char *cls : { "info_player_start", "info_player_deathmatch" })
+	{
+		CBaseEntity *spawn = nullptr;
+		while ((spawn = UTIL_FindEntityByClassname(spawn, cls)) != nullptr)
+		{
+			CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&spawn->pev->origin);
+			int j = area ? r.IndexOf(area, sorted) : -1;
+			if (j >= 0 && std::find(r.seeds.begin(), r.seeds.end(), j) == r.seeds.end())
+				r.seeds.push_back(j);
+		}
+	}
+	if (r.seeds.empty())
+	{
+		CONSOLE_ECHO("Loner-Strike: random spawns: no spawn of the map's on the nav, the links alone count\n");
+		return false;
+	}
+	// (over the links a body gets through: 1 and 2; over every link: 4 and 8)
+	r.Flood(1, false, true);
+	r.Flood(2, true, true);
+	r.Flood(4, false, false);
+	r.Flood(8, true, false);
+	int kept = 0, linked = 0;
+	for (char m : r.mark)
+	{
+		kept += (m & 3) == 3;
+		linked += (m & 12) == 12;
+	}
+	if (kept < 4)
+	{
+		CONSOLE_ECHO("Loner-Strike: random spawns: no link from the map's spawns lets a player through (%d areas), the links alone count\n", kept);
+		return false;
+	}
+	CONSOLE_ECHO("Loner-Strike: random spawns: %d of %d areas a player gets to from the map's spawns and back (%d more only past walls a player can't get through)\n",
+		kept, int(n), Q_max(0, linked - kept));
+	return true;
+}
+
+static bool Ok(const CNavArea *area)
+{
+	int i = s_region.IndexOf(area, s_region.sorted);
+	return i >= 0 && (s_region.mark[i] & 3) == 3;
+}
+
+} // namespace LsSpawnRegion
+
 // Generates spawn points (info_spawn_point entities) for players and bots based on the navigation map data
 // It uses the navigation areas to find valid spots for spawn points considering factors like area size, slope,
 // available free space, and distance from other spawn points.
@@ -1382,6 +1583,9 @@ void GenerateSpawnPointsFromNavData()
 
 	// Total number of spawn points generated
 	int totalSpawns = 0;
+
+	// Loner-Strike: only where a player's body gets from the map's spawns (LsSpawnRegion)
+	LsSpawnRegion::s_regionOn = LsSpawnRegion::Build();
 
 	for (CNavArea *area : TheNavAreaList)
 	{
@@ -1419,7 +1623,7 @@ void GenerateSpawnPointsFromNavData()
 		if (pointInRadius(vecOrigin, MIN_NEARBY_SPAWNPOINT))
 			continue; // spawn point is too close to others
 
-		if (!IsValidArea(area))
+		if (LsSpawnRegion::s_regionOn ? !LsSpawnRegion::Ok(area) : !IsValidArea(area))
 			continue;
 
 		// Calculate ideal spawn point yaw angle
@@ -1431,6 +1635,9 @@ void GenerateSpawnPointsFromNavData()
 			{
 				totalSpawns++;
 				//CONSOLE_ECHO("Add spawn at x:%f y:%f z:%f with angle %0.1f slope %0.3f \n", vecOrigin.x, vecOrigin.y, vecOrigin.z, bestAngle.y, area->GetAreaSlope());
+				// (Loner-Strike: with the debug look on, or developer, where each one is - for the checks)
+				if (randomspawn.value > 1.0f || CVAR_GET_FLOAT("developer") > 0.0f)
+					CONSOLE_ECHO("Loner-Strike: random spawn %d at %.0f %.0f %.0f (area %d)\n", totalSpawns, vecOrigin.x, vecOrigin.y, vecOrigin.z, area->GetID());
 
 				// use only for debugging
 				if (randomspawn.value > 1.0f)
@@ -1445,6 +1652,7 @@ void GenerateSpawnPointsFromNavData()
 	}
 
 	CONSOLE_ECHO("Total spawns points: %i\n", totalSpawns);
+	LsSpawnRegion::s_region = LsSpawnRegion::Region();	// (Loner-Strike: done with it)
 }
 
 #endif
