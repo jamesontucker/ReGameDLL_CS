@@ -175,6 +175,7 @@ void CCSBotManager::StartFrame()
 	if (UTIL_BotsInGame() > 0)
 		LsDrStep();
 		LsAirStep();	// Loner-Strike: the strafe jumps' links (cs_bot_ls_airmove.cpp)
+		LsJumpStep();	// Loner-Strike: the map's jump links (bot_ls_jumps, cs_bot_ls_jumps.cpp)
 		LsIoStep();	// Loner-Strike: a fun map's presses (bot_ls_mapio)
 	if (UTIL_BotsInGame() > 0)
 		LsRideStep();	// Loner-Strike: where trains and lifts stop (bot_ls_ride)

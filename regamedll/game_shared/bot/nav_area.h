@@ -618,6 +618,13 @@ public:
 	}
 };
 
+// Loner-Strike: jump links (dlls/bot/cs_bot_ls_jumps.cpp, bot_ls_jumps). While g_lsJumpSearch is set - a bot's own
+// path search, CCSBot::ComputePath - a search may take the links out of an area as GO_JUMP steps, each at the cost
+// functor's walk cost plus its own extra. Every other search (and every search with the setting off) is as stock
+struct LsJumpEdge { CNavArea *to; float extra; };
+extern bool g_lsJumpSearch;
+int LsJumpEdges(const CNavArea *from, const LsJumpEdge **out);
+
 // Find path from startArea to goalArea via an A* search, using supplied cost heuristic.
 // If cost functor returns -1 for an area, that area is considered a dead end.
 // This doesn't actually build a path, but the path is defined by following parent
@@ -712,6 +719,11 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 		};
 
 		int ladderTopDir;
+		// (Loner-Strike: after the ladders, the jump links out of this area - g_lsJumpSearch)
+		bool lsJumps = false;
+		int lsJumpN = 0, lsJumpI = 0;
+		const LsJumpEdge *lsJumpList = nullptr;
+		real_t lsJumpExtra = 0.0f;
 		while (true)
 		{
 			CNavArea *newArea = nullptr;
@@ -719,7 +731,18 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 			const CNavLadder *ladder = nullptr;
 
 			// Get next adjacent area - either on floor or via ladder
-			if (searchFloor)
+			if (lsJumps)
+			{
+				if (lsJumpI >= lsJumpN)
+					break;
+				newArea = lsJumpList[lsJumpI].to;
+				lsJumpExtra = lsJumpList[lsJumpI].extra;
+				lsJumpI++;
+				how = GO_JUMP;
+				if (!newArea)
+					continue;
+			}
+			else if (searchFloor)
 			{
 				// if exhausted adjacent connections in current direction, begin checking next direction
 				if (floorIter == floorList->end())
@@ -761,6 +784,12 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 					if (!ladderUp)
 					{
 						// checked both ladder directions - done
+						// (Loner-Strike: then the jump links, on a bot's own path search)
+						if (g_lsJumpSearch && (lsJumpN = LsJumpEdges(area, &lsJumpList)) > 0)
+						{
+							lsJumps = true;
+							continue;
+						}
 						break;
 					}
 					else
@@ -821,6 +850,10 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 			// check if cost functor says this area is a dead-end
 			if (newCostSoFar < 0.0f)
 				continue;
+
+			// (Loner-Strike: a jump link's own cost on top of the walk's)
+			if (how == GO_JUMP)
+				newCostSoFar += lsJumpExtra;
 
 			if ((newArea->IsOpen() || newArea->IsClosed()) && newArea->GetCostSoFar() <= newCostSoFar)
 			{

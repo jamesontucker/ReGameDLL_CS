@@ -138,6 +138,24 @@ bool CCSBot::ComputePathPositions()
 				}
 			}
 		}
+		// Loner-Strike: a jump link (bot_ls_jumps, cs_bot_ls_jumps.cpp) - its takeoff on this area's floor, then its landing
+		// (a point of its own in the area it lands in, as a jump down's bottom)
+		else if (to->how == GO_JUMP)
+		{
+			to->ladder = nullptr;
+			Vector takeoff, land;
+			if (!LsJumpPoints(from->area, to->area, &takeoff, &land) || m_pathLength >= MAX_PATH_LENGTH - 1)
+			{
+				PrintIfWatched("ERROR: Can't find jump link in path\n");
+				return false;
+			}
+			to->pos = takeoff;
+			for (int j = m_pathLength; j > i; j--)
+				m_path[j] = m_path[j - 1];
+			m_pathLength++;
+			i++;
+			m_path[i].pos = land;
+		}
 		// to get to next area, must go up a ladder
 		else if (to->how == GO_LADDER_UP)
 		{
@@ -1372,6 +1390,13 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	if (cv_bot_walk.value != 0.0f)
 		Walk();
 
+	// Loner-Strike: on a jump link's run-up or in its flight (bot_ls_jumps): the jump's own move; a miss, a new path
+	switch (LsJumpPathBusy())
+	{
+	case 1: return PROGRESSING;
+	case 2: return PATH_FAILURE;
+	}
+
 	// If we are navigating a ladder, it overrides all other path movement until complete
 	if (UpdateLadderMovement())
 		return PROGRESSING;
@@ -1474,6 +1499,9 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 		}
 	}
 
+	// (Loner-Strike: never on past a jump link's takeoff till it's jumped - bot_ls_jumps)
+	newIndex = LsJumpPathClamp(newIndex, &m_goalPosition);
+
 	// if we moved to a new node on the path, setup movement
 	if (newIndex > m_pathIndex)
 	{
@@ -1484,6 +1512,9 @@ CCSBot::PathResult CCSBot::UpdatePathMovement(bool allowSpeedChange)
 	LsDrPathTick();
 	// Loner-Strike: a gap only a strafe jump makes (fun and hide and seek maps)
 	LsAirPathTick();
+	// Loner-Strike: a jump link next (bot_ls_jumps)
+	if (LsJumpPathTick())
+		return PATH_FAILURE;
 	// Loner-Strike map I/O: a teleport to walk into, a gate shut since
 	LsIoPathTick();
 
@@ -1821,7 +1852,16 @@ bool CCSBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType route
 	{
 		LS_PROF("ComputePath: search");
 		PathCost pathCost(this, route, true);
+		// (Loner-Strike: the map's jump links too, by this bot's skill - bot_ls_jumps; stranded with no way at all, one
+		// over a deadly fall as well)
+		bool lsJumps = LsJumpSearchBegin(this, false);
 		pathToGoalExists = NavAreaBuildPath(startArea, goalArea, goal, pathCost, &closestArea);
+		if (lsJumps && !pathToGoalExists && LsJumpStranded(this, startArea, closestArea))
+		{
+			LsJumpSearchBegin(this, true);
+			pathToGoalExists = NavAreaBuildPath(startArea, goalArea, goal, pathCost, &closestArea);
+		}
+		LsJumpSearchEnd();
 	}
 
 	CNavArea *effectiveGoalArea = (pathToGoalExists) ? goalArea : closestArea;

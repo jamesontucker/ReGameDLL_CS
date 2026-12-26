@@ -2268,6 +2268,13 @@ public:
 	bool LsZeRunWhileFighting(CBasePlayer *pEnemy);
 	int LsZeHoldFor() const { return m_lsZeHoldFor; }
 	void LsAirPathTick();							// in path movement: a gap only a strafe jump makes (cs_bot_ls_airmove.cpp)
+	// Loner-Strike trick jumps over the map's jump links (bot_ls_jumps, cs_bot_ls_jumps.cpp)
+	int LsJumpTier() const;							// its skill as gm_people's 0-3 (the profile's without it)
+	bool LsJumpsOn();								// it takes jump links (the mode, its side, a hostage escort)
+	int LsJumpPathBusy();							// in path movement, first: 1 on a jump, 2 its path gone after a miss
+	int LsJumpPathClamp(int newIndex, Vector *goal);	// the point ahead never past a takeoff not jumped yet
+	bool LsJumpPathTick();							// a jump link next: on it (true: its path is gone)
+	void LsJumpStuckNote(int phase, int link);		// (tests: a stuck bot's log line)
 	bool LsAirFightFlight(float skill);
 	bool LsAirRush(float skill, float flight, const Vector &feet);
 	bool LsAirZombieHop(bool *chase, Vector *to);
@@ -2563,6 +2570,13 @@ bool LsAirView(CBasePlayer *bot);
 bool LsAirJumping(int idx);
 void LsAirStop(int idx);
 void LsAirStep();
+// Loner-Strike trick jumps (bot/cs_bot_ls_jumps.cpp)
+void LsJumpStep();
+void LsJumpRegister();
+bool LsJumpSearchBegin(CCSBot *bot, bool deadly);	// a bot's own path search: its jump links in (false: none)
+void LsJumpSearchEnd();
+bool LsJumpStranded(CCSBot *bot, const CNavArea *start, const CNavArea *closest);
+bool LsJumpPoints(const CNavArea *A, const CNavArea *B, Vector *takeoff, Vector *land);
 bool LsAirKnife(CCSBot *me);
 void LsAirLinksClear();
 bool LsAirLongGap(const Vector &p, const Vector2D &d, Vector *land);

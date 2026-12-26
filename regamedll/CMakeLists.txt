@@ -338,6 +338,7 @@ set(GAMEDLL_SRCS
 	"dlls/bot/cs_bot_ls_stuck.cpp"
 	"dlls/bot/cs_bot_ls_ride.cpp"
 	"dlls/bot/cs_bot_ls_airmove.cpp"
+	"dlls/bot/cs_bot_ls_jumps.cpp"
 	"dlls/bot/cs_bot_ls_race.cpp"
 	"dlls/bot/cs_bot_ls_deathrace.cpp"
 	"dlls/bot/cs_bot_statemachine.cpp"

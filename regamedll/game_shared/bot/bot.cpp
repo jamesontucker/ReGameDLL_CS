@@ -64,6 +64,8 @@ Vector CBot::GetAutoaimVector(float flDelta)
 
 bool LsAirFast(CBasePlayer *bot);
 bool LsDrFast(CBasePlayer *bot);	// (bot/cs_bot_ls_deathrun.cpp)
+bool LsJumpFast(CBasePlayer *bot);	// (bot/cs_bot_ls_jumps.cpp)
+void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
 void LsDrKeysNote(CBasePlayer *bot, float forward, float strafe, unsigned short buttons, int msec);
 void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
 
@@ -91,7 +93,7 @@ void CBot::BotThink()
 	}
 	// Loner-Strike: on a strafe jump, a command every server frame, as a person's game sends (bot/cs_bot_ls_airmove.cpp); and
 	// a Death Race runner at a slime jump's lip (bot/cs_bot_ls_deathrun.cpp)
-	else if ((LsAirFast(this) || LsDrFast(this)) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
+	else if ((LsAirFast(this) || LsDrFast(this) || LsJumpFast(this)) && gpGlobals->time - m_flPreviousCommandTime >= 0.0095f)
 		ExecuteCommand();
 }
 
@@ -337,6 +339,8 @@ void CBot::ExecuteCommand()
 	// Loner-Strike: practice - a placed bot's spot, stance and strafes; a shown lineup's last steps (bot/cs_bot_ls_prac.cpp)
 	if (LS_PRAC)
 		LsPracDrive(this, &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
+	// Loner-Strike: a jump link's run-up and flight (bot_ls_jumps, bot/cs_bot_ls_jumps.cpp)
+	LsJumpDrive(this, float(adjustedMSec), &m_forwardSpeed, &m_strafeSpeed, &m_buttonFlags);
 
 #ifdef REGAMEDLL_FIXES
 	// don't move if frozen state present
@@ -369,7 +373,7 @@ void CBot::ExecuteCommand()
 
 	// save the command time
 	// (Loner-Strike: a command a frame keeps the part of a millisecond it can't send for the next)
-	if ((LsAirFast(this) || LsDrFast(this)) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
+	if ((LsAirFast(this) || LsDrFast(this) || LsJumpFast(this)) && gpGlobals->time - m_flPreviousCommandTime < 0.1f)
 		m_flPreviousCommandTime += adjustedMSec * 0.001f;
 	else
 		m_flPreviousCommandTime = gpGlobals->time;

@@ -204,6 +204,7 @@ void Bot_LsRegisterCVars()
 	LsWeaponsRegister();	// (cs_bot_ls_weapons.cpp)
 	CVAR_REGISTER(&cv_bot_ls_airmove_hop);
 	CVAR_REGISTER(&cv_bot_ls_airmove);	// (cs_bot_ls_airmove.cpp)
+	LsJumpRegister();	// (cs_bot_ls_jumps.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrun);	// (cs_bot_ls_deathrun.cpp)
 	CVAR_REGISTER(&cv_bot_ls_deathrace);	// (cs_bot_ls_deathrace.cpp)
 	CVAR_REGISTER(&cv_bot_ls_snipe);
