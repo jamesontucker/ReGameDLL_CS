@@ -3965,11 +3965,17 @@ void CCSBot::LsRideTick()
 		}
 		else
 			b.airDuck = false;
-		// (on its controls: the use key, pressed and let go)
-		if (on && v->OnControls(pev) && now >= b.useNext)
+		// (on its controls: the use key, pressed and let go - and kept crouched while it's pressed: in a kart's seat a body is
+		// only on the controls crouched (32 deep), and letting the crouch go each think stood it up out of them as the key went
+		// down - on the controls, ducked, for 15 s, and timed out)
+		if (on && v->OnControls(pev))
 		{
-			b.use = true;
-			b.useNext = now + 0.4f;
+			b.duck = b.duck || (pev->flags & FL_DUCKING) != 0;
+			if (now >= b.useNext)
+			{
+				b.use = true;
+				b.useNext = now + 0.4f;
+			}
 		}
 		break;
 	}
