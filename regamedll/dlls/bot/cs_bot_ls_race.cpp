@@ -1138,12 +1138,15 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 			d = d / dl;
 			Vector side(-d.y * s_lineHalf, d.x * s_lineHalf, 0.0f);
 			bool hit = false;
+			Vector why;
 			for (int sg = -1; sg <= 1 && !hit; sg++)
 				for (float hz = 0.0f; hz >= -16.0f && !hit; hz -= 16.0f)
 				{
 					TraceResult tr;
 					UTIL_TraceLine(a + side * float(sg) + Vector(0, 0, hz), b + side * float(sg) + Vector(0, 0, hz), ignore_monsters, ignore_glass, nullptr, &tr);
 					hit = tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecPlaneNormal.z < 0.7f;
+					if (hit)
+						why = tr.vecEndPos;
 				}
 			// (and over the nav all the way: off it is where nobody walks - a block in the middle of the road, a pool, a pit.
 			// he_kart-race's line cut across the block in the middle of the bottom-left bend, and karts hit it every lap)
@@ -1162,9 +1165,15 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					on = area && Q_fabs(area->GetZ(&q) - (p.z - 30.0f)) < 60.0f;
 				}
 				hit = !on;
+				if (hit)
+					why = p;
 			}
 			if (hit)
+			{
 				(wallHit ? clipWall : clipNav)++;
+				if (cv_bot_ls_trace.value > 0.0f && clipWall + clipNav <= 24)
+					CONSOLE_ECHO("ls_mode race: line round %d, gates %d-%d clipped (%s) at %.0f %.0f %.0f\n", round, i, idx(i + 1), wallHit ? "wall" : "off the nav", why.x, why.y, why.z);
+			}
 			if (hit)
 			{
 				clear = false;
