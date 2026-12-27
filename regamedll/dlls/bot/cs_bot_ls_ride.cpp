@@ -1235,6 +1235,7 @@ struct RBot
 	bool ramDirect = false;		// (a ram straight at them, or along the drive's way)
 	float ramPlanAt = 0.0f;
 	float snapAt = 0.0f;		// (getting on: when it last hopped up onto it)
+	float climbUntil = 0.0f;	// (getting on or in: a running crouch-jump at its seat or floor till then - keys, as a person climbs on)
 	float highSince = -1.0f;	// (getting in: over the controls but standing on the body, too high for them, since)
 	float passOffX = 0.0f, passOffY = 0.0f;	// a rider's spot on a teammate's vehicle (its own frame)
 	float passStillSince = -1.0f;
@@ -1905,57 +1906,6 @@ static bool OverControls(CFuncVehicle *v, CBasePlayer *p, float *zOver)
 	if (zOver)
 		*zOver = l.z - v->m_controlMaxs.z;
 	return xy;
-}
-
-// Up onto a vehicle's floor at that point, standing, if there's room for a player there (true: done)
-static bool HopOn(CCSBot *me, const Vector &floorAt)
-{
-	Vector spot(floorAt.x, floorAt.y, floorAt.z + 37.0f);
-	TraceResult tr;
-	UTIL_TraceHull(spot, spot, dont_ignore_monsters, human_hull, me->edict(), &tr);
-	if (tr.fStartSolid || tr.fAllSolid)
-	{
-		spot.z += 8.0f;
-		UTIL_TraceHull(spot, spot, dont_ignore_monsters, human_hull, me->edict(), &tr);
-		if (tr.fStartSolid || tr.fAllSolid)
-			return false;
-	}
-	// (and nothing solid between it and there: no hopping through a wall)
-	UTIL_TraceLine(me->EyePosition(), spot + Vector(0, 0, 17.0f), ignore_monsters, ignore_glass, me->edict(), &tr);
-	if (tr.flFraction < 1.0f && !(tr.pHit && CBaseEntity::Instance(tr.pHit) && CBaseEntity::Instance(tr.pHit)->Classify() == CLASS_VEHICLE))
-		return false;
-	UTIL_SetOrigin(me->pev, spot);
-	me->pev->velocity = g_vecZero;
-	return true;
-}
-
-// Down into a vehicle's seat from on top of its body, crouched, the way a person slides in: the controls' middle (or a
-// little off it), at its floor, crouched, if a crouched body fits there and sits on the controls (true: done)
-static bool SlideIn(CCSBot *me, CFuncVehicle *v, const Vector &at)
-{
-	static const float off[][2] = { { 0, 0 }, { 6, 0 }, { -6, 0 }, { 0, 6 }, { 0, -6 }, { 10, 10 }, { -10, 10 }, { 10, -10 }, { -10, -10 } };
-	for (const auto &o : off)
-	{
-		for (float up = 1.0f; up <= 9.0f; up += 4.0f)
-		{
-			Vector spot(at.x + o[0], at.y + o[1], at.z + 18.0f + up);
-			Vector l = LocalToControls(v, spot);
-			if (l.x < v->m_controlMins.x || l.x > v->m_controlMaxs.x || l.y < v->m_controlMins.y || l.y > v->m_controlMaxs.y
-				|| l.z < v->m_controlMins.z || l.z > v->m_controlMaxs.z)
-				continue;
-			TraceResult tr;
-			UTIL_TraceHull(spot, spot, dont_ignore_monsters, head_hull, me->edict(), &tr);
-			if (tr.fStartSolid || tr.fAllSolid)
-				continue;
-			me->pev->flags |= FL_DUCKING;
-			UTIL_SetSize(me->pev, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX);
-			me->pev->view_ofs = VEC_DUCK_VIEW;
-			UTIL_SetOrigin(me->pev, spot);
-			me->pev->velocity = g_vecZero;
-			return true;
-		}
-	}
-	return false;
 }
 
 static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
@@ -3757,15 +3707,15 @@ void CCSBot::LsRideTick()
 					}
 					if (b.highSince < 0.0f)
 						b.highSince = now;
+					// (still too high after 1.5 s: a crouched hop toward the seat's middle, as a person drops into it - it was
+					// set down in the seat before, which nobody can do)
 					if (now - b.highSince > 1.5f && now >= b.snapAt)
 					{
 						b.snapAt = now + 1.0f;
-						if (SlideIn(this, v, at))
-						{
-							s_count.slides++;
-							if (cv_bot_ls_trace.value > 0.0f)
-								CONSOLE_ECHO("ls_ride: %.1f %s drive: slid down into the seat (%.0f too high, %.0f off)\n", now, STRING(pev->netname), zOver, off);
-						}
+						b.climbUntil = now + 0.6f;
+						s_count.slides++;
+						if (cv_bot_ls_trace.value > 0.0f)
+							CONSOLE_ECHO("ls_ride: %.1f %s drive: a crouched hop toward the seat (%.0f too high, %.0f off)\n", now, STRING(pev->netname), zOver, off);
 					}
 				}
 			}
@@ -3775,26 +3725,26 @@ void CCSBot::LsRideTick()
 		// (up into it: a hop when it's higher than a step, or when walking at it gets nowhere - a kart's sides)
 		b.jump = !on && d2 < 100.0f && (pev->flags & FL_ONGROUND) && (at.z > GetFeetZ() + 17.0f || (now - b.since > 2.0f && int((now - b.since) * 2.0f) % 2 == 0));
 		// (right by it and still not on - a motorbike's narrow seat, a high side: up onto it, as a person climbs on)
+		// (it was set down on the floor or in the seat here - nobody can do that: a running crouch-jump at the seat, held ducked
+		// where a body only fits crouched - under a kart's roll bar - as a person climbs or ducks in; a few goes, then the
+		// get-in's own time limit lets it go)
 		if (!on && d2 < 130.0f && now - b.since > 2.5f && now >= b.snapAt)
 		{
 			b.snapAt = now + 1.5f;
-			if (HopOn(this, at))
-				s_count.snaps++;
-			// (no room to stand in the seat: in crouched, as a person ducks in under a kart's roll bar - if nothing solid
-			// between it and there)
-			else if (!LsRaceOff(32768))
-			{
-				TraceResult tr;
-				UTIL_TraceLine(EyePosition(), at + Vector(0, 0, 20.0f), ignore_monsters, ignore_glass, edict(), &tr);
-				CBaseEntity *hit = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
-				if ((tr.flFraction >= 1.0f || (hit && hit->Classify() == CLASS_VEHICLE)) && SlideIn(this, v, at))
-				{
-					s_count.slides++;
-					if (cv_bot_ls_trace.value > 0.0f)
-						CONSOLE_ECHO("ls_ride: %.1f %s drive: ducked into the seat from beside it\n", now, STRING(pev->netname));
-				}
-			}
+			b.climbUntil = now + 0.8f;
+			s_count.snaps++;
 		}
+		// (the way in it already picked - round a parked neighbour's end, along to the seat - stays; the hop is only when it's
+		// right at the seat)
+		if (now < b.climbUntil && !(on && v->OnControls(pev)))
+		{
+			b.move = true;
+			b.walk = false;
+			b.jump = (pev->flags & FL_ONGROUND) && (d2 < 70.0f || pev->velocity.Make2D().IsLengthLessThan(60.0f));
+			b.airDuck = !(pev->flags & FL_ONGROUND);
+		}
+		else
+			b.airDuck = false;
 		// (on its controls: the use key, pressed and let go)
 		if (on && v->OnControls(pev) && now >= b.useNext)
 		{
@@ -4033,12 +3983,21 @@ void CCSBot::LsRideTick()
 		b.move = true;
 		b.walk = d2 < 80.0f;
 		b.jump = d2 < 100.0f && (pev->flags & FL_ONGROUND) && at.z > GetFeetZ() + 17.0f;
+		// (a running crouch-jump up onto it, as a person climbs on - it was set down on its floor here)
 		if (d2 < 130.0f && now - b.since > 2.0f && now >= b.snapAt && Q_fabs(v->pev->speed) < 60.0f)
 		{
 			b.snapAt = now + 1.5f;
-			if (HopOn(this, at))
-				s_count.snaps++;
+			b.climbUntil = now + 0.8f;
+			s_count.snaps++;
 		}
+		if (now < b.climbUntil)
+		{
+			b.walk = false;
+			b.jump = (pev->flags & FL_ONGROUND) != 0;
+			b.airDuck = !(pev->flags & FL_ONGROUND);
+		}
+		else
+			b.airDuck = false;
 		break;
 	}
 	case P_PASS:
@@ -4766,7 +4725,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 	}
 	if (b.jump)
 		*buttons |= IN_JUMP;
-	if ((b.duck && (b.phase == P_BOARD || b.phase == P_RIDE || b.phase == P_GETIN)) || (b.airDuck && b.phase == P_BOARD))
+	if ((b.duck && (b.phase == P_BOARD || b.phase == P_RIDE || b.phase == P_GETIN)) || (b.airDuck && (b.phase == P_BOARD || b.phase == P_GETIN || b.phase == P_PASSTO)))
 		*buttons |= IN_DUCK;
 	if (b.use)
 		*buttons |= IN_USE;

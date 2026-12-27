@@ -251,7 +251,19 @@ void CCSBot::SetupLadderMovement()
 
 			UTIL_TraceLine(from, to, ignore_monsters, ENT(m_pathLadder->m_entity->pev), &result);
 
-			if (result.flFraction == 1.0f)
+			// (Loner-Strike: and a body fits where it'd stand to back onto it: a ladder up the face of a pillar that stands
+			// higher than the ladder's top (de_cpl_mill's sewer ladders) had its "face out" spot inside the pillar - the line
+			// starts on the pillar's face and the trace misses it - and bots going down climbed onto the pillar and stood)
+			bool lsOutFits = true;
+			if (LsFight() && result.flFraction == 1.0f)
+			{
+				TraceResult fit;
+				Vector at = to + Vector(0.0f, 0.0f, HalfHumanHeight * 0.5f + 1.0f);
+				UTIL_TraceHull(at, at + Vector(0.0f, 0.0f, 1.0f), ignore_monsters, head_hull, ENT(m_pathLadder->m_entity->pev), &fit);
+				lsOutFits = !fit.fStartSolid && !fit.fAllSolid;
+			}
+
+			if (result.flFraction == 1.0f && lsOutFits)
 			{
 				PrintIfWatched("APPROACH_DESCENDING_LADDER (face out)\n");
 
