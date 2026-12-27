@@ -1228,6 +1228,16 @@ public:
 	void LsExecuteTick();							// Ts staging near the site, then going in together
 	void LsHideNearBomb(const Vector &bomb);		// guarding the planted bomb: a spot near it no teammate has (stock: the same best spot for all)								// at the site with the bomb: plant now, or walk in to a better spot first
 	bool LsFetchesBomb();							// one of the nearest two Ts to a dropped bomb
+	void LsFetchStart();							// (FetchBombState) a new go at a dropped bomb
+	void LsFetchFailed(const char *why);			// ...it couldn't get to it (twice: given up a while)
+	bool LsFetchCantReach() const;					// ...given up on this bomb from about here (till it or the bomb moves)
+	bool LsFetchHeadway(CBaseEntity *pBomb);		// ...no nearer for a while: true, given up
+	bool LsFetchLastSteps(CBaseEntity *pBomb);		// ...at its path's end, the last steps straight at it: true while at it
+	bool LsFetchNear(CBaseEntity *pBomb);			// ...close enough for the last steps: true, they start
+	bool LsRepathReady() const { return m_repathTimer.IsElapsed(); }	// ComputePath would search now (not throttled)
+	void LsFetchPathMade(CBaseEntity *pBomb) { m_lsFetchPathBomb = pBomb->pev->origin; m_lsFetchBestDist = 1.0e9f; m_lsFetchBestAt = gpGlobals->time; }	// ...the bomb was there then (its headway counts from here)
+	bool LsFetchBombMoved(CBaseEntity *pBomb) const { return (pBomb->pev->origin - m_lsFetchPathBomb).IsLengthGreaterThan(48.0f); }
+	bool LsFetchPathFailed() { return ++m_lsFetchPathFails >= 3; }	// ...a path that failed on the way: true the third time this go
 	// (end team)
 	// Loner-Strike hacker (cs_bot_ls_hack.cpp): the cheats of a bot in the Hackers style (ls_bot hack)
 	void LsHackSet(const char *letters, int level);
@@ -1847,6 +1857,19 @@ private:
 	int m_lsEscortRound = -1;						// the round it went with a late carrier
 	float m_lsEscortCheckAt = 0.0f;					// the round it reloaded after winning
 	float m_lsFetchCheckAt = 0.0f;
+	int m_lsFetchFails = 0;							// a dropped bomb it couldn't get to: how many goes, the last when, the bomb
+	float m_lsFetchFailAt = 0.0f;					// and itself where then; given up on it till m_lsFetchNoReachUntil
+	Vector m_lsFetchFailBomb;
+	Vector m_lsFetchFailFrom;
+	float m_lsFetchNoReachUntil = 0.0f;
+	float m_lsFetchBestDist = 0.0f;				// this go: its nearest to the bomb and when; the last steps till
+	float m_lsFetchBestAt = 0.0f;
+	float m_lsFetchStepsUntil = 0.0f;
+	Vector m_lsFetchMovedFrom;						// ...where it stood, and when (100 on from there: moved)
+	float m_lsFetchMovedAt = 0.0f;
+	Vector m_lsFetchPathBomb;						// ...where the bomb was when its path was made
+	int m_lsFetchPathFails = 0;						// ...paths that failed on the way this go
+	float m_lsFetchJumpAt = 0.0f;
 	float m_lsCarrierCheckAt = 0.0f;				// the carrier: next look at whether to let someone go first
 	int m_lsCarrierRound = -1;
 	int m_lsCarrierWaits = 0;

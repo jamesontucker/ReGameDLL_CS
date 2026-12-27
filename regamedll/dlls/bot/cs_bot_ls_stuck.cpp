@@ -1178,6 +1178,16 @@ bool CCSBot::LsLadderBreak()
 	if (unsafe)
 		at = LsBreakMid(p);
 	Vector eye = GetEyePosition();
+	// (from under it: lined up on the ladder first - where a climber stands - and the shot straight up the shaft from there;
+	// off to one side at the shaft's foot the nearest part of the grate's box is over the floor round the shaft, and the
+	// shots hit that: de_cpl_mill's B-side grate, 6 s at it from beside the ladder, no break)
+	if (eye.z < p->pev->absmin.z)
+	{
+		Vector line = m_pathLadder->m_bottom + Vector(m_pathLadder->m_dirVector.x, m_pathLadder->m_dirVector.y, 0.0f) * HalfHumanWidth;
+		if ((pev->origin - line).Make2D().IsLengthGreaterThan(24.0f))
+			return false;
+		at = Vector(line.x, line.y, p->pev->absmin.z + 2.0f);
+	}
 	if ((at - eye).IsLengthGreaterThan(160.0f))
 		return false;
 	if (m_lsLadderBrkSince <= 0.0f)
@@ -1199,8 +1209,18 @@ bool CCSBot::LsLadderBreak()
 	// (a gun out for it - the knife or a grenade won't reach a floor grate)
 	if ((IsUsingKnife() || IsUsingGrenade()))
 		EquipBestWeapon(MUST_EQUIP);
-	SetLookAt("Loner-Strike: the grate on the ladder", &at, PRIORITY_HIGH, 0.4f);
-	if (IsLookingAtPosition(&at, 6.0f + 14.0f * (1.0f - LsSkill())) && !IsActiveWeaponReloading() && !IsActiveWeaponClipEmpty() && !IsFriendInLineOfFire()
+	// (the name starts "Loner-Strike: breaking": a look that does something - SetLookAt otherwise levels a look steeper than
+	// about 40 degrees up, and from under the grate the view never got there: that, not the aim, left 4 in 18 unbroken)
+	SetLookAt("Loner-Strike: breaking the grate on the ladder", &at, PRIORITY_HIGH, 0.4f);
+	// (on target by the angle between the view and the line to it: IsLookingAtPosition checks yaw and pitch apart, and
+	// straight up or down the yaw means nothing - from the shaft's foot under de_cpl_mill's grate it never said yes, and
+	// 4 of 18 goes gave up without a shot)
+	Vector to = at - GetEyePosition();
+	float toLen = float(to.Length());
+	UTIL_MakeVectors(pev->v_angle);
+	float tol = (6.0f + 14.0f * (1.0f - LsSkill())) * float(M_PI) / 180.0f;
+	bool aimed = toLen > 1.0f && DotProduct(gpGlobals->v_forward, to * (1.0f / toLen)) > Q_cos(tol);
+	if (aimed && !IsActiveWeaponReloading() && !IsActiveWeaponClipEmpty() && !IsFriendInLineOfFire()
 		&& !IsUsingKnife() && !IsUsingGrenade())
 	{
 		// (a pistol or a pump needs the trigger let go between shots)

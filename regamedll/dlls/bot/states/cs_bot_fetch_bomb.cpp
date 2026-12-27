@@ -32,6 +32,7 @@
 void FetchBombState::OnEnter(CCSBot *me)
 {
 	me->DestroyPath();
+	me->LsFetchStart();
 }
 
 // Move to the bomb on the floor and pick it up
@@ -47,6 +48,30 @@ void FetchBombState::OnUpdate(CCSBot *me)
 	CBaseEntity *pBomb = TheCSBots()->GetLooseBomb();
 	if (pBomb)
 	{
+		// (Loner-Strike: one it gave up on goes on with the round - the next T goes for it, LsBombFetcher; the last
+		// steps straight at a bomb the path ended short of; given up when it gets no nearer)
+		if (LsFight())
+		{
+			if (me->LsFetchCantReach())
+			{
+				me->Hunt();
+				return;
+			}
+			if (me->LsFetchLastSteps(pBomb))
+				return;
+			if (me->LsFetchHeadway(pBomb))
+			{
+				me->Hunt();
+				return;
+			}
+		}
+		// (Loner-Strike: ComputePath turns a call down for half a second after the last one - a bot sent here straight
+		// from another state's path got "no path", went Hunt, then Idle, then here again: wait the moment out)
+		if (LsFight() && !me->HasPath() && !me->LsRepathReady())
+		{
+			me->UpdateLookAround();
+			return;
+		}
 		if (!me->HasPath())
 		{
 			// build a path to the bomb
@@ -56,11 +81,21 @@ void FetchBombState::OnUpdate(CCSBot *me)
 			CNavArea *pArea = TheNavAreaGrid.GetNavArea(&pBomb->pev->origin);
 			if (!pArea && LsFight())
 				pArea = TheNavAreaGrid.GetNearestNavArea(&pBomb->pev->origin);
+			if (LsFight())
+				me->LsFetchPathMade(pBomb);
 			if (me->ComputePath(pArea, &pBomb->pev->origin, SAFEST_ROUTE) == false)
 			{
 				me->PrintIfWatched("Fetch bomb pathfind failed\n");
 
 				// go Hunt instead of Idle to prevent continuous re-pathing to inaccessible bomb
+				// (Loner-Strike: and stay hunting - on from here the path movement found no path and went Idle, and
+				// Idle sent it for the bomb again: FetchBomb and Idle in turns for minutes)
+				if (LsFight())
+				{
+					me->LsFetchFailed("no path");
+					me->Hunt();
+					return;
+				}
 				me->Hunt();
 				//return;
 			}
@@ -77,6 +112,31 @@ void FetchBombState::OnUpdate(CCSBot *me)
 	// look around
 	me->UpdateLookAround();
 
-	if (me->UpdatePathMovement() != CCSBot::PROGRESSING)
+	CCSBot::PathResult result = me->UpdatePathMovement();
+	if (result != CCSBot::PROGRESSING)
+	{
+		// (Loner-Strike: at the path's end and no bomb: the last steps straight at it if it's right there, else it
+		// couldn't get there this go. A path lost on the way - a stuck cut, a door - is just built again)
+		if (LsFight() && pBomb && !me->IsCarryingBomb())
+		{
+			if (me->LsFetchNear(pBomb))
+				return;
+			// (and one to where the bomb was: it's been moved - kicked, blown - so a new one; a path that keeps failing
+			// straight away - three in a row on one go - is a go that failed)
+			if (result != CCSBot::END_OF_PATH || me->LsFetchBombMoved(pBomb))
+			{
+				me->DestroyPath();
+				if (result != CCSBot::END_OF_PATH && me->LsFetchPathFailed())
+				{
+					me->LsFetchFailed("its path keeps failing");
+					me->Hunt();
+				}
+				return;
+			}
+			me->LsFetchFailed("the path ended short of it");
+			me->Hunt();
+			return;
+		}
 		me->Idle();
+	}
 }
