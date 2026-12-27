@@ -56,7 +56,8 @@ namespace LsJump
 
 const float JUMP_V = 268.3f;			// a jump's speed up (pm_shared: sqrt(2 * 800 * 45))
 const float DEADLY = 400.0f;			// a miss falling this far is one nobody takes casually (gm_botnav's DEADLY_DROP)
-const float SAFE_MISS = 200.0f;			// a miss falling less than this can't kill: only there a weaker bot's takeoff wobbles
+const float SAFE_MISS = 200.0f;
+const float MIN_SAVE = 200.0f;			// a jump saves at least this much walk (from area middle to area middle), or it's no shortcut			// a miss falling less than this can't kill: only there a weaker bot's takeoff wobbles
 const int MAX_LINKS = 2048;
 
 struct Link
@@ -68,6 +69,7 @@ struct Link
 	bool duck;
 	int ok, bad;						// made and missed this map, everyone's
 	unsigned long long seen;			// who has seen it taken (a bit per player index)
+	float save;							// the walk it saves (9999: no walk at all)
 	bool checked, good, robust;			// flown over this game's own hulls (Check): only a good one is taken; robust: it forgives a
 										// takeoff a little off (the weaker bots' only)
 };
@@ -76,9 +78,8 @@ static std::vector<Link> s_links;
 static std::vector<std::vector<int>> s_from;	// by area id: the links out of it
 static int s_for = -1;							// the nav load they're for (-1 none read)
 static size_t s_checkAt = 0;					// (the next link to check)
-static int s_checkedGood = 0, s_checkedBad = 0, s_checkedRobust = 0, s_checkedDeadly = 0;
+static int s_checkedGood = 0, s_checkedBad = 0, s_checkedRobust = 0, s_checkedDeadly = 0, s_checkedSaves = 0;
 static unsigned char s_fails[MAX_CLIENTS + 1][MAX_LINKS];
-static float s_teamUse[MAX_LINKS][2];			// (when someone of each team last took off on it)
 
 // (APPROACH: its brain walks it to the run-up; LINEUP: onto the line, by velocity; RUN: the run-up; AIR: the flight)
 enum { NONE, APPROACH, LINEUP, RUN, AIR, DONE };
@@ -205,6 +206,16 @@ static bool RunUp(Link &k)
 	return true;
 }
 
+// The walk a link saves: the nav's shortest walk from its area's middle to the other's, less the way over the jump (9999: no walk)
+static float Saves(Link &k)
+{
+	ShortestPathCost cost;
+	float walk = NavAreaTravelDistance(k.a, k.b, cost);
+	if (walk < 0.0f)
+		return 9999.0f;
+	return walk - ((k.o - *k.a->GetCenter()).Length() + (k.l - k.o).Length() + (*k.b->GetCenter() - k.l).Length());
+}
+
 // The flight from the takeoff, side the given units off the line, the yaw and speed off by as much
 static bool Fly(const Link &k, float side, float dyaw, float dspeed)
 {
@@ -251,8 +262,6 @@ static void Load()
 	s_from.clear();
 	s_for = g_lsNavLoads;
 	Q_memset(s_fails, 0, sizeof(s_fails));
-	for (int j = 0; j < MAX_LINKS; j++)
-		s_teamUse[j][0] = s_teamUse[j][1] = -99.0f;
 	for (Bot &b : s_bot)
 		b = Bot();
 	for (Track &t : s_track)
@@ -312,6 +321,7 @@ static void Load()
 		k.ok = k.bad = 0;
 		k.seen = 0;
 		k.checked = k.good = k.robust = false;
+		k.save = 0.0f;
 		// (for this nav: the takeoff in its own area at its floor, the landing by the other's - a nav the file wasn't made on
 		// has other areas under those ids)
 		if (!A || !B || A == B || BoxGap(A, k.o) > 24.0f || BoxGap(B, k.l) > 24.0f || Q_fabs(A->GetZ(&k.o) + 37.0f - k.o.z) > 30.0f
@@ -337,7 +347,7 @@ static void Load()
 	}
 	FREE_FILE(data);
 	s_checkAt = 0;
-	s_checkedGood = s_checkedBad = s_checkedRobust = s_checkedDeadly = 0;
+	s_checkedGood = s_checkedBad = s_checkedRobust = s_checkedDeadly = s_checkedSaves = 0;
 	if (LogOn(1))
 	{
 		int kinds[5] = {}, deadly = 0;
@@ -419,6 +429,10 @@ static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float 
 		return -1.0f;
 	if (!k.good || k.kind > tier + 1)
 		return -1.0f;
+	// (only a real shortcut: hopping a lip the walk goes round just as quickly is no reason to jump - most offline links on
+	// de_dust2 saved under a body's width, and taking them anyway shifted the rounds the CTs' way)
+	if (k.save < MIN_SAVE)
+		return -1.0f;
 	// (the weaker know only the ones they've seen someone take, and only the ones that forgive a takeoff a little off)
 	if (tier < 2 && (!(k.seen & (1ull << idx)) || !k.robust))
 		return -1.0f;
@@ -427,10 +441,8 @@ static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float 
 	if (k.bad >= 6 && k.bad > 2 * k.ok)
 		return -1.0f;					// (nobody makes it)
 	float extra = (60.0f + 25.0f * k.kind + 30.0f * float(3 - tier) * k.kind) * taste;
-	// (a team doesn't all file over one hop: a teammate on it now, or one just over it, and the walk round looks better -
-	// de_inferno's Ts queued over one hop by the pit, one at a time into A, and won 49% of rounds against 71% without it;
-	// 70% with that link out)
-	int team = bot->m_iTeam == TERRORIST ? 0 : 1;
+	// (a team doesn't queue over one hop: a teammate on it now and the walk round looks better - de_inferno's Ts queued
+	// over one hop by the pit, one at a time into A, and won 49% of rounds against 71% without it; 70% with that link out)
 	for (int i = 1; i <= MAX_CLIENTS; i++)
 	{
 		if (i == idx || s_bot[i].link != j || s_bot[i].phase < APPROACH || s_bot[i].phase > AIR)
@@ -439,8 +451,7 @@ static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float 
 		if (mate && mate->m_iTeam == bot->m_iTeam)
 			extra += 250.0f;
 	}
-	if (gpGlobals->time - s_teamUse[j][team] < 5.0f)
-		extra += 200.0f;
+
 	if (Deadly(k, bot->pev->health))
 	{
 		// (over a fall that kills: the best only, and dear even for them - for anyone, only the one way off where it stands)
@@ -762,7 +773,6 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			s.airAt = now;
 			s.duckAt = k.duck ? now + 0.1f : 0.0f;
 			s_took[k.kind]++;
-			s_teamUse[s.link][static_cast<CBasePlayer *>(bot)->m_iTeam == TERRORIST ? 0 : 1] = now;
 			*buttons |= IN_JUMP;		// (the jump's animation; the speed up is set here, pm_shared's jump does nothing in the air)
 			Seen(idx, s.link);
 			if (LogOn(2))
@@ -1036,10 +1046,11 @@ void LsJumpStep()
 	if (!on)
 		return;
 	// (the links checked over this game's hulls, a few a frame)
-	for (int n = 0; n < 12 && s_checkAt < s_links.size(); n++, s_checkAt++)
+	for (int n = 0; n < 4 && s_checkAt < s_links.size(); n++, s_checkAt++)
 	{
 		Link &k = s_links[s_checkAt];
 		k.checked = true;
+		k.save = Saves(k);
 		// (the run-up; the flight from the takeoff and from a little either side of it - a bot lines up to a few units; robust: a
 		// little off in yaw and speed too, as a weaker bot's takeoff is)
 		k.good = RunUp(k) && Fly(k, 0.0f, 0.0f, 0.0f) && Fly(k, -4.0f, 0.0f, 0.0f) && Fly(k, 4.0f, 0.0f, 0.0f);
@@ -1047,9 +1058,10 @@ void LsJumpStep()
 		(k.good ? s_checkedGood : s_checkedBad)++;
 		s_checkedRobust += k.robust;
 		s_checkedDeadly += k.good && k.miss >= DEADLY;
+		s_checkedSaves += k.good && k.save >= MIN_SAVE;
 		if (s_checkAt + 1 == s_links.size() && LogOn(1))
-			UTIL_LogPrintf("[jumps] %s: %d jump links fly here (%d forgiving, %d over a deadly fall), %d don't (a door, a breakable, a wall in the way, too tight; no run-up)\n",
-				STRING(gpGlobals->mapname), s_checkedGood, s_checkedRobust, s_checkedDeadly, s_checkedBad);
+			UTIL_LogPrintf("[jumps] %s: %d jump links fly here (%d save %.0f+ of walk, %d forgiving, %d over a deadly fall), %d don't (a door, a breakable, a wall in the way, too tight; no run-up)\n",
+				STRING(gpGlobals->mapname), s_checkedGood, s_checkedSaves, MIN_SAVE, s_checkedRobust, s_checkedDeadly, s_checkedBad);
 	}
 	// (anyone's own jump - a person's, a bot's brain's: a takeoff and a landing in a link's two areas near its takeoff - seen by
 	// those watching, and counted as made)
