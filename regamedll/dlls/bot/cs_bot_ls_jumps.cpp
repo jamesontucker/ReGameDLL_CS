@@ -27,6 +27,10 @@
 *   the file wasn't made for): only links that land from the takeoff and from 4 units either side
 *   are taken; the weaker bots only those that also forgive a takeoff a little off in yaw and speed.
 *
+*   bot_ls_jumps 1 jumps by real keys and view through pm_shared, as a person does (a prestrafe for the
+*   best, airmove's curve); 2 sets the run-up's and the flight's velocity instead (the fallback, capped at
+*   what the bot's weapon lets it run, 1.104x that for a prestrafe).
+*
 *   bot_ls_jumps_log 1: a line each 30 s with jumps taken/made/missed, deaths after a miss and stuck
 *   bot-seconds (both arms of an A/B, the feature on or off); 2: also every jump and where bots are
 *   stuck; 3: also each flight, a tenth of a second at a time.
@@ -36,7 +40,7 @@
 #include "precompiled.h"
 #include <vector>
 
-cvar_t cv_bot_ls_jumps = { "bot_ls_jumps", "0", 0, 0.0f, nullptr };
+cvar_t cv_bot_ls_jumps = { "bot_ls_jumps", "0", 0, 0.0f, nullptr };	// 0 off, 1 real keys, 2 set velocity (fallback)
 cvar_t cv_bot_ls_jumps_log = { "bot_ls_jumps_log", "0", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_jumps_sides = { "bot_ls_jumps_sides", "3", 0, 3.0f, nullptr };	// (tests: which teams take them, 1 T, 2 CT, 3 both)
 
@@ -104,7 +108,7 @@ struct Bot
 	float coolUntil = 0.0f;
 	bool switched = false;				// the knife out for this jump (its gun back after)
 	bool pre = false;					// prestrafing this run-up (the view swings round into the jump)
-	float preSide = 1.0f;
+	float preSide = 1.0f, preYaw = 0.0f;
 };
 static Bot s_bot[MAX_CLIENTS + 1];
 // What a bot is up to, for what the walk a jump saves is worth (rule: jump when the time matters)
@@ -567,7 +571,7 @@ static Ctx MakeCtx(CCSBot *bot, bool deadlyOk)
 	c.reach = bot->LsJumpReach(false, false);
 	c.knifeReach = bot->LsJumpReach(true, false);
 	// (real keys - bot_ls_jumps 2 - have no prestrafe yet)
-	bool pre = c.tier >= 3 && cv_bot_ls_jumps.value < 2.0f;
+	bool pre = c.tier >= 3;
 	c.reachPre = pre ? bot->LsJumpReach(false, true) : c.reach;
 	c.knifeReachPre = pre ? bot->LsJumpReach(true, true) : c.knifeReach;
 	c.canSwitch = c.knifeReach > c.reach + 1.0f && bot->LsJumpSafeSwitch();
@@ -851,11 +855,27 @@ bool LsJumpFast(CBasePlayer *bot)
 	return idx >= 1 && idx <= MAX_CLIENTS && s_bot[idx].phase >= LINEUP && s_bot[idx].phase <= AIR;
 }
 
-// (bot_ls_jumps 2, a test of real keys: every move by keys and view through pm_shared, as a person's - the speed is what the
-// engine gives the bot with what it holds; no prestrafe yet. True: this command is done)
+// (bot_ls_jumps 1, real keys: every move by keys and view through pm_shared, as a person's - the speed is what the engine
+// gives the bot with what it holds, past it only by a prestrafe the best make: airmove's ground curve (cs_bot_ls_airmove.cpp
+// GroundKeys) - out to one side 24 degrees, then forward and a strafe key together, leaning 30 into the turn, swung round 36
+// degrees - before a long or a count jump that needs more than running speed. True: this command is done)
 static float YawTo(const Vector &from, float x, float y) { return atan2f(y - from.y, x - from.x) * float(180.0 / M_PI); }
 
-static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float *forward, float *strafe, unsigned short *buttons)
+static float NormYaw(float a)
+{
+	while (a > 180.0f) a -= 360.0f;
+	while (a < -180.0f) a += 360.0f;
+	return a;
+}
+
+// (the view turned toward a yaw at no more than a hand's rate)
+static float TurnYaw(float from, float to, float rate, float dt)
+{
+	float d = NormYaw(to - from), most = rate * dt;
+	return NormYaw(from + Q_max(-most, Q_min(most, d)));
+}
+
+static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float dt, float *forward, float *strafe, unsigned short *buttons)
 {
 	Vector o = bot->pev->origin, vel = bot->pev->velocity;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
@@ -881,14 +901,46 @@ static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float 
 	float rx = o.x - k.o.x, ry = o.y - k.o.y;
 	float along = rx * d.x + ry * d.y, lat = -rx * d.y + ry * d.x;
 	float run = k.run;
-	if (Q_fabs(lat) <= 8.0f && along >= -run - 24.0f && along <= 8.0f)
+	int mtier = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpTier() : 3;
+	bool pre = mtier >= 3 && k.run >= PRE_RUN && k.vmin + SPEED_MARGIN > top;
+	if ((Q_fabs(lat) <= 8.0f || (s.phase == RUN && Q_fabs(lat) <= (pre ? 32.0f : 12.0f))) && along >= -run - 24.0f && along <= 8.0f)
 	{
+		if (s.phase != RUN)
+		{
+			s.preYaw = bot->pev->v_angle.y;
+			s.preSide = bot->IsBot() && static_cast<CCSBot *>(bot)->LsTrait(0xba) < 0.5f ? -1.0f : 1.0f;
+		}
 		s.phase = RUN;
-		// (the run-up: forward, the view on a point ahead on the line - it steers itself onto it)
-		float ahead = Q_max(along + 48.0f, 16.0f);
-		bot->pev->v_angle.y = YawTo(o, k.o.x + d.x * ahead, k.o.y + d.y * ahead);
+		float speed0 = vel.Make2D().Length();
+		float toMark = -along;
+		float heading = speed0 > 20.0f ? atan2f(vel.y, vel.x) * float(180.0 / M_PI) : k.yaw;
 		*forward = top;
 		*buttons |= IN_FORWARD;
+		s.pre = false;
+		if (pre && toMark < 165.0f && speed0 > 200.0f)
+		{
+			// (the prestrafe: airmove's curve)
+			s.pre = true;
+			float side = s.preSide, off = side * NormYaw(heading - k.yaw);
+			if (toMark > 110.0f)
+				s.preYaw = TurnYaw(s.preYaw, k.yaw - side * 24.0f, 400.0f, dt);
+			else if (off < 36.0f)
+			{
+				*strafe = -side * top;
+				*buttons |= side > 0.0f ? IN_MOVELEFT : IN_MOVERIGHT;
+				s.preYaw = TurnYaw(s.preYaw, heading + side * (30.0f - 45.0f), 420.0f, dt);
+			}
+			else
+				s.preYaw = TurnYaw(s.preYaw, heading, 300.0f, dt);
+			bot->pev->v_angle.y = s.preYaw;
+		}
+		else
+		{
+			// (the run-up: forward, the view on a point ahead on the line - it steers itself onto it)
+			float ahead = Q_max(along + 48.0f, 16.0f);
+			bot->pev->v_angle.y = YawTo(o, k.o.x + d.x * ahead, k.o.y + d.y * ahead);
+			s.preYaw = bot->pev->v_angle.y;
+		}
 		if (along >= -6.0f)
 		{
 			float speed = vel.Make2D().Length();
@@ -908,13 +960,17 @@ static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float 
 			s_sitTook[sit]++;
 			s_switched += s.switched;
 			s_perches += k.l.z - k.o.z > 48.0f;
-			if (speed > top + 0.5f)
+			if (speed > top * (s.pre ? PRESTRAFE : 1.0f) + 0.5f)
 				s_overSpeed++;
+			s_pre += s.pre;
 			Seen(bot->entindex(), s.link);
 			if (LogOn(2))
 				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f max %.0f reach %.0f least %.0f %s%s x%.3f keys\n", STRING(bot->pev->netname),
 					s.link, k.kind, tier, int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, speed, bot->pev->maxspeed, top, k.vmin, s_sitName[sit],
 					s.switched ? " knife" : "", speed / top);
+			if (LogOn(2) && s.pre)
+				UTIL_LogPrintf("[jumps] %s prestrafed link %d to %.0f (x%.3f), heading %.0f off the line\n", STRING(bot->pev->netname), s.link, speed, speed / top,
+					NormYaw(heading - k.yaw));
 		}
 		return true;
 	}
@@ -1001,9 +1057,10 @@ static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *stra
 	}
 	Vector o = bot->pev->origin, vel = bot->pev->velocity;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
-	bool keys = cv_bot_ls_jumps.value >= 2.0f;
+	// (1: real keys, as a person's - the default; 2: the run-up and flight set on the velocity, the fallback)
+	bool keys = cv_bot_ls_jumps.value < 1.5f;
 	if (keys && s.phase == AIR)
-		KeysDrive(bot, s, k, now, forward, strafe, buttons);
+		KeysDrive(bot, s, k, now, dt, forward, strafe, buttons);
 	if (s.phase == AIR)
 	{
 		if (!keys)
@@ -1079,7 +1136,7 @@ static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *stra
 			Finish(bot, R_BAD);
 			return;
 		}
-		KeysDrive(bot, s, k, now, forward, strafe, buttons);
+		KeysDrive(bot, s, k, now, dt, forward, strafe, buttons);
 		return;
 	}
 	// (lining up and someone shows up: the fight first; on the run-up it's committed)
