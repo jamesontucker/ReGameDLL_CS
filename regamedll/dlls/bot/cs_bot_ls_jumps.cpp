@@ -55,10 +55,10 @@ namespace LsJump
 {
 
 const float JUMP_V = 268.3f;			// a jump's speed up (pm_shared: sqrt(2 * 800 * 45))
-const float DEADLY = 400.0f;			// a miss falling this far is one nobody takes casually (gm_botnav's DEADLY_DROP)
-const float SAFE_MISS = 200.0f;
+const float DEADLY = 400.0f;			// (at 800: a miss falling this far is one nobody takes casually - gm_botnav's DEADLY_DROP, ~50 hp)
 const float MIN_SAVE = 200.0f;
-const float MIN_SAVE_ANY = 120.0f;		// however much the time matters, a jump saves at least this much
+const float MIN_SAVE_ANY = 120.0f;
+const float NEAR_PLAN = 700.0f;			// a path takes a link only this near the bot (2D)		// however much the time matters, a jump saves at least this much
 const float SPEED_MARGIN = 8.0f;		// a takeoff this much over the least speed the link lands at
 // (a prestrafe: strafing while turning the view on the ground lifts a player past his maxspeed - pm_shared's ground acceleration
 // (sv_accelerate 5) against its friction (4) settles at about 276 with a 250 weapon. The best only, with room to run it up)
@@ -77,7 +77,9 @@ struct Link
 	unsigned long long seen;			// who has seen it taken (a bit per player index)
 	float save;							// the walk it saves (9999: no walk at all)
 	float vmin;							// the least takeoff speed it lands at (from the takeoff and 4 either side)
-	bool checked, good, robust;			// flown over this game's own hulls (Check): only a good one is taken; robust: it forgives a
+	int perch;							// (low gravity) how much its landing sees, of a sample of the map (-1 not worked out)
+	int planned[2];						// (tests) paths made over it, by T and by CT
+	bool checked, good, robust, found = false;	// (found: by the low-gravity finder, here)			// flown over this game's own hulls (Check): only a good one is taken; robust: it forgives a
 										// takeoff a little off (the weaker bots' only)
 };
 
@@ -85,6 +87,8 @@ static std::vector<Link> s_links;
 static std::vector<std::vector<int>> s_from;	// by area id: the links out of it
 static int s_for = -1;							// the nav load they're for (-1 none read)
 static size_t s_checkAt = 0;					// (the next link to check)
+static float s_checkGravity = 800.0f;			// (the gravity they were checked at)
+static int s_findFor = -1;						// (the low-gravity finder's nav load)
 static int s_checkedGood = 0, s_checkedBad = 0, s_checkedRobust = 0, s_checkedDeadly = 0, s_checkedSaves = 0;
 static unsigned char s_fails[MAX_CLIENTS + 1][MAX_LINKS];
 
@@ -109,17 +113,20 @@ static const char *const s_sitName[SIT_COUNT] = { "idle", "quiet", "normal", "ur
 // (the saving is worth this many times itself: a jump needs MIN_SAVE of worth, so idle 333+ of walk, quiet 571+, urgent 111+)
 static const float s_sitValue[SIT_COUNT] = { 0.6f, 0.35f, 1.0f, 1.8f, 1.8f, 2.2f };
 static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0, s_pre = 0, s_planned = 0, s_dropped = 0;
+static int s_airShots = 0, s_groundShots = 0, s_perches = 0;
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
 struct Track
 {
 	Vector pjFrom;
-	float pjAt = 0.0f, missAt = -99.0f, stuckFor = 0.0f, stuckLogAt = -99.0f;
+	float pjAt = 0.0f, missAt = -99.0f, stuckFor = 0.0f, stuckLogAt = -99.0f, settleUntil = 0.0f;
+	int lastButtons = 0;
 	bool pjAir = false, missDeathNoted = true;
 };
 static Track s_track[MAX_CLIENTS + 1];
 
 // The search going on (g_lsJumpSearch): whose, and whether a deadly fall is all right (stranded)
 static CCSBot *s_searchBot = nullptr;
+static int s_planTeam = 0;					// (tests: the last search's side, for the paths it makes)
 static std::vector<LsJumpEdge> s_edges;
 
 // The numbers (bot_ls_jumps_log)
@@ -127,6 +134,9 @@ static int s_took[5], s_made[5], s_missed[5], s_aborted = 0, s_gaveUp = 0, s_mis
 static float s_stuck[3];
 static float s_logAt = 0.0f, s_lastFrame = 0.0f;
 static int s_statsFor = -1;
+
+// The server's gravity (the links are flown at it: Scoutz & Knivez's 210 flies them 3.8 times as high)
+static float Gravity() { return Q_max(50.0f, CVAR_GET_FLOAT("sv_gravity")); }
 
 static bool LogOn(int level) { return cv_bot_ls_jumps_log.value >= float(level); }
 
@@ -144,9 +154,6 @@ static bool ModeOk()
 		|| ModeIs("kreedz") || ModeIs("race"))
 		return false;
 	if (LsDrOn() || LsDraceOn() || LsRaceOn() || LsPracOn() || LsSjOn())
-		return false;
-	// (the links are flown at the game's own gravity: low gravity modes - Scoutz & Knivez - would overshoot every one)
-	if (Q_fabs(CVAR_GET_FLOAT("sv_gravity") - 800.0f) > 1.0f)
 		return false;
 	const char *map = STRING(gpGlobals->mapname);
 	if (!map || !Q_strnicmp(map, "surf_", 5) || !Q_strnicmp(map, "kz_", 3) || !Q_strnicmp(map, "bhop_", 5) || !Q_strnicmp(map, "deathrun_", 9)
@@ -230,8 +237,9 @@ static float Saves(Link &k)
 }
 
 // The flight from the takeoff, side the given units off the line, the yaw and speed off by as much
-static bool Fly(const Link &k, float side, float dyaw, float dspeed)
+static bool Fly(const Link &k, float side, float dyaw, float dspeed, Vector *at = nullptr)
 {
+	float half = 0.5f * Gravity();
 	float yaw = (k.yaw + dyaw) * float(M_PI / 180.0);
 	Vector2D d(cosf(yaw), sinf(yaw));
 	TraceResult tr;
@@ -241,17 +249,17 @@ static bool Fly(const Link &k, float side, float dyaw, float dspeed)
 	if (tr.fStartSolid || tr.fAllSolid)
 		return false;
 	bool ducked = false;
-	for (float t = 0.0f; t < 2.0f; t += 0.02f)
+	for (float t = 0.0f; t < 4.0f; t += 0.02f)
 	{
 		if (k.duck && !ducked && t >= 0.1f)
 			ducked = true;
-		v.z -= 400.0f * 0.02f;
+		v.z -= half * 0.02f;
 		Vector e = o + v * 0.02f;
 		UTIL_TraceHull(o, e, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tr);
 		if (tr.fAllSolid)
 			return false;
 		o = tr.vecEndPos;
-		v.z -= 400.0f * 0.02f;
+		v.z -= half * 0.02f;
 		if (tr.flFraction < 1.0f)
 		{
 			if (tr.vecPlaneNormal.z >= 0.7f && v.z <= 0.0f)
@@ -259,6 +267,8 @@ static bool Fly(const Link &k, float side, float dyaw, float dspeed)
 				float feet = o.z - (ducked ? 18.0f : 36.0f);
 				const Extent *x = k.b->GetExtent();
 				bool in = o.x > x->lo.x - 8.0f && o.x < x->hi.x + 8.0f && o.y > x->lo.y - 8.0f && o.y < x->hi.y + 8.0f && Q_fabs(feet - k.b->GetZ(&o)) < 24.0f;
+				if (at)
+					*at = o;
 				return in || ((o - k.l).Make2D().IsLengthLessThan(48.0f) && Q_fabs(feet - k.b->GetZ(&k.l)) < 24.0f);
 			}
 			float back = DotProduct(v, tr.vecPlaneNormal);
@@ -266,6 +276,23 @@ static bool Fly(const Link &k, float side, float dyaw, float dspeed)
 		}
 	}
 	return false;
+}
+
+// What a fall of this height does at this gravity (pm's fall speed past 580 hurts, 1024 kills)
+static float FallDamage(float h)
+{
+	if (h <= 0.0f)
+		return 0.0f;
+	return Q_max(0.0f, (sqrtf(2.0f * Gravity() * h) - 580.0f) * (100.0f / (1024.0f - 580.0f)));
+}
+
+// A miss over a fall that kills, or hurts badly (40+: what DEADLY's 400 does at 800), or no floor at all
+static bool Deadly(const Link &k, float health)
+{
+	if (k.miss >= 1500.0f)
+		return true;
+	float dmg = FallDamage(k.miss);
+	return dmg >= 40.0f || dmg >= health;
 }
 
 // maps/<map>.jmp, read through the game's file system as the .nav is (the mod's maps, then Condition Zero's fallback)
@@ -285,6 +312,10 @@ static void Load()
 	char rel[160];
 	Q_snprintf(rel, sizeof(rel), "maps/%s.jmp", map);
 	int len = 0;
+	unsigned int maxId = 0;
+	for (CNavArea *area : TheNavAreaList)
+		maxId = Q_max(maxId, area->GetID());
+	s_from.resize(maxId + 1);
 	byte *data = LOAD_FILE_FOR_ME(rel, &len);
 	if (!data)
 	{
@@ -293,10 +324,6 @@ static void Load()
 		return;
 	}
 	int lines = 0, skipped = 0;
-	unsigned int maxId = 0;
-	for (CNavArea *area : TheNavAreaList)
-		maxId = Q_max(maxId, area->GetID());
-	s_from.resize(maxId + 1);
 	const char *p = (const char *)data, *end = p + len;
 	while (p < end && int(s_links.size()) < MAX_LINKS)
 	{
@@ -336,6 +363,8 @@ static void Load()
 		k.checked = k.good = k.robust = false;
 		k.save = 0.0f;
 		k.vmin = k.speed;
+		k.perch = -1;
+		k.planned[0] = k.planned[1] = 0;
 		// (for this nav: the takeoff in its own area at its floor, the landing by the other's - a nav the file wasn't made on
 		// has other areas under those ids)
 		if (!A || !B || A == B || BoxGap(A, k.o) > 24.0f || BoxGap(B, k.l) > 24.0f || Q_fabs(A->GetZ(&k.o) + 37.0f - k.o.z) > 30.0f
@@ -362,13 +391,15 @@ static void Load()
 	FREE_FILE(data);
 	s_checkAt = 0;
 	s_checkedGood = s_checkedBad = s_checkedRobust = s_checkedDeadly = s_checkedSaves = 0;
+	s_checkGravity = Gravity();
+	s_findFor = -1;
 	if (LogOn(1))
 	{
 		int kinds[5] = {}, deadly = 0;
 		for (const Link &k : s_links)
 		{
 			kinds[k.kind]++;
-			deadly += k.miss >= DEADLY;
+			deadly += Deadly(k, 100.0f);
 		}
 		UTIL_LogPrintf("[jumps] %s: %d jump links from maps/%s.jmp (%d lines, %d not for this nav; kinds %d %d %d %d; %d over a deadly fall)\n", map, int(s_links.size()), map, lines, skipped,
 			kinds[1], kinds[2], kinds[3], kinds[4], deadly);
@@ -384,7 +415,8 @@ static bool Ready()
 		Load();
 	if (s_for != g_lsNavLoads)
 		return false;
-	return !s_links.empty();
+	// (low gravity: the jumps found here too, file or not)
+	return !s_links.empty() || Gravity() < 700.0f;
 }
 
 static int LinkBetween(const CNavArea *A, const CNavArea *B)
@@ -397,10 +429,7 @@ static int LinkBetween(const CNavArea *A, const CNavArea *B)
 	return -1;
 }
 
-static bool Deadly(const Link &k, float health)
-{
-	return k.miss >= DEADLY || (k.miss < 1500.0f && k.miss > 0.0f && Q_max(0.0f, (sqrtf(2.0f * 800.0f * k.miss) - 580.0f) * (100.0f / (1024.0f - 580.0f))) >= health);
-}
+
 
 } // namespace LsJump
 
@@ -530,12 +559,17 @@ static Ctx MakeCtx(CCSBot *bot, bool deadlyOk)
 	c.sit = bot->LsJumpSituation();
 	// (a rusher's time is worth more to it, a careful one's less; the same bot the same way all match)
 	c.value = s_sitValue[c.sit] * (0.75f + 0.5f * bot->LsAggro());
+	// (low gravity: hopping about is how the mode is played - no keeping quiet on the ground for it)
+	if (Gravity() < 700.0f)
+		c.value = Q_max(c.value, 1.0f);
 	c.tier = bot->LsJumpTier();
 	c.taste = 0.6f + 0.8f * bot->LsTrait(0xb7);
 	c.reach = bot->LsJumpReach(false, false);
 	c.knifeReach = bot->LsJumpReach(true, false);
-	c.reachPre = c.tier >= 3 ? bot->LsJumpReach(false, true) : c.reach;
-	c.knifeReachPre = c.tier >= 3 ? bot->LsJumpReach(true, true) : c.knifeReach;
+	// (real keys - bot_ls_jumps 2 - have no prestrafe yet)
+	bool pre = c.tier >= 3 && cv_bot_ls_jumps.value < 2.0f;
+	c.reachPre = pre ? bot->LsJumpReach(false, true) : c.reach;
+	c.knifeReachPre = pre ? bot->LsJumpReach(true, true) : c.knifeReach;
 	c.canSwitch = c.knifeReach > c.reach + 1.0f && bot->LsJumpSafeSwitch();
 	c.deadlyOk = deadlyOk;
 	// (not into a watched spot - except running for its life)
@@ -573,6 +607,8 @@ static bool Exposed(const Link &k, const Ctx &c)
 	}
 	return false;
 }
+
+static int Perch(Link &k);
 
 static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 {
@@ -617,6 +653,9 @@ static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 			extra += 500.0f;
 		extra += 300.0f * Q_min(1.0f, Q_max(0.0f, k.b->GetDanger(bot->m_iTeam - 1)));
 	}
+	// (low gravity: up onto a perch that sees a lot - a scout duel's spot - is worth going a little out of the way for)
+	if (Gravity() < 700.0f && k.l.z - k.o.z > 48.0f)
+		extra = Q_max(0.0f, extra - 4.0f * float(Perch(s_links[j])));
 	// (a team doesn't queue over one hop: a teammate on it now and the walk round looks better - de_inferno's Ts queued
 	// over one hop by the pit, one at a time into A, and won 49% of rounds against 71% without it; 70% with that link out)
 	for (int i = 1; i <= MAX_CLIENTS; i++)
@@ -646,6 +685,7 @@ bool LsJumpSearchBegin(CCSBot *bot, bool deadly)
 	if (!bot || !bot->LsJumpsOn())
 		return false;
 	s_searchBot = bot;
+	s_planTeam = bot->m_iTeam == CT ? 1 : 0;
 	// (some like a jump more than others: up to 40% either way - its taste; and what the time is worth now, its legs, its foes)
 	s_searchCtx = MakeCtx(bot, deadly);
 	g_lsJumpSearch = true;
@@ -670,6 +710,10 @@ int LsJumpEdges(const CNavArea *from, const LsJumpEdge **out)
 	int idx = s_searchBot->entindex();
 	for (int j : list)
 	{
+		// (a hop is decided on near it, as a player does when he gets there: a path that runs over one far off is walked toward it
+		// and dropped long before - a new goal, a new path - and only bends the way it goes)
+		if ((s_links[j].o - s_searchBot->pev->origin).Make2D().IsLengthGreaterThan(NEAR_PLAN))
+			continue;
 		float extra = Usable(s_searchBot, idx, j, s_searchCtx);
 		if (extra >= 0.0f)
 			s_edges.push_back(LsJumpEdge{ s_links[j].b, extra });
@@ -690,8 +734,9 @@ bool LsJumpPoints(const CNavArea *A, const CNavArea *B, Vector *takeoff, Vector 
 	int j = LinkBetween(A, B);
 	if (j < 0)
 		return false;
-	const Link &k = s_links[j];
+	Link &k = s_links[j];
 	s_planned++;
+	k.planned[s_planTeam]++;
 	*takeoff = Vector(k.o.x, k.o.y, A->GetZ(&k.o));
 	*land = Vector(k.l.x, k.l.y, B->GetZ(&k.l));
 	return true;
@@ -733,6 +778,7 @@ static void Finish(CBasePlayer *bot, int result)
 		{
 			k.ok++;
 			s_made[k.kind]++;
+			s_track[idx].settleUntil = gpGlobals->time + 0.3f;
 		}
 		else
 		{
@@ -805,9 +851,133 @@ bool LsJumpFast(CBasePlayer *bot)
 	return idx >= 1 && idx <= MAX_CLIENTS && s_bot[idx].phase >= LINEUP && s_bot[idx].phase <= AIR;
 }
 
+// (bot_ls_jumps 2, a test of real keys: every move by keys and view through pm_shared, as a person's - the speed is what the
+// engine gives the bot with what it holds; no prestrafe yet. True: this command is done)
+static float YawTo(const Vector &from, float x, float y) { return atan2f(y - from.y, x - from.x) * float(180.0 / M_PI); }
+
+static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float *forward, float *strafe, unsigned short *buttons)
+{
+	Vector o = bot->pev->origin, vel = bot->pev->velocity;
+	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	float top = Q_max(1.0f, bot->pev->maxspeed);
+	*strafe = 0.0f;
+	*buttons &= ~(IN_JUMP | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_DUCK | IN_ATTACK2);
+	if (s.phase == AIR)
+	{
+		// (no keys in the air but the duck, the view on the landing; the flight is the takeoff's)
+		*forward = 0.0f;
+		*buttons &= ~IN_ATTACK;
+		if (s.duckAt > 0.0f && now >= s.duckAt)
+			*buttons |= IN_DUCK;
+		bot->pev->v_angle.y = YawTo(o, k.l.x, k.l.y);
+		return false;		// (the landing's check is the common code's)
+	}
+	if (!ground)
+	{
+		*forward = 0.0f;
+		return true;
+	}
+	Vector2D d(cosf(k.yaw * float(M_PI / 180.0)), sinf(k.yaw * float(M_PI / 180.0)));
+	float rx = o.x - k.o.x, ry = o.y - k.o.y;
+	float along = rx * d.x + ry * d.y, lat = -rx * d.y + ry * d.x;
+	float run = k.run;
+	if (Q_fabs(lat) <= 8.0f && along >= -run - 24.0f && along <= 8.0f)
+	{
+		s.phase = RUN;
+		// (the run-up: forward, the view on a point ahead on the line - it steers itself onto it)
+		float ahead = Q_max(along + 48.0f, 16.0f);
+		bot->pev->v_angle.y = YawTo(o, k.o.x + d.x * ahead, k.o.y + d.y * ahead);
+		*forward = top;
+		*buttons |= IN_FORWARD;
+		if (along >= -6.0f)
+		{
+			float speed = vel.Make2D().Length();
+			// (not fast enough for it - a slow gun, a short run - or still winded from the last jump: no jump, another way)
+			if (speed < k.vmin + SPEED_MARGIN || bot->pev->fuser2 > 100.0f || BodyAhead(bot, o, d))
+			{
+				Finish(bot, R_ABORT);
+				return true;
+			}
+			int tier = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpTier() : 3;
+			*buttons |= IN_JUMP;
+			s.phase = AIR;
+			s.airAt = now;
+			s.duckAt = k.duck ? now + 0.1f : 0.0f;
+			s_took[k.kind]++;
+			int sit = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpSituation() : SIT_NORMAL;
+			s_sitTook[sit]++;
+			s_switched += s.switched;
+			s_perches += k.l.z - k.o.z > 48.0f;
+			if (speed > top + 0.5f)
+				s_overSpeed++;
+			Seen(bot->entindex(), s.link);
+			if (LogOn(2))
+				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f max %.0f reach %.0f least %.0f %s%s x%.3f keys\n", STRING(bot->pev->netname),
+					s.link, k.kind, tier, int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, speed, bot->pev->maxspeed, top, k.vmin, s_sitName[sit],
+					s.switched ? " knife" : "", speed / top);
+		}
+		return true;
+	}
+	// (to the run-up's start, walking it there by keys; not off an edge on the way)
+	s.phase = LINEUP;
+	float tx = k.o.x - d.x * (run + 8.0f), ty = k.o.y - d.y * (run + 8.0f);
+	float l = sqrtf((tx - o.x) * (tx - o.x) + (ty - o.y) * (ty - o.y));
+	if (l < 12.0f)
+	{
+		bot->pev->v_angle.y = k.yaw;
+		*forward = top;
+		*buttons |= IN_FORWARD;
+		return true;
+	}
+	bot->pev->v_angle.y = YawTo(o, tx, ty);
+	Vector2D w(tx - o.x, ty - o.y);
+	w = w * (1.0f / l);
+	if (!FloorAhead(bot, o, Vector(w.x * 100.0f, w.y * 100.0f, 0.0f)))
+	{
+		*forward = 0.0f;
+		return true;
+	}
+	*forward = l < 60.0f ? top * 0.5f : top;
+	*buttons |= IN_FORWARD;
+	return true;
+}
+
 // Each command (CBot::ExecuteCommand): on a jump link, the link's own move - gm_botnav's: the velocity set along the line,
 // the jump at the takeoff, no keys in the air but the duck
+static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons);
+
+// (low gravity's scouts: a shot only on its feet and settled - the scout's spread is 0.2 in the air against none standing still -
+// unless the enemy's right there; counted for the tests, in the air and on the ground)
+static bool EnemyClose(CBasePlayer *bot, float range)
+{
+	if (!bot->IsBot())
+		return false;
+	CCSBot *me = static_cast<CCSBot *>(bot);
+	CBasePlayer *e = me->GetEnemy();
+	return e && e->IsAlive() && me->IsEnemyVisible() && (e->pev->origin - bot->pev->origin).IsLengthLessThan(range);
+}
+
 void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons)
+{
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+	DriveInner(bot, msec, forward, strafe, buttons);
+	bool scout = bot->m_pActiveItem && bot->m_pActiveItem->m_iId == WEAPON_SCOUT;
+	Track &t = s_track[idx];
+	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	if (scout && (*buttons & IN_ATTACK) && Gravity() < 700.0f && s_for == g_lsNavLoads && !EnemyClose(bot, 150.0f))
+	{
+		// (just down from one of its jumps: a moment to settle first)
+		if (gpGlobals->time < t.settleUntil)
+			*buttons &= ~IN_ATTACK;
+	}
+	if (scout && (*buttons & IN_ATTACK) && !(t.lastButtons & IN_ATTACK))
+		(ground ? s_groundShots : s_airShots)++;
+	t.lastButtons = *buttons;
+}
+
+static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *strafe, unsigned short *buttons)
 {
 	int idx = bot->entindex();
 	if (idx < 1 || idx > MAX_CLIENTS)
@@ -831,10 +1001,15 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	}
 	Vector o = bot->pev->origin, vel = bot->pev->velocity;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+	bool keys = cv_bot_ls_jumps.value >= 2.0f;
+	if (keys && s.phase == AIR)
+		KeysDrive(bot, s, k, now, forward, strafe, buttons);
 	if (s.phase == AIR)
 	{
-		*forward = *strafe = 0.0f;
-		*buttons &= ~(IN_JUMP | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_DUCK | IN_ATTACK | IN_ATTACK2);
+		if (!keys)
+			*forward = *strafe = 0.0f;
+		// (no shot in the air - nobody hits that way - but at one right there)
+		*buttons &= ~(IN_JUMP | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_DUCK | IN_ATTACK2 | (EnemyClose(bot, 150.0f) ? 0 : IN_ATTACK));
 		if (s.duckAt > 0.0f && now >= s.duckAt)
 			*buttons |= IN_DUCK;
 		// (tests, bot_ls_jumps_log 3: the flight, a tenth of a second at a time)
@@ -864,7 +1039,7 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 		// less below: the takeoff's misses are a jump's misses, the steer only saves a near one)
 		float hs = vel.Make2D().Length();
 		Vector2D to = (k.l - o).Make2D();
-		if (hs > 50.0f && to.LengthSquared() > 64.0f)
+		if (!keys && hs > 50.0f && to.LengthSquared() > 64.0f)
 		{
 			int tier = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpTier() : 3;
 			float want = atan2f(to.y, to.x) * float(180.0 / M_PI), have = atan2f(vel.y, vel.x) * float(180.0 / M_PI), d = want - have;
@@ -892,6 +1067,21 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	// (on its way to the run-up its brain walks it)
 	if (s.phase == APPROACH || !ground)
 		return;
+	if (keys)
+	{
+		if (s.phase == LINEUP && bot->IsBot() && static_cast<CCSBot *>(bot)->IsEnemyVisible())
+		{
+			Finish(bot, R_ABORT);
+			return;
+		}
+		if (Q_fabs(o.z - k.o.z) > 30.0f)
+		{
+			Finish(bot, R_BAD);
+			return;
+		}
+		KeysDrive(bot, s, k, now, forward, strafe, buttons);
+		return;
+	}
 	// (lining up and someone shows up: the fight first; on the run-up it's committed)
 	if (s.phase == LINEUP && bot->IsBot() && static_cast<CCSBot *>(bot)->IsEnemyVisible())
 	{
@@ -965,7 +1155,7 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			// (the takeoff - with a miss now and then below the best, never where a miss could kill)
 			int tier = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpTier() : 3;
 			float yaw = k.yaw, spd = sp;
-			if (tier < 3 && k.miss < SAFE_MISS)
+			if (tier < 3 && FallDamage(k.miss) <= 0.0f)
 			{
 				float err = float(3 - tier);
 				yaw += RANDOM_FLOAT(-1.2f, 1.2f) * err;
@@ -977,6 +1167,7 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			if (spd > reach + 0.5f || spd > legs + 0.5f)
 				s_overSpeed++;
 			s_pre += s.pre;
+			s_perches += k.l.z - k.o.z > 48.0f;
 			int sit = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpSituation() : SIT_NORMAL;
 			s_sitTook[sit]++;
 			s_switched += s.switched;
@@ -1225,6 +1416,149 @@ void CCSBot::LsJumpStuckNote(int phase, int link)
 		m_goalPosition.z, jumpAt, phase, link);
 }
 
+// A link flown here: its run-up, its flight from the takeoff and either side (robust: a little off in yaw and speed too), the
+// least speed it lands at, and the walk it saves
+static void CheckLink(Link &k)
+{
+	k.checked = true;
+	k.save = Saves(k);
+	// (the run-up; the flight from the takeoff and from a little either side of it - a bot lines up to a few units; robust: a
+	// little off in yaw and speed too, as a weaker bot's takeoff is)
+	k.good = RunUp(k) && Fly(k, 0.0f, 0.0f, 0.0f) && Fly(k, -4.0f, 0.0f, 0.0f) && Fly(k, 4.0f, 0.0f, 0.0f);
+	k.robust = k.good && Fly(k, 0.0f, -2.5f, -8.0f) && Fly(k, 0.0f, 2.5f, 8.0f) && Fly(k, 0.0f, 0.0f, -12.0f);
+	// (the least takeoff speed it lands at, from the takeoff and either side: who can take it with what in hand)
+	if (k.good)
+	{
+		auto lands = [&k](float sp) { return Fly(k, 0.0f, 0.0f, sp - k.speed) && Fly(k, -4.0f, 0.0f, sp - k.speed) && Fly(k, 4.0f, 0.0f, sp - k.speed); };
+		float lo = 120.0f, hi = k.speed;
+		if (lands(lo))
+			hi = lo;
+		else
+			for (int it = 0; it < 6; it++)
+			{
+				float mid = 0.5f * (lo + hi);
+				(lands(mid) ? hi : lo) = mid;
+			}
+		k.vmin = hi;
+	}
+}
+
+// The jumps found here at low gravity (Scoutz & Knivez's 210: crates and roofs out of reach at 800 are perches): pairs of
+// areas a jump apart at this gravity - farther and higher than at 800 - with no walk nearly as short, flown over this game's
+// hulls from the near area's edge toward the far one (a running jump, else a duck jump), a few hundred pairs a frame
+static bool LowG() { return Gravity() < 700.0f; }
+static std::vector<CNavArea *> s_areas;
+static size_t s_findA = 0, s_findB = 0;
+static int s_found = 0;
+
+static void FindStep()
+{
+	if (!LowG())
+		return;
+	if (s_findFor != s_for)
+	{
+		s_findFor = s_for;
+		s_findA = s_findB = 0;
+		s_found = 0;
+		s_areas.assign(TheNavAreaList.begin(), TheNavAreaList.end());
+	}
+	if (s_findA >= s_areas.size())
+		return;
+	float g = Gravity();
+	float maxUp = JUMP_V * JUMP_V / (2.0f * g) + 18.0f - 8.0f;
+	float maxGap = Q_min(700.0f, 250.0f * 2.0f * JUMP_V / g);
+	int pairs = 600, searches = 2;
+	while (pairs-- > 0 && searches > 0 && s_findA < s_areas.size() && s_links.size() < size_t(MAX_LINKS))
+	{
+		CNavArea *A = s_areas[s_findA], *B = s_areas[s_findB];
+		if (++s_findB >= s_areas.size())
+		{
+			s_findB = 0;
+			s_findA++;
+		}
+		if (A == B || A->GetID() >= s_from.size())
+			continue;
+		const Extent *ea = A->GetExtent(), *eb = B->GetExtent();
+		float gx = Q_max(0.0f, Q_max(eb->lo.x - ea->hi.x, ea->lo.x - eb->hi.x)), gy = Q_max(0.0f, Q_max(eb->lo.y - ea->hi.y, ea->lo.y - eb->hi.y));
+		float gap = sqrtf(gx * gx + gy * gy);
+		float dz = B->GetCenter()->z - A->GetCenter()->z;
+		if (gap < 16.0f || gap > maxGap || dz > maxUp || dz < -600.0f || A->IsConnected(B, NUM_DIRECTIONS) || LinkBetween(A, B) >= 0)
+			continue;
+		// (from the near area's edge nearest the far one, 4 back, toward a point 30% into the far one - jumpfind's way)
+		const Vector &ca = *A->GetCenter(), &cb = *B->GetCenter();
+		float bx = Q_max(eb->lo.x, Q_min(eb->hi.x, ca.x)), by = Q_max(eb->lo.y, Q_min(eb->hi.y, ca.y));
+		float ax = Q_max(ea->lo.x, Q_min(ea->hi.x, bx)), ay = Q_max(ea->lo.y, Q_min(ea->hi.y, by));
+		float tx = eb->hi.x - eb->lo.x > 16.0f ? Q_max(eb->lo.x + 8.0f, Q_min(eb->hi.x - 8.0f, bx + (cb.x - bx) * 0.3f)) : cb.x;
+		float ty = eb->hi.y - eb->lo.y > 16.0f ? Q_max(eb->lo.y + 8.0f, Q_min(eb->hi.y - 8.0f, by + (cb.y - by) * 0.3f)) : cb.y;
+		float yaw = atan2f(ty - ay, tx - ax) * float(180.0 / M_PI);
+		ax -= cosf(yaw * float(M_PI / 180.0)) * 4.0f;
+		ay -= sinf(yaw * float(M_PI / 180.0)) * 4.0f;
+		Link k;
+		k.a = A;
+		k.b = B;
+		Vector at0(ax, ay, 0.0f), tl(tx, ty, 0.0f);
+		k.o = Vector(ax, ay, A->GetZ(&at0) + 37.0f);
+		k.l = Vector(tx, ty, B->GetZ(&tl) + 36.0f);
+		k.yaw = yaw;
+		k.speed = 250.0f;
+		k.run = 40.0f;
+		k.duck = false;
+		k.kind = 1;
+		k.ok = k.bad = 0;
+		k.seen = 0;
+		k.save = 0.0f;
+		k.vmin = k.speed;
+		k.perch = -1;
+		k.planned[0] = k.planned[1] = 0;
+		k.found = true;
+		Vector at;
+		bool ok = Fly(k, 0.0f, 0.0f, 0.0f, &at);
+		if (!ok)
+		{
+			k.duck = true;
+			k.kind = 2;
+			ok = Fly(k, 0.0f, 0.0f, 0.0f, &at);
+		}
+		if (!ok)
+			continue;
+		// (a jump the walk goes round about as quickly is no link)
+		searches--;
+		ShortestPathCost cost;
+		float walk = NavAreaTravelDistance(A, B, cost);
+		if (walk >= 0.0f && walk < Q_max(400.0f, 3.0f * gap))
+			continue;
+		k.l = at;
+		k.miss = Under(k);
+		CheckLink(k);
+		if (!k.good)
+			continue;
+		s_from[A->GetID()].push_back(int(s_links.size()));
+		s_links.push_back(k);
+		s_found++;
+	}
+	if (s_findA >= s_areas.size() && LogOn(1))
+		UTIL_LogPrintf("[jumps] %s: %d more jump links found here at gravity %.0f\n", STRING(gpGlobals->mapname), s_found, g);
+}
+
+// (low gravity) How much a landing sees: of a sample of the map's areas, how many its sightlines reach (.lsv)
+static int Perch(Link &k)
+{
+	if (k.perch >= 0)
+		return k.perch;
+	if (!LsSightReady())
+		return 0;
+	int n = 0, seen = 0, step = Q_max(1, int(TheNavAreaList.size() / 48));
+	int i = 0;
+	for (CNavArea *x : TheNavAreaList)
+		if (i++ % step == 0)
+		{
+			n++;
+			seen += LsSees(k.b, x);
+		}
+	k.perch = seen;
+	return seen;
+}
+
 // Each frame (CCSBotManager::StartFrame): the links read for a new nav; anyone's own jump along a link (seen by those
 // who watched it); the numbers (bot_ls_jumps_log)
 void LsJumpStep()
@@ -1244,6 +1578,7 @@ void LsJumpStep()
 			s_aborted = s_gaveUp = s_missDeaths = s_seenPeople = 0;
 			Q_memset(s_sitTook, 0, sizeof(s_sitTook));
 			s_switched = s_overSpeed = s_pre = s_planned = s_dropped = 0;
+			s_airShots = s_groundShots = s_perches = 0;
 			s_stuck[0] = s_stuck[1] = s_stuck[2] = 0.0f;
 			s_logAt = now + 30.0f;
 		}
@@ -1276,47 +1611,61 @@ void LsJumpStep()
 		if (now >= s_logAt)
 		{
 			s_logAt = now + 30.0f;
-			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d\n", on ? 1 : 0,
+			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d airshots %d groundshots %d perches %d found %d gravity %.0f\n", on ? 1 : 0,
 				int(s_links.size()), s_took[1], s_took[2], s_took[3], s_took[4], s_made[1], s_made[2], s_made[3], s_made[4], s_missed[1], s_missed[2], s_missed[3], s_missed[4],
 				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT], s_sitTook[0], s_sitTook[1], s_sitTook[2], s_sitTook[3],
-				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped);
+				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped, s_airShots, s_groundShots, s_perches, s_found, Gravity());
+			// (tests: the links paths go over most, each side's)
+			if (LogOn(2) && int(now) % 300 < 30)
+				for (int side = 0; side < 2; side++)
+				{
+					int best[3] = { -1, -1, -1 };
+					for (int j = 0; j < int(s_links.size()); j++)
+						for (int b = 0; b < 3; b++)
+							if (best[b] < 0 || s_links[j].planned[side] > s_links[best[b]].planned[side])
+							{
+								for (int c = 2; c > b; c--)
+									best[c] = best[c - 1];
+								best[b] = j;
+								break;
+							}
+					for (int b = 0; b < 3; b++)
+						if (best[b] >= 0 && s_links[best[b]].planned[side] > 0)
+							UTIL_LogPrintf("[jumps] planned %s link %d %d times, from %.0f %.0f %.0f to %.0f %.0f %.0f (saves %.0f, kind %d)\n", side ? "CT" : "T", best[b],
+								s_links[best[b]].planned[side], s_links[best[b]].o.x, s_links[best[b]].o.y, s_links[best[b]].o.z, s_links[best[b]].l.x, s_links[best[b]].l.y,
+								s_links[best[b]].l.z, s_links[best[b]].save, s_links[best[b]].kind);
+				}
 		}
 	}
 	if (!on)
 		return;
+	// (the server's gravity changed - a fun mode's Gravity setting: every link flown again, and the finder's run again)
+	if (Q_fabs(Gravity() - s_checkGravity) > 1.0f)
+	{
+		s_checkGravity = Gravity();
+		s_checkAt = 0;
+		s_checkedGood = s_checkedBad = s_checkedRobust = s_checkedDeadly = s_checkedSaves = 0;
+		s_findFor = -1;
+		for (Link &k : s_links)
+			k.checked = k.good = k.robust = false, k.perch = -1;
+	}
 	// (the links checked over this game's hulls, a few a frame)
 	for (int n = 0; n < 2 && s_checkAt < s_links.size(); n++, s_checkAt++)
 	{
 		Link &k = s_links[s_checkAt];
-		k.checked = true;
-		k.save = Saves(k);
-		// (the run-up; the flight from the takeoff and from a little either side of it - a bot lines up to a few units; robust: a
-		// little off in yaw and speed too, as a weaker bot's takeoff is)
-		k.good = RunUp(k) && Fly(k, 0.0f, 0.0f, 0.0f) && Fly(k, -4.0f, 0.0f, 0.0f) && Fly(k, 4.0f, 0.0f, 0.0f);
-		k.robust = k.good && Fly(k, 0.0f, -2.5f, -8.0f) && Fly(k, 0.0f, 2.5f, 8.0f) && Fly(k, 0.0f, 0.0f, -12.0f);
-		// (the least takeoff speed it lands at, from the takeoff and either side: who can take it with what in hand)
-		if (k.good)
-		{
-			auto lands = [&k](float sp) { return Fly(k, 0.0f, 0.0f, sp - k.speed) && Fly(k, -4.0f, 0.0f, sp - k.speed) && Fly(k, 4.0f, 0.0f, sp - k.speed); };
-			float lo = 120.0f, hi = k.speed;
-			if (lands(lo))
-				hi = lo;
-			else
-				for (int it = 0; it < 6; it++)
-				{
-					float mid = 0.5f * (lo + hi);
-					(lands(mid) ? hi : lo) = mid;
-				}
-			k.vmin = hi;
-		}
+		if (k.found)
+			continue;		// (found here: checked as it was found)
+		CheckLink(k);
 		(k.good ? s_checkedGood : s_checkedBad)++;
 		s_checkedRobust += k.robust;
-		s_checkedDeadly += k.good && k.miss >= DEADLY;
+		s_checkedDeadly += k.good && Deadly(k, 100.0f);
 		s_checkedSaves += k.good && k.save >= MIN_SAVE;
 		if (s_checkAt + 1 == s_links.size() && LogOn(1))
 			UTIL_LogPrintf("[jumps] %s: %d jump links fly here (%d save %.0f+ of walk, %d forgiving, %d over a deadly fall), %d don't (a door, a breakable, a wall in the way, too tight; no run-up)\n",
 				STRING(gpGlobals->mapname), s_checkedGood, s_checkedSaves, MIN_SAVE, s_checkedRobust, s_checkedDeadly, s_checkedBad);
 	}
+	if (s_checkAt >= s_links.size())
+		FindStep();
 	// (anyone's own jump - a person's, a bot's brain's: a takeoff and a landing in a link's two areas near its takeoff - seen by
 	// those watching, and counted as made)
 	for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
