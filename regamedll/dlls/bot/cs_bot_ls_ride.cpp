@@ -1255,7 +1255,7 @@ struct RBot
 	Vector hopO, hopS;			// takeoff, run-up start
 	Vector2D hopDir;			// the way it hops (toward the seat)
 	float hopV = 0.0f;			// its speed at the takeoff
-	float hopAt = 0.0f, hopJumpAt = 0.0f, hopPlanAt = 0.0f;
+	float hopSince = 0.0f, hopJumpAt = 0.0f, hopPlanAt = 0.0f;
 	unsigned int hopBad = 0;	// (directions round the seat that didn't work for this kart: a bit each of 16)
 	int hopFor = -1;			// (the kart they're for)
 	int hopK = 0;				// (the plan's way round the seat)
@@ -3819,13 +3819,13 @@ void CCSBot::LsRideTick()
 				if (PlanHop(this, v, b))
 				{
 					b.hopState = 1;
-					b.hopAt = now;
+					b.hopSince = now;
 					s_hop.tries++;
 				}
 			}
 			if (b.hopState >= 1)
 			{
-				if (now - b.hopAt > 6.0f)
+				if (now - b.hopSince > 6.0f)
 				{
 					b.hopBad |= 1u << b.hopK;
 					b.hopState = 0;
