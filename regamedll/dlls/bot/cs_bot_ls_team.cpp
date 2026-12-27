@@ -2456,6 +2456,9 @@ bool CCSBot::LsFetchesBomb()
 	// (a bomb just handed to a person: theirs, nobody walks over for it)
 	if (LsBombGiftHeld())
 		return false;
+	// (one it couldn't get to from about here: a teammate goes, or it's left - LsFetchFailed)
+	if (LsFight() && LsFetchCantReach())
+		return false;
 	if (!LsFight())
 		return true;
 	if (LsBombFetcher() != this)
@@ -2478,6 +2481,158 @@ bool CCSBot::LsFetchesBomb()
 		if (!company)
 			return false;
 	}
+	return true;
+}
+
+// A dropped bomb it can't get to - lying where its path ends short of it (on a ledge or a crate the nav has no way up
+// to, in a corner the walking mesh doesn't reach), or with no path to it at all (the other side of a one-way drop),
+// or no nearer for a while. A person tries, maybe once more, then says so and gets on with the round, and someone
+// else goes for it. Here: a second go that fails and it gives up on that bomb
+// for 30 s - the next nearest T is the fetcher (LsBombFetcher), and if none can get to it the round goes on
+// without it. Again sooner if the bomb moves (someone kicks it, a grenade) or the bot is 600 off where it gave up
+// (its way there is different now). Before this the state machine went FetchBomb - no path - Idle - FetchBomb
+// for minutes (stood still: de_cpl_mill's sewer, de_mirage's A site boxes)
+void CCSBot::LsFetchStart()
+{
+	float now = gpGlobals->time;
+	m_lsFetchBestDist = 1.0e9f;
+	m_lsFetchBestAt = now;
+	m_lsFetchMovedFrom = pev->origin;
+	m_lsFetchMovedAt = now;
+	m_lsFetchStepsUntil = 0.0f;
+	m_lsFetchPathFails = 0;
+}
+
+void CCSBot::LsFetchFailed(const char *why)
+{
+	CBaseEntity *pBomb = TheCSBots()->GetLooseBomb();
+	if (!pBomb)
+		return;
+	float now = gpGlobals->time;
+	const Vector &b = pBomb->pev->origin;
+	if (m_lsFetchFails > 0 && ((b - m_lsFetchFailBomb).IsLengthGreaterThan(48.0f) || now - m_lsFetchFailAt > 150.0f || now < m_lsFetchFailAt))
+		m_lsFetchFails = 0;
+	m_lsFetchFails++;
+	m_lsFetchFailAt = now;
+	m_lsFetchFailBomb = b;
+	m_lsFetchFailFrom = pev->origin;
+	bool giveUp = m_lsFetchFails >= 2;
+	// (30 s; again no better after that, longer each time - 60, 90, 120 - till the bomb or it moves)
+	if (giveUp)
+		m_lsFetchNoReachUntil = now + 30.0f * float(Q_min(4, m_lsFetchFails - 1));
+	m_lsFetchStepsUntil = 0.0f;
+	DestroyPath();
+	LsWhy(giveUp ? "can't get to the bomb" : "fetch-bomb: another go");
+	if (cv_bot_ls_stuck_log.value > 0.0f)
+	{
+		const CNavArea *ba = TheNavAreaGrid.GetNavArea(&b);
+		UTIL_LogPrintf("ls_fetch_fail (by %d) (why \"%s\") (fails %d) (giveup %d) (bomb %.0f %.0f %.0f) (bombarea %d) (at %.0f %.0f %.0f)\n", entindex(), why,
+			m_lsFetchFails, int(giveUp), b.x, b.y, b.z, ba ? int(ba->GetID()) : 0, pev->origin.x, pev->origin.y, pev->origin.z);
+	}
+}
+
+bool CCSBot::LsFetchCantReach() const
+{
+	float now = gpGlobals->time;
+	if (now >= m_lsFetchNoReachUntil || m_lsFetchNoReachUntil - now > 121.0f)
+		return false;
+	CBaseEntity *pBomb = TheCSBots()->GetLooseBomb();
+	if (!pBomb)
+		return false;
+	return (pBomb->pev->origin - m_lsFetchFailBomb).IsLengthLessThan(48.0f) && (pev->origin - m_lsFetchFailFrom).IsLengthLessThan(600.0f);
+}
+
+// Getting nowhere for 12 s, given up as above: close to it (within 400) and no nearer by 48 along its path (round and
+// round a ledge, a walk into a wall below it), or anywhere and not 100 from where it stood 12 s ago (stuck on the way).
+// Along the path, not straight: up a stair round the side the bomb is further off in a line for a while (de_mirage's
+// A nook: 15 bots, all on their way, were counted as getting nowhere)
+bool CCSBot::LsFetchHeadway(CBaseEntity *pBomb)
+{
+	float now = gpGlobals->time;
+	// (on a ladder, waiting its turn at one, or shooting out a grate on it: on its way, the clock waits - de_cpl_mill with
+	// the bomb in the sewer had 49 "getting nowhere"s from Ts in the queue at the ladder)
+	if (IsUsingLadder() || m_lsLadQueued || m_lsLadderBrkOn)
+	{
+		m_lsFetchBestAt = now;
+		m_lsFetchMovedFrom = pev->origin;
+		m_lsFetchMovedAt = now;
+		return false;
+	}
+	float d = float((pBomb->pev->origin - pev->origin).Length());
+	if (HasPath() && m_pathIndex >= 0 && m_pathIndex < m_pathLength)
+	{
+		d = float((m_path[m_pathIndex].pos - pev->origin).Length());
+		for (int k = m_pathIndex; k + 1 < m_pathLength; k++)
+			d += float((m_path[k + 1].pos - m_path[k].pos).Length());
+		d += float((pBomb->pev->origin - m_path[m_pathLength - 1].pos).Length());
+	}
+	if (d < m_lsFetchBestDist - 48.0f || now < m_lsFetchBestAt)
+	{
+		m_lsFetchBestDist = d;
+		m_lsFetchBestAt = now;
+	}
+	if ((pev->origin - m_lsFetchMovedFrom).IsLengthGreaterThan(100.0f) || now < m_lsFetchMovedAt)
+	{
+		m_lsFetchMovedFrom = pev->origin;
+		m_lsFetchMovedAt = now;
+	}
+	if (d < 400.0f && now - m_lsFetchBestAt > 12.0f)
+	{
+		LsFetchFailed("no nearer for 12 s");
+		return true;
+	}
+	if (now - m_lsFetchMovedAt > 12.0f)
+	{
+		LsFetchFailed("not 100 on in 12 s");
+		return true;
+	}
+	return false;
+}
+
+// The bomb right by its path's end (within 140 across, up to a crouch-jump above, not far below): the last steps
+// straight at it, a jump if it's on something, crouched in the air - for 3 s
+bool CCSBot::LsFetchNear(CBaseEntity *pBomb)
+{
+	const Vector &b = pBomb->pev->origin;
+	float dz = b.z - GetFeetZ();
+	if (!((b - pev->origin).Make2D().IsLengthLessThan(140.0f) && dz < 62.0f && dz > -120.0f && m_lsFetchStepsUntil <= 0.0f))
+		return false;
+	m_lsFetchStepsUntil = gpGlobals->time + 3.0f;
+	return true;
+}
+
+bool CCSBot::LsFetchLastSteps(CBaseEntity *pBomb)
+{
+	float now = gpGlobals->time;
+	if (m_lsFetchStepsUntil <= 0.0f)
+		return false;
+	// (the bomb went off somewhere else meanwhile - kicked, blown: no last steps, a new path)
+	if ((pBomb->pev->origin - pev->origin).Make2D().IsLengthGreaterThan(200.0f))
+	{
+		m_lsFetchStepsUntil = 0.0f;
+		DestroyPath();
+		return false;
+	}
+	if (now > m_lsFetchStepsUntil || now < m_lsFetchStepsUntil - 4.0f)
+	{
+		LsFetchFailed("couldn't step onto it");
+		Hunt();
+		return true;
+	}
+	Vector b = pBomb->pev->origin;
+	MoveTowardsPosition(&b);
+	SetLookAt("Loner-Strike: the bomb", &b, PRIORITY_LOW, 0.3f);
+	float dz = b.z - GetFeetZ();
+	if (dz > StepHeight + 2.0f && (b - pev->origin).Make2D().IsLengthLessThan(64.0f) && now - m_lsFetchJumpAt > 0.8f && (pev->flags & FL_ONGROUND))
+	{
+		m_lsFetchJumpAt = now;
+		Jump(MUST_JUMP);
+	}
+	// (ducked once in the air: a crouch-jump's height)
+	if (!(pev->flags & FL_ONGROUND) && now - m_lsFetchJumpAt > 0.1f && now - m_lsFetchJumpAt < 0.7f)
+		Crouch();
+	else
+		StandUp();
 	return true;
 }
 
@@ -2506,7 +2661,7 @@ CCSBot *CCSBot::LsBombFetcher()
 		if (!pPlayer || FNullEnt(pPlayer->pev) || !pPlayer->IsBot() || !pPlayer->IsAlive() || pPlayer->m_iTeam != TERRORIST)
 			continue;
 		CCSBot *pBot = static_cast<CCSBot *>(pPlayer);
-		if (pBot->IsAttacking() || pBot->LsSavingGun() || pBot->LsOrderActive())
+		if (pBot->IsAttacking() || pBot->LsSavingGun() || pBot->LsOrderActive() || pBot->LsFetchCantReach())
 			continue;
 		float d = float((pBomb->pev->origin - pBot->pev->origin).Length());
 		if (d < best)

@@ -1228,6 +1228,16 @@ public:
 	void LsExecuteTick();							// Ts staging near the site, then going in together
 	void LsHideNearBomb(const Vector &bomb);		// guarding the planted bomb: a spot near it no teammate has (stock: the same best spot for all)								// at the site with the bomb: plant now, or walk in to a better spot first
 	bool LsFetchesBomb();							// one of the nearest two Ts to a dropped bomb
+	void LsFetchStart();							// (FetchBombState) a new go at a dropped bomb
+	void LsFetchFailed(const char *why);			// ...it couldn't get to it (twice: given up a while)
+	bool LsFetchCantReach() const;					// ...given up on this bomb from about here (till it or the bomb moves)
+	bool LsFetchHeadway(CBaseEntity *pBomb);		// ...no nearer for a while: true, given up
+	bool LsFetchLastSteps(CBaseEntity *pBomb);		// ...at its path's end, the last steps straight at it: true while at it
+	bool LsFetchNear(CBaseEntity *pBomb);			// ...close enough for the last steps: true, they start
+	bool LsRepathReady() const { return m_repathTimer.IsElapsed(); }	// ComputePath would search now (not throttled)
+	void LsFetchPathMade(CBaseEntity *pBomb) { m_lsFetchPathBomb = pBomb->pev->origin; m_lsFetchBestDist = 1.0e9f; m_lsFetchBestAt = gpGlobals->time; }	// ...the bomb was there then (its headway counts from here)
+	bool LsFetchBombMoved(CBaseEntity *pBomb) const { return (pBomb->pev->origin - m_lsFetchPathBomb).IsLengthGreaterThan(48.0f); }
+	bool LsFetchPathFailed() { return ++m_lsFetchPathFails >= 3; }	// ...a path that failed on the way: true the third time this go
 	// (end team)
 	// Loner-Strike hacker (cs_bot_ls_hack.cpp): the cheats of a bot in the Hackers style (ls_bot hack)
 	void LsHackSet(const char *letters, int level);
@@ -1404,6 +1414,8 @@ public:
 	bool LsQuietDrop(float dz);						// sneaking: walk off a small drop instead of jumping
 	bool LsBadLadder(const CNavLadder *ladder) const { return ladder && ladder == m_lsBadLadder && gpGlobals->time < m_lsBadLadderUntil; }
 	void LsLadderStuck(const CNavLadder *ladder) { m_lsBadLadder = ladder; m_lsBadLadderUntil = gpGlobals->time + 25.0f; }
+	bool LsLadderBreak();							// a breakable across the ladder's shaft (a grate): stopped and shot out first
+	bool LsLadderBreaking() const { return m_lsLadderBrkOn; }	// ...at it now (the view is its own, not the ladder's)
 	bool LsBadArea(const CNavArea *area) const;		// an area it keeps failing to get into (costly for a while)
 	void LsAreaStuck(const CNavArea *area, bool climb = false);			// gave up getting into it: twice in a row and it's a bad area
 	bool LsDucksOff(const CNavArea *area, const Vector &spot) const;	// getting off a ladder into a low space: crouch
@@ -1845,6 +1857,19 @@ private:
 	int m_lsEscortRound = -1;						// the round it went with a late carrier
 	float m_lsEscortCheckAt = 0.0f;					// the round it reloaded after winning
 	float m_lsFetchCheckAt = 0.0f;
+	int m_lsFetchFails = 0;							// a dropped bomb it couldn't get to: how many goes, the last when, the bomb
+	float m_lsFetchFailAt = 0.0f;					// and itself where then; given up on it till m_lsFetchNoReachUntil
+	Vector m_lsFetchFailBomb;
+	Vector m_lsFetchFailFrom;
+	float m_lsFetchNoReachUntil = 0.0f;
+	float m_lsFetchBestDist = 0.0f;				// this go: its nearest to the bomb and when; the last steps till
+	float m_lsFetchBestAt = 0.0f;
+	float m_lsFetchStepsUntil = 0.0f;
+	Vector m_lsFetchMovedFrom;						// ...where it stood, and when (100 on from there: moved)
+	float m_lsFetchMovedAt = 0.0f;
+	Vector m_lsFetchPathBomb;						// ...where the bomb was when its path was made
+	int m_lsFetchPathFails = 0;						// ...paths that failed on the way this go
+	float m_lsFetchJumpAt = 0.0f;
 	float m_lsCarrierCheckAt = 0.0f;				// the carrier: next look at whether to let someone go first
 	int m_lsCarrierRound = -1;
 	int m_lsCarrierWaits = 0;
@@ -1977,6 +2002,13 @@ private:
 	float m_lsLadderFor = -1.0f;					// the ladder (its start time) the climb was rolled for
 	int m_lsLadderSide = 0;
 	const CNavLadder *m_lsBadLadder = nullptr;		// a ladder it got stuck on (not used again till m_lsBadLadderUntil)
+	EntityHandle<CBaseEntity> m_lsLadderBrk;		// (LsLadderBreak) the breakable across m_lsLadderBrkFor's shaft, looked for at
+	const CNavLadder *m_lsLadderBrkFor = nullptr;	// m_lsLadderBrkCheckAt; breaking it since m_lsLadderBrkSince (0 not), shooting from
+	float m_lsLadderBrkCheckAt = 0.0f;				// m_lsLadderBrkStartAt, last at it m_lsLadderBrkLast
+	float m_lsLadderBrkSince = 0.0f;
+	float m_lsLadderBrkStartAt = 0.0f;
+	float m_lsLadderBrkLast = 0.0f;
+	bool m_lsLadderBrkOn = false;
 	float m_lsBadLadderUntil = 0.0f;
 	const CNavArea *m_lsFailArea = nullptr;			// the last area it gave up getting into
 	float m_lsFailAt = -100.0f;
@@ -2649,7 +2681,7 @@ bool LsZeBoosting(CBasePlayer *bot);
 enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128, LSK_LST = 256 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
-extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend;
+extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend, cv_bot_ls_ladder_break;
 float LsGapCost(const CNavArea *area, const CNavArea *fromArea);
 void LsStuckRegister();
 struct LsStuckRules

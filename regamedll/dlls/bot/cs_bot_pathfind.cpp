@@ -315,7 +315,8 @@ bool CCSBot::UpdateLadderMovement()
 
 	// check for timeout
 	const float ladderTimeoutDuration = 10.0f;
-	if (gpGlobals->time - m_pathLadderTimestamp > ladderTimeoutDuration)
+	// (Loner-Strike: the clock starts again once it's done shooting out a grate across the shaft - LsLadderBreak)
+	if (gpGlobals->time - Q_max(m_pathLadderTimestamp, m_lsLadderBrkLast) > ladderTimeoutDuration)
 	{
 		PrintIfWatched("Ladder timeout!\n");
 		giveUp = true;
@@ -350,6 +351,13 @@ bool CCSBot::UpdateLadderMovement()
 		DestroyPath();
 		Run();
 		return false;
+	}
+
+	// Loner-Strike: a grate (a breakable) across the shaft: stopped, and shot out first
+	if (LsLadderBreak())
+	{
+		ResetStuckMonitor();
+		return true;
 	}
 
 	ResetStuckMonitor();

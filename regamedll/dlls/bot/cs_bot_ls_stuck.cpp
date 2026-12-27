@@ -46,6 +46,11 @@ cvar_t cv_bot_ls_ladder_mend = { "bot_ls_ladder_mend", "0", 0, 0.0f, nullptr };
 // (tests: 1 cuts and links crossed after a cut go to the log - "ls_stuck_cut", "ls_stuck_recross"; 2 also cuts only
 // logged, never made - a dry run; 3 as 1, and bots still 30 s logged with what they're doing)
 cvar_t cv_bot_ls_stuck_log = { "bot_ls_stuck_log", "0", 0, 0.0f, nullptr };
+// (a breakable across a ladder's shaft - a sewer's or a vent's grate over the ladder down, de_cpl_mill's (and de_clan1_mill's)
+// two, func_breakable health 1 - stopped at and shot out first, as a person does: LsLadderBreak. By mode: all but Deathrun
+// (its course code owns its breakables) and Zombie Escape (its own). Off, bots stood on mill's grate at the ladder's top
+// the ladder's 10 s, gave the ladder up for 25 s and came back: nobody ever got into the sewer)
+cvar_t cv_bot_ls_ladder_break = { "bot_ls_ladder_break", "415", 0, 415.0f, nullptr };
 
 void LsStuckRegister()
 {
@@ -58,6 +63,7 @@ void LsStuckRegister()
 	CVAR_REGISTER(&cv_bot_ls_gap_cost);
 	CVAR_REGISTER(&cv_bot_ls_ladder_mend);
 	CVAR_REGISTER(&cv_bot_ls_stuck_log);
+	CVAR_REGISTER(&cv_bot_ls_ladder_break);
 }
 
 int LsZeOff();		// (cs_bot_ls_ze.cpp)
@@ -1085,6 +1091,144 @@ void CCSBot::LsStuckTick()
 	}
 	s_cutSecs = r.cutSecs;
 	LsStuckCheck(this, r);
+}
+
+// ---- a grate across a ladder's shaft ------------------------------------------------------------
+
+// when each such breakable was last given up on (it doesn't break: not tried again for a while)
+static float s_ladderBrkGaveUp[MAX_EDICTS];
+
+// The breakable across this ladder's run, if any: a line down its length (on its middle, and a climber's half-width out
+// either way, so a pillar the ladder's on doesn't hide it), from a little over its top to a little over its foot - one that
+// really breaks (not unbreakable glass, not a wall with a mountain of health, not one only the map can break, not a Death
+// Race crate)
+static CBaseEntity *LsLadderBlocker(const CNavLadder *lad, CCSBot *me)
+{
+	if (!lad)
+		return nullptr;
+	Vector out(lad->m_dirVector.x, lad->m_dirVector.y, 0.0f);
+	const float offs[] = { 0.0f, HalfHumanWidth, -HalfHumanWidth };
+	for (float o : offs)
+	{
+		Vector top = lad->m_top + out * o + Vector(0.0f, 0.0f, HalfHumanHeight);
+		Vector bottom = lad->m_bottom + out * o + Vector(0.0f, 0.0f, 8.0f);
+		TraceResult tr;
+		UTIL_TraceLine(top, bottom, ignore_monsters, dont_ignore_glass, me->edict(), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || !tr.pHit || FNullEnt(tr.pHit))
+			continue;
+		CBaseEntity *p = CBaseEntity::Instance(tr.pHit);
+		if (!p || !FClassnameIs(p->pev, "func_breakable"))
+			continue;
+		CBreakable *pB = static_cast<CBreakable *>(p);
+		if (p->pev->takedamage == DAMAGE_NO || (p->pev->spawnflags & SF_BREAK_TRIGGER_ONLY) || p->pev->health <= 0.0f
+			|| p->pev->health > 300.0f || p->pev->solid == SOLID_NOT || !pB->IsBreakable())
+			continue;
+		if (LsDraceOn() && LsDraceCrateEnt(p->pev))
+			continue;
+		return p;
+	}
+	return nullptr;
+}
+
+// A breakable across the shaft of the ladder its path takes (a grate over a ladder down into a sewer or a vent): once it's
+// in sight and close (the nearest part of it within 160 of its eyes), it stands still, gets a gun out and shoots it out -
+// a newer player after a moment, its shots a little sloppier - then on down (or up) the ladder; the ladder's 10 s clock
+// starts again after. Not with an enemy seen in the last 2 s or a fight on; 6 s at it and it's left (not tried again for
+// 20 s) and the ladder is given up as before. True while it's at it (the ladder's own moves and view wait)
+bool CCSBot::LsLadderBreak()
+{
+	m_lsLadderBrkOn = false;
+	if (!m_pathLadder || !LsSkillOn(cv_bot_ls_ladder_break) || IsAttacking() || GetTimeSinceLastSawEnemy() < 2.0f)
+	{
+		m_lsLadderBrkSince = 0.0f;
+		return false;
+	}
+	float now = gpGlobals->time;
+	if (m_lsLadderBrkFor != m_pathLadder || now >= m_lsLadderBrkCheckAt || now < m_lsLadderBrkCheckAt - 1.0f)
+	{
+		if (m_lsLadderBrkFor != m_pathLadder)
+			m_lsLadderBrkSince = 0.0f;
+		m_lsLadderBrkFor = m_pathLadder;
+		m_lsLadderBrkCheckAt = now + 0.5f;
+		m_lsLadderBrk = LsLadderBlocker(m_pathLadder, this);
+	}
+	CBaseEntity *p = m_lsLadderBrk;
+	bool broken = !p || p->pev->health <= 0.0f || p->pev->solid == SOLID_NOT;
+	if (broken)
+	{
+		if (m_lsLadderBrkSince > 0.0f && cv_bot_ls_stuck_log.value > 0.0f)
+			UTIL_LogPrintf("ls_ladder_break_done (by %d) (secs %.1f)\n", entindex(), now - m_lsLadderBrkSince);
+		m_lsLadderBrkSince = 0.0f;
+		return false;
+	}
+	int ei = p->entindex();
+	if (s_ladderBrkGaveUp[ei] > 0.0f && s_ladderBrkGaveUp[ei] <= now && now - s_ladderBrkGaveUp[ei] < 20.0f)
+		return false;
+	if (m_lsLadderBrkSince > 0.0f && now - m_lsLadderBrkSince > 6.0f)
+	{
+		s_ladderBrkGaveUp[ei] = now;
+		m_lsLadderBrkSince = 0.0f;
+		if (cv_bot_ls_stuck_log.value > 0.0f)
+			UTIL_LogPrintf("ls_ladder_break_gave_up (by %d) (ent %d) (health %.0f)\n", entindex(), ei, p->pev->health);
+		return false;
+	}
+	// close, and in sight
+	bool unsafe = false;
+	Vector at = LsBreakAimFor(this, p, &unsafe);
+	if (unsafe)
+		at = LsBreakMid(p);
+	Vector eye = GetEyePosition();
+	// (from under it: lined up on the ladder first - where a climber stands - and the shot straight up the shaft from there;
+	// off to one side at the shaft's foot the nearest part of the grate's box is over the floor round the shaft, and the
+	// shots hit that: de_cpl_mill's B-side grate, 6 s at it from beside the ladder, no break)
+	if (eye.z < p->pev->absmin.z)
+	{
+		Vector line = m_pathLadder->m_bottom + Vector(m_pathLadder->m_dirVector.x, m_pathLadder->m_dirVector.y, 0.0f) * HalfHumanWidth;
+		if ((pev->origin - line).Make2D().IsLengthGreaterThan(24.0f))
+			return false;
+		at = Vector(line.x, line.y, p->pev->absmin.z + 2.0f);
+	}
+	if ((at - eye).IsLengthGreaterThan(160.0f))
+		return false;
+	if (m_lsLadderBrkSince <= 0.0f)
+	{
+		TraceResult tr;
+		UTIL_TraceLine(eye, at, ignore_monsters, dont_ignore_glass, edict(), &tr);
+		if (tr.flFraction < 0.98f && tr.pHit != p->edict())
+			return false;
+		m_lsLadderBrkSince = now;
+		m_lsLadderBrkStartAt = now + RANDOM_FLOAT(0.3f, 1.4f) * (1.0f - LsSkill());
+		LsWhy("shooting out the grate on the ladder");
+		if (cv_bot_ls_stuck_log.value > 0.0f)
+			UTIL_LogPrintf("ls_ladder_break (by %d) (ent %d) (health %.0f) (at %.0f %.0f %.0f)\n", entindex(), ei, p->pev->health, pev->origin.x, pev->origin.y, pev->origin.z);
+	}
+	m_lsLadderBrkOn = true;
+	m_lsLadderBrkLast = now;
+	if (now < m_lsLadderBrkStartAt)
+		return true;
+	// (a gun out for it - the knife or a grenade won't reach a floor grate)
+	if ((IsUsingKnife() || IsUsingGrenade()))
+		EquipBestWeapon(MUST_EQUIP);
+	// (the name starts "Loner-Strike: breaking": a look that does something - SetLookAt otherwise levels a look steeper than
+	// about 40 degrees up, and from under the grate the view never got there: that, not the aim, left 4 in 18 unbroken)
+	SetLookAt("Loner-Strike: breaking the grate on the ladder", &at, PRIORITY_HIGH, 0.4f);
+	// (on target by the angle between the view and the line to it: IsLookingAtPosition checks yaw and pitch apart, and
+	// straight up or down the yaw means nothing - from the shaft's foot under de_cpl_mill's grate it never said yes, and
+	// 4 of 18 goes gave up without a shot)
+	Vector to = at - GetEyePosition();
+	float toLen = float(to.Length());
+	UTIL_MakeVectors(pev->v_angle);
+	float tol = (6.0f + 14.0f * (1.0f - LsSkill())) * float(M_PI) / 180.0f;
+	bool aimed = toLen > 1.0f && DotProduct(gpGlobals->v_forward, to * (1.0f / toLen)) > Q_cos(tol);
+	if (aimed && !IsActiveWeaponReloading() && !IsActiveWeaponClipEmpty() && !IsFriendInLineOfFire()
+		&& !IsUsingKnife() && !IsUsingGrenade())
+	{
+		// (a pistol or a pump needs the trigger let go between shots)
+		bool semi = IsUsingPistol() || IsUsingShotgun();
+		if (!semi || LsTriggerTap())
+			PrimaryAttack();
+	}
+	return true;
 }
 
 // ls_mode stuck: what's been cut (tests)
