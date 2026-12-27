@@ -1443,35 +1443,30 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 	return true;
 }
 
-// Something went wrong at the wheel on the line: 1 hit something hard, 2 off the course (a fall, a pit)
+// Something went wrong at the wheel on the line: 1 hit something hard, 2 off the course (a fall, a pit), 3 hit another vehicle
 void LsRaceLineEvent(CBasePlayer *bot, int what)
 {
 	int me = bot->entindex();
 	if (me < 1 || me > MAX_CLIENTS || !LsRaceOn())
 		return;
 	RaceBot &r = s_rb[me];
-	if (what == 1)
+	if (what == 1 || what == 3)
 		r.colls++;
 	else
 		r.offs++;
 	float now = gpGlobals->time;
 	// (tests: where, for a map of them)
 	{
-		CBaseEntity *g = bot->pev->groundentity ? CBaseEntity::Instance(bot->pev->groundentity) : nullptr;
-		bool kart = false;
-		if (g && g->Classify() == CLASS_VEHICLE)
-		{
-			CBaseEntity *o = nullptr;
-			while (!kart && (o = UTIL_FindEntityByClassname(o, "func_vehicle")) != nullptr)
-				kart = o != g && (o->pev->origin - g->pev->origin).Make2D().IsLengthLessThan(130.0f);
-		}
+		bool kart = what == 3;
 		// (an off is noted at the respawn: where it was on its line when it went)
 		Vector at = bot->pev->origin;
 		if (what != 1 && r.tier >= 0 && r.lineAt >= 0 && r.lineAt < int(s_line[r.tier].size()))
 			at = s_line[r.tier][r.lineAt].p;
 		UTIL_LogPrintf("ls_race_hit \"%s\" arm %s kind %s at %.0f %.0f %.0f line %d tier %d seen %.1f\n", STRING(bot->pev->netname), LsRaceNew(bot) ? "new" : "old",
-			what == 1 ? (kart ? "kart" : "wall") : "off", at.x, at.y, at.z, r.lineAt, r.tier, now - r.lineSeenAt);
+			what != 2 ? (kart ? "kart" : "wall") : "off", at.x, at.y, at.z, r.lineAt, r.tier, now - r.lineSeenAt);
 	}
+	if (what == 3)
+		return;	// (traffic: nothing for the line to learn)
 	r.lineEventAt = now;
 	r.lineLimLo = r.lineLimHi = -1.0f;
 	r.lineWinAt = now;

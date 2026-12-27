@@ -2731,7 +2731,7 @@ bool LsRaceLetsBe();
 bool LsRaceOff(int bit);	// bot_ls_race_off: a race fix turned off (A/B tests)
 bool LsRaceNew(CBasePlayer *p);	// 2.0.1's driver for this racer (bot_ls_race_ab: head-to-head tests)
 bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *aim, float *allow, float *look);	// the racing line at the wheel
-void LsRaceLineEvent(CBasePlayer *bot, int what);	// hit something (1), off the course (2): learned from
+void LsRaceLineEvent(CBasePlayer *bot, int what);	// hit a wall (1), off the course (2): learned from; another vehicle (3): counted only
 bool LsRaceFightOwns(CCSBot *me);	// a racer fighting as it races (no stock attack)
 bool LsRacerLetGo(CCSBot *me, bool *hold);	// a racer's grenade: let go now (*hold: not yet)
 void LsRaceCommand();

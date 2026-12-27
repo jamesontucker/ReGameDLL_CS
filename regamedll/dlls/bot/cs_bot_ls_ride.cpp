@@ -4234,7 +4234,16 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			b.collAt = now;
 			s_count.hits++;
 			if (LsRaceOn())
-				LsRaceLineEvent(bot, 1);
+			{
+				// (another vehicle against it: traffic, not the line's speed - counted, not learned from)
+				bool kart = false;
+				for (size_t mi = 0; mi < s_movers.size() && !kart; mi++)
+				{
+					CFuncVehicle *pe = VehOf(s_movers[mi]);
+					kart = int(mi) != b.mover && pe && (pe->pev->origin - v->pev->origin).Make2D().IsLengthLessThan(v->m_length + 40.0f);
+				}
+				LsRaceLineEvent(bot, kart ? 3 : 1);
+			}
 		}
 		b.prevSpeed = speed;
 		// (2.0.1, a command a frame at the wheel as a person's game sends: between the full looks - about 30 a second, as
