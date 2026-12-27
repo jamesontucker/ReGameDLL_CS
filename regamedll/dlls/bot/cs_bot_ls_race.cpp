@@ -900,6 +900,28 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	}
 	s_lineHalf = width * 0.5f;
 	float margin = s_lineHalf + 14.0f;
+	// (the road without the vehicles parked on it: they're solid to the traces, and where they stood at the build made
+	// one server's line differ from another's)
+	std::vector<std::pair<CBaseEntity *, int>> parked;
+	pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_vehicle")) != nullptr)
+	{
+		parked.push_back({ pEnt, pEnt->pev->solid });
+		pEnt->pev->solid = SOLID_NOT;
+		UTIL_SetOrigin(pEnt->pev, pEnt->pev->origin);
+	}
+	struct Unpark
+	{
+		std::vector<std::pair<CBaseEntity *, int>> &list;
+		~Unpark()
+		{
+			for (auto &e : list)
+			{
+				e.first->pev->solid = e.second;
+				UTIL_SetOrigin(e.first->pev, e.first->pev->origin);
+			}
+		}
+	} unpark{ parked };
 	s_hurts.clear();
 	pEnt = nullptr;
 	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
@@ -1270,6 +1292,19 @@ void LsRaceLineEvent(CBasePlayer *bot, int what)
 	else
 		r.offs++;
 	float now = gpGlobals->time;
+	// (tests: where, for a map of them)
+	{
+		CBaseEntity *g = bot->pev->groundentity ? CBaseEntity::Instance(bot->pev->groundentity) : nullptr;
+		bool kart = false;
+		if (g && g->Classify() == CLASS_VEHICLE)
+		{
+			CBaseEntity *o = nullptr;
+			while (!kart && (o = UTIL_FindEntityByClassname(o, "func_vehicle")) != nullptr)
+				kart = o != g && (o->pev->origin - g->pev->origin).Make2D().IsLengthLessThan(130.0f);
+		}
+		UTIL_LogPrintf("ls_race_hit \"%s\" arm %s kind %s at %.0f %.0f %.0f line %d tier %d seen %.1f\n", STRING(bot->pev->netname), LsRaceNew(bot) ? "new" : "old",
+			what == 1 ? (kart ? "kart" : "wall") : "off", bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, r.lineAt, r.tier, now - r.lineSeenAt);
+	}
 	r.lineEventAt = now;
 	r.lineLimLo = r.lineLimHi = -1.0f;
 	r.lineWinAt = now;
@@ -1394,7 +1429,7 @@ Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);
 
 // The throw that puts the burst nearest the spot: from an eye that's moving (the release a moment off), with the
 // thrower's own velocity in the grenade. *aim: a point to look at; *err how far off the best lands
-static bool RacerPlan(CCSBot *me, int id, const Vector &spot, Vector *aim, Vector *burst, float *err)
+static bool RacerPlan(CCSBot *me, int id, const Vector &spot, Vector *aim, Vector *burst, float *err, float *pitchAt = nullptr)
 {
 	CBaseEntity *g = me->pev->groundentity ? CBaseEntity::Instance(me->pev->groundentity) : nullptr;
 	bool driving = (me->m_afPhysicsFlags & PFLAG_ONTRAIN) || (g && g->Classify() == CLASS_VEHICLE);
@@ -1405,9 +1440,15 @@ static bool RacerPlan(CCSBot *me, int id, const Vector &spot, Vector *aim, Vecto
 	float yaw0 = float(atan2f(spot.y - eye.y, spot.x - eye.x) * (180.0f / M_PI));
 	static const float yaws[] = { 0.0f, -5.0f, 5.0f, -10.0f, 10.0f };
 	float best = 1.0e9f;
-	for (float dy : yaws)
-		for (float pitch = 20.0f; pitch >= -60.0f; pitch -= 4.0f)
+	// (a throw already lined up: only near the pitch it had, straight at the spot - the plan again each think, cheaply)
+	bool near = pitchAt && *pitchAt > -90.0f;
+	float hi = near ? *pitchAt + 6.0f : 20.0f, lo = near ? *pitchAt - 6.0f : -60.0f, step = near ? 2.0f : 4.0f;
+	int nyaw = near ? 1 : 5;
+	float bestPitch = -99.0f;
+	for (int yi = 0; yi < nyaw; yi++)
+		for (float pitch = hi; pitch >= lo; pitch -= step)
 		{
+			float dy = yaws[yi];
 			float tp = pitch < 0.0f ? -10.0f + pitch * (80.0f / 90.0f) : -10.0f + pitch * (100.0f / 90.0f);
 			float sp = Q_min(750.0f, (90.0f - tp) * 6.0f);
 			UTIL_MakeVectors(Vector(tp, yaw0 + dy, 0.0f));
@@ -1417,12 +1458,15 @@ static bool RacerPlan(CCSBot *me, int id, const Vector &spot, Vector *aim, Vecto
 			if (d < best)
 			{
 				best = d;
+				bestPitch = pitch;
 				*burst = end;
 				UTIL_MakeVectors(Vector(pitch, yaw0 + dy, 0.0f));
 				*aim = me->EyePosition() + gpGlobals->v_forward * 400.0f;
 			}
 		}
 	*err = best;
+	if (pitchAt)
+		*pitchAt = bestPitch;
 	return best < 1.0e8f;
 }
 
@@ -1439,6 +1483,7 @@ struct RFight
 	float aimErrAt = 0.0f;
 	Vector2D aimErr;
 	int nadeId = 0;
+	float pitch = -99.0f;	// (the throw's pitch when last planned)
 };
 static RFight s_rf[MAX_CLIENTS + 1];
 
@@ -1519,18 +1564,22 @@ bool CCSBot::LsRacerThrowTick()
 		return false;
 	// (the plan again from where it is now, the look kept on it)
 	CBasePlayer *pT = F.target ? UTIL_PlayerByIndex(F.target) : nullptr;
-	if (!pT || !pT->IsAlive() || !me->IsUsingGrenade())
+	// (the rival gone, the grenade not in hand after a moment, or held too long without the plan coming good: off)
+	if (!pT || !pT->IsAlive() || (!me->IsUsingGrenade() && now - F.throwSince > 0.6f) || now - F.throwSince > 3.2f)
 	{
 		F.throwing = false;
 		m_isWaitingToTossGrenade = false;
 		me->EquipBestWeapon(MUST_EQUIP);
 		return false;
 	}
+	// (the grenade out but the throw not started - the switch took a moment)
+	if (me->IsUsingGrenade() && !m_isWaitingToTossGrenade)
+		ThrowGrenade(&F.aim);
 	float t = 1.6f;
-	Vector spot = F.weapon == -1 ? F.burst : RivalAt(pT, t);
+	Vector spot = RivalAt(pT, t);
 	Vector aim, burst;
 	float err;
-	if (RacerPlan(me, F.nadeId, spot, &aim, &burst, &err) && (SelfAt(me, t) - burst).IsLengthGreaterThan(330.0f))
+	if (RacerPlan(me, F.nadeId, spot, &aim, &burst, &err, &F.pitch) && (SelfAt(me, t) - burst).IsLengthGreaterThan(330.0f))
 	{
 		// (a weaker hand: a little off, the same way for a moment)
 		if (now >= F.aimErrAt)
@@ -1566,7 +1615,8 @@ bool CCSBot::LsRacerThrowStart(int nade, CBasePlayer *target, float within)
 	Vector aim, burst;
 	float err;
 	float radius = nade == WEAPON_HEGRENADE ? 330.0f : 230.0f;
-	if (!RacerPlan(this, nade, spot, &aim, &burst, &err) || err > within || (SelfAt(this, 1.6f) - burst).IsLengthLessThan(radius)
+	float pitch = -99.0f;
+	if (!RacerPlan(this, nade, spot, &aim, &burst, &err, &pitch) || err > within || (SelfAt(this, 1.6f) - burst).IsLengthLessThan(radius)
 		|| (nade == WEAPON_HEGRENADE && !LsDraceOn() && !LsHeSafe(this, burst)))
 		return false;
 	F.target = target->entindex();
@@ -1578,6 +1628,7 @@ bool CCSBot::LsRacerThrowStart(int nade, CBasePlayer *target, float within)
 	F.throwing = true;
 	F.throwSince = gpGlobals->time;
 	F.aimErrAt = 0.0f;
+	F.pitch = pitch;
 	SelectItem(nade == WEAPON_HEGRENADE ? "weapon_hegrenade" : "weapon_flashbang");
 	ThrowGrenade(&F.aim);
 	if (cv_bot_ls_trace.value > 0.0f)
