@@ -185,7 +185,8 @@ void CCSBot::UpdateLookAngles()
 	// If we are on a ladder, we need to look up or down to traverse it - override pitch in this case.
 	// If we're trying to break something, though, we actually need to look at it before we can
 	// look at the ladder
-	if (IsUsingLadder())
+	// (Loner-Strike: not while it's shooting out a grate across the ladder's shaft - LsLadderBreak)
+	if (IsUsingLadder() && !LsLadderBreaking())
 	{
 		// set yaw to aim at ladder
 		Vector to = m_pathLadder->m_top - pev->origin;

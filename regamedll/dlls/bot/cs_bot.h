@@ -1404,6 +1404,8 @@ public:
 	bool LsQuietDrop(float dz);						// sneaking: walk off a small drop instead of jumping
 	bool LsBadLadder(const CNavLadder *ladder) const { return ladder && ladder == m_lsBadLadder && gpGlobals->time < m_lsBadLadderUntil; }
 	void LsLadderStuck(const CNavLadder *ladder) { m_lsBadLadder = ladder; m_lsBadLadderUntil = gpGlobals->time + 25.0f; }
+	bool LsLadderBreak();							// a breakable across the ladder's shaft (a grate): stopped and shot out first
+	bool LsLadderBreaking() const { return m_lsLadderBrkOn; }	// ...at it now (the view is its own, not the ladder's)
 	bool LsBadArea(const CNavArea *area) const;		// an area it keeps failing to get into (costly for a while)
 	void LsAreaStuck(const CNavArea *area, bool climb = false);			// gave up getting into it: twice in a row and it's a bad area
 	bool LsDucksOff(const CNavArea *area, const Vector &spot) const;	// getting off a ladder into a low space: crouch
@@ -1977,6 +1979,13 @@ private:
 	float m_lsLadderFor = -1.0f;					// the ladder (its start time) the climb was rolled for
 	int m_lsLadderSide = 0;
 	const CNavLadder *m_lsBadLadder = nullptr;		// a ladder it got stuck on (not used again till m_lsBadLadderUntil)
+	EntityHandle<CBaseEntity> m_lsLadderBrk;		// (LsLadderBreak) the breakable across m_lsLadderBrkFor's shaft, looked for at
+	const CNavLadder *m_lsLadderBrkFor = nullptr;	// m_lsLadderBrkCheckAt; breaking it since m_lsLadderBrkSince (0 not), shooting from
+	float m_lsLadderBrkCheckAt = 0.0f;				// m_lsLadderBrkStartAt, last at it m_lsLadderBrkLast
+	float m_lsLadderBrkSince = 0.0f;
+	float m_lsLadderBrkStartAt = 0.0f;
+	float m_lsLadderBrkLast = 0.0f;
+	bool m_lsLadderBrkOn = false;
 	float m_lsBadLadderUntil = 0.0f;
 	const CNavArea *m_lsFailArea = nullptr;			// the last area it gave up getting into
 	float m_lsFailAt = -100.0f;
@@ -2645,7 +2654,7 @@ bool LsZeBoosting(CBasePlayer *bot);
 enum { LSK_CLASSIC_STOCK = 1, LSK_CLASSIC_CUSTOM = 2, LSK_FUN = 4, LSK_JAIL = 8, LSK_ZP = 16, LSK_DR = 32, LSK_ZE = 64, LSK_OTHER = 128, LSK_LST = 256 };
 int LsModeKind();
 bool LsSkillOn(const cvar_t &cv);			// this mode's bit set in a skill's switch (never Zombie Escape: its own)
-extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend;
+extern cvar_t cv_bot_ls_stuck_cut, cv_bot_ls_soft_crouch, cv_bot_ls_break_aim, cv_bot_ls_fragile_cost, cv_bot_ls_stuck_log, cv_bot_ls_fragile_amount, cv_bot_ls_ladder_queue, cv_bot_ls_gap_cost, cv_bot_ls_ladder_mend, cv_bot_ls_ladder_break;
 float LsGapCost(const CNavArea *area, const CNavArea *fromArea);
 void LsStuckRegister();
 struct LsStuckRules
