@@ -909,6 +909,7 @@ struct LsDraceRound
 };
 
 static LsDraceRound s_lsRound;
+static int s_lsFightNades[MAX_CLIENTS + 1], s_lsFightShots[MAX_CLIENTS + 1];	// (the round's crate grenades thrown and shots fired, a runner: ls_drace_stat)
 static std::vector<EntityHandle<CBaseEntity>> s_lsWinButtons;
 static std::vector<char> s_lsWinDown;
 static char s_lsWinMap[64] = "";
@@ -1006,6 +1007,19 @@ static void LsDraceSum(const char *why)
 	R.summed = true;
 	if (!R.runners)
 		return;	// (nobody ran: a restart's moment between rounds, not a round)
+	// (2.0.1 tests: each runner's arm - bot_ls_race_ab - how far it got, its crate weapons used)
+	{
+		float LsDraceToEndOf(CBasePlayer *p);
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p->m_iTeam != CT || !p->IsBot())
+				continue;
+			UTIL_LogPrintf("ls_drace_stat \"%s\" arm %s finisher %d alive %d toend %.0f nades %d shots %d\n", STRING(p->pev->netname), LsRaceNew(p) ? "new" : "old",
+				R.finisherIdx == i ? 1 : 0, p->IsAlive() ? 1 : 0, R.finisherIdx == i ? 0.0f : LsDraceToEndOf(p), s_lsFightNades[i], s_lsFightShots[i]);
+			s_lsFightNades[i] = s_lsFightShots[i] = 0;
+		}
+	}
 	int alive = 0, bots = 0, minPicks = 999, sumPicks = 0;
 	char none[160] = "";
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
@@ -1569,6 +1583,7 @@ bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePla
 		F.threwAt = now;
 		F.target = 0;
 		F.nextAt = now + RANDOM_FLOAT(2.0f, 4.0f);
+		s_lsFightNades[idx]++;
 		LsWhy("drace: throws a crate grenade");
 		return true;
 	}
@@ -1601,6 +1616,7 @@ bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePla
 	if (DotProduct(to, gpGlobals->v_forward) > fireDot)
 	{
 		PrimaryAttack();
+		s_lsFightShots[idx]++;
 		LsWhy("drace: shoots a runner");
 	}
 	if (pGun->m_iClip <= 0 && !LsDraceGunReady(this))

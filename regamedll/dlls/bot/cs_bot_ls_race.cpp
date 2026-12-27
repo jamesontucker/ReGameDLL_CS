@@ -633,6 +633,8 @@ static float s_lineHalf = 28.0f;
 static float s_lineTop = 0.0f, s_lineAccel = 5.0f;	// (the map's vehicles: top speed, acceleration key)
 static float s_idealLap = 0.0f;
 static unsigned int s_lineSig = 0;
+struct RPick { Vector at; float r; float s; };	// an item box on the way (a trigger that hands out a grenade or a gun), where along the best line
+static std::vector<RPick> s_picks;
 struct RHurt { Vector lo, hi; };
 static std::vector<RHurt> s_hurts;
 
@@ -1052,11 +1054,55 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	LearnLoad();
 	s_lineOk = s_line[LINE_TIERS - 1].size() > 8;
 	s_idealLap = s_lineOk ? IdealLap(LINE_TIERS - 1) : 0.0f;
+	// item boxes near the line: a trigger that fires a game_player_equip handing out a grenade or a gun (he_kart-race's
+	// twelve grenade boxes)
+	s_picks.clear();
+	const char *trigs[] = { "trigger_multiple", "trigger_once" };
+	for (const char *cls : trigs)
+	{
+		pEnt = nullptr;
+		while ((pEnt = UTIL_FindEntityByClassname(pEnt, cls)) != nullptr)
+		{
+			if (FStringNull(pEnt->pev->target))
+				continue;
+			bool gives = false;
+			CBaseEntity *pEq = nullptr;
+			while (!gives && (pEq = UTIL_FindEntityByTargetname(pEq, STRING(pEnt->pev->target))) != nullptr)
+			{
+				if (!FClassnameIs(pEq->pev, "game_player_equip"))
+					continue;
+				CGamePlayerEquip *eq = static_cast<CGamePlayerEquip *>(pEq);
+				for (int k = 0; k < MAX_EQUIP && !gives; k++)
+				{
+					string_t w = eq->LsWeaponName(k);
+					gives = !FStringNull(w) && !Q_strncmp(STRING(w), "weapon_", 7) && Q_strcmp(STRING(w), "weapon_knife");
+				}
+			}
+			if (!gives)
+				continue;
+			RPick pk;
+			pk.at = (pEnt->pev->absmin + pEnt->pev->absmax) * 0.5f;
+			pk.r = 0.5f * Q_min(pEnt->pev->absmax.x - pEnt->pev->absmin.x, pEnt->pev->absmax.y - pEnt->pev->absmin.y);
+			pk.s = -1.0f;
+			float best = 260.0f * 260.0f;
+			for (const RPt &pt : s_line[LINE_TIERS - 1])
+			{
+				float d = (pt.p - pk.at).Make2D().LengthSquared();
+				if (d < best && Q_fabs(pt.p.z - pk.at.z) < 120.0f)
+				{
+					best = d;
+					pk.s = pt.s;
+				}
+			}
+			if (pk.s >= 0.0f)
+				s_picks.push_back(pk);
+		}
+	}
 	float minR = 1.0e9f;
 	for (const RPt &pt : s_line[LINE_TIERS - 1])
 		minR = Q_min(minR, pt.r);
-	CONSOLE_ECHO("ls_mode race: the line: %d gates, %.0f units (%.0f / %.0f / %.0f by tier), tightest radius %.0f, vehicles top %.0f accel %.0f, ideal lap %.1f s\n", n,
-		s_lineLen[LINE_TIERS - 1], s_lineLen[0], s_lineLen[1], s_lineLen[2], minR, s_lineTop, s_lineAccel, s_idealLap);
+	CONSOLE_ECHO("ls_mode race: the line: %d gates, %.0f units (%.0f / %.0f / %.0f by tier), tightest radius %.0f, vehicles top %.0f accel %.0f, ideal lap %.1f s, %d item boxes by it\n", n,
+		s_lineLen[LINE_TIERS - 1], s_lineLen[0], s_lineLen[1], s_lineLen[2], minR, s_lineTop, s_lineAccel, s_idealLap, int(s_picks.size()));
 }
 
 // Where it is on its line (nearest point near where it last was; anywhere if that's far): -1 off it
@@ -1166,6 +1212,40 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 		q = nq;
 	}
 	*allow = Q_max(90.0f, best);
+	// (fights on and nothing to throw or shoot: through an item box just ahead and beside the line - a small swerve, slower
+	// for the swerve's own bend)
+	if (!s_picks.empty() && CVAR_GET_FLOAT("gm_race_pvp") > 0.0f && !bot->HasNamedPlayerItem("weapon_hegrenade") && !bot->HasNamedPlayerItem("weapon_flashbang"))
+	{
+		float sNow = L[j].s * (s_lineLen[LINE_TIERS - 1] / Q_max(1.0f, s_lineLen[r.tier]));
+		for (const RPick &pk : s_picks)
+		{
+			float ahead = pk.s - sNow;
+			if (s_loop && ahead < 0.0f)
+				ahead += s_lineLen[LINE_TIERS - 1];
+			Vector2D to = pk.at.Make2D() - at.Make2D();
+			float d = to.Length();
+			if (ahead < 60.0f || ahead > 650.0f || d < 40.0f || Q_fabs(pk.at.z - at.z) > 100.0f)
+				continue;
+			// (how far off its heading it is: the arc to it)
+			Vector2D dir = (*aim - at.Make2D());
+			if (dir.IsLengthLessThan(1.0f))
+				continue;
+			dir = dir.Normalize();
+			float lat = Q_fabs(to.x * dir.y - to.y * dir.x);
+			if (lat > 220.0f || DotProduct(to, dir) < 0.0f)
+				continue;
+			// (nothing between: a trace at a kart's height)
+			TraceResult tr;
+			UTIL_TraceLine(at + Vector(0, 0, 30.0f), Vector(pk.at.x, pk.at.y, at.z + 30.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+			if (tr.flFraction < 1.0f)
+				continue;
+			*aim = pk.at.Make2D();
+			*look = d;
+			float rad = lat > 1.0f ? (d * d) / (2.0f * lat) : 1.0e5f;
+			*allow = Q_min(*allow, Q_max(140.0f, CornerRate(skill) * rad));
+			break;
+		}
+	}
 	// (the learning window: where the line's speed held it back)
 	if (best < top * 0.97f && speed > best * 0.93f)
 	{
@@ -1372,6 +1452,7 @@ static void LsRaceLineReset()
 	for (int t = 0; t < LINE_TIERS; t++)
 		s_line[t].clear();
 	s_lineOk = false;
+	s_picks.clear();
 	s_learn.clear();
 	s_learnDirty = false;
 	s_idealLap = 0.0f;
