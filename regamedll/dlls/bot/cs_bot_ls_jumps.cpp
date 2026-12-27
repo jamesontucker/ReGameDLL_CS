@@ -43,6 +43,7 @@
 cvar_t cv_bot_ls_jumps = { "bot_ls_jumps", "0", 0, 0.0f, nullptr };	// 0 off, 1 real keys, 2 set velocity (fallback)
 cvar_t cv_bot_ls_jumps_log = { "bot_ls_jumps_log", "0", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_jumps_sides = { "bot_ls_jumps_sides", "3", 0, 3.0f, nullptr };	// (tests: which teams take them, 1 T, 2 CT, 3 both)
+cvar_t cv_bot_ls_jumps_test = { "bot_ls_jumps_test", "0", 0, 0.0f, nullptr };	// (tests: 1 = only long and count jumps, taken whenever they shorten the way - the prestrafe test)
 
 extern int g_lsNavLoads;
 extern cvar_t cv_ls_plan_mode;	// (cs_bot_ls_plans.cpp: the game mode's id)
@@ -625,6 +626,15 @@ static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 		return -1.0f;
 	if (!k.good || k.kind > tier + 1)
 		return -1.0f;
+	// (tests, bot_ls_jumps_test 1: only the long and count jumps, at no cost while the legs can make them - so the best take them
+	// all the time and the prestrafe gets seen)
+	if (cv_bot_ls_jumps_test.value > 0.0f)
+	{
+		bool pre = PreOk(k, tier);
+		if (k.kind < 3 || s_fails[idx][j] >= 3 || k.vmin + SPEED_MARGIN > (pre ? c.reachPre : c.reach) || Deadly(k, bot->pev->health))
+			return -1.0f;
+		return 0.0f;
+	}
 	// (only a real shortcut, worth the time it saves now: hopping a lip the walk goes round just as quickly is no reason to jump
 	// - most offline links on de_dust2 saved under a body's width, and taking them anyway shifted the rounds the CTs' way; a
 	// rotation, a retake, a chase or a run for it takes a smaller one, a bot holding, lurking or walking quietly only a big one)
@@ -1838,4 +1848,5 @@ void LsJumpRegister()
 	CVAR_REGISTER(&cv_bot_ls_jumps);
 	CVAR_REGISTER(&cv_bot_ls_jumps_log);
 	CVAR_REGISTER(&cv_bot_ls_jumps_sides);
+	CVAR_REGISTER(&cv_bot_ls_jumps_test);
 }
