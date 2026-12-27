@@ -1087,7 +1087,9 @@ static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *stra
 			Finish(bot, ok ? R_MADE : R_MISSED);
 			return;
 		}
-		if (now - s.airAt > 2.5f)
+		// (a flight lasts longer the lower the gravity: 2.5 s at 800, 9.5 at Scoutz & Knivez's 210 - there a level hop is in the
+		// air 2.55 s, and 9 of 28 "misses" were bots still flying at 2.5 s, some a few units off the landing)
+		if (now - s.airAt > 2.5f * Q_max(1.0f, 800.0f / Gravity()))
 		{
 			Finish(bot, R_MISSED);
 			return;
