@@ -639,7 +639,7 @@ static std::vector<RHurt> s_hurts;
 static bool InHurt(const Vector &p)
 {
 	for (const RHurt &h : s_hurts)
-		if (p.x >= h.lo.x && p.x <= h.hi.x && p.y >= h.lo.y && p.y <= h.hi.y && p.z >= h.lo.z - 40.0f && p.z <= h.hi.z + 40.0f)
+		if (p.x >= h.lo.x && p.x <= h.hi.x && p.y >= h.lo.y && p.y <= h.hi.y && p.z >= h.lo.z - 8.0f && p.z <= h.hi.z + 8.0f)
 			return true;
 	return false;
 }
@@ -1676,6 +1676,30 @@ void LsRaceCommand()
 		s_raceOn = false;
 		s_raceRead = false;
 		s_cps.clear();
+		return;
+	}
+	if (FStrEq(what, "dump"))
+	{
+		// (tests: the gates and the best line to maps/<map>.lsrdump - a gate a line "g x y z ax ay lo hi t fixed air", then
+		// "p x y z s r g" a point of the line)
+		char gd[256], path[512];
+		GET_GAME_DIR(gd);
+		Q_snprintf(path, sizeof(path), "%s/maps/%s.lsrdump", gd, STRING(gpGlobals->mapname));
+		FILE *f = fopen(path, "wt");
+		if (f)
+		{
+			for (const RGate &g : s_gates)
+				fprintf(f, "g %.0f %.0f %.0f %.2f %.2f %.0f %.0f %.0f %d %d\n", g.c.x, g.c.y, g.c.z, g.ax.x, g.ax.y, g.lo, g.hi, g.t, g.fixed ? 1 : 0, g.air ? 1 : 0);
+			for (int t = 0; t < LINE_TIERS; t++)
+				for (const RPt &pt : s_line[t])
+					fprintf(f, "p%d %.0f %.0f %.0f %.0f %.0f %d\n", t, pt.p.x, pt.p.y, pt.p.z, pt.s, pt.r, pt.g);
+			for (size_t i = 0; i < s_cps.size(); i++)
+				fprintf(f, "c %.0f %.0f %.0f %.0f\n", s_cps[i].at.x, s_cps[i].at.y, s_cps[i].at.z, s_cps[i].r);
+			for (CNavArea *a : TheNavAreaList)
+				fprintf(f, "a %.0f %.0f %.0f %.0f %.0f\n", a->GetExtent()->lo.x, a->GetExtent()->lo.y, a->GetExtent()->hi.x, a->GetExtent()->hi.y, a->GetCenter()->z);
+			fclose(f);
+			CONSOLE_ECHO("ls_mode race: dumped to %s\n", path);
+		}
 		return;
 	}
 	if (FStrEq(what, "save"))
