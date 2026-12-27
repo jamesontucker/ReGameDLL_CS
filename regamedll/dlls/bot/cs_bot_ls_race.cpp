@@ -68,6 +68,8 @@ struct RaceBot
 	int lastFrags = 0;
 	bool pitKilled = false;
 	float byPlayerAt = -10.0f;	// last hurt by someone
+	int cpFor = -1;				// (the checkpoint it's been getting no nearer to, the nearest it got, since when)
+	float cpBest = 1.0e9f, cpBestAt = 0.0f;
 };
 static RaceBot s_rb[MAX_CLIENTS + 1];
 static int s_finished = 0;
@@ -489,6 +491,30 @@ bool CCSBot::LsRaceTick()
 			return true;
 		}
 	}
+	// (2.0.1: no nearer its next checkpoint in 30 s - one it went past wide on a one-way course with a drop, no way back up:
+	// a racer types kill and starts again with what it got through, as it does from a pit. A bot circled at the end of
+	// he_kart-race's lower course for minutes with checkpoint 8, up on the top track, still to get)
+	if (!r.done && LsRaceNew(this) && !LsRaceOff(256))
+	{
+		float dcp = (s_cps[Q_min(r.next, int(s_cps.size()) - 1)].at - pev->origin).Length();
+		if (r.cpFor != r.next + 1000 * r.lap || dcp < r.cpBest - 300.0f)
+		{
+			r.cpFor = r.next + 1000 * r.lap;
+			r.cpBest = dcp;
+			r.cpBestAt = now;
+		}
+		else if (now - r.cpBestAt > 30.0f && (pev->flags & FL_ONGROUND))
+		{
+			r.cpBestAt = now;
+			s_pitKills++;
+			r.offs++;
+			r.pitKilled = true;
+			if (cv_bot_ls_trace.value > 0.0f)
+				CONSOLE_ECHO("ls_mode race: %.1f %s no nearer checkpoint %d in 30 s: kill, from the start again\n", now, STRING(pev->netname), r.next);
+			ClientKill(edict());
+			return true;
+		}
+	}
 	// through the next one (and any it skipped past, nearer the one after)
 	int n = int(s_cps.size());
 	if (!r.done)
@@ -627,6 +653,7 @@ static const float s_tierW[LINE_TIERS] = { 0.5f, 0.78f, 1.0f };
 static std::vector<RGate> s_gates;
 static std::vector<RPt> s_line[LINE_TIERS];
 static float s_lineLen[LINE_TIERS];
+static std::vector<float> s_cpS[LINE_TIERS];	// each checkpoint's place along each line
 static bool s_lineOk = false;
 static std::vector<float> s_learn;	// per gate
 static bool s_learnDirty = false;
@@ -976,11 +1003,67 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 		g.t = Q_max(g.lo, Q_min(g.hi, 0.0f));
 		s_gates.push_back(g);
 	}
+	// (a one-way course's finish: the line ends in it - a pad past the last area's middle, he_kart-race's)
+	if (!loop && !s_cps.empty() && !s_gates.empty() && (s_cps.back().at - s_gates.back().c).Make2D().IsLengthGreaterThan(40.0f))
+	{
+		RGate g;
+		g.c = s_cps.back().at;
+		g.ax = Vector2D(1, 0);
+		g.fixed = true;
+		s_gates.push_back(g);
+	}
 	int n = int(s_gates.size());
 	if (n < 6)
 	{
 		s_gates.clear();
 		return;
+	}
+	// (through every checkpoint - the race's rule, gm_race's too: the gate nearest each checkpoint, after the one before's,
+	// kept to where it crosses well inside the checkpoint's reach. A wide bend's checkpoint sat at the outside of it and the
+	// line cut the corner 300 off it: the racer finished the course with checkpoint 8 never counted)
+	{
+		int from = 0;
+		for (const RaceCp &cp : s_cps)
+		{
+			int best = -1;
+			float bestD = 1.0e9f;
+			for (int i = from; i < n; i++)
+			{
+				const RGate &g = s_gates[i];
+				if (Q_fabs(g.c.z - cp.at.z) > 200.0f)
+					continue;
+				float d = (g.c - cp.at).Make2D().Length();
+				if (d < bestD)
+				{
+					bestD = d;
+					best = i;
+				}
+				else if (best >= 0 && d > bestD + 1500.0f)
+					break;
+			}
+			if (best < 0)
+				continue;
+			from = best;
+			RGate &g = s_gates[best];
+			if (g.fixed)
+				continue;
+			// (the gate's line inside the circle of reach less a hand: |c + ax t - cp| <= rr)
+			float rr = Q_max(24.0f, cp.r - 48.0f);
+			Vector2D w = g.c.Make2D() - cp.at.Make2D();
+			float b = DotProduct(w, g.ax), cc = DotProduct(w, w) - rr * rr, disc = b * b - cc;
+			if (disc <= 0.0f)
+			{
+				g.lo = g.hi = g.t = Q_max(g.lo, Q_min(g.hi, -b));
+				continue;
+			}
+			float t0 = -b - sqrtf(disc), t1 = -b + sqrtf(disc);
+			float lo = Q_max(g.lo, t0), hi = Q_min(g.hi, t1);
+			if (lo > hi)
+				lo = hi = Q_max(g.lo, Q_min(g.hi, -b));
+			g.lo = lo;
+			g.hi = hi;
+			g.t = Q_max(lo, Q_min(hi, g.t));
+		}
 	}
 	auto idx = [&](int i) -> int { return loop ? (i % n + n) % n : Q_max(0, Q_min(n - 1, i)); };
 	auto P = [&](int i) -> Vector2D { const RGate &g = s_gates[idx(i)]; return (g.c.Make2D() + g.ax * g.t); };
@@ -1073,7 +1156,33 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	}
 	s_lineSig = sig;
 	for (int t = 0; t < LINE_TIERS; t++)
+	{
 		LineSample(t, loop);
+		// (each checkpoint's place on the line: the nearest point after the one before's)
+		s_cpS[t].clear();
+		const std::vector<RPt> &L = s_line[t];
+		int from = 0;
+		for (const RaceCp &cp : s_cps)
+		{
+			int best = from;
+			float bestD = 1.0e18f;
+			for (int j = from; j < int(L.size()); j++)
+			{
+				if (Q_fabs(L[j].p.z - cp.at.z) > 200.0f)
+					continue;
+				float d = (L[j].p - cp.at).Make2D().LengthSquared();
+				if (d < bestD)
+				{
+					bestD = d;
+					best = j;
+				}
+				else if (bestD < 1.0e17f && d > bestD + 2000.0f * 2000.0f)
+					break;
+			}
+			from = best;
+			s_cpS[t].push_back(L.empty() ? 0.0f : L[best].s);
+		}
+	}
 	LearnLoad();
 	s_lineOk = s_line[LINE_TIERS - 1].size() > 8;
 	s_idealLap = s_lineOk ? IdealLap(LINE_TIERS - 1) : 0.0f;
@@ -1192,6 +1301,21 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 	int j = LineFind(r, at, &off);
 	if (j < 0 || off > 240.0f)
 		return false;
+	// (its next checkpoint behind it on the line - passed wide, or a lap's wrong end: off the line, back for it by the nav)
+	if (r.next >= 0 && r.next < int(s_cpS[r.tier].size()))
+	{
+		float ahead = s_cpS[r.tier][r.next] - L[j].s;
+		float len = s_lineLen[r.tier];
+		if (s_loop && len > 1.0f)
+		{
+			while (ahead > 0.5f * len)
+				ahead -= len;
+			while (ahead < -0.5f * len)
+				ahead += len;
+		}
+		if (ahead < -150.0f)
+			return false;
+	}
 	r.lineAt = j;
 	r.lineSeenAt = gpGlobals->time;
 	float speed = Q_max(0.0f, float(v->pev->speed));
@@ -1499,6 +1623,8 @@ static void LsRaceLineReset()
 		s_line[t].clear();
 	s_lineOk = false;
 	s_picks.clear();
+	for (int t = 0; t < LINE_TIERS; t++)
+		s_cpS[t].clear();
 	s_learn.clear();
 	s_learnDirty = false;
 	s_idealLap = 0.0f;
