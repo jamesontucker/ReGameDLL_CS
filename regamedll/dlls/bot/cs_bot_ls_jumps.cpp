@@ -108,7 +108,7 @@ enum { SIT_IDLE, SIT_QUIET, SIT_NORMAL, SIT_URGENT, SIT_CHASE, SIT_ESCAPE, SIT_C
 static const char *const s_sitName[SIT_COUNT] = { "idle", "quiet", "normal", "urgent", "chase", "escape" };
 // (the saving is worth this many times itself: a jump needs MIN_SAVE of worth, so idle 333+ of walk, quiet 571+, urgent 111+)
 static const float s_sitValue[SIT_COUNT] = { 0.6f, 0.35f, 1.0f, 1.8f, 1.8f, 2.2f };
-static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0, s_pre = 0;
+static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0, s_pre = 0, s_planned = 0, s_dropped = 0;
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
 struct Track
 {
@@ -466,10 +466,17 @@ bool CCSBot::LsJumpSafeSwitch()
 	return true;
 }
 
-// Where it knows enemies are: where it last saw one (12 s), where it heard one (6 s)
+// Where it knows or can guess enemies are: where it last saw one (12 s), where it heard one (6 s); for a CT after the plant,
+// the bomb (its planters hold round it - a retake's hop in their sight is a CT in the air in front of them)
 int CCSBot::LsJumpThreats(const CNavArea **out)
 {
 	int n = 0;
+	if (m_iTeam == CT && TheCSBots() && TheCSBots()->IsBombPlanted())
+	{
+		const Vector *bomb = GetGameState()->GetBombPosition();
+		if (bomb)
+			out[n++] = TheNavAreaGrid.GetNearestNavArea(bomb);
+	}
 	if (GetTimeSinceLastSawEnemy() < 12.0f)
 		out[n++] = TheNavAreaGrid.GetNearestNavArea(&m_lastEnemyPosition);
 	if (m_noiseTimestamp > 0.0f && gpGlobals->time - m_noiseTimestamp < 6.0f && GetNoisePosition())
@@ -514,7 +521,7 @@ struct Ctx
 	int sit = SIT_NORMAL, tier = 0, threatN = 0;
 	float value = 1.0f, taste = 1.0f, reach = 250.0f, knifeReach = 0.0f, reachPre = 250.0f, knifeReachPre = 0.0f;
 	bool canSwitch = false, deadlyOk = false;
-	const CNavArea *threat[2] = {};
+	const CNavArea *threat[3] = {};
 };
 
 static Ctx MakeCtx(CCSBot *bot, bool deadlyOk)
@@ -684,6 +691,7 @@ bool LsJumpPoints(const CNavArea *A, const CNavArea *B, Vector *takeoff, Vector 
 	if (j < 0)
 		return false;
 	const Link &k = s_links[j];
+	s_planned++;
 	*takeoff = Vector(k.o.x, k.o.y, A->GetZ(&k.o));
 	*land = Vector(k.l.x, k.l.y, B->GetZ(&k.l));
 	return true;
@@ -1043,6 +1051,7 @@ int CCSBot::LsJumpPathBusy()
 		{
 			// (let go of on the way - a fight, a frozen moment: a new way, this link out for it a while)
 			DestroyPath();
+			s_dropped++;
 			return 2;
 		}
 		if (result == R_MISSED || result == R_BAD || result == R_GAVEUP)
@@ -1139,12 +1148,14 @@ bool CCSBot::LsJumpPathTick()
 		if (!LsJumpsOn())
 		{
 			DestroyPath();
+			s_dropped++;
 			return true;
 		}
 		int j = LinkBetween(m_path[k - 1].area, m_path[k].area);
 		if (j < 0)
 		{
 			DestroyPath();
+			s_dropped++;
 			return true;
 		}
 		const Link &l = s_links[j];
@@ -1154,6 +1165,7 @@ bool CCSBot::LsJumpPathTick()
 			// (out for it since the path was made: missed too often, the time it saves worth less now, a foe watching the landing,
 			// a slower gun out)
 			DestroyPath();
+			s_dropped++;
 			LsWhy("jumps: that jump is out, another way");
 			return true;
 		}
@@ -1178,6 +1190,7 @@ bool CCSBot::LsJumpPathTick()
 			s.coolLink = j;
 			s.coolUntil = now + 10.0f;
 			DestroyPath();
+			s_dropped++;
 			return true;
 		}
 		s = Bot();
@@ -1230,7 +1243,7 @@ void LsJumpStep()
 			Q_memset(s_missed, 0, sizeof(s_missed));
 			s_aborted = s_gaveUp = s_missDeaths = s_seenPeople = 0;
 			Q_memset(s_sitTook, 0, sizeof(s_sitTook));
-			s_switched = s_overSpeed = s_pre = 0;
+			s_switched = s_overSpeed = s_pre = s_planned = s_dropped = 0;
 			s_stuck[0] = s_stuck[1] = s_stuck[2] = 0.0f;
 			s_logAt = now + 30.0f;
 		}
@@ -1263,10 +1276,10 @@ void LsJumpStep()
 		if (now >= s_logAt)
 		{
 			s_logAt = now + 30.0f;
-			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d\n", on ? 1 : 0,
+			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d\n", on ? 1 : 0,
 				int(s_links.size()), s_took[1], s_took[2], s_took[3], s_took[4], s_made[1], s_made[2], s_made[3], s_made[4], s_missed[1], s_missed[2], s_missed[3], s_missed[4],
 				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT], s_sitTook[0], s_sitTook[1], s_sitTook[2], s_sitTook[3],
-				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre);
+				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped);
 		}
 	}
 	if (!on)
