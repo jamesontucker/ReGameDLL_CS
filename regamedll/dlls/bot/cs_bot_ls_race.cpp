@@ -457,7 +457,8 @@ bool CCSBot::LsRaceTick()
 		r.byPlayerAt = now;
 	if (now < r.goAt || IsOnLadder())
 		return true;
-	if (r.lapStart < 0.0f)
+	// (the clock from the end of the countdown on the line)
+	if (r.lapStart < 0.0f && CSGameRules() && !CSGameRules()->IsFreezePeriod())
 		r.lapStart = now;
 	// fallen where there's no way back to the course - a pit beside he_kart-race's lower track, no nav anywhere at its
 	// level: a racer types kill and starts again from the start (the checkpoints got through stand), after a few seconds
@@ -1728,7 +1729,8 @@ static void RaceStatsLog()
 	{
 		CBasePlayer *p = UTIL_PlayerByIndex(i);
 		RaceBot &r = s_rb[i];
-		if (!p || !r.raced)
+		// (not the countdown on the line: the round's start time moves at its end, and that came here as a round of its own)
+		if (!p || !r.raced || r.lapStart < 0.0f)
 			continue;
 		UTIL_LogPrintf("ls_race_stat \"%s\" bot %d team %d arm %s laps %d next %d done %d place %d time %.1f best_lap %.1f colls %d offs %d deaths %d nades %d shots %d ideal %.1f\n",
 			STRING(p->pev->netname), p->IsBot() ? 1 : 0, p->m_iTeam, LsRaceNew(p) ? "new" : "old", r.lap, r.next, r.done ? 1 : 0, r.place, r.done ? r.finishAt - s_raceRoundAt : 0.0f,

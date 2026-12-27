@@ -4466,7 +4466,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			Vector mid = v->pev->origin + Vector(0, 0, 24.0f);
 			Vector front = mid + Vector(nose.x, nose.y, 0.0f) * Q_max(0.0f, v->m_length * 0.5f - 8.0f);
 			float half = Q_max(v->m_width, 48.0f) * 0.5f;
-			float feel = 60.0f + speed * 0.3f;
+			// (on the racing line - a kart's half and a hand in from every wall and edge already - the whiskers are for what
+			// the line didn't plan: shorter, or they steer it off its line and slow it on every narrow stretch)
+			float feel = lineOn ? 30.0f + speed * 0.15f : 60.0f + speed * 0.3f;
 			float push = 0.0f;
 			for (int sgn = -1; sgn <= 1; sgn += 2)
 			{
@@ -4482,7 +4484,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				// edges at its bends into the lava again and again)
 				else if (!jumpAhead && !LsRaceOff(128))
 				{
-					float reach = Q_min(feel, 40.0f + speed * 0.25f);
+					float reach = Q_min(feel, lineOn ? 30.0f + speed * 0.12f : 40.0f + speed * 0.25f);
 					Vector at = corner + Vector(w.x, w.y, 0.0f) * reach;
 					UTIL_TraceLine(corner, at, ignore_monsters, ignore_glass, v->edict(), &tr);
 					if (tr.flFraction >= 1.0f)
@@ -4621,13 +4623,18 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		}
 		// (on the line: its speed - each bend ahead's safe speed for this vehicle less the braking to it)
 		if (lineOn)
+		{
 			pace = Q_min(top / (0.78f + 0.22f * b.skill) * 0.98f, linePace);
+			// (facing well off the line - a spin, a bounce off a wall: slow, for a tight turn back onto it)
+			if (bend > 70.0f)
+				pace = Q_min(pace, 160.0f);
+		}
 		// (a drop ahead on the way - a kart jump: he_kart-race's ramp lip over the pool, the way on far below and
 		// round a bend once down: lined up and on the gas off the lip, never braked for the bend beyond it. A
 		// worse driver lifts a little - and lands shorter, in the pool all the same)
 		// (an open edge close by: a little off the gas till it's past)
 		if (now - b.edgeAt < 0.5f)
-			pace = Q_min(pace, top * 0.8f);
+			pace = Q_min(pace, top * (lineOn ? 0.9f : 0.8f));
 		if (landingBusy && toLip < 450.0f)
 		{
 			if (b.jumpWaitSince < 0.0f)
