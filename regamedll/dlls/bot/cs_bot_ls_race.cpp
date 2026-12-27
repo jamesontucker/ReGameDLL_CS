@@ -36,6 +36,7 @@ struct RaceCp
 	float r;
 };
 static std::vector<RaceCp> s_cps;	// in order; a circuit's last one is the start line
+static std::vector<int> s_cpWay;	// (each checkpoint's place in the course's way: the racing line's gates through them)
 static bool s_loop = false;
 static float s_courseLen = 0.0f;
 static bool s_vehicles = false;
@@ -209,6 +210,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 static void RaceRead()
 {
 	s_cps.clear();
+	s_cpWay.clear();
 	s_loop = false;
 	s_courseLen = 0.0f;
 	s_raceRead = true;
@@ -376,6 +378,7 @@ static void RaceRead()
 				cp.r = Q_max(48.0f, 0.5f * Q_min(finHi.x - finLo.x, finHi.y - finLo.y) + 24.0f);
 			}
 			s_cps.push_back(cp);
+			s_cpWay.push_back(int(k));
 			run = 0.0f;
 		}
 	}
@@ -1015,6 +1018,37 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 			g.lo = g.hi = 0.5f * (g.lo + g.hi);
 		g.t = Q_max(g.lo, Q_min(g.hi, 0.0f));
 		s_gates.push_back(g);
+		// (a checkpoint in this area: a gate of its own across the road through it, no wider than well inside its reach -
+		// through every checkpoint, the race's rule and gm_race's)
+		for (size_t ci = 0; ci < s_cpWay.size() && ci < s_cps.size(); ci++)
+		{
+			if (s_cpWay[ci] != int(k) || (!loop && ci + 1 == s_cps.size()))
+				continue;
+			const RaceCp &cp = s_cps[ci];
+			Vector2D along = (cp.at.Make2D() - c.Make2D());
+			if (k + 1 < way.size())
+				along = areas[way[k + 1]]->GetCenter()->Make2D() - c.Make2D();
+			if (along.IsLengthLessThan(1.0f))
+				along = Vector2D(1, 0);
+			along = along.Normalize();
+			RGate gc;
+			gc.c = cp.at;
+			{
+				TraceResult tr;
+				UTIL_TraceLine(gc.c + Vector(0, 0, 64.0f), gc.c - Vector(0, 0, 64.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				if (!tr.fStartSolid && tr.flFraction < 1.0f)
+					gc.c.z = tr.vecEndPos.z;
+			}
+			gc.ax = Vector2D(-along.y, along.x);
+			float rr = Q_max(24.0f, cp.r - 48.0f);
+			float l2 = RoadTo(gc.c, gc.ax, -1.0f, rr + margin), r2 = RoadTo(gc.c, gc.ax, 1.0f, rr + margin);
+			gc.lo = Q_max(-rr, -l2 + margin);
+			gc.hi = Q_min(rr, r2 - margin);
+			if (gc.lo > gc.hi)
+				gc.lo = gc.hi = 0.5f * (gc.lo + gc.hi);
+			gc.t = Q_max(gc.lo, Q_min(gc.hi, 0.0f));
+			s_gates.push_back(gc);
+		}
 	}
 	// (a one-way course's finish: the line ends in it - a pad past the last area's middle, he_kart-race's)
 	if (!loop && !s_cps.empty() && !s_gates.empty() && (s_cps.back().at - s_gates.back().c).Make2D().IsLengthGreaterThan(40.0f))
@@ -1030,53 +1064,6 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	{
 		s_gates.clear();
 		return;
-	}
-	// (through every checkpoint - the race's rule, gm_race's too: the gate nearest each checkpoint, after the one before's,
-	// kept to where it crosses well inside the checkpoint's reach. A wide bend's checkpoint sat at the outside of it and the
-	// line cut the corner 300 off it: the racer finished the course with checkpoint 8 never counted)
-	{
-		int from = 0;
-		for (const RaceCp &cp : s_cps)
-		{
-			int best = -1;
-			float bestD = 1.0e9f;
-			for (int i = from; i < n; i++)
-			{
-				const RGate &g = s_gates[i];
-				if (Q_fabs(g.c.z - cp.at.z) > 200.0f)
-					continue;
-				float d = (g.c - cp.at).Make2D().Length();
-				if (d < bestD)
-				{
-					bestD = d;
-					best = i;
-				}
-				else if (best >= 0 && d > bestD + 1500.0f)
-					break;
-			}
-			if (best < 0)
-				continue;
-			from = best;
-			RGate &g = s_gates[best];
-			if (g.fixed)
-				continue;
-			// (the gate's line inside the circle of reach less a hand: |c + ax t - cp| <= rr)
-			float rr = Q_max(24.0f, cp.r - 48.0f);
-			Vector2D w = g.c.Make2D() - cp.at.Make2D();
-			float b = DotProduct(w, g.ax), cc = DotProduct(w, w) - rr * rr, disc = b * b - cc;
-			if (disc <= 0.0f)
-			{
-				g.lo = g.hi = g.t = Q_max(g.lo, Q_min(g.hi, -b));
-				continue;
-			}
-			float t0 = -b - sqrtf(disc), t1 = -b + sqrtf(disc);
-			float lo = Q_max(g.lo, t0), hi = Q_min(g.hi, t1);
-			if (lo > hi)
-				lo = hi = Q_max(g.lo, Q_min(g.hi, -b));
-			g.lo = lo;
-			g.hi = hi;
-			g.t = Q_max(lo, Q_min(hi, g.t));
-		}
 	}
 	auto idx = [&](int i) -> int { return loop ? (i % n + n) % n : Q_max(0, Q_min(n - 1, i)); };
 	auto P = [&](int i) -> Vector2D { const RGate &g = s_gates[idx(i)]; return (g.c.Make2D() + g.ax * g.t); };
