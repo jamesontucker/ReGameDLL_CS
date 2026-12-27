@@ -1250,6 +1250,15 @@ struct RBot
 	float prevSpeed = 0.0f;		// (the vehicle's speed at the last command: a hit is a sudden loss of most of it)
 	float collAt = -10.0f;
 	float pinnedSince = -1.0f;	// (nose against something, on the gas and not moving, since)
+	// (2.0.1: getting into a kart's seat by a planned hop - from where, how fast, which way; flown over the game's hulls first)
+	int hopState = 0;			// 0 none, 1 to the run-up, 2 the run-in, 3 in the air, 4 down
+	Vector hopO, hopS;			// takeoff, run-up start
+	Vector2D hopDir;			// the way it hops (toward the seat)
+	float hopV = 0.0f;			// its speed at the takeoff
+	float hopAt = 0.0f, hopJumpAt = 0.0f, hopPlanAt = 0.0f;
+	unsigned int hopBad = 0;	// (directions round the seat that didn't work for this kart: a bit each of 16)
+	int hopFor = -1;			// (the kart they're for)
+	int hopK = 0;				// (the plan's way round the seat)
 };
 static RBot s_bot[MAX_CLIENTS + 1];
 // (a bot's ride state from another read of the movers: nothing)
@@ -1916,6 +1925,114 @@ static bool OverControls(CFuncVehicle *v, CBasePlayer *p, float *zOver)
 	if (zOver)
 		*zOver = l.z - v->m_controlMaxs.z;
 	return xy;
+}
+
+// 2.0.1: into a kart's seat by keys, as a person gets in. A kart's seat is a tub (he_kart-race's: its sides 52 over the floor,
+// the controls 48 x 48 inside): from beside it a running crouch-jump either hits the side before the feet are over it (the
+// speed into the side is lost) or carries over the tub. So the hop is planned: each way round the seat, each takeoff
+// distance and speed, flown over the game's own hulls (a jump's 268 up, gravity half before and half after the move,
+// ducked from 0.1 s - the jumps' flight, pm_shared's numbers): one that comes down on the kart with the body over its
+// controls. Then a run-up to the takeoff at that speed, the jump there, ducked in the air, the use key once down.
+// Counted: ls_ride stats "hops".
+static const float HOP_JUMP_V = 268.3f;
+struct HopCounts { int plans = 0, none = 0, tries = 0, ins = 0, misses = 0; };
+static HopCounts s_hop;
+
+static bool HopFly(CFuncVehicle *v, Vector o, const Vector2D &d, float speed)
+{
+	TraceResult tr;
+	UTIL_TraceHull(o, o, ignore_monsters, human_hull, nullptr, &tr);
+	if (tr.fStartSolid || tr.fAllSolid)
+		return false;
+	Vector vel(d.x * speed, d.y * speed, HOP_JUMP_V);
+	bool ducked = false;
+	for (float t = 0.0f; t < 1.2f; t += 0.02f)
+	{
+		if (!ducked && t >= 0.1f)
+		{
+			// (ducking in the air pulls the legs up: the same middle, a shorter hull)
+			UTIL_TraceHull(o, o, ignore_monsters, head_hull, nullptr, &tr);
+			ducked = !tr.fStartSolid;
+		}
+		vel.z -= 400.0f * 0.02f;
+		Vector e = o + vel * 0.02f;
+		UTIL_TraceHull(o, e, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tr);
+		if (tr.fAllSolid)
+			return false;
+		o = tr.vecEndPos;
+		vel.z -= 400.0f * 0.02f;
+		if (tr.flFraction < 1.0f)
+		{
+			if (tr.vecPlaneNormal.z >= 0.7f && vel.z <= 0.0f)
+			{
+				// (down: on the kart, the body over its controls - as CFuncVehicle::OnControls reads it, a hand inside)
+				if (tr.pHit != v->edict())
+					return false;
+				Vector l = LocalToControls(v, o);
+				return l.x >= v->m_controlMins.x + 3.0f && l.x <= v->m_controlMaxs.x - 3.0f && l.y >= v->m_controlMins.y + 3.0f && l.y <= v->m_controlMaxs.y - 3.0f
+					&& l.z >= v->m_controlMins.z && l.z <= v->m_controlMaxs.z;
+			}
+			float back = DotProduct(vel, tr.vecPlaneNormal);
+			vel = vel - tr.vecPlaneNormal * back;
+		}
+	}
+	return false;
+}
+
+static bool PlanHop(CCSBot *me, CFuncVehicle *v, RBot &b)
+{
+	s_hop.plans++;
+	Vector seat = ControlsSpot(v);
+	float feet = me->GetFeetZ();
+	float best = 1.0e9f;
+	bool found = false;
+	static const float speeds[] = { 100.0f, 130.0f, 160.0f, 200.0f, 250.0f };
+	for (int k = 0; k < 16; k++)
+	{
+		if (b.hopBad & (1u << k))
+			continue;
+		float a = float(k) * float(M_PI / 8.0);
+		Vector2D out(cosf(a), sinf(a)), d = -out;
+		for (float sp : speeds)
+			for (float r = 40.0f; r <= 124.0f; r += 12.0f)
+			{
+				Vector2D o2 = seat.Make2D() + out * r;
+				// (a floor there at its own level, room to stand)
+				TraceResult tr;
+				Vector top(o2.x, o2.y, feet + 40.0f);
+				UTIL_TraceLine(top, Vector(o2.x, o2.y, feet - 40.0f), ignore_monsters, ignore_glass, me->edict(), &tr);
+				if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecPlaneNormal.z < 0.7f || tr.pHit == v->edict())
+					continue;
+				Vector o(o2.x, o2.y, tr.vecEndPos.z + 36.0f + 1.0f);
+				if (!HopFly(v, o, d, sp))
+					continue;
+				// (a run-up behind it, clear and floored, long enough to be at that speed)
+				float run = 24.0f + sp * 0.2f;
+				Vector st(o.x + out.x * run, o.y + out.y * run, o.z);
+				UTIL_TraceHull(o, st, ignore_monsters, human_hull, nullptr, &tr);
+				if (tr.flFraction < 1.0f || tr.fAllSolid)
+					continue;
+				UTIL_TraceLine(st, st - Vector(0, 0, 60.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				if (tr.flFraction >= 1.0f)
+					continue;
+				// (the nearest run-up to where it is; a little for an easy, slow hop)
+				float cost = (st - me->pev->origin).Make2D().Length() + 0.15f * Q_fabs(sp - 130.0f);
+				if (cost < best)
+				{
+					best = cost;
+					found = true;
+					b.hopO = o;
+					b.hopS = st;
+					b.hopDir = d;
+					b.hopV = sp;
+					b.hopK = k;
+				}
+				break;	// (the nearest takeoff for this way and speed)
+			}
+	}
+	if (!found)
+		s_hop.none++;
+	return found;
 }
 
 static void StartDrive(CCSBot *me, RBot &b, int mi, const char *why)
@@ -3636,6 +3753,9 @@ void CCSBot::LsRideTick()
 		}
 		if (m_afPhysicsFlags & PFLAG_ONTRAIN)
 		{
+			if (b.hopState >= 3)
+				s_hop.ins++;
+			b.hopState = 0;
 			s_count.getIns++;
 			s_count.drives++;
 			b.lastVehAt = v->pev->origin;
@@ -3670,6 +3790,52 @@ void CCSBot::LsRideTick()
 				ga->GetClosestPointOnArea(&at, &go);
 			LsModeMove(go, true);
 			break;
+		}
+		// (2.0.1: near it and not in it - a planned hop into the seat, the keys in LsRideDrive; a miss marks that way and
+		// plans again; nothing that flies: as before, round its end and a crouch-jump at the seat)
+		if (b.hopFor != b.mover)
+		{
+			b.hopFor = b.mover;
+			b.hopBad = 0;
+			b.hopState = 0;
+		}
+		if (!LsRaceOff(131072) && !(on && v->OnControls(pev)))
+		{
+			if (b.hopState == 4 || (b.hopState == 3 && now - b.hopJumpAt > 1.5f))
+			{
+				s_hop.misses++;
+				b.hopBad |= 1u << b.hopK;
+				b.hopState = 0;
+				b.hopPlanAt = now + 0.2f;
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					Vector l = LocalToControls(v, pev->origin);
+					CONSOLE_ECHO("ls_ride: %.1f %s drive: the hop missed (way %d, %.0f u/s) - down at local %.0f %.0f %.0f, on it %d\n", now, STRING(pev->netname), b.hopK, b.hopV, l.x, l.y, l.z, int(on));
+				}
+			}
+			if (b.hopState == 0 && !on && d2 < 180.0f && now >= b.hopPlanAt)
+			{
+				b.hopPlanAt = now + 1.0f;
+				if (PlanHop(this, v, b))
+				{
+					b.hopState = 1;
+					b.hopAt = now;
+					s_hop.tries++;
+				}
+			}
+			if (b.hopState >= 1)
+			{
+				if (now - b.hopAt > 6.0f)
+				{
+					b.hopBad |= 1u << b.hopK;
+					b.hopState = 0;
+				}
+				else
+				{
+					b.move = false;
+					break;
+				}
+			}
 		}
 		b.move = !(on && v->OnControls(pev));
 		b.walk = d2 < 80.0f;
@@ -4148,8 +4314,11 @@ bool LsRideBusy(CBasePlayer *bot)
 // At the wheel with the 2.0.1 driver: a command every server frame, as a person's game sends one a frame (game_shared/bot/bot.cpp).
 // The vehicle's gas and brake act once a command (CFuncVehicle::Use from PreThink), so at the bots' 30 a second a kart got up
 // to speed and braked at a third of a person's rate
+static bool HopFast(CBasePlayer *bot);
 bool LsDriveFast(CBasePlayer *bot)
 {
+	if (HopFast(bot))
+		return true;
 	if (!bot->IsBot() || !LsRideOn() || !(bot->m_afPhysicsFlags & PFLAG_ONTRAIN) || !LsRaceNew(bot))
 		return false;
 	int me = bot->entindex();
@@ -4157,6 +4326,16 @@ bool LsDriveFast(CBasePlayer *bot)
 		return false;
 	const RBot &b = s_bot[me];
 	return b.gen == s_moversGen && b.phase == P_DRIVE;
+}
+
+// (and a planned hop into a seat: the run-in and the jump at the takeoff, a command a frame as a person's game sends)
+static bool HopFast(CBasePlayer *bot)
+{
+	int me = bot->entindex();
+	if (!bot->IsBot() || me < 1 || me > MAX_CLIENTS || !LsRideOn())
+		return false;
+	const RBot &b = s_bot[me];
+	return b.gen == s_moversGen && b.phase == P_GETIN && (b.hopState == 2 || b.hopState == 3);
 }
 
 // Each command: the moves of a ride - to the stop, on, standing still, off (true: done here)
@@ -4842,6 +5021,72 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		}
 		return true;
 	}
+	// (2.0.1: a planned hop into a kart's seat - to the run-up, in at the speed it was flown at, the jump at the takeoff, ducked in
+	// the air and down in the seat; the use key from the get-in once it's on the controls)
+	if (b.phase == P_GETIN && b.hopState >= 1 && b.hopState <= 4)
+	{
+		float now = gpGlobals->time;
+		float yaw = bot->pev->v_angle.y * (M_PI / 180.0f);
+		Vector2D fwd(cosf(yaw), sinf(yaw)), right(sinf(yaw), -cosf(yaw));
+		bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
+		Vector2D wish(0, 0);
+		float sp = 0.0f;
+		if (b.hopState == 1)
+		{
+			Vector2D to = (b.hopS - bot->pev->origin).Make2D();
+			float len = to.Length();
+			if (len < 8.0f)
+				b.hopState = 2;
+			else
+			{
+				wish = to / len;
+				sp = len > 60.0f ? 250.0f : Q_max(60.0f, len * 4.0f);
+			}
+		}
+		if (b.hopState == 2)
+		{
+			Vector2D rel = b.hopO.Make2D() - bot->pev->origin.Make2D();
+			float along = DotProduct(rel, b.hopDir);
+			float lat = rel.x * b.hopDir.y - rel.y * b.hopDir.x;
+			float step = b.hopV * Q_max(0.01f, float(gpGlobals->frametime)) * 1.2f;
+			if (along < -12.0f || Q_fabs(lat) > 16.0f)
+			{
+				// (off its line, or past the takeoff: plan again from here)
+				b.hopState = 0;
+				b.hopPlanAt = now;
+			}
+			else if (ground && along <= Q_max(1.5f, step))
+			{
+				*buttons |= IN_JUMP;
+				b.hopState = 3;
+				b.hopJumpAt = now;
+			}
+			else
+			{
+				Vector2D perp(b.hopDir.y, -b.hopDir.x);
+				Vector2D w = b.hopDir * b.hopV + perp * (lat * 6.0f);
+				sp = w.Length();
+				wish = sp > 1.0f ? w / sp : b.hopDir;
+				sp = Q_min(250.0f, sp);
+			}
+		}
+		if (b.hopState == 3)
+		{
+			if (now - b.hopJumpAt > 0.1f)
+				*buttons |= IN_DUCK;
+			if (ground && now - b.hopJumpAt > 0.25f)
+				b.hopState = 4;
+		}
+		if (b.hopState == 4)
+		{
+			*buttons |= IN_DUCK;
+			if (b.use)
+				*buttons |= IN_USE;
+		}
+		*forward = DotProduct(wish, fwd) * sp;
+		*strafe = DotProduct(wish, right) * sp;
+		return true;
+	}
 	if (b.move)
 	{
 		Vector2D wish = (b.spot - bot->pev->origin).Make2D();
@@ -5336,6 +5581,7 @@ void LsRideCommand()
 	{
 		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d, slid into the seat %d, hits %d\n", s_count.getIns,
 			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown, s_count.slides, s_count.hits);
+		CONSOLE_ECHO("ls_ride hops: plans %d (none flew %d), tried %d, in %d, missed %d\n", s_hop.plans, s_hop.none, s_hop.tries, s_hop.ins, s_hop.misses);
 		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
 			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
 		CONSOLE_ECHO("ls_ride fights: out to fight %d (close %d, stuck %d, falling apart %d), back in %d, rams %d (hurt them %d, called off %d), drove off %d, chases %d, escapes %d, wrecked under them %d; in a fight at the wheel %.0f s (trigger down %.0f s)\n",
@@ -5576,6 +5822,7 @@ void LsRideCommand()
 	if (FStrEq(what, "reset"))
 	{
 		s_count = Counts();
+		s_hop = HopCounts();
 		CONSOLE_ECHO("ls_ride: counts reset\n");
 		return;
 	}
