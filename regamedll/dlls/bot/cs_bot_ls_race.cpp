@@ -998,6 +998,14 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 		Vector c;
 		a->ComputePortal(b, NavDirType(dir), &c, &hw);
 		c.z = 0.5f * (a->GetZ(&c) + b->GetZ(&c));
+		// (the real floor there: a ramp's nav is a plane, the ramp isn't - he_kart-race's long ramp down was 30+ above
+		// its nav in places, the traces started inside it and every gate down it had no width)
+		{
+			TraceResult tr;
+			UTIL_TraceLine(c + Vector(0, 0, 64.0f), c - Vector(0, 0, 64.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+			if (!tr.fStartSolid && tr.flFraction < 1.0f)
+				c.z = tr.vecEndPos.z;
+		}
 		g.c = c;
 		g.ax = (dir == NORTH || dir == SOUTH) ? Vector2D(1, 0) : Vector2D(0, 1);
 		float l = RoadTo(c, g.ax, -1.0f, hw + 256.0f), r = RoadTo(c, g.ax, 1.0f, hw + 256.0f);
