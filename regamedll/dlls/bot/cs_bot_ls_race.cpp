@@ -900,7 +900,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	s_hurts.clear();
 	pEnt = nullptr;
 	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
-		if (pEnt->pev->dmg > 20.0f)
+		if (pEnt->pev->dmg > 20.0f && pEnt->pev->solid != SOLID_NOT)	// (one that's off - he_kart-race's "ouch", the whole map, for its end - isn't a hurt)
 			s_hurts.push_back({ pEnt->pev->absmin, pEnt->pev->absmax });
 	// the gates
 	bool loop = s_loop;
