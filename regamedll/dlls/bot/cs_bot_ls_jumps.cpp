@@ -57,7 +57,9 @@ namespace LsJump
 const float JUMP_V = 268.3f;			// a jump's speed up (pm_shared: sqrt(2 * 800 * 45))
 const float DEADLY = 400.0f;			// a miss falling this far is one nobody takes casually (gm_botnav's DEADLY_DROP)
 const float SAFE_MISS = 200.0f;
-const float MIN_SAVE = 200.0f;			// a jump saves at least this much walk (from area middle to area middle), or it's no shortcut			// a miss falling less than this can't kill: only there a weaker bot's takeoff wobbles
+const float MIN_SAVE = 200.0f;
+const float MIN_SAVE_ANY = 120.0f;		// however much the time matters, a jump saves at least this much
+const float SPEED_MARGIN = 8.0f;		// a takeoff this much over the least speed the link lands at			// a jump saves at least this much walk (from area middle to area middle), or it's no shortcut			// a miss falling less than this can't kill: only there a weaker bot's takeoff wobbles
 const int MAX_LINKS = 2048;
 
 struct Link
@@ -70,6 +72,7 @@ struct Link
 	int ok, bad;						// made and missed this map, everyone's
 	unsigned long long seen;			// who has seen it taken (a bit per player index)
 	float save;							// the walk it saves (9999: no walk at all)
+	float vmin;							// the least takeoff speed it lands at (from the takeoff and 4 either side)
 	bool checked, good, robust;			// flown over this game's own hulls (Check): only a good one is taken; robust: it forgives a
 										// takeoff a little off (the weaker bots' only)
 };
@@ -91,8 +94,15 @@ struct Bot
 	float startAt = 0.0f, airAt = 0.0f, duckAt = 0.0f, keepAt = 0.0f, traceAt = 0.0f;
 	int coolLink = -1;
 	float coolUntil = 0.0f;
+	bool switched = false;				// the knife out for this jump (its gun back after)
 };
 static Bot s_bot[MAX_CLIENTS + 1];
+// What a bot is up to, for what the walk a jump saves is worth (rule: jump when the time matters)
+enum { SIT_IDLE, SIT_QUIET, SIT_NORMAL, SIT_URGENT, SIT_CHASE, SIT_ESCAPE, SIT_COUNT };
+static const char *const s_sitName[SIT_COUNT] = { "idle", "quiet", "normal", "urgent", "chase", "escape" };
+// (the saving is worth this many times itself: a jump needs MIN_SAVE of worth, so idle 333+ of walk, quiet 571+, urgent 111+)
+static const float s_sitValue[SIT_COUNT] = { 0.6f, 0.35f, 1.0f, 1.8f, 1.8f, 2.2f };
+static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0;
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
 struct Track
 {
@@ -104,9 +114,6 @@ static Track s_track[MAX_CLIENTS + 1];
 
 // The search going on (g_lsJumpSearch): whose, and whether a deadly fall is all right (stranded)
 static CCSBot *s_searchBot = nullptr;
-static bool s_searchDeadly = false;
-static int s_searchTier = 0;
-static float s_searchTaste = 1.0f;
 static std::vector<LsJumpEdge> s_edges;
 
 // The numbers (bot_ls_jumps_log)
@@ -322,6 +329,7 @@ static void Load()
 		k.seen = 0;
 		k.checked = k.good = k.robust = false;
 		k.save = 0.0f;
+		k.vmin = k.speed;
 		// (for this nav: the takeoff in its own area at its floor, the landing by the other's - a nav the file wasn't made on
 		// has other areas under those ids)
 		if (!A || !B || A == B || BoxGap(A, k.o) > 24.0f || BoxGap(B, k.l) > 24.0f || Q_fabs(A->GetZ(&k.o) + 37.0f - k.o.z) > 30.0f
@@ -392,6 +400,75 @@ static bool Deadly(const Link &k, float health)
 
 using namespace LsJump;
 
+// What it's up to (Ctx, the situations above): running for it, after someone, short of time, keeping quiet, nothing on yet
+int CCSBot::LsJumpSituation()
+{
+	TaskType task = GetTask();
+	const char *st = m_state ? m_state->GetName() : "";
+	CCSBotManager *mgr = TheCSBots();
+	if (IsEscapingFromBomb() || task == ESCAPE_FROM_BOMB || (LsZpOn() && LsZpSide(entindex()) == LS_ZP_HUMAN && GetTimeSinceLastSawEnemy() < 4.0f))
+		return SIT_ESCAPE;
+	if (task == MOVE_TO_LAST_KNOWN_ENEMY_POSITION || (!Q_strcmp(st, "Hunt") && GetTimeSinceLastSawEnemy() < 6.0f))
+		return SIT_CHASE;
+	bool planted = mgr && mgr->IsBombPlanted();
+	if (IsHurrying() || (planted && (m_iTeam == CT || mgr->GetBombTimeLeft() < 15.0f)) || task == DEFUSE_BOMB || task == FIND_TICKING_BOMB)
+		return SIT_URGENT;
+	// (walking, lurking, holding or setting up, looking into a noise, the bomb in hand with the other side about: a jump's
+	// landing is heard)
+	if (!IsRunning() || LsLurksOtherSite() || !Q_strcmp(st, "Hide") || !Q_strcmp(st, "InvestigateNoise") || task == HOLD_POSITION || task == SNIPING
+		|| task == MOVE_TO_SNIPER_SPOT || (IsCarryingBomb() && GetTimeSinceLastSawEnemy() < 20.0f))
+		return SIT_QUIET;
+	if (mgr && mgr->GetElapsedRoundTime() < 20.0f && GetTimeSinceLastSawEnemy() > mgr->GetElapsedRoundTime())
+		return SIT_IDLE;
+	return SIT_NORMAL;
+}
+
+// How fast it can run with what it holds (knife: with the knife out instead), never past sv_maxspeed: the weapon's own speed
+// (a scoped AWP's, a shield's), under a mode's own speed for the bot where that's lower
+float CCSBot::LsJumpReach(bool knife)
+{
+	float item = m_pActiveItem ? m_pActiveItem->GetMaxSpeed() : 250.0f;
+	float ms = item;
+	if (pev->maxspeed > 50.0f)
+		ms = Q_min(ms, pev->maxspeed);
+	if (knife)
+	{
+		if (HasShield())
+			return 0.0f;
+		// (a mode's speed for the bot scales the knife's as it does the gun's)
+		ms = KNIFE_MAX_SPEED * (pev->maxspeed > 50.0f && item > 1.0f ? Q_min(1.0f, pev->maxspeed / item) : 1.0f);
+	}
+	return Q_min(ms, CVAR_GET_FLOAT("sv_maxspeed"));
+}
+
+// It would pull the knife for a jump now: a habit some have (the better ones more, rarely the new), and only with nothing
+// going on - no enemy seen or heard lately, not hit lately, not holding an angle, not reloading, planting or defusing
+bool CCSBot::LsJumpSafeSwitch()
+{
+	int tier = LsJumpTier();
+	if (LsTrait(0xb9) >= (tier >= 2 ? 0.5f : tier == 1 ? 0.25f : 0.1f))
+		return false;
+	if (IsAttacking() || IsActiveWeaponReloading() || IsDefusingBomb() || IsAtHidingSpot() || HasShield() || IsUsingKnife())
+		return false;
+	const char *st = m_state ? m_state->GetName() : "";
+	if (!Q_strcmp(st, "Hide") || !Q_strcmp(st, "PlantBomb") || !Q_strcmp(st, "DefuseBomb") || !Q_strcmp(st, "Attack"))
+		return false;
+	if (GetTimeSinceLastSawEnemy() < 8.0f || GetTimeSinceAttacked() < 8.0f || (m_noiseTimestamp > 0.0f && gpGlobals->time - m_noiseTimestamp < 6.0f))
+		return false;
+	return true;
+}
+
+// Where it knows enemies are: where it last saw one (12 s), where it heard one (6 s)
+int CCSBot::LsJumpThreats(const CNavArea **out)
+{
+	int n = 0;
+	if (GetTimeSinceLastSawEnemy() < 12.0f)
+		out[n++] = TheNavAreaGrid.GetNearestNavArea(&m_lastEnemyPosition);
+	if (m_noiseTimestamp > 0.0f && gpGlobals->time - m_noiseTimestamp < 6.0f && GetNoisePosition())
+		out[n++] = TheNavAreaGrid.GetNearestNavArea(GetNoisePosition());
+	return n;
+}
+
 // The bot's skill as gm_people's four (0 newbie .. 3 pro); without it, its profile's
 int CCSBot::LsJumpTier() const
 {
@@ -421,17 +498,75 @@ bool CCSBot::LsJumpsOn()
 }
 
 // Whether bot idx may take link j now (a search's question): -1 not, else its extra cost over the walk
-static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float taste)
+
+// A search's (or a takeoff's) view of the bot: what saved time is worth to it now, what its legs can do with what it holds,
+// whether it would pull the knife for a jump, where it knows enemies are
+struct Ctx
+{
+	int sit = SIT_NORMAL, tier = 0, threatN = 0;
+	float value = 1.0f, taste = 1.0f, reach = 250.0f, knifeReach = 0.0f;
+	bool canSwitch = false, deadlyOk = false;
+	const CNavArea *threat[2] = {};
+};
+
+static Ctx MakeCtx(CCSBot *bot, bool deadlyOk)
+{
+	Ctx c;
+	c.sit = bot->LsJumpSituation();
+	// (a rusher's time is worth more to it, a careful one's less; the same bot the same way all match)
+	c.value = s_sitValue[c.sit] * (0.75f + 0.5f * bot->LsAggro());
+	c.tier = bot->LsJumpTier();
+	c.taste = 0.6f + 0.8f * bot->LsTrait(0xb7);
+	c.reach = bot->LsJumpReach(false);
+	c.knifeReach = bot->LsJumpReach(true);
+	c.canSwitch = c.knifeReach > c.reach + 1.0f && bot->LsJumpSafeSwitch();
+	c.deadlyOk = deadlyOk;
+	// (not into a watched spot - except running for its life)
+	if (c.sit != SIT_ESCAPE)
+		c.threatN = bot->LsJumpThreats(c.threat);
+	return c;
+}
+
+static Ctx s_searchCtx;
+
+// The landing a known enemy could see (the map's sightlines, else a line from where he was)
+static bool Exposed(const Link &k, const Ctx &c)
+{
+	for (int i = 0; i < c.threatN; i++)
+	{
+		const CNavArea *e = c.threat[i];
+		if (!e)
+			continue;
+		if (LsSightReady())
+		{
+			if (LsSees(e, k.b) || LsSees(k.b, e))
+				return true;
+			continue;
+		}
+		TraceResult tr;
+		UTIL_TraceLine(*e->GetCenter() + Vector(0, 0, 60.0f), k.l, ignore_monsters, nullptr, &tr);
+		if (tr.flFraction >= 1.0f)
+			return true;
+	}
+	return false;
+}
+
+static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 {
 	const Link &k = s_links[j];
+	int tier = c.tier;
+	bool deadlyOk = c.deadlyOk;
+	float taste = c.taste;
 	// (let go of a moment ago - a fight, a new way: not again for a while)
 	if (s_bot[idx].coolLink == j && gpGlobals->time < s_bot[idx].coolUntil)
 		return -1.0f;
 	if (!k.good || k.kind > tier + 1)
 		return -1.0f;
-	// (only a real shortcut: hopping a lip the walk goes round just as quickly is no reason to jump - most offline links on
-	// de_dust2 saved under a body's width, and taking them anyway shifted the rounds the CTs' way)
-	if (k.save < MIN_SAVE)
+	// (only a real shortcut, worth the time it saves now: hopping a lip the walk goes round just as quickly is no reason to jump
+	// - most offline links on de_dust2 saved under a body's width, and taking them anyway shifted the rounds the CTs' way; a
+	// rotation, a retake, a chase or a run for it takes a smaller one, a bot holding, lurking or walking quietly only a big one)
+	float worth = k.save >= 9000.0f ? 9999.0f : k.save * c.value;
+	if (k.save < MIN_SAVE_ANY || worth < MIN_SAVE)
 		return -1.0f;
 	// (the weaker know only the ones they've seen someone take, and only the ones that forgive a takeoff a little off)
 	if (tier < 2 && (!(k.seen & (1ull << idx)) || !k.robust))
@@ -440,7 +575,24 @@ static float Usable(CCSBot *bot, int idx, int j, int tier, bool deadlyOk, float 
 		return -1.0f;					// (missed it three times: not for it)
 	if (k.bad >= 6 && k.bad > 2 * k.ok)
 		return -1.0f;					// (nobody makes it)
-	float extra = (60.0f + 25.0f * k.kind + 30.0f * float(3 - tier) * k.kind) * taste;
+	float extra = (60.0f + 25.0f * k.kind + 30.0f * float(3 - tier) * k.kind) * taste / c.value;
+	// (its legs: the takeoff a player makes with what it holds - an AWP's 210, a scoped one's less, a shield's - never more.
+	// Too slow for it: the knife out for the run-up if it would (a habit), it's safe and the jump is worth the swap)
+	float need = k.vmin + SPEED_MARGIN;
+	if (need > c.reach)
+	{
+		if (!c.canSwitch || need > c.knifeReach || worth < 300.0f)
+			return -1.0f;
+		extra += 150.0f;
+	}
+	// (not into a watched spot: in the air nobody shoots straight - a landing a known enemy sees, or where the bot's side keeps
+	// dying)
+	if (c.sit != SIT_ESCAPE)
+	{
+		if (Exposed(k, c))
+			extra += 500.0f;
+		extra += 300.0f * Q_min(1.0f, Q_max(0.0f, k.b->GetDanger(bot->m_iTeam - 1)));
+	}
 	// (a team doesn't queue over one hop: a teammate on it now and the walk round looks better - de_inferno's Ts queued
 	// over one hop by the pit, one at a time into A, and won 49% of rounds against 71% without it; 70% with that link out)
 	for (int i = 1; i <= MAX_CLIENTS; i++)
@@ -470,10 +622,8 @@ bool LsJumpSearchBegin(CCSBot *bot, bool deadly)
 	if (!bot || !bot->LsJumpsOn())
 		return false;
 	s_searchBot = bot;
-	s_searchDeadly = deadly;
-	s_searchTier = bot->LsJumpTier();
-	// (some like a jump more than others: up to 40% either way)
-	s_searchTaste = 0.6f + 0.8f * bot->LsTrait(0xb7);
+	// (some like a jump more than others: up to 40% either way - its taste; and what the time is worth now, its legs, its foes)
+	s_searchCtx = MakeCtx(bot, deadly);
 	g_lsJumpSearch = true;
 	return true;
 }
@@ -496,7 +646,7 @@ int LsJumpEdges(const CNavArea *from, const LsJumpEdge **out)
 	int idx = s_searchBot->entindex();
 	for (int j : list)
 	{
-		float extra = Usable(s_searchBot, idx, j, s_searchTier, s_searchDeadly, s_searchTaste);
+		float extra = Usable(s_searchBot, idx, j, s_searchCtx);
 		if (extra >= 0.0f)
 			s_edges.push_back(LsJumpEdge{ s_links[j].b, extra });
 	}
@@ -592,6 +742,9 @@ static void Finish(CBasePlayer *bot, int result)
 		s.coolLink = s.link;
 		s.coolUntil = gpGlobals->time + 10.0f;
 	}
+	if (s.switched && bot->IsBot() && bot->IsAlive())
+		static_cast<CCSBot *>(bot)->EquipBestWeapon();
+	s.switched = false;
 	s.phase = DONE;
 	s.result = result;
 }
@@ -735,9 +888,17 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 	Vector nv(0, 0, vel.z);
 	if ((Q_fabs(lat) <= 4.0f || (s.phase == RUN && Q_fabs(lat) <= 12.0f)) && along >= -run - 24.0f && along <= 8.0f)
 	{
-		// (on the line: the run-up at its speed, held on the line)
+		// (on the line: the run-up at the speed it can run with what it holds - the link's, or less where that still lands - held on
+		// the line)
 		s.phase = RUN;
-		float sp = k.speed;
+		float reach = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpReach(false) : k.speed;
+		float sp = Q_min(k.speed, reach);
+		if (sp < k.vmin + SPEED_MARGIN)
+		{
+			// (a slower gun out since it set off - a pickup, a swap: not this jump)
+			Finish(bot, R_ABORT);
+			return;
+		}
 		nv.x = d.x * sp + d.y * lat * 12.0f;
 		nv.y = d.y * sp - d.x * lat * 12.0f;
 		// (at the takeoff and off the line: back to the run-up's start, not a jump into the frame of a narrow way)
@@ -766,6 +927,13 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 				yaw += RANDOM_FLOAT(-1.2f, 1.2f) * err;
 				spd += RANDOM_FLOAT(-5.0f, 5.0f) * err;
 			}
+			// (never faster than its legs: the error only takes away)
+			spd = Q_min(spd, reach);
+			if (spd > reach + 0.5f || (bot->pev->maxspeed > 50.0f && spd > bot->pev->maxspeed + 0.5f))
+				s_overSpeed++;
+			int sit = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpSituation() : SIT_NORMAL;
+			s_sitTook[sit]++;
+			s_switched += s.switched;
 			nv.x = cosf(yaw * float(M_PI / 180.0)) * spd;
 			nv.y = sinf(yaw * float(M_PI / 180.0)) * spd;
 			nv.z = JUMP_V;
@@ -776,8 +944,9 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			*buttons |= IN_JUMP;		// (the jump's animation; the speed up is set here, pm_shared's jump does nothing in the air)
 			Seen(idx, s.link);
 			if (LogOn(2))
-				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f\n", STRING(bot->pev->netname), s.link, k.kind, tier,
-					int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, spd);
+				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f max %.0f reach %.0f least %.0f %s%s\n", STRING(bot->pev->netname),
+					s.link, k.kind, tier, int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, spd, bot->pev->maxspeed, reach, k.vmin, s_sitName[sit],
+					s.switched ? " knife" : "");
 		}
 		bot->pev->velocity = nv;
 		return;
@@ -850,6 +1019,8 @@ int CCSBot::LsJumpPathBusy()
 	// (a new path while it went to the run-up: let go; on the run-up or in the air it's committed)
 	if ((s.phase == APPROACH || s.phase == LINEUP) && !same)
 	{
+		if (s.switched)
+			EquipBestWeapon();
 		s = Bot();
 		return 0;
 	}
@@ -939,9 +1110,11 @@ bool CCSBot::LsJumpPathTick()
 			return true;
 		}
 		const Link &l = s_links[j];
-		if (Usable(this, idx, j, LsJumpTier(), true, 1.0f) < 0.0f)
+		Ctx c = MakeCtx(this, true);
+		if (Usable(this, idx, j, c) < 0.0f)
 		{
-			// (out for it since the path was made: missed too often)
+			// (out for it since the path was made: missed too often, the time it saves worth less now, a foe watching the landing,
+			// a slower gun out)
 			DestroyPath();
 			LsWhy("jumps: that jump is out, another way");
 			return true;
@@ -955,7 +1128,13 @@ bool CCSBot::LsJumpPathTick()
 			return false;
 		// (not with a fight on or one just seen: people don't hop about with someone in their face - the walk round, a new path
 		// without this link a while; the gun stays out, the jump is taken with whatever it holds)
-		if (IsAttacking() || GetTimeSinceLastSawEnemy() < 3.0f)
+		// (running for its life it jumps with them right there)
+		// (its takeoff: as fast as what it'll hold lets it run, no faster - and that has to land; the knife out for it if that's
+		// what it takes, and Usable let it)
+		float need = l.vmin + SPEED_MARGIN;
+		bool sw = need > c.reach;
+		float sp = Q_min(l.speed, sw ? c.knifeReach : c.reach);
+		if (IsAttacking() || (GetTimeSinceLastSawEnemy() < 3.0f && c.sit != SIT_ESCAPE) || sp < need || !Fly(l, 0.0f, 0.0f, sp - l.speed))
 		{
 			s.coolLink = j;
 			s.coolUntil = now + 10.0f;
@@ -967,6 +1146,11 @@ bool CCSBot::LsJumpPathTick()
 		s.link = j;
 		s.pathIdx = k;
 		s.startAt = s.keepAt = now;
+		if (sw)
+		{
+			EquipKnife();
+			s.switched = true;
+		}
 		StandUp();
 		LsWhy("jumps: a trick jump ahead");
 		return false;
@@ -1006,6 +1190,8 @@ void LsJumpStep()
 			Q_memset(s_made, 0, sizeof(s_made));
 			Q_memset(s_missed, 0, sizeof(s_missed));
 			s_aborted = s_gaveUp = s_missDeaths = s_seenPeople = 0;
+			Q_memset(s_sitTook, 0, sizeof(s_sitTook));
+			s_switched = s_overSpeed = 0;
 			s_stuck[0] = s_stuck[1] = s_stuck[2] = 0.0f;
 			s_logAt = now + 30.0f;
 		}
@@ -1038,15 +1224,16 @@ void LsJumpStep()
 		if (now >= s_logAt)
 		{
 			s_logAt = now + 30.0f;
-			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f\n", on ? 1 : 0,
+			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d\n", on ? 1 : 0,
 				int(s_links.size()), s_took[1], s_took[2], s_took[3], s_took[4], s_made[1], s_made[2], s_made[3], s_made[4], s_missed[1], s_missed[2], s_missed[3], s_missed[4],
-				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT]);
+				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT], s_sitTook[0], s_sitTook[1], s_sitTook[2], s_sitTook[3],
+				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed);
 		}
 	}
 	if (!on)
 		return;
 	// (the links checked over this game's hulls, a few a frame)
-	for (int n = 0; n < 4 && s_checkAt < s_links.size(); n++, s_checkAt++)
+	for (int n = 0; n < 2 && s_checkAt < s_links.size(); n++, s_checkAt++)
 	{
 		Link &k = s_links[s_checkAt];
 		k.checked = true;
@@ -1055,6 +1242,21 @@ void LsJumpStep()
 		// little off in yaw and speed too, as a weaker bot's takeoff is)
 		k.good = RunUp(k) && Fly(k, 0.0f, 0.0f, 0.0f) && Fly(k, -4.0f, 0.0f, 0.0f) && Fly(k, 4.0f, 0.0f, 0.0f);
 		k.robust = k.good && Fly(k, 0.0f, -2.5f, -8.0f) && Fly(k, 0.0f, 2.5f, 8.0f) && Fly(k, 0.0f, 0.0f, -12.0f);
+		// (the least takeoff speed it lands at, from the takeoff and either side: who can take it with what in hand)
+		if (k.good)
+		{
+			auto lands = [&k](float sp) { return Fly(k, 0.0f, 0.0f, sp - k.speed) && Fly(k, -4.0f, 0.0f, sp - k.speed) && Fly(k, 4.0f, 0.0f, sp - k.speed); };
+			float lo = 120.0f, hi = k.speed;
+			if (lands(lo))
+				hi = lo;
+			else
+				for (int it = 0; it < 6; it++)
+				{
+					float mid = 0.5f * (lo + hi);
+					(lands(mid) ? hi : lo) = mid;
+				}
+			k.vmin = hi;
+		}
 		(k.good ? s_checkedGood : s_checkedBad)++;
 		s_checkedRobust += k.robust;
 		s_checkedDeadly += k.good && k.miss >= DEADLY;

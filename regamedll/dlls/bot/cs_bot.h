@@ -2275,6 +2275,10 @@ public:
 	int LsJumpPathClamp(int newIndex, Vector *goal);	// the point ahead never past a takeoff not jumped yet
 	bool LsJumpPathTick();							// a jump link next: on it (true: its path is gone)
 	void LsJumpStuckNote(int phase, int link);		// (tests: a stuck bot's log line)
+	int LsJumpSituation();							// what it's up to, for what the time a jump saves is worth
+	float LsJumpReach(bool knife);					// how fast it can run with what it holds (or with the knife out)
+	bool LsJumpSafeSwitch();						// it would pull the knife for a jump now (habit, nothing going on)
+	int LsJumpThreats(const CNavArea **out);		// areas of enemies it knows about now (2 at most)
 	bool LsAirFightFlight(float skill);
 	bool LsAirRush(float skill, float flight, const Vector &feet);
 	bool LsAirZombieHop(bool *chase, Vector *to);
