@@ -1352,7 +1352,9 @@ public:
 	bool LsSnipeStepOut();							// the bolt coming back: behind something
 	bool LsSnipePeekBack();							// ...and out again
 	void LsArrivalPostUpdate();						// put down by a teleport with teammates: a step off the pad
-	void LsUnstackTick();							// stuck inside someone a teleport put it down on: beside them
+	void LsUnstackTick();							// stuck inside someone a teleport put it down on, on a head, in a brush: which way out
+	void LsUnstackPostUpdate();						// ...the keys for it, after the path's (step or strafe off, a hop, a crouch)
+	bool LsTpPadWait();								// about to walk into a teleport whose one landing spot someone's on
 	void LsSnipeTick();								// where this side has seen enemies (cs_bot_ls_snipe.cpp)
 	bool LsSnipePick(CNavArea *source, float range, Vector *out);	// a spot to snipe from: a view, cover, nobody else there
 	bool LsSnipeStands() const;						// ...stood up at it, over a sill

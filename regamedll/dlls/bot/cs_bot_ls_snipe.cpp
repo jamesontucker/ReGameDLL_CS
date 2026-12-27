@@ -72,6 +72,12 @@ struct Claim
 	float peekFrom = 0.0f;			// ...back from then
 	Vector pinAt;					// (unstack: where it was a moment ago, and since when it hasn't left there)
 	float pinSince = -1.0f;
+	Vector unTo;					// (unstack: the way out it's taking with its keys, till unUntil; how; since; last hop)
+	float unUntil = 0.0f;
+	int unKind = 0;
+	float unSince = -1.0f;
+	float unHopAt = 0.0f;
+	float tpWaitSince = -1.0f;		// (waiting off a teleport whose landing spot someone's standing on, since)
 	Vector hide, home;
 	bool hideDuck = false;
 	float clockAt = 0.0f;
@@ -1190,6 +1196,9 @@ void CCSBot::LsUnstackTick()
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
 			if (!p || p == this || !p->IsAlive() || p->pev->solid != SOLID_SLIDEBOX)
 				continue;
+			// (Deathrun's runners pass through each other - deathrun_semiclip - so two on one spot, waiting at a trap, aren't stuck)
+			if (LsDrOn() && BotRelationship(p) == BOT_TEAMMATE)
+				continue;
 			// (two Zombie Escape players who pass through each other aren't stuck: humans walk through each other there, and
 			// one was set down 36-108 units aside whenever it met another: "out of a stack" in 5-11% of the humans' traced thinks on
 			// ze_armyescape_b10_v2, ze_moon_palace_b3 and ze_jurassicpark4)
@@ -1241,6 +1250,28 @@ void CCSBot::LsUnstackTick()
 	c.inSince = 0.0f;
 	int hull = (pev->flags & FL_DUCKING) ? head_hull : human_hull;
 	float turn = RANDOM_FLOAT(0.0f, 360.0f);
+	// (the way out by keys, as a person gets out: it was set down 36-108 aside here, which nobody can do. Off the one it's
+	// in, away from its middle first; the spot the checks below find is where it walks, strafes or hops to)
+	int kind = inBrush ? 3 : (pev->groundentity && !FNullEnt(pev->groundentity) && (VARS(pev->groundentity)->flags & FL_CLIENT)) ? 2 : 1;
+	Vector away(0, 0, 0);
+	if (kind == 1)
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (p && p != this && p->IsAlive() && (p->pev->origin - pev->origin).Make2D().IsLengthLessThan(40.0f))
+				away = away + (pev->origin - p->pev->origin);
+		}
+	if (away.Make2D().IsLengthGreaterThan(1.0f))
+		turn = UTIL_VecToYaw(away);
+	if (c.unSince < 0.0f)
+	{
+		c.unSince = now;
+		if (cv_bot_ls_stuck_log.value > 0.0f)
+			UTIL_LogPrintf("ls_unstack (by %d) (kind %d) (at %.0f %.0f %.0f)\n", entindex(), kind, pev->origin.x, pev->origin.y, pev->origin.z);
+	}
+	c.unKind = kind;
+	c.unUntil = now + 1.2f;
+	c.unTo = pev->origin + Vector(BotCOS(turn), BotSIN(turn), 0.0f) * 48.0f;
 	for (float out = 36.0f; out <= 108.0f; out += 24.0f)
 		for (int k = 0; k < 8; k++)
 		{
@@ -1266,11 +1297,138 @@ void CCSBot::LsUnstackTick()
 			// runner among them); drtest3 536870912 off)
 			if (!inBrush && LsDraceOn() && !(int(cv_bot_ls_drtest3.value) & 536870912) && LsDrDeadlySpot(tr.vecEndPos))
 				continue;
-			UTIL_SetOrigin(pev, to);
-			ResetStuckMonitor();
-			LsWhy("out of a stack");
+			c.unTo = to;
+			LsWhy(kind == 2 ? "off a head" : kind == 3 ? "out of a brush" : "out of a stack");
 			return;
 		}
+	LsWhy(kind == 2 ? "off a head" : kind == 3 ? "out of a brush" : "out of a stack");
+}
+
+// The keys for the way out LsUnstackTick picked, after the path's moves so they're the ones that count: toward it,
+// running; in someone or in a brush crouched and hopping - the game's own player physics (pm_shared PM_CheckStuck) nudges a
+// player out of another while jump or duck is held, and a crouched body fits through less; off a head a hop to the side.
+// Free (nothing to get out of for a moment): logged with how long it took
+void CCSBot::LsUnstackPostUpdate()
+{
+	Claim &c = s_claim[entindex()];
+	float now = gpGlobals->time;
+	// (the cause, first: a teleport puts everyone on its one spot, and two put down on each other are stuck in each other - five
+	// in a pile on fun_allinone's arena pad. Walking into one whose landing spot someone's still on, it waits off it a moment)
+	if (LsTpPadWait())
+	{
+		if (c.tpWaitSince < 0.0f || c.tpWaitSince > now)
+			c.tpWaitSince = now;
+		if (now - c.tpWaitSince < 5.0f)
+		{
+			ClearMovement();
+			LsWhy("waiting for a teleport's landing to clear");
+			return;
+		}
+	}
+	else
+		c.tpWaitSince = -1.0f;
+	// (shut inside a trap's brush 20 s and every key going nowhere: what a person does there, the kill command - the game's own
+	// "kill", once; it was set down outside the brush before, which nobody can do)
+	if (c.unSince >= 0.0f && c.unKind == 3 && now - c.unSince > 20.0f && IsAlive())
+	{
+		if (cv_bot_ls_stuck_log.value > 0.0f)
+			UTIL_LogPrintf("ls_unstack_kill (by %d) (secs %.0f)\n", entindex(), now - c.unSince);
+		c.unSince = -1.0f;
+		c.unUntil = 0.0f;
+		ClientKill(edict());
+		return;
+	}
+	if (c.unSince >= 0.0f && (now > c.unUntil + 0.6f || now < c.unSince || !IsAlive()))
+	{
+		if (cv_bot_ls_stuck_log.value > 0.0f && IsAlive())
+			UTIL_LogPrintf("ls_unstack_free (by %d) (kind %d) (secs %.1f)\n", entindex(), c.unKind, now - c.unSince - 0.6f);
+		c.unSince = -1.0f;
+	}
+	if (!IsAlive() || now >= c.unUntil || now < c.unUntil - 3.0f || (IsAttacking() && IsEnemyVisible()))
+		return;
+	Run();
+	MoveTowardsPosition(&c.unTo);
+	if (c.unKind != 2)
+	{
+		Crouch();
+		if (now - c.unHopAt > 0.5f)
+		{
+			c.unHopAt = now;
+			Jump(MUST_JUMP);
+		}
+	}
+	else if ((pev->flags & FL_ONGROUND) && now - c.unHopAt > 1.0f)
+	{
+		c.unHopAt = now;
+		Jump(MUST_JUMP);
+	}
+}
+
+// Teleports with one landing spot (a trigger_teleport whose target names one entity), read once a map
+struct LsTpPad { EHANDLE trig; Vector dest; };
+static std::vector<LsTpPad> s_tpPads;
+static char s_tpMap[64] = "";
+static float s_tpAt = -1.0f;
+
+static void LsTpPadsFresh()
+{
+	if (!Q_strcmp(s_tpMap, STRING(gpGlobals->mapname)) && gpGlobals->time >= s_tpAt)
+		return;
+	Q_strlcpy(s_tpMap, STRING(gpGlobals->mapname));
+	s_tpAt = gpGlobals->time;
+	s_tpPads.clear();
+	for (CBaseEntity *t = nullptr; (t = UTIL_FindEntityByClassname(t, "trigger_teleport")) != nullptr && s_tpPads.size() < 256;)
+	{
+		if (FStringNull(t->pev->target))
+			continue;
+		int n = 0;
+		CBaseEntity *d = nullptr, *dOne = nullptr;
+		while ((d = UTIL_FindEntityByTargetname(d, STRING(t->pev->target))) != nullptr && n < 2)
+		{
+			dOne = d;
+			n++;
+		}
+		if (n != 1)
+			continue;
+		LsTpPad pad;
+		pad.trig = t;
+		pad.dest = dOne->pev->origin;
+		s_tpPads.push_back(pad);
+	}
+}
+
+// About to walk into a teleport (outside it, its box within 40 and the next quarter second's walk) whose landing spot a live
+// player stands on (within 40 across, 80 up or down of where your feet go)
+bool CCSBot::LsTpPadWait()
+{
+	if (!LsFight() || !IsAlive() || (IsAttacking() && IsEnemyVisible()))
+		return false;
+	LsTpPadsFresh();
+	float reach = 40.0f + 0.25f * float(pev->velocity.Length2D());
+	for (const LsTpPad &pad : s_tpPads)
+	{
+		CBaseEntity *t = pad.trig;
+		if (!t || (t->pev->solid == SOLID_NOT))
+			continue;
+		const Vector &lo = t->pev->absmin, &hi = t->pev->absmax;
+		bool inside = pev->absmax.x > lo.x && pev->absmin.x < hi.x && pev->absmax.y > lo.y && pev->absmin.y < hi.y && pev->absmax.z > lo.z && pev->absmin.z < hi.z;
+		if (inside)
+			continue;
+		bool near = pev->absmax.x + reach > lo.x && pev->absmin.x - reach < hi.x && pev->absmax.y + reach > lo.y && pev->absmin.y - reach < hi.y
+			&& pev->absmax.z + 8.0f > lo.z && pev->absmin.z - 8.0f < hi.z;
+		if (!near)
+			continue;
+		for (int i = 1; i <= gpGlobals->maxClients; i++)
+		{
+			CBasePlayer *p = UTIL_PlayerByIndex(i);
+			if (!p || p == this || !p->IsAlive())
+				continue;
+			Vector d = p->pev->origin - pad.dest;
+			if (d.Make2D().IsLengthLessThan(40.0f) && d.z > -80.0f && d.z < 110.0f)
+				return true;
+		}
+	}
+	return false;
 }
 
 // How far it can see down the middle of its view and just round it: false a wall, the floor or the sky
