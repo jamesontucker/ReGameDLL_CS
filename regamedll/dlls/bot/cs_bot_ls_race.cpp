@@ -68,6 +68,7 @@ struct RaceBot
 	int lastFrags = 0;
 	bool pitKilled = false;
 	float byPlayerAt = -10.0f;	// last hurt by someone
+	float wheelAt = -1.0f;		// (first at the wheel this round: the run's driving time, for the yardstick)
 	int cpFor = -1;				// (the checkpoint it's been getting no nearer to, the nearest it got, since when)
 	float cpBest = 1.0e9f, cpBestAt = 0.0f;
 };
@@ -1335,6 +1336,8 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 	}
 	r.lineAt = j;
 	r.lineSeenAt = gpGlobals->time;
+	if (r.wheelAt < 0.0f)
+		r.wheelAt = gpGlobals->time;
 	float speed = Q_max(0.0f, float(v->pev->speed));
 	// the point ahead it steers for: far enough for the wheel's lag, nearer when it's off the line (back onto it)
 	float ld = Q_max(100.0f, Q_min(330.0f, 80.0f + 0.42f * speed)) * (off > 80.0f ? 0.75f : 1.0f);
@@ -1930,9 +1933,10 @@ static void RaceStatsLog()
 		// (not the countdown on the line: the round's start time moves at its end, and that came here as a round of its own)
 		if (!p || !r.raced || r.lapStart < 0.0f)
 			continue;
-		UTIL_LogPrintf("ls_race_stat \"%s\" bot %d team %d arm %s laps %d next %d done %d place %d time %.1f best_lap %.1f colls %d offs %d deaths %d nades %d shots %d ideal %.1f\n",
+		UTIL_LogPrintf("ls_race_stat \"%s\" bot %d team %d arm %s laps %d next %d done %d place %d time %.1f best_lap %.1f colls %d offs %d deaths %d nades %d shots %d ideal %.1f skill %.2f drive %.1f\n",
 			STRING(p->pev->netname), p->IsBot() ? 1 : 0, p->m_iTeam, LsRaceNew(p) ? "new" : "old", r.lap, r.next, r.done ? 1 : 0, r.place, r.done ? r.finishAt - s_raceRoundAt : 0.0f,
-			r.bestLap, r.colls, r.offs, r.deaths, r.nades, r.shots, s_idealLap);
+			r.bestLap, r.colls, r.offs, r.deaths, r.nades, r.shots, s_idealLap, p->IsBot() ? static_cast<CCSBot *>(p)->LsSkill() : 0.0f,
+			r.done && r.wheelAt > 0.0f ? r.finishAt - r.wheelAt : 0.0f);
 	}
 }
 
