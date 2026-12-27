@@ -861,6 +861,49 @@ bool LsJumpFast(CBasePlayer *bot)
 // degrees - before a long or a count jump that needs more than running speed. True: this command is done)
 static float YawTo(const Vector &from, float x, float y) { return atan2f(y - from.y, x - from.x) * float(180.0 / M_PI); }
 
+// Low gravity: a flight lasts seconds, and a takeoff a little faster than the link's (a bot runs at full speed, the link may
+// want 120) lands hundreds of units long - 15 of 15 logged Scoutz misses were long or wide. A player steers in the air: the
+// back key brakes (pm_shared's air accelerate takes the key's full speed against the way it's going) and a strafe key moves it
+// sideways up to 30. So, facing the landing: where this flight comes down at the landing's height, and the keys that take
+// away part of the difference this frame (a share of it, so it settles instead of swinging), nothing inside 6 units.
+static void AirSteer(CBasePlayer *bot, const Link &k, float dt, float *forward, float *strafe, unsigned short *buttons)
+{
+	const Vector &o = bot->pev->origin, &vel = bot->pev->velocity;
+	float g = Gravity();
+	float feet = o.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : 36.0f), want = k.l.z - 36.0f;
+	// (feet + vz t - g t^2 / 2 = want, coming down)
+	float a = 0.5f * g, b = -vel.z, c = want - feet, disc = b * b - 4.0f * a * c;
+	if (disc <= 0.0f)
+		return;
+	float t = (-b + sqrtf(disc)) / (2.0f * a);
+	if (t < 0.1f)
+		return;
+	float ex = k.l.x - (o.x + vel.x * t), ey = k.l.y - (o.y + vel.y * t);
+	float err = sqrtf(ex * ex + ey * ey);
+	if (err < 6.0f)
+		return;
+	// (the change of speed that lands it there, a third of it now; the key's speed that gives that this frame)
+	float accel = Q_max(1.0f, CVAR_GET_FLOAT("sv_airaccelerate"));
+	float top = Q_max(1.0f, bot->pev->maxspeed);
+	float dv = Q_min(err / t, 300.0f) / 3.0f;
+	float ws = Q_min(top, dv / (accel * dt));
+	if (ws < 1.0f)
+		return;
+	float yaw = bot->pev->v_angle.y * float(M_PI / 180.0);
+	float fx = cosf(yaw), fy = sinf(yaw);
+	float wf = (ex * fx + ey * fy) / err, wr = (ex * fy - ey * fx) / err;		// (HL's right is (sin, -cos))
+	*forward = wf * ws;
+	*strafe = wr * ws;
+	if (wf > 0.3f)
+		*buttons |= IN_FORWARD;
+	else if (wf < -0.3f)
+		*buttons |= IN_BACK;
+	if (wr > 0.3f)
+		*buttons |= IN_MOVERIGHT;
+	else if (wr < -0.3f)
+		*buttons |= IN_MOVELEFT;
+}
+
 static float NormYaw(float a)
 {
 	while (a > 180.0f) a -= 360.0f;
@@ -890,6 +933,8 @@ static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float 
 		if (s.duckAt > 0.0f && now >= s.duckAt)
 			*buttons |= IN_DUCK;
 		bot->pev->v_angle.y = YawTo(o, k.l.x, k.l.y);
+		if (Gravity() < 700.0f)
+			AirSteer(bot, k, dt, forward, strafe, buttons);
 		return false;		// (the landing's check is the common code's)
 	}
 	if (!ground)
@@ -945,8 +990,21 @@ static bool KeysDrive(CBasePlayer *bot, Bot &s, const Link &k, float now, float 
 		{
 			float speed = vel.Make2D().Length();
 			// (not fast enough for it - a slow gun, a short run - or still winded from the last jump: no jump, another way)
-			if (speed < k.vmin + SPEED_MARGIN || bot->pev->fuser2 > 100.0f || BodyAhead(bot, o, d))
+			// (low gravity: seconds in the air turn a few degrees off the line into a landing beside the spot - logged Scoutz misses
+			// flew 80 wide after a run-up still closing onto the line at 10-14 degrees. Where this heading comes down, sideways, with
+			// what a strafe key can still take back in the air (30 a second): too far off, no jump yet)
+			bool wide = false;
+			if (Gravity() < 700.0f && speed > 50.0f)
 			{
+				float dist = (k.l - k.o).Make2D().Length();
+				float side = lat + dist * sinf(NormYaw(heading - k.yaw) * float(M_PI / 180.0));
+				wide = Q_fabs(side) > 16.0f + 15.0f * dist / speed;
+			}
+			if (speed < k.vmin + SPEED_MARGIN || bot->pev->fuser2 > 100.0f || BodyAhead(bot, o, d) || wide)
+			{
+				if (wide && LogOn(2))
+					UTIL_LogPrintf("[jumps] %s not on the line for link %d at low gravity (heading %.1f off) - no jump\n", STRING(bot->pev->netname), s.link,
+						NormYaw(heading - k.yaw));
 				Finish(bot, R_ABORT);
 				return true;
 			}
@@ -1066,7 +1124,8 @@ static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *stra
 		if (!keys)
 			*forward = *strafe = 0.0f;
 		// (no shot in the air - nobody hits that way - but at one right there)
-		*buttons &= ~(IN_JUMP | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_DUCK | IN_ATTACK2 | (EnemyClose(bot, 150.0f) ? 0 : IN_ATTACK));
+		// (keys: the movement keys are KeysDrive's - at low gravity it steers in the air)
+		*buttons &= ~(IN_JUMP | (keys ? 0 : IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT) | IN_DUCK | IN_ATTACK2 | (EnemyClose(bot, 150.0f) ? 0 : IN_ATTACK));
 		if (s.duckAt > 0.0f && now >= s.duckAt)
 			*buttons |= IN_DUCK;
 		// (tests, bot_ls_jumps_log 3: the flight, a tenth of a second at a time)
