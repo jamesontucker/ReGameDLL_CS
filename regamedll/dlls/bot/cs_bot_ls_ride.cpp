@@ -5883,9 +5883,9 @@ void LsRideCommand()
 			{
 				Vector at = v->pev->origin + vf * float(x) - vr * float(y);
 				TraceResult tr;
-				UTIL_TraceLine(at + Vector(0, 0, 120.0f), at - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				UTIL_TraceLine(at + Vector(0, 0, 70.0f), at - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, nullptr, &tr);
 				int top = int(tr.vecEndPos.z - v->pev->origin.z);
-				UTIL_TraceHull(at + Vector(0, 0, 120.0f), at - Vector(0, 0, 40.0f), ignore_monsters, head_hull, nullptr, &tr);
+				UTIL_TraceHull(at + Vector(0, 0, 70.0f), at - Vector(0, 0, 40.0f), ignore_monsters, head_hull, nullptr, &tr);
 				char c[24];
 				if (tr.fStartSolid)
 					Q_snprintf(c, sizeof(c), "%4d/s ", top);
