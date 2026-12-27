@@ -1072,8 +1072,10 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	}
 	auto idx = [&](int i) -> int { return loop ? (i % n + n) % n : Q_max(0, Q_min(n - 1, i)); };
 	auto P = [&](int i) -> Vector2D { const RGate &g = s_gates[idx(i)]; return (g.c.Make2D() + g.ax * g.t); };
+	int clipWall = 0, clipNav = 0, rounds = 0;
 	for (int round = 0; round < 5; round++)
 	{
+		rounds = round + 1;
 		// pulled tight: each gate where the line between its neighbours crosses it
 		for (int it = 0; it < 80; it++)
 			for (int i = 0; i < n; i++)
@@ -1137,13 +1139,24 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 				}
 			// (and over the nav all the way: off it is where nobody walks - a block in the middle of the road, a pool, a pit.
 			// he_kart-race's line cut across the block in the middle of the bottom-left bend, and karts hit it every lap)
+			// (a seam or a sliver between two areas isn't off it: the point or one 24 to a side on an area at about its height)
+			bool wallHit = hit;
 			for (float u = 16.0f; u < dl && !hit; u += 32.0f)
 			{
-				Vector p = a + Vector(d.x, d.y, 0.0f) * u + (b - a) * 0.0f;
+				Vector p = a + Vector(d.x, d.y, 0.0f) * u;
 				p.z = a.z + (b.z - a.z) * (u / dl);
-				CNavArea *on = TheNavAreaGrid.GetNavArea(&p, 120.0f);
-				hit = !on || Q_fabs(on->GetZ(&p) - (p.z - 30.0f)) > 40.0f;
+				bool on = false;
+				static const float offs[5][2] = { { 0, 0 }, { 24, 0 }, { -24, 0 }, { 0, 24 }, { 0, -24 } };
+				for (int k = 0; k < 5 && !on; k++)
+				{
+					Vector q = p + Vector(offs[k][0], offs[k][1], 0.0f);
+					CNavArea *area = TheNavAreaGrid.GetNavArea(&q, 120.0f);
+					on = area && Q_fabs(area->GetZ(&q) - (p.z - 30.0f)) < 60.0f;
+				}
+				hit = !on;
 			}
+			if (hit)
+				(wallHit ? clipWall : clipNav)++;
 			if (hit)
 			{
 				clear = false;
@@ -1251,8 +1264,8 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	float minR = 1.0e9f;
 	for (const RPt &pt : s_line[LINE_TIERS - 1])
 		minR = Q_min(minR, pt.r);
-	CONSOLE_ECHO("ls_mode race: the line: %d gates, %.0f units (%.0f / %.0f / %.0f by tier), tightest radius %.0f, vehicles top %.0f accel %.0f, ideal lap %.1f s, %d item boxes by it\n", n,
-		s_lineLen[LINE_TIERS - 1], s_lineLen[0], s_lineLen[1], s_lineLen[2], minR, s_lineTop, s_lineAccel, s_idealLap, int(s_picks.size()));
+	CONSOLE_ECHO("ls_mode race: the line: %d gates, %.0f units (%.0f / %.0f / %.0f by tier), tightest radius %.0f, vehicles top %.0f accel %.0f, ideal lap %.1f s, %d item boxes by it; %d rounds, clipped by a wall %d, off the nav %d\n", n,
+		s_lineLen[LINE_TIERS - 1], s_lineLen[0], s_lineLen[1], s_lineLen[2], minR, s_lineTop, s_lineAccel, s_idealLap, int(s_picks.size()), rounds, clipWall, clipNav);
 }
 
 // Where it is on its line (nearest point near where it last was; anywhere if that's far): -1 off it
