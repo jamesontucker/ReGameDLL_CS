@@ -683,6 +683,10 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd)
 	if (tr.fStartSolid)
 		return 0.0f;
 	float free = maxd * tr.flFraction;
+	// (and low down: a kerb or a block lower than a kart's middle stops it too - its own front feels at 16)
+	UTIL_TraceLine(c + Vector(0, 0, 14.0f), c + Vector(0, 0, 14.0f) + dir * free, ignore_monsters, ignore_glass, nullptr, &tr);
+	if (!tr.fStartSolid)
+		free *= tr.flFraction;
 	for (float r = 16.0f; r <= free; r += 16.0f)
 	{
 		Vector p = base + dir * r;
@@ -1067,7 +1071,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	}
 	auto idx = [&](int i) -> int { return loop ? (i % n + n) % n : Q_max(0, Q_min(n - 1, i)); };
 	auto P = [&](int i) -> Vector2D { const RGate &g = s_gates[idx(i)]; return (g.c.Make2D() + g.ax * g.t); };
-	for (int round = 0; round < 3; round++)
+	for (int round = 0; round < 5; round++)
 	{
 		// pulled tight: each gate where the line between its neighbours crosses it
 		for (int it = 0; it < 80; it++)
@@ -1117,16 +1121,27 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 			const RGate &ga = s_gates[i], &gb = s_gates[idx(i + 1)];
 			Vector a = GatePt(ga, ga.t) + Vector(0, 0, 30.0f), b = GatePt(gb, gb.t) + Vector(0, 0, 30.0f);
 			Vector2D d = (b - a).Make2D();
-			if (d.IsLengthLessThan(1.0f))
+			float dl = d.Length();
+			if (dl < 1.0f)
 				continue;
-			d = d.Normalize();
+			d = d / dl;
 			Vector side(-d.y * s_lineHalf, d.x * s_lineHalf, 0.0f);
 			bool hit = false;
 			for (int sg = -1; sg <= 1 && !hit; sg++)
+				for (float hz = 0.0f; hz >= -16.0f && !hit; hz -= 16.0f)
+				{
+					TraceResult tr;
+					UTIL_TraceLine(a + side * float(sg) + Vector(0, 0, hz), b + side * float(sg) + Vector(0, 0, hz), ignore_monsters, ignore_glass, nullptr, &tr);
+					hit = tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecPlaneNormal.z < 0.7f;
+				}
+			// (and over the nav all the way: off it is where nobody walks - a block in the middle of the road, a pool, a pit.
+			// he_kart-race's line cut across the block in the middle of the bottom-left bend, and karts hit it every lap)
+			for (float u = 16.0f; u < dl && !hit; u += 32.0f)
 			{
-				TraceResult tr;
-				UTIL_TraceLine(a + side * float(sg), b + side * float(sg), ignore_monsters, ignore_glass, nullptr, &tr);
-				hit = tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecPlaneNormal.z < 0.7f;
+				Vector p = a + Vector(d.x, d.y, 0.0f) * u + (b - a) * 0.0f;
+				p.z = a.z + (b.z - a.z) * (u / dl);
+				CNavArea *on = TheNavAreaGrid.GetNavArea(&p, 120.0f);
+				hit = !on || Q_fabs(on->GetZ(&p) - (p.z - 30.0f)) > 40.0f;
 			}
 			if (hit)
 			{
@@ -1136,7 +1151,9 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					RGate &g = s_gates[idx(i + k)];
 					if (g.fixed)
 						continue;
-					float mid = 0.5f * (g.lo + g.hi);
+					// (toward the portal's middle - on the nav, between two areas a person walks - not the road's: the road's
+					// middle can be the block in it)
+					float mid = Q_max(g.lo, Q_min(g.hi, 0.0f));
 					g.lo = mid + (g.lo - mid) * 0.6f;
 					g.hi = mid + (g.hi - mid) * 0.6f;
 					g.t = Q_max(g.lo, Q_min(g.hi, g.t));
@@ -1426,8 +1443,12 @@ void LsRaceLineEvent(CBasePlayer *bot, int what)
 			while (!kart && (o = UTIL_FindEntityByClassname(o, "func_vehicle")) != nullptr)
 				kart = o != g && (o->pev->origin - g->pev->origin).Make2D().IsLengthLessThan(130.0f);
 		}
+		// (an off is noted at the respawn: where it was on its line when it went)
+		Vector at = bot->pev->origin;
+		if (what != 1 && r.tier >= 0 && r.lineAt >= 0 && r.lineAt < int(s_line[r.tier].size()))
+			at = s_line[r.tier][r.lineAt].p;
 		UTIL_LogPrintf("ls_race_hit \"%s\" arm %s kind %s at %.0f %.0f %.0f line %d tier %d seen %.1f\n", STRING(bot->pev->netname), LsRaceNew(bot) ? "new" : "old",
-			what == 1 ? (kart ? "kart" : "wall") : "off", bot->pev->origin.x, bot->pev->origin.y, bot->pev->origin.z, r.lineAt, r.tier, now - r.lineSeenAt);
+			what == 1 ? (kart ? "kart" : "wall") : "off", at.x, at.y, at.z, r.lineAt, r.tier, now - r.lineSeenAt);
 	}
 	r.lineEventAt = now;
 	r.lineLimLo = r.lineLimHi = -1.0f;
