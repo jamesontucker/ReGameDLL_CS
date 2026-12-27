@@ -1982,25 +1982,61 @@ static bool HopFly(CFuncVehicle *v, Vector o, const Vector2D &d, float speed)
 static bool PlanHop(CCSBot *me, CFuncVehicle *v, RBot &b)
 {
 	s_hop.plans++;
-	Vector seat = ControlsSpot(v);
-	float feet = me->GetFeetZ();
+	// where a crouched body rests in the seat: a head hull let down onto it over the controls (their middle, then a hand
+	// either way). The controls are only 32 deep (he_kart-race: local z 8-40): a body is on them crouched in the seat,
+	// never standing on the rim
+	UTIL_MakeVectors(v->pev->angles);
+	Vector vf = gpGlobals->v_forward, vr = gpGlobals->v_right;
+	Vector cl = (v->m_controlMins + v->m_controlMaxs) * 0.5f;
+	Vector rest;
+	bool seat = false;
+	static const float offs[5][2] = { { 0, 0 }, { 6, 0 }, { -6, 0 }, { 0, 6 }, { 0, -6 } };
+	for (int i = 0; i < 5 && !seat; i++)
+	{
+		Vector loc(cl.x + offs[i][0], cl.y + offs[i][1], 0.0f);
+		Vector top = v->pev->origin + vf * loc.x - vr * loc.y + Vector(0, 0, v->m_controlMaxs.z + 80.0f);
+		TraceResult tr;
+		UTIL_TraceHull(top, top - Vector(0, 0, 200.0f), ignore_monsters, head_hull, me->edict(), &tr);
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || tr.pHit != v->edict())
+			continue;
+		Vector l = LocalToControls(v, tr.vecEndPos);
+		if (l.z >= v->m_controlMins.z && l.z <= v->m_controlMaxs.z)
+		{
+			rest = tr.vecEndPos;
+			seat = true;
+		}
+	}
+	if (!seat)
+	{
+		s_hop.none++;
+		return false;
+	}
+	// each way in, each speed: the takeoff where the flight comes down to that height over the seat (the jump's 268 up,
+	// gravity 800), flown over the hulls to check it - over the rim, down in the seat
+	float z0 = me->GetFeetZ() + 36.0f;
 	float best = 1.0e9f;
 	bool found = false;
-	static const float speeds[] = { 100.0f, 130.0f, 160.0f, 200.0f, 250.0f };
-	for (int k = 0; k < 16; k++)
+	for (int k = 0; k < 32; k++)
 	{
-		if (b.hopBad & (1u << k))
+		if (b.hopBad & (1u << (k >> 1)))
 			continue;
-		float a = float(k) * float(M_PI / 8.0);
+		float a = float(k) * float(M_PI / 16.0);
 		Vector2D out(cosf(a), sinf(a)), d = -out;
-		for (float sp : speeds)
-			for (float r = 40.0f; r <= 124.0f; r += 12.0f)
+		for (float sp = 70.0f; sp <= 250.0f; sp += 20.0f)
+		{
+			float disc = HOP_JUMP_V * HOP_JUMP_V - 1600.0f * (rest.z - z0);
+			if (disc < 0.0f)
+				continue;
+			float tl = (HOP_JUMP_V + sqrtf(disc)) / 800.0f;
+			bool ok = false;
+			for (float dr = 0.0f; dr <= 6.0f && !ok; dr = dr > 0.0f ? -dr : -dr + 3.0f)
 			{
-				Vector2D o2 = seat.Make2D() + out * r;
-				// (a floor there at its own level, room to stand)
+				float r = sp * tl + dr;
+				if (r < 20.0f)
+					continue;
+				Vector2D o2 = rest.Make2D() + out * r;
 				TraceResult tr;
-				Vector top(o2.x, o2.y, feet + 40.0f);
-				UTIL_TraceLine(top, Vector(o2.x, o2.y, feet - 40.0f), ignore_monsters, ignore_glass, me->edict(), &tr);
+				UTIL_TraceLine(Vector(o2.x, o2.y, z0 + 4.0f), Vector(o2.x, o2.y, z0 - 76.0f), ignore_monsters, ignore_glass, me->edict(), &tr);
 				if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecPlaneNormal.z < 0.7f || tr.pHit == v->edict())
 					continue;
 				Vector o(o2.x, o2.y, tr.vecEndPos.z + 36.0f + 1.0f);
@@ -2015,8 +2051,9 @@ static bool PlanHop(CCSBot *me, CFuncVehicle *v, RBot &b)
 				UTIL_TraceLine(st, st - Vector(0, 0, 60.0f), ignore_monsters, ignore_glass, nullptr, &tr);
 				if (tr.flFraction >= 1.0f)
 					continue;
+				ok = true;
 				// (the nearest run-up to where it is; a little for an easy, slow hop)
-				float cost = (st - me->pev->origin).Make2D().Length() + 0.15f * Q_fabs(sp - 130.0f);
+				float cost = (st - me->pev->origin).Make2D().Length() + 0.15f * Q_fabs(sp - 120.0f);
 				if (cost < best)
 				{
 					best = cost;
@@ -2025,10 +2062,10 @@ static bool PlanHop(CCSBot *me, CFuncVehicle *v, RBot &b)
 					b.hopS = st;
 					b.hopDir = d;
 					b.hopV = sp;
-					b.hopK = k;
+					b.hopK = k >> 1;
 				}
-				break;	// (the nearest takeoff for this way and speed)
 			}
+		}
 	}
 	if (!found)
 		s_hop.none++;
