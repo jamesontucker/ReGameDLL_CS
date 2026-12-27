@@ -455,7 +455,9 @@ bool CCSBot::LsRaceTick()
 				LsRaceLineEvent(this, 2);
 			}
 		}
-		// (a new life: the race from where it is - the checkpoints it got through stand)
+		// (a new life: the race from where it is - the checkpoints it got through stand; the clock on getting nearer the next
+		// starts again: it didn't, and each respawn was killed again at once, every three seconds)
+		r.cpFor = -1;
 		r.life = m_iDeaths;
 		r.goAt = now + RANDOM_FLOAT(0.15f, 0.4f) + (1.0f - skill) * RANDOM_FLOAT(0.2f, 1.0f);
 	}
