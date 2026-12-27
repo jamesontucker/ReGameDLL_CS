@@ -2008,6 +2008,33 @@ void LsRaceCommand()
 		}
 		return;
 	}
+	if (FStrEq(what, "gate"))
+	{
+		// (tests: why a gate is as wide as it is - the traces each way from its middle)
+		int gi = Q_atoi(CMD_ARGV(3));
+		if (gi < 0 || gi >= int(s_gates.size()))
+			return;
+		const RGate &g = s_gates[gi];
+		CONSOLE_ECHO("gate %d: c %.0f %.0f %.0f ax %.1f %.1f lo %.0f hi %.0f t %.0f\n", gi, g.c.x, g.c.y, g.c.z, g.ax.x, g.ax.y, g.lo, g.hi, g.t);
+		for (int sg = -1; sg <= 1; sg += 2)
+		{
+			Vector base = g.c + Vector(0, 0, 30.0f), dir(g.ax.x * sg, g.ax.y * sg, 0.0f);
+			TraceResult tr;
+			UTIL_TraceLine(base, base + dir * 400.0f, ignore_monsters, ignore_glass, nullptr, &tr);
+			CBaseEntity *h = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			CONSOLE_ECHO("  side %d at 30: frac %.2f solid %d all %d hit %s n %.2f\n", sg, tr.flFraction, tr.fStartSolid, tr.fAllSolid, h ? STRING(h->pev->classname) : "-", tr.vecPlaneNormal.z);
+			UTIL_TraceLine(g.c + Vector(0, 0, 14.0f), g.c + Vector(0, 0, 14.0f) + dir * 400.0f, ignore_monsters, ignore_glass, nullptr, &tr);
+			h = tr.pHit ? CBaseEntity::Instance(tr.pHit) : nullptr;
+			CONSOLE_ECHO("  side %d at 14: frac %.2f solid %d hit %s n %.2f\n", sg, tr.flFraction, tr.fStartSolid, h ? STRING(h->pev->classname) : "-", tr.vecPlaneNormal.z);
+			for (float r = 16.0f; r <= 160.0f; r += 48.0f)
+			{
+				Vector p = base + dir * r;
+				UTIL_TraceLine(p, p - Vector(0, 0, 78.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				CONSOLE_ECHO("    down at %.0f: frac %.2f solid %d z %.0f hurt %d\n", r, tr.flFraction, tr.fStartSolid, tr.vecEndPos.z, InHurt(tr.vecEndPos) ? 1 : 0);
+			}
+		}
+		return;
+	}
 	if (FStrEq(what, "save"))
 	{
 		s_learnDirty = true;
