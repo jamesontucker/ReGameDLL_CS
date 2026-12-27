@@ -59,7 +59,11 @@ const float DEADLY = 400.0f;			// a miss falling this far is one nobody takes ca
 const float SAFE_MISS = 200.0f;
 const float MIN_SAVE = 200.0f;
 const float MIN_SAVE_ANY = 120.0f;		// however much the time matters, a jump saves at least this much
-const float SPEED_MARGIN = 8.0f;		// a takeoff this much over the least speed the link lands at			// a jump saves at least this much walk (from area middle to area middle), or it's no shortcut			// a miss falling less than this can't kill: only there a weaker bot's takeoff wobbles
+const float SPEED_MARGIN = 8.0f;		// a takeoff this much over the least speed the link lands at
+// (a prestrafe: strafing while turning the view on the ground lifts a player past his maxspeed - pm_shared's ground acceleration
+// (sv_accelerate 5) against its friction (4) settles at about 276 with a 250 weapon. The best only, with room to run it up)
+const float PRESTRAFE = 1.104f;
+const float PRE_RUN = 100.0f;			// a jump saves at least this much walk (from area middle to area middle), or it's no shortcut			// a miss falling less than this can't kill: only there a weaker bot's takeoff wobbles
 const int MAX_LINKS = 2048;
 
 struct Link
@@ -95,6 +99,8 @@ struct Bot
 	int coolLink = -1;
 	float coolUntil = 0.0f;
 	bool switched = false;				// the knife out for this jump (its gun back after)
+	bool pre = false;					// prestrafing this run-up (the view swings round into the jump)
+	float preSide = 1.0f;
 };
 static Bot s_bot[MAX_CLIENTS + 1];
 // What a bot is up to, for what the walk a jump saves is worth (rule: jump when the time matters)
@@ -102,7 +108,7 @@ enum { SIT_IDLE, SIT_QUIET, SIT_NORMAL, SIT_URGENT, SIT_CHASE, SIT_ESCAPE, SIT_C
 static const char *const s_sitName[SIT_COUNT] = { "idle", "quiet", "normal", "urgent", "chase", "escape" };
 // (the saving is worth this many times itself: a jump needs MIN_SAVE of worth, so idle 333+ of walk, quiet 571+, urgent 111+)
 static const float s_sitValue[SIT_COUNT] = { 0.6f, 0.35f, 1.0f, 1.8f, 1.8f, 2.2f };
-static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0;
+static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0, s_pre = 0;
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
 struct Track
 {
@@ -425,7 +431,7 @@ int CCSBot::LsJumpSituation()
 
 // How fast it can run with what it holds (knife: with the knife out instead), never past sv_maxspeed: the weapon's own speed
 // (a scoped AWP's, a shield's), under a mode's own speed for the bot where that's lower
-float CCSBot::LsJumpReach(bool knife)
+float CCSBot::LsJumpReach(bool knife, bool prestrafe)
 {
 	float item = m_pActiveItem ? m_pActiveItem->GetMaxSpeed() : 250.0f;
 	float ms = item;
@@ -438,6 +444,8 @@ float CCSBot::LsJumpReach(bool knife)
 		// (a mode's speed for the bot scales the knife's as it does the gun's)
 		ms = KNIFE_MAX_SPEED * (pev->maxspeed > 50.0f && item > 1.0f ? Q_min(1.0f, pev->maxspeed / item) : 1.0f);
 	}
+	if (prestrafe)
+		ms *= PRESTRAFE;
 	return Q_min(ms, CVAR_GET_FLOAT("sv_maxspeed"));
 }
 
@@ -504,7 +512,7 @@ bool CCSBot::LsJumpsOn()
 struct Ctx
 {
 	int sit = SIT_NORMAL, tier = 0, threatN = 0;
-	float value = 1.0f, taste = 1.0f, reach = 250.0f, knifeReach = 0.0f;
+	float value = 1.0f, taste = 1.0f, reach = 250.0f, knifeReach = 0.0f, reachPre = 250.0f, knifeReachPre = 0.0f;
 	bool canSwitch = false, deadlyOk = false;
 	const CNavArea *threat[2] = {};
 };
@@ -517,8 +525,10 @@ static Ctx MakeCtx(CCSBot *bot, bool deadlyOk)
 	c.value = s_sitValue[c.sit] * (0.75f + 0.5f * bot->LsAggro());
 	c.tier = bot->LsJumpTier();
 	c.taste = 0.6f + 0.8f * bot->LsTrait(0xb7);
-	c.reach = bot->LsJumpReach(false);
-	c.knifeReach = bot->LsJumpReach(true);
+	c.reach = bot->LsJumpReach(false, false);
+	c.knifeReach = bot->LsJumpReach(true, false);
+	c.reachPre = c.tier >= 3 ? bot->LsJumpReach(false, true) : c.reach;
+	c.knifeReachPre = c.tier >= 3 ? bot->LsJumpReach(true, true) : c.knifeReach;
 	c.canSwitch = c.knifeReach > c.reach + 1.0f && bot->LsJumpSafeSwitch();
 	c.deadlyOk = deadlyOk;
 	// (not into a watched spot - except running for its life)
@@ -528,6 +538,12 @@ static Ctx MakeCtx(CCSBot *bot, bool deadlyOk)
 }
 
 static Ctx s_searchCtx;
+
+// A run-up this bot prestrafes: the best, with room for it
+static bool PreOk(const Link &k, int tier)
+{
+	return tier >= 3 && k.run >= PRE_RUN;
+}
 
 // The landing a known enemy could see (the map's sightlines, else a line from where he was)
 static bool Exposed(const Link &k, const Ctx &c)
@@ -579,9 +595,10 @@ static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 	// (its legs: the takeoff a player makes with what it holds - an AWP's 210, a scoped one's less, a shield's - never more.
 	// Too slow for it: the knife out for the run-up if it would (a habit), it's safe and the jump is worth the swap)
 	float need = k.vmin + SPEED_MARGIN;
-	if (need > c.reach)
+	bool pre = PreOk(k, tier);
+	if (need > (pre ? c.reachPre : c.reach))
 	{
-		if (!c.canSwitch || need > c.knifeReach || worth < 300.0f)
+		if (!c.canSwitch || need > (pre ? c.knifeReachPre : c.knifeReach) || worth < 300.0f)
 			return -1.0f;
 		extra += 150.0f;
 	}
@@ -891,7 +908,11 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 		// (on the line: the run-up at the speed it can run with what it holds - the link's, or less where that still lands - held on
 		// the line)
 		s.phase = RUN;
-		float reach = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpReach(false) : k.speed;
+		CCSBot *me = bot->IsBot() ? static_cast<CCSBot *>(bot) : nullptr;
+		int mtier = me ? me->LsJumpTier() : 3;
+		bool pre = PreOk(k, mtier);
+		float walk = me ? me->LsJumpReach(false, false) : k.speed;
+		float reach = me ? me->LsJumpReach(false, pre) : k.speed;
 		float sp = Q_min(k.speed, reach);
 		if (sp < k.vmin + SPEED_MARGIN)
 		{
@@ -899,8 +920,23 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			Finish(bot, R_ABORT);
 			return;
 		}
-		nv.x = d.x * sp + d.y * lat * 12.0f;
-		nv.y = d.y * sp - d.x * lat * 12.0f;
+		// (past its running speed only by a prestrafe: built up over the run-up, the view swinging round into the jump - from
+		// 25 degrees off on its own side to straight on at the takeoff, as a player's does while he strafes)
+		float run1 = sp;
+		s.pre = sp > walk + 0.5f;
+		if (s.pre)
+		{
+			float prog = Q_max(0.0f, Q_min(1.0f, (along + run + 24.0f) / (run + 24.0f)));
+			run1 = walk + (sp - walk) * prog;
+			if (me)
+			{
+				s.preSide = me->LsTrait(0xba) < 0.5f ? -1.0f : 1.0f;
+				bot->pev->v_angle.y = k.yaw + 25.0f * (1.0f - prog) * s.preSide;
+				bot->pev->angles.y = bot->pev->v_angle.y;
+			}
+		}
+		nv.x = d.x * run1 + d.y * lat * 12.0f;
+		nv.y = d.y * run1 - d.x * lat * 12.0f;
 		// (at the takeoff and off the line: back to the run-up's start, not a jump into the frame of a narrow way)
 		if (along >= -6.0f && Q_fabs(lat) > 4.0f)
 		{
@@ -927,10 +963,12 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 				yaw += RANDOM_FLOAT(-1.2f, 1.2f) * err;
 				spd += RANDOM_FLOAT(-5.0f, 5.0f) * err;
 			}
-			// (never faster than its legs: the error only takes away)
+			// (never faster than its legs - a prestrafe's at most: the error only takes away)
 			spd = Q_min(spd, reach);
-			if (spd > reach + 0.5f || (bot->pev->maxspeed > 50.0f && spd > bot->pev->maxspeed + 0.5f))
+			float legs = (bot->pev->maxspeed > 50.0f ? Q_min(walk, bot->pev->maxspeed) : walk) * (pre ? PRESTRAFE : 1.0f);
+			if (spd > reach + 0.5f || spd > legs + 0.5f)
 				s_overSpeed++;
+			s_pre += s.pre;
 			int sit = bot->IsBot() ? static_cast<CCSBot *>(bot)->LsJumpSituation() : SIT_NORMAL;
 			s_sitTook[sit]++;
 			s_switched += s.switched;
@@ -944,9 +982,9 @@ void LsJumpDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, un
 			*buttons |= IN_JUMP;		// (the jump's animation; the speed up is set here, pm_shared's jump does nothing in the air)
 			Seen(idx, s.link);
 			if (LogOn(2))
-				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f max %.0f reach %.0f least %.0f %s%s\n", STRING(bot->pev->netname),
-					s.link, k.kind, tier, int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, spd, bot->pev->maxspeed, reach, k.vmin, s_sitName[sit],
-					s.switched ? " knife" : "");
+				UTIL_LogPrintf("[jumps] %s JUMP link %d kind %d tier %d team %d from %.0f %.0f %.0f at %.0f max %.0f reach %.0f least %.0f %s%s x%.3f%s\n",
+					STRING(bot->pev->netname), s.link, k.kind, tier, int(static_cast<CBasePlayer *>(bot)->m_iTeam), o.x, o.y, o.z, spd, bot->pev->maxspeed, reach, k.vmin,
+					s_sitName[sit], s.switched ? " knife" : "", bot->pev->maxspeed > 50.0f ? spd / bot->pev->maxspeed : 0.0f, s.pre ? " prestrafe" : "");
 		}
 		bot->pev->velocity = nv;
 		return;
@@ -1132,8 +1170,9 @@ bool CCSBot::LsJumpPathTick()
 		// (its takeoff: as fast as what it'll hold lets it run, no faster - and that has to land; the knife out for it if that's
 		// what it takes, and Usable let it)
 		float need = l.vmin + SPEED_MARGIN;
-		bool sw = need > c.reach;
-		float sp = Q_min(l.speed, sw ? c.knifeReach : c.reach);
+		bool pre = PreOk(l, c.tier);
+		bool sw = need > (pre ? c.reachPre : c.reach);
+		float sp = Q_min(l.speed, sw ? (pre ? c.knifeReachPre : c.knifeReach) : (pre ? c.reachPre : c.reach));
 		if (IsAttacking() || (GetTimeSinceLastSawEnemy() < 3.0f && c.sit != SIT_ESCAPE) || sp < need || !Fly(l, 0.0f, 0.0f, sp - l.speed))
 		{
 			s.coolLink = j;
@@ -1191,7 +1230,7 @@ void LsJumpStep()
 			Q_memset(s_missed, 0, sizeof(s_missed));
 			s_aborted = s_gaveUp = s_missDeaths = s_seenPeople = 0;
 			Q_memset(s_sitTook, 0, sizeof(s_sitTook));
-			s_switched = s_overSpeed = 0;
+			s_switched = s_overSpeed = s_pre = 0;
 			s_stuck[0] = s_stuck[1] = s_stuck[2] = 0.0f;
 			s_logAt = now + 30.0f;
 		}
@@ -1224,10 +1263,10 @@ void LsJumpStep()
 		if (now >= s_logAt)
 		{
 			s_logAt = now + 30.0f;
-			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d\n", on ? 1 : 0,
+			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d\n", on ? 1 : 0,
 				int(s_links.size()), s_took[1], s_took[2], s_took[3], s_took[4], s_made[1], s_made[2], s_made[3], s_made[4], s_missed[1], s_missed[2], s_missed[3], s_missed[4],
 				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT], s_sitTook[0], s_sitTook[1], s_sitTook[2], s_sitTook[3],
-				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed);
+				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre);
 		}
 	}
 	if (!on)
