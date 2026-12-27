@@ -5862,6 +5862,41 @@ void LsRideCommand()
 		Q_strlcpy(s_pathDump, CMD_ARGC() > 2 ? CMD_ARGV(2) : "");
 		return;
 	}
+	if (FStrEq(what, "kartprobe"))
+	{
+		// (tests: a kart's shape round its seat, in its own frame - the top a point trace finds over each spot (z), and where a
+		// crouched body's middle rests there (c, '-' none), every 8)
+		CFuncVehicle *v = nullptr;
+		for (const Mover &m : s_movers)
+			if ((v = VehOf(m)) != nullptr)
+				break;
+		if (!v)
+			return;
+		UTIL_MakeVectors(v->pev->angles);
+		Vector vf = gpGlobals->v_forward, vr = gpGlobals->v_right;
+		CONSOLE_ECHO("kart at %.0f %.0f %.0f, controls %.0f %.0f %.0f .. %.0f %.0f %.0f; rows y from 40 down, columns x -64..72\n", v->pev->origin.x, v->pev->origin.y, v->pev->origin.z,
+			v->m_controlMins.x, v->m_controlMins.y, v->m_controlMins.z, v->m_controlMaxs.x, v->m_controlMaxs.y, v->m_controlMaxs.z);
+		for (int y = 40; y >= -40; y -= 8)
+		{
+			char line[512] = "";
+			for (int x = -64; x <= 72; x += 8)
+			{
+				Vector at = v->pev->origin + vf * float(x) - vr * float(y);
+				TraceResult tr;
+				UTIL_TraceLine(at + Vector(0, 0, 120.0f), at - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				int top = int(tr.vecEndPos.z - v->pev->origin.z);
+				UTIL_TraceHull(at + Vector(0, 0, 120.0f), at - Vector(0, 0, 40.0f), ignore_monsters, head_hull, nullptr, &tr);
+				char c[24];
+				if (tr.fStartSolid)
+					Q_snprintf(c, sizeof(c), "%4d/s ", top);
+				else
+					Q_snprintf(c, sizeof(c), "%4d/%-3d", top, int(tr.vecEndPos.z - v->pev->origin.z));
+				Q_strlcat(line, c, sizeof(line));
+			}
+			CONSOLE_ECHO("y%4d %s\n", y, line);
+		}
+		return;
+	}
 	if (FStrEq(what, "reset"))
 	{
 		s_count = Counts();
