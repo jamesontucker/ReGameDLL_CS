@@ -501,7 +501,12 @@ bool CCSBot::LsRaceTick()
 	// (2.0.1: no nearer its next checkpoint in 30 s - one it went past wide on a one-way course with a drop, no way back up:
 	// a racer types kill and starts again with what it got through, as it does from a pit. A bot circled at the end of
 	// he_kart-race's lower course for minutes with checkpoint 8, up on the top track, still to get)
-	if (!r.done && LsRaceNew(this) && !LsRaceOff(256))
+	// (only at the wheel: on foot - a wrecked kart in a race with fights, every kart taken - the straight line to the next
+	// checkpoint can stay as long as that while the way there winds, and respawning only put it back on foot at the start:
+	// a kill every 30 s, 50 a server in fights)
+	if (!r.done && LsRaceNew(this) && !LsRaceOff(256) && !LsDriving(this))
+		r.cpFor = -1;
+	else if (!r.done && LsRaceNew(this) && !LsRaceOff(256))
 	{
 		float dcp = (s_cps[Q_min(r.next, int(s_cps.size()) - 1)].at - pev->origin).Length();
 		if (r.cpFor != r.next + 1000 * r.lap || dcp < r.cpBest - 300.0f)
