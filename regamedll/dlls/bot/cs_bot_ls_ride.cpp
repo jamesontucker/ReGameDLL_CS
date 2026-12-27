@@ -1935,7 +1935,7 @@ static bool OverControls(CFuncVehicle *v, CBasePlayer *p, float *zOver)
 // controls. Then a run-up to the takeoff at that speed, the jump there, ducked in the air, the use key once down.
 // Counted: ls_ride stats "hops".
 static const float HOP_JUMP_V = 268.3f;
-struct HopCounts { int plans = 0, none = 0, tries = 0, ins = 0, misses = 0; };
+struct HopCounts { int plans = 0, none = 0, tries = 0, ins = 0, misses = 0; float getInTime = 0.0f; };
 static HopCounts s_hop;
 
 static bool HopFly(CFuncVehicle *v, Vector o, const Vector2D &d, float speed)
@@ -3793,6 +3793,7 @@ void CCSBot::LsRideTick()
 			if (b.hopState >= 3)
 				s_hop.ins++;
 			b.hopState = 0;
+			s_hop.getInTime += now - b.since;
 			s_count.getIns++;
 			s_count.drives++;
 			b.lastVehAt = v->pev->origin;
@@ -3970,7 +3971,8 @@ void CCSBot::LsRideTick()
 		// down - on the controls, ducked, for 15 s, and timed out)
 		if (on && v->OnControls(pev))
 		{
-			b.duck = b.duck || (pev->flags & FL_DUCKING) != 0;
+			if (!LsRaceOff(131072))
+				b.duck = b.duck || (pev->flags & FL_DUCKING) != 0;
 			if (now >= b.useNext)
 			{
 				b.use = true;
@@ -5624,7 +5626,8 @@ void LsRideCommand()
 	{
 		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d, slid into the seat %d, hits %d\n", s_count.getIns,
 			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown, s_count.slides, s_count.hits);
-		CONSOLE_ECHO("ls_ride hops: plans %d (none flew %d), tried %d, in %d, missed %d\n", s_hop.plans, s_hop.none, s_hop.tries, s_hop.ins, s_hop.misses);
+		CONSOLE_ECHO("ls_ride hops: plans %d (none flew %d), tried %d, in %d, missed %d; get-ins took %.1f s on average\n", s_hop.plans, s_hop.none, s_hop.tries, s_hop.ins, s_hop.misses,
+			s_count.getIns > 0 ? s_hop.getInTime / float(s_count.getIns) : 0.0f);
 		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
 			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
 		CONSOLE_ECHO("ls_ride fights: out to fight %d (close %d, stuck %d, falling apart %d), back in %d, rams %d (hurt them %d, called off %d), drove off %d, chases %d, escapes %d, wrecked under them %d; in a fight at the wheel %.0f s (trigger down %.0f s)\n",
