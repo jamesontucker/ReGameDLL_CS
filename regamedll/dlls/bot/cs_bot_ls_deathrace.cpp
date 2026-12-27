@@ -1452,6 +1452,10 @@ bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePla
 		return false;
 	LsDraceFighter &F = s_lsFight[idx];
 	float now = gpGlobals->time;
+	// (2.0.1: a crate grenade on its way out - planned for where the runner will be when it goes off)
+	bool lsNew = LsRaceNew(this);
+	if (lsNew && LsRacerThrowTick())
+		return true;
 	if (m_isWaitingToTossGrenade)
 		return true;
 	bool he = HasNamedPlayerItem("weapon_hegrenade"), frost = HasNamedPlayerItem("weapon_flashbang");
@@ -1533,7 +1537,7 @@ bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePla
 	{
 		// (lead the runner a little; not into a death crate's reach - an HE that breaks one with a
 		// knife in hand gives its thrower the crate)
-		Vector lead = pT->pev->origin + pT->pev->velocity * 0.7f;
+		Vector lead = pT->pev->origin + pT->pev->velocity * (lsNew ? 1.6f : 0.7f);
 		if (F.weapon == WEAPON_HEGRENADE && LsDraceNearDeath(lead - Vector(0, 0, HalfHumanHeight), 300.0f))
 		{
 			F.target = 0;
@@ -1541,13 +1545,27 @@ bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePla
 		}
 		const char *cls = F.weapon == WEAPON_HEGRENADE ? "weapon_hegrenade" : "weapon_flashbang";
 		CBasePlayerWeapon *pNade = static_cast<CBasePlayerWeapon *>(m_pActiveItem);
-		if (!pNade || pNade->m_iId != F.weapon)
+		if (!lsNew && (!pNade || pNade->m_iId != F.weapon))
 		{
 			SelectItem(cls);
 			SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f);
 			return false;
 		}
-		ThrowGrenade(&lead);
+		if (lsNew)
+		{
+			// (the throw that lands where they'll be when it goes off, with its own running speed in it: or none yet -
+			// the old one looked straight at a point 0.7 s ahead of them and the arc fell where it fell)
+			float skill = LsSkill();
+			float radius = F.weapon == WEAPON_HEGRENADE ? 330.0f : 230.0f;
+			if (!LsRacerThrowStart(F.weapon, pT, radius * (0.45f + 0.25f * (1.0f - skill))))
+			{
+				if (now - F.until > -0.5f)
+					F.target = 0;
+				return false;
+			}
+		}
+		else
+			ThrowGrenade(&lead);
 		F.threwAt = now;
 		F.target = 0;
 		F.nextAt = now + RANDOM_FLOAT(2.0f, 4.0f);
@@ -1567,10 +1585,20 @@ bool CCSBot::LsDraceFight(float behind, float myToEnd, float (*toEndOf)(CBasePla
 		SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f);
 		return false;
 	}
-	SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f, false, 4.0f);
+	// (2.0.1: at their middle where they'll be a moment on, and the trigger only when the sight's on them at this range -
+	// 10 degrees off at 600 is 100 units wide of a runner)
+	float fireDot = 0.985f;
+	if (lsNew)
+	{
+		at = pT->pev->origin + pT->pev->velocity * 0.06f + Vector(0, 0, 4.0f);
+		float d = Q_max(1.0f, float((at - EyePosition()).Length()));
+		float tol = Q_max(1.5f, float(atanf(14.0f / d) * (180.0f / M_PI)) + 2.5f * (1.0f - LsSkill()));
+		fireDot = cosf(tol * float(M_PI / 180.0));
+	}
+	SetLookAt("Loner-Strike: drace aim", &at, PRIORITY_HIGH, 0.4f, false, lsNew ? 1.5f : 4.0f);
 	UTIL_MakeVectors(pev->v_angle + pev->punchangle);
 	Vector to = (at - (pev->origin + pev->view_ofs)).Normalize();
-	if (DotProduct(to, gpGlobals->v_forward) > 0.985f)
+	if (DotProduct(to, gpGlobals->v_forward) > fireDot)
 	{
 		PrimaryAttack();
 		LsWhy("drace: shoots a runner");

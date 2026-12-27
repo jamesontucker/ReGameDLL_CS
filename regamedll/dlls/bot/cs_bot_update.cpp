@@ -513,6 +513,9 @@ void CCSBot::Update()
 
 	// "threat" may be the same as our current enemy
 	CBasePlayer* threat = GetRecognizedEnemy();
+	// (Loner-Strike 2.0.1: a racer with fights on doesn't stop to fight - its fights are its race's, LsRaceFight)
+	if (threat && LsRaceFightOwns(this))
+		threat = nullptr;
 	// (Loner-Strike, bot_ls_human 512: a new enemy out of the quiet may not be noticed yet - caught off guard by the
 	// peek; it carries on as it was for that moment, LsHumanUnnoticed)
 	if (threat && LsHumanUnnoticed(threat))
@@ -800,6 +803,15 @@ void CCSBot::Update()
 		// (Loner-Strike: a plan's saved throw: let go when it says)
 		if (LsPlanLetGo())
 			doToss = true;
+		// (Loner-Strike 2.0.1: a racer's grenade - let go when its plan lands it where the rival will be, not before)
+		if (m_isWaitingToTossGrenade)
+		{
+			bool lsHold = false;
+			if (LsRacerLetGo(this, &lsHold))
+				doToss = true;
+			else if (lsHold)
+				doToss = false;
+		}
 		// (Loner-Strike: practice - a shown lineup's grenade: kept till it's on the spot and aimed, then let go)
 		if (LS_PRAC && LsPracToss())
 			doToss = LsPracToss() > 0;

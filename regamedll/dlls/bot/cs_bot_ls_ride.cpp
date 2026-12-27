@@ -206,6 +206,7 @@ struct Counts { int boardings = 0, rides = 0, rightStop = 0, wrongStop = 0, fall
 	int bails = 0, bailsClose = 0, bailsStuck = 0, bailsHurt = 0, backIns = 0, rams = 0, ramsHit = 0, ramsAborted = 0, flees = 0, chases = 0, escapes = 0, wrecked = 0;
 	int gunMans = 0, gunFails = 0, gunLeaves = 0, gunShots = 0; float gunTime = 0.0f, fightDrive = 0.0f, fightDriveFire = 0.0f;
 	int slides = 0;
+	int hits = 0;	// (2.0.1: hit something at the wheel - most of the speed gone at once)
 	int snaps = 0, passTries = 0, passBoards = 0, passFails = 0, passOffs = 0, hotDrives = 0, ramsPath = 0, ramsDirect = 0; float passTime = 0.0f, passFight = 0.0f, passFire = 0.0f; };
 static Counts s_count;
 
@@ -1240,6 +1241,15 @@ struct RBot
 	float passOffX = 0.0f, passOffY = 0.0f;	// a rider's spot on a teammate's vehicle (its own frame)
 	float passStillSince = -1.0f;
 	float noPassUntil = 0.0f;
+	// (2.0.1: a command a frame at the wheel - the keys between the full looks from the last one's decisions)
+	bool cacheOk = false;
+	float cmdFullAt = -10.0f;
+	int cLock = 0;
+	float cPace = 0.0f, cMargin = 120.0f;
+	bool cRev = false, cAir = false;
+	float prevSpeed = 0.0f;		// (the vehicle's speed at the last command: a hit is a sudden loss of most of it)
+	float collAt = -10.0f;
+	float pinnedSince = -1.0f;	// (nose against something, on the gas and not moving, since)
 };
 static RBot s_bot[MAX_CLIENTS + 1];
 // (a bot's ride state from another read of the movers: nothing)
@@ -2138,6 +2148,13 @@ static bool VcDrive(CCSBot *me, RBot &b, CFuncVehicle *v, float now)
 		s_count.fightDrive += gpGlobals->frametime;
 		if (me->pev->button & IN_ATTACK)
 			s_count.fightDriveFire += gpGlobals->frametime;
+	}
+	// (2.0.1: a racer with fights on keeps racing - no rams off the line, no getting out to fight: its fights are its race's)
+	if (LsRaceFightOwns(me))
+	{
+		if (b.vmode != VM_NONE)
+			b.vmode = VM_NONE;
+		return false;
 	}
 	if (now < b.vcheckAt)
 	{
@@ -4128,6 +4145,20 @@ bool LsRideBusy(CBasePlayer *bot)
 	return me >= 1 && me <= MAX_CLIENTS && s_bot[me].phase != P_NONE && s_bot[me].gen == s_moversGen && LsRideOn();
 }
 
+// At the wheel with the 2.0.1 driver: a command every server frame, as a person's game sends one a frame (game_shared/bot/bot.cpp).
+// The vehicle's gas and brake act once a command (CFuncVehicle::Use from PreThink), so at the bots' 30 a second a kart got up
+// to speed and braked at a third of a person's rate
+bool LsDriveFast(CBasePlayer *bot)
+{
+	if (!bot->IsBot() || !LsRideOn() || !(bot->m_afPhysicsFlags & PFLAG_ONTRAIN) || !LsRaceNew(bot))
+		return false;
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	const RBot &b = s_bot[me];
+	return b.gen == s_moversGen && b.phase == P_DRIVE;
+}
+
 // Each command: the moves of a ride - to the stop, on, standing still, off (true: done here)
 bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short *buttons)
 {
@@ -4180,9 +4211,13 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT);
 		CFuncVehicle *v = b.mover >= 0 && b.mover < int(s_movers.size()) ? VehOf(s_movers[b.mover]) : nullptr;
 		if (!v)
+		{
+			b.cacheOk = false;
 			return true;
+		}
 		if (b.phase == P_GETOUT || b.route.empty())
 		{
+			b.cacheOk = false;
 			if (v->pev->speed > 30.0f)
 				*buttons |= IN_BACK;
 			if (b.use)
@@ -4192,6 +4227,40 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		float now = gpGlobals->time;
 		Vector2D o = v->pev->origin.Make2D();
 		float speed = v->pev->speed;
+		// (a hit: most of the speed gone at once, or bounced backwards - a wall met nose first; counted for every driver alike,
+		// and the racing line learns the bend before it)
+		if (b.prevSpeed > 150.0f && (speed < 0.0f || speed < b.prevSpeed * 0.45f) && now - b.collAt > 0.6f && !b.air)
+		{
+			b.collAt = now;
+			s_count.hits++;
+			if (LsRaceOn())
+				LsRaceLineEvent(bot, 1);
+		}
+		b.prevSpeed = speed;
+		// (2.0.1, a command a frame at the wheel as a person's game sends: between the full looks - about 30 a second, as
+		// before - the keys from the last one's decisions, against the wheel and the speed as they are now)
+		bool fresh = LsRaceNew(bot);
+		if (fresh && b.cacheOk && b.phase == P_DRIVE && now - b.cmdFullAt < 0.028f && now >= b.cmdFullAt)
+		{
+			if (b.cAir)
+			{
+				*buttons |= IN_FORWARD;
+				return true;
+			}
+			if (b.cLock > v->m_iTurnAngle)
+				*buttons |= IN_MOVELEFT;
+			else if (b.cLock < v->m_iTurnAngle)
+				*buttons |= IN_MOVERIGHT;
+			if (b.cRev)
+				*buttons |= IN_BACK;
+			else if (speed < b.cPace)
+				*buttons |= IN_FORWARD;
+			else if (speed > b.cPace + b.cMargin)
+				*buttons |= IN_BACK;
+			return true;
+		}
+		b.cacheOk = false;
+		b.cmdFullAt = now;
 		float look = 140.0f + Q_fabs(speed) * 0.4f;
 		Vector2D target = b.route[b.routeAt].Make2D();
 		float left = look - (target - o).Length();
@@ -4262,6 +4331,13 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			target = b.route[i + 1].Make2D();
 			left -= len;
 		}
+		// (2.0.1: a racer on the racing line steers for a point ahead on it, at the speed it allows - the nav's way still
+		// there for its jumps, for getting back to the line, and for going nowhere)
+		Vector2D lineAim;
+		float linePace = 0.0f, lineLook = 0.0f;
+		bool lineOn = b.driveStay && b.vmode == VM_NONE && LsRaceLineDrive(bot, v, b.skill, &lineAim, &linePace, &lineLook);
+		if (lineOn)
+			target = lineAim;
 		Vector2D nose = Nose(v);
 		// a jump ahead: the way drops far (more than a step down) within a run-up of here - a ramp's lip
 		bool jumpAhead = false, airborne = false, landingBusy = false;
@@ -4430,6 +4506,19 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		// driver late and heavy-handed)
 		float gain = 0.35f + 0.2f * b.skill;
 		int lock = int(Q_max(-8.0f, Q_min(8.0f, err * gain)));
+		// (on the line: the arc through the point ahead - its curvature 2 sin(a) / d - at this speed is a turn rate, and a
+		// notch of the wheel is 10 degrees a second of it; the wheel set to that)
+		if (lineOn && wantLen > 1.0f)
+		{
+			float a = Q_max(-90.0f, Q_min(90.0f, err)) * float(M_PI / 180.0);
+			float kappa = 2.0f * sinf(a) / Q_max(40.0f, lineLook);
+			float rate = Q_max(Q_fabs(speed), 80.0f) * kappa * float(180.0 / M_PI);
+			float notches = rate / 10.0f;
+			// (way off its heading - backing out, a spin: full lock toward it)
+			if (Q_fabs(err) > 90.0f)
+				notches = err > 0.0f ? 8.0f : -8.0f;
+			lock = int(Q_max(-8.0f, Q_min(8.0f, notches + (notches > 0.0f ? 0.5f : -0.5f))));
+		}
 		// (just down off a jump: no backing up into where the next one lands - forward out of it)
 		if (now - b.landedAt < 2.5f && !LsRaceOff(1024))
 			b.reverseUntil = 0.0f;
@@ -4494,8 +4583,12 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			b.progressAt = v->pev->origin;
 			b.progressCheck = now + 1.5f;
 			b.nearSince = now;
+			b.cAir = true;
+			b.cRev = false;
+			b.cacheOk = fresh;
 			return true;
 		}
+		b.cAir = false;
 		// gas: flat out on the straights, eased into a bend (a good driver later and less)
 		float top = Q_max(100.0f, v->m_speed) * (0.78f + 0.22f * b.skill);
 		float bend = Q_fabs(err);
@@ -4526,6 +4619,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				pace = Q_min(pace, top * Q_max(0.35f, 1.0f - errFar / (140.0f + 70.0f * b.skill)));
 			}
 		}
+		// (on the line: its speed - each bend ahead's safe speed for this vehicle less the braking to it)
+		if (lineOn)
+			pace = Q_min(top / (0.78f + 0.22f * b.skill) * 0.98f, linePace);
 		// (a drop ahead on the way - a kart jump: he_kart-race's ramp lip over the pool, the way on far below and
 		// round a bend once down: lined up and on the gas off the lip, never braked for the bend beyond it. A
 		// worse driver lifts a little - and lands shorter, in the pool all the same)
@@ -4585,15 +4681,24 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					break;
 				}
 			}
+		b.cLock = lock;
 		if (reversing)
 		{
 			*buttons |= IN_BACK;
+			b.cRev = true;
+			b.cacheOk = fresh;
 			return true;
 		}
+		// (on the line the brake holds the speed to it: a kart brakes 6 a command, coasts 2)
+		float margin = teamPace < 1.0e8f ? 30.0f : (lineOn ? 12.0f : 120.0f);
 		if (speed < pace)
 			*buttons |= IN_FORWARD;
-		else if (speed > pace + (teamPace < 1.0e8f ? 30.0f : 120.0f))
+		else if (speed > pace + margin)
 			*buttons |= IN_BACK;
+		b.cRev = false;
+		b.cPace = pace;
+		b.cMargin = margin;
+		b.cacheOk = fresh;
 		// going nowhere on the gas (against a wall, a corner): back out a moment, turning toward the way on
 		// (not while it's stopped on purpose - for its own people, for a rider getting on)
 		// (queued behind a stopped kart with no room round it - 16 karts out of one start room: a wait, a few seconds, not a
@@ -4612,6 +4717,30 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			b.progressCheck = now + 1.5f;
 			b.nearSince = now;
 		}
+		// (2.0.1: nose against something on the gas and not moving: backed off now, not after a second and a half of it -
+		// the wheel toward the way on, as backing turns the nose the same way)
+		if (fresh && !queued && teamPace >= 60.0f && !riderComing && (*buttons & IN_FORWARD) && Q_fabs(speed) < 25.0f && now > b.reverseUntil + 0.5f)
+		{
+			TraceResult tr;
+			Vector mid = v->pev->origin + Vector(0, 0, 24.0f), fwd(nose.x, nose.y, 0.0f);
+			UTIL_TraceLine(mid, mid + fwd * (v->m_length * 0.5f + 28.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+			if (tr.flFraction < 1.0f)
+			{
+				if (b.pinnedSince < 0.0f)
+					b.pinnedSince = now;
+				else if (now - b.pinnedSince > 0.35f)
+				{
+					b.pinnedSince = -1.0f;
+					b.reverseUntil = now + RANDOM_FLOAT(0.5f, 0.8f);
+					b.reverseSteer = err;
+					s_count.reversals++;
+				}
+			}
+			else
+				b.pinnedSince = -1.0f;
+		}
+		else
+			b.pinnedSince = -1.0f;
 		if (b.stuckTimes > 0)
 			b.stuckRoam = Q_max(b.stuckRoam, (v->pev->origin - b.stuckAt).Make2D().Length());
 		if (now >= b.progressCheck)
@@ -5189,8 +5318,8 @@ void LsRideCommand()
 	}
 	if (FStrEq(what, "stats"))
 	{
-		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d, slid into the seat %d\n", s_count.getIns,
-			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown, s_count.slides);
+		CONSOLE_ECHO("ls_ride drive: in %d, drives %d, arrivals %d, out %d, reversals %d, wedged and left %d, thrown out %d, failed %d, driven %.0f u; jumps %d, landed at the wheel %d, thrown off in the air %d, slid into the seat %d, hits %d\n", s_count.getIns,
+			s_count.drives, s_count.arrivals, s_count.getOuts, s_count.reversals, s_count.abandoned, s_count.thrownOff, s_count.driveFails, s_count.driven, s_count.jumps, s_count.jumpLands, s_count.jumpThrown, s_count.slides, s_count.hits);
 		CONSOLE_ECHO("ls_ride stats: boardings %d, rides done %d (right stop %d, wrong %d), falls %d, give-ups %d, joyrides %d, waits %d, departures with riders %d\n",
 			s_count.boardings, s_count.rides, s_count.rightStop, s_count.wrongStop, s_count.falls, s_count.giveUps, s_count.joyrides, s_count.waits, s_count.starts);
 		CONSOLE_ECHO("ls_ride fights: out to fight %d (close %d, stuck %d, falling apart %d), back in %d, rams %d (hurt them %d, called off %d), drove off %d, chases %d, escapes %d, wrecked under them %d; in a fight at the wheel %.0f s (trigger down %.0f s)\n",

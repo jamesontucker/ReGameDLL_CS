@@ -126,7 +126,7 @@ extern cvar_t cv_bot_ls_ze_wallboost;
 extern cvar_t cv_bot_ls_ze_boostq;
 extern cvar_t cv_bot_ls_swim;
 extern cvar_t cv_bot_ls_ze_off;
-extern cvar_t cv_bot_ls_race_off;
+extern cvar_t cv_bot_ls_race_off, cv_bot_ls_race_ab, cv_bot_ls_race_learn;
 extern cvar_t cv_bot_ls_ze_steps;
 extern cvar_t cv_bot_ls_ze_end_step;
 extern cvar_t cv_bot_ls_ze_ride_alone;
@@ -274,6 +274,8 @@ void Bot_LsRegisterCVars()
 	CVAR_REGISTER(&cv_bot_ls_swim);
 	CVAR_REGISTER(&cv_bot_ls_ze_off);
 	CVAR_REGISTER(&cv_bot_ls_race_off);
+	CVAR_REGISTER(&cv_bot_ls_race_ab);	// (cs_bot_ls_race.cpp: tests - the 2.0.1 driver for one team only)
+	CVAR_REGISTER(&cv_bot_ls_race_learn);	// (cs_bot_ls_race.cpp: each map's braking points and corner speeds, learned)
 	CVAR_REGISTER(&cv_bot_ls_ze_steps);
 	CVAR_REGISTER(&cv_bot_ls_ze_end_step);
 	CVAR_REGISTER(&cv_bot_ls_ze_ride_alone);

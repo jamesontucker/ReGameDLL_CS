@@ -2235,6 +2235,9 @@ public:
 	void LsRidePostUpdate();						// after the state machine: nothing pulls it off the ride
 	// Loner-Strike racing (cs_bot_ls_race.cpp, ls_mode race): to the next checkpoint, driving or on foot
 	bool LsRaceTick();
+	void LsRaceFight();
+	bool LsRacerThrowTick();						// 2.0.1: a racer's grenade on its way out (Racing, Death Race)
+	bool LsRacerThrowStart(int nade, CBasePlayer *target, float within);							// 2.0.1: a racer's fights while it races (gm_race_pvp 1): grenades where a rival will be, a gun in reach
 
 public:
 	// Loner-Strike SoccerJam (cs_bot_ls_soccer.cpp, bot_ls_soccer): roles, the ball, kicks, passes, the
@@ -2726,6 +2729,11 @@ bool LsDriving(CCSBot *me);
 bool LsRaceOn();
 bool LsRaceLetsBe();
 bool LsRaceOff(int bit);	// bot_ls_race_off: a race fix turned off (A/B tests)
+bool LsRaceNew(CBasePlayer *p);	// 2.0.1's driver for this racer (bot_ls_race_ab: head-to-head tests)
+bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *aim, float *allow, float *look);	// the racing line at the wheel
+void LsRaceLineEvent(CBasePlayer *bot, int what);	// hit something (1), off the course (2): learned from
+bool LsRaceFightOwns(CCSBot *me);	// a racer fighting as it races (no stock attack)
+bool LsRacerLetGo(CCSBot *me, bool *hold);	// a racer's grenade: let go now (*hold: not yet)
 void LsRaceCommand();
 bool LsSightReady();
 bool LsSees(const CNavArea *a, const CNavArea *b);	// someone in one area could see into the other

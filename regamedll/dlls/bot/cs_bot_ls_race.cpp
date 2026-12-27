@@ -52,6 +52,22 @@ struct RaceBot
 	float shootUntil = 0.0f;
 	float lostSince = -1.0f;	// below the course with no way back up (a pit) since then
 	float lostFor = 6.0f;		// ...how long till it gives up and starts again (a racer's "kill")
+	// (2.0.1: the racing line - which of the lines it drives, where it is on it)
+	int tier = -1;
+	int lineAt = -1;
+	float lineSeenAt = -10.0f;	// last on the line (the drive asked it)
+	float lineLimLo = -1.0f, lineLimHi = -1.0f;	// (this learning window: where the line's speed held it back, by distance along)
+	float lineWinAt = 0.0f;		// (the window's start)
+	float lineEventAt = -10.0f;	// last hit something or went off
+	// (what happened: the round's stats line)
+	bool raced = false;
+	int colls = 0, offs = 0, deaths = 0;
+	float lapStart = -1.0f, bestLap = 0.0f, finishAt = 0.0f;
+	int place = 0;
+	int nades = 0, shots = 0;
+	int lastFrags = 0;
+	bool pitKilled = false;
+	float byPlayerAt = -10.0f;	// last hurt by someone
 };
 static RaceBot s_rb[MAX_CLIENTS + 1];
 static int s_finished = 0;
@@ -83,6 +99,8 @@ bool LsRaceOff(int bit)
 // it on again on a race map. Its "ls_mode race off" from plugin_end is queued, and the queue runs while
 // the next map loads (InstallGameRules' exec game.cfg), when the brain takes no commands: the race stayed
 // on into the next mode's map, and Classic's bots raced instead of fighting (1.2, after Racing)
+static void LsRaceLineReset();
+
 void LsRaceMapStart()
 {
 	s_raceOn = false;
@@ -98,6 +116,7 @@ void LsRaceMapStart()
 	s_pitKills = 0;
 	for (int i = 0; i <= MAX_CLIENTS; i++)
 		s_rb[i] = RaceBot();
+	LsRaceLineReset();
 }
 
 bool LsRaceOn()
@@ -181,6 +200,8 @@ static void Dijkstra(const std::vector<CNavArea *> &areas, int from, const std::
 		}
 	}
 }
+
+static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<int> &way);
 
 static void RaceRead()
 {
@@ -356,9 +377,19 @@ static void RaceRead()
 		}
 	}
 	RaceWrite();
+	LineBuild(areas, way);
 	CONSOLE_ECHO("ls_mode race: %s course, %.0f units, %d checkpoints, the finish %s%s\n", s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), s_finishWhy,
 		s_vehicles ? ", in vehicles" : ", on foot");
 }
+
+static void RaceStatsLog();
+static void LearnSave();
+static void LineLearnTick(CCSBot *me, RaceBot &r);
+bool LsRaceFightOwns(CCSBot *me);
+bool LsRaceNew(CBasePlayer *p);
+void LsRaceLineEvent(CBasePlayer *bot, int what);
+struct RFight;
+static void RFightReset(int i);
 
 static void RaceUpkeep()
 {
@@ -370,10 +401,16 @@ static void RaceUpkeep()
 	}
 	if (roundAt != s_raceRoundAt)
 	{
+		// (the round that ended: its results in the log, what was learned kept)
+		RaceStatsLog();
+		LearnSave();
 		s_raceRoundAt = roundAt;
 		s_finished = 0;
 		for (int i = 0; i <= MAX_CLIENTS; i++)
+		{
 			s_rb[i] = RaceBot();
+			RFightReset(i);
+		}
 	}
 }
 
@@ -397,14 +434,31 @@ bool CCSBot::LsRaceTick()
 	RaceBot &r = s_rb[me];
 	float now = gpGlobals->time;
 	float skill = GetProfile() ? GetProfile()->GetSkill() : 0.5f;
+	r.raced = true;
 	if (r.life != m_iDeaths)
 	{
+		// (a death on the way: off the course - a fall, the lava - unless someone killed it)
+		if (r.life >= 0)
+		{
+			r.deaths++;
+			if (r.pitKilled)
+				r.pitKilled = false;
+			else if (r.byPlayerAt < r.lineSeenAt - 2.0f)
+			{
+				r.lineSeenAt = now;	// (the line where it was when it died: learned from)
+				LsRaceLineEvent(this, 2);
+			}
+		}
 		// (a new life: the race from where it is - the checkpoints it got through stand)
 		r.life = m_iDeaths;
 		r.goAt = now + RANDOM_FLOAT(0.15f, 0.4f) + (1.0f - skill) * RANDOM_FLOAT(0.2f, 1.0f);
 	}
+	if (GetAttacker() && GetTimeSinceAttacked() < 1.5f)
+		r.byPlayerAt = now;
 	if (now < r.goAt || IsOnLadder())
 		return true;
+	if (r.lapStart < 0.0f)
+		r.lapStart = now;
 	// fallen where there's no way back to the course - a pit beside he_kart-race's lower track, no nav anywhere at its
 	// level: a racer types kill and starts again from the start (the checkpoints got through stand), after a few seconds
 	// of looking for a way out. (Stuck there, they sat out the rest of the race)
@@ -426,6 +480,8 @@ bool CCSBot::LsRaceTick()
 		{
 			r.lostSince = -1.0f;
 			s_pitKills++;
+			r.offs++;
+			r.pitKilled = true;
 			if (cv_bot_ls_trace.value > 0.0f)
 				CONSOLE_ECHO("ls_mode race: %.1f %s fell where there's no way back (%.0f %.0f %.0f): kill, from the start again\n", now, STRING(pev->netname), at.x, at.y, at.z);
 			ClientKill(edict());
@@ -444,10 +500,19 @@ bool CCSBot::LsRaceTick()
 			{
 				r.lap++;
 				r.next = 0;
+				if (r.lapStart > 0.0f)
+				{
+					float lt = now - r.lapStart;
+					r.bestLap = r.bestLap > 0.0f ? Q_min(r.bestLap, lt) : lt;
+					UTIL_LogPrintf("ls_race_lap \"%s\" team %d arm %s lap %d secs %.2f colls %d offs %d\n", STRING(pev->netname), m_iTeam, LsRaceNew(this) ? "new" : "old", r.lap, lt, r.colls, r.offs);
+				}
+				r.lapStart = now;
 				if (r.lap >= RaceLaps())
 				{
 					r.done = true;
 					s_finished++;
+					r.place = s_finished;
+					r.finishAt = now;
 					if (cv_bot_ls_trace.value > 0.0f)
 						CONSOLE_ECHO("ls_mode race: %.1f %s finished, %d%s\n", now, STRING(pev->netname), s_finished, s_finished == 1 ? "st" : s_finished == 2 ? "nd" : s_finished == 3 ? "rd" : "th");
 				}
@@ -460,6 +525,10 @@ bool CCSBot::LsRaceTick()
 			LsDriveStop(this);
 		return false;	// (over the line: free to do as it likes)
 	}
+	// (2.0.1: what's learned of the line; fights on the way, with fights on)
+	LineLearnTick(this, r);
+	if (LsRaceFightOwns(this))
+		LsRaceFight();
 	if (now < r.thinkAt)
 		return true;
 	r.thinkAt = now + RANDOM_FLOAT(0.2f, 0.35f);
@@ -500,6 +569,1092 @@ bool CCSBot::LsRaceTick()
 	return true;
 }
 
+// ---- 2.0.1: the racing line, speed by the vehicle's own physics, learned per map ------------------------------------
+//
+// How a func_vehicle drives (vehicle.cpp, the same for everyone): it goes where its nose points (no slip); the wheel has
+// 8 notches each way and turns the nose 10 degrees a second a notch whatever the speed (80 at full lock), so the
+// tightest bend at speed v has a radius of v / 1.4; each command with the gas down adds a step of speed (a table by
+// speed and the map's acceleration), each with the brake down takes 1.25% of top speed off, and off both it coasts
+// down 200 a second. A notch is a press of the key at most every 0.05 s, and a wheel let go comes back a notch a
+// tenth. So a racer's game that sends a command a frame gets up to speed and brakes three times as hard as one
+// sending 30 a second - the bots' old rate (LsDriveFast: a command a frame at the wheel, as a person's game).
+//
+// The line: through the gates between the course's areas (each widened to the road's real width by traces at a
+// kart's height, a kart's half and a hand in from a wall or an open edge), pulled tight (the inside of every bend)
+// and then smoothed for the least bending (out, in to the apex, out again). The best racers drive that line; weaker
+// ones a line nearer the middle of the road. Speed: each point's safe speed is the turn rate it can hold times the
+// radius of the line there; braking comes before it from how hard the vehicle brakes, and the racer's reaction.
+// Learned per map (maps/<map>.lsrl, a factor per gate): a racer that hits something or goes off takes the bend before
+// it slower next time; one held back by the line's speed with nothing going wrong a little faster.
+
+cvar_t cv_bot_ls_race_ab = { "bot_ls_race_ab", "0", 0, 0.0f, nullptr };	// tests: 0 all racers the 2.0.1 driver, 1 T old / CT new, 2 T new / CT old, 3 all old
+cvar_t cv_bot_ls_race_learn = { "bot_ls_race_learn", "1", 0, 1.0f, nullptr };	// 1 learn each map's braking points and corner speeds (maps/<map>.lsrl), 2 learn but don't read the file, 0 neither
+
+// The 2.0.1 driver for this player (bot_ls_race_ab splits a server for head-to-head tests)
+bool LsRaceNew(CBasePlayer *p)
+{
+	int ab = int(cv_bot_ls_race_ab.value);
+	if (ab <= 0)
+		return true;
+	if (ab >= 3)
+		return false;
+	// (by team; Death Race has everyone on one team: by odd and even slots)
+	bool t = p && (LsDraceOn() ? (p->entindex() & 1) != 0 : p->m_iTeam == TERRORIST);
+	return ab == 1 ? !t : t;
+}
+
+struct RGate
+{
+	Vector c;			// the portal's middle
+	Vector2D ax;		// along the gate
+	float lo = 0.0f, hi = 0.0f;	// where the line may cross it (along ax from c)
+	float t = 0.0f;		// where it does
+	bool fixed = false;	// (a jump's lip or its landing: the line goes through that point)
+	bool air = false;	// (from here to the next gate it's in the air)
+};
+struct RPt
+{
+	Vector p;
+	float s = 0.0f;		// along the line
+	float r = 1.0e5f;	// the line's radius here
+	int g = 0;			// the gate it's after
+	bool air = false;
+	float room = 0.0f;	// (the road's width here, the gate's usable span: a narrow place - a choke - for a grenade)
+};
+static const int LINE_TIERS = 3;
+static const float s_tierW[LINE_TIERS] = { 0.5f, 0.78f, 1.0f };
+static std::vector<RGate> s_gates;
+static std::vector<RPt> s_line[LINE_TIERS];
+static float s_lineLen[LINE_TIERS];
+static bool s_lineOk = false;
+static std::vector<float> s_learn;	// per gate
+static bool s_learnDirty = false;
+static float s_lineHalf = 28.0f;
+static float s_lineTop = 0.0f, s_lineAccel = 5.0f;	// (the map's vehicles: top speed, acceleration key)
+static float s_idealLap = 0.0f;
+static unsigned int s_lineSig = 0;
+struct RHurt { Vector lo, hi; };
+static std::vector<RHurt> s_hurts;
+
+static bool InHurt(const Vector &p)
+{
+	for (const RHurt &h : s_hurts)
+		if (p.x >= h.lo.x && p.x <= h.hi.x && p.y >= h.lo.y && p.y <= h.hi.y && p.z >= h.lo.z - 40.0f && p.z <= h.hi.z + 40.0f)
+			return true;
+	return false;
+}
+
+// How far the road goes from a gate's middle one way along it, at a kart's height: to a wall, an open edge or a hurt
+static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd)
+{
+	Vector base = c + Vector(0, 0, 30.0f), dir(ax.x * sgn, ax.y * sgn, 0.0f);
+	TraceResult tr;
+	UTIL_TraceLine(base, base + dir * maxd, ignore_monsters, ignore_glass, nullptr, &tr);
+	if (tr.fStartSolid)
+		return 0.0f;
+	float free = maxd * tr.flFraction;
+	for (float r = 16.0f; r <= free; r += 16.0f)
+	{
+		Vector p = base + dir * r;
+		UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+		if (tr.flFraction >= 1.0f || tr.fStartSolid || InHurt(tr.vecEndPos))
+			return Q_max(0.0f, r - 16.0f);
+	}
+	return free;
+}
+
+static Vector GatePt(const RGate &g, float t)
+{
+	return Vector(g.c.x + g.ax.x * t, g.c.y + g.ax.y * t, g.c.z);
+}
+
+// Where the line from a to b crosses the gate's line (false: about parallel)
+static bool CrossGate(const RGate &g, const Vector2D &a, const Vector2D &b, float *t)
+{
+	Vector2D d = b - a;
+	float den = d.x * g.ax.y - d.y * g.ax.x;
+	if (Q_fabs(den) < 1.0e-3f)
+		return false;
+	Vector2D w = g.c.Make2D() - a;
+	*t = -(w.x * d.y - w.y * d.x) / den;
+	return true;
+}
+
+static void LineSample(int tier, bool loop)
+{
+	std::vector<RPt> &L = s_line[tier];
+	L.clear();
+	int n = int(s_gates.size());
+	float w = s_tierW[tier];
+	std::vector<Vector> P(n);
+	for (int i = 0; i < n; i++)
+	{
+		const RGate &g = s_gates[i];
+		float mid = 0.5f * (g.lo + g.hi);
+		P[i] = GatePt(g, g.fixed ? g.t : mid + (g.t - mid) * w);
+	}
+	int segs = loop ? n : n - 1;
+	float s = 0.0f;
+	for (int i = 0; i < segs; i++)
+	{
+		Vector a = P[i], b = P[(i + 1) % n];
+		float len = (b - a).Make2D().Length();
+		int k = Q_max(1, int(len / 32.0f));
+		for (int j = 0; j < k; j++)
+		{
+			RPt pt;
+			float u = float(j) / float(k);
+			pt.p = a + (b - a) * u;
+			pt.s = s + len * u;
+			pt.g = i;
+			pt.air = s_gates[i].air;
+			pt.room = s_gates[i].hi - s_gates[i].lo;
+			L.push_back(pt);
+		}
+		s += len;
+	}
+	if (!loop)
+	{
+		RPt pt;
+		pt.p = P[n - 1];
+		pt.s = s;
+		pt.g = n - 1;
+		L.push_back(pt);
+	}
+	s_lineLen[tier] = s;
+	// the radius at each point: the circle through the points 64 back and 64 on (the air: no bend)
+	int m = int(L.size());
+	std::vector<float> r(m, 1.0e5f);
+	for (int j = 0; j < m; j++)
+	{
+		if (L[j].air)
+			continue;
+		int ja = j - 2, jb = j + 2;
+		if (loop)
+		{
+			ja = (ja + m) % m;
+			jb = jb % m;
+		}
+		else if (ja < 0 || jb >= m)
+			continue;
+		Vector2D a = L[ja].p.Make2D(), b = L[j].p.Make2D(), c = L[jb].p.Make2D();
+		float ab = (b - a).Length(), bc = (c - b).Length(), ca = (a - c).Length();
+		float cross = Q_fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+		if (cross > 1.0e-2f)
+			r[j] = Q_min(1.0e5f, ab * bc * ca / (2.0f * cross));
+	}
+	for (int j = 0; j < m; j++)
+	{
+		float best = r[j];
+		for (int d = -1; d <= 1; d += 2)
+		{
+			int k = j + d;
+			if (loop)
+				k = (k + m) % m;
+			if (k >= 0 && k < m)
+				best = Q_min(best, r[k]);
+		}
+		L[j].r = best;
+	}
+}
+
+static float CornerRate(float skill)
+{
+	// (the turn rate it can hold through a bend: full lock is 80 degrees a second; a little in hand to correct with,
+	// more for a weaker racer)
+	return (6.6f + 1.0f * skill) * 10.0f * float(M_PI / 180.0);
+}
+
+// The vehicle's gas: how much speed a command with the gas down adds at this speed (CFuncVehicle::Use)
+static float GasStep(float speed, float top, float accel)
+{
+	static const float lim[] = { 10, 20, 30, 45, 60, 80, 100, 150, 225, 300, 400, 550, 800 };
+	static const float mul[] = { 0.0006f, 0.0007f, 0.0007f, 0.0007f, 0.0008f, 0.0008f, 0.0009f, 0.0008f, 0.0007f, 0.0006f, 0.0005f, 0.0005f, 0.0005f };
+	static const float add[] = { VEHICLE_SPEED1_ACCELERATION, VEHICLE_SPEED2_ACCELERATION, VEHICLE_SPEED3_ACCELERATION, VEHICLE_SPEED4_ACCELERATION,
+		VEHICLE_SPEED5_ACCELERATION, VEHICLE_SPEED6_ACCELERATION, VEHICLE_SPEED7_ACCELERATION, VEHICLE_SPEED8_ACCELERATION, VEHICLE_SPEED9_ACCELERATION,
+		VEHICLE_SPEED10_ACCELERATION, VEHICLE_SPEED11_ACCELERATION, VEHICLE_SPEED12_ACCELERATION, VEHICLE_SPEED13_ACCELERATION };
+	for (int i = 0; i < 13; i++)
+		if (speed < lim[i])
+			return (accel * mul[i] + add[i]) * top;
+	return 0.0f;
+}
+
+// The best lap on the best line with this vehicle, a command every 0.01 s (the yardstick the racers are measured against)
+static float IdealLap(int tier)
+{
+	const std::vector<RPt> &L = s_line[tier];
+	int m = int(L.size());
+	if (m < 4 || s_lineTop <= 0.0f)
+		return 0.0f;
+	float top = s_lineTop * 0.98f, brake = 0.0125f * s_lineTop / 0.01f, w = CornerRate(1.0f);
+	std::vector<float> cap(m);
+	for (int j = 0; j < m; j++)
+		cap[j] = L[j].air ? top : Q_min(top, w * L[j].r * (j < int(s_learn.size()) ? 1.0f : 1.0f));
+	// (twice round for a circuit: the speed carried over the line)
+	std::vector<float> v(cap);
+	for (int pass = 0; pass < 2; pass++)
+		for (int j = m - 1; j >= 0; j--)
+		{
+			int k = j + 1 < m ? j + 1 : 0;
+			float ds = (L[k].p - L[j].p).Make2D().Length();
+			v[j] = Q_min(cap[j], sqrtf(v[k] * v[k] + 2.0f * brake * ds));
+		}
+	// forward with the gas table, from a standing start
+	float speed = 0.0f, t = 0.0f;
+	for (int j = 0; j + 1 < m; j++)
+	{
+		float ds = (L[j + 1].p - L[j].p).Make2D().Length();
+		float run = 0.0f;
+		while (run < ds && t < 3600.0f)
+		{
+			float dt = 0.01f;
+			speed = Q_min(Q_min(speed + GasStep(speed, s_lineTop, s_lineAccel), v[j + 1] > speed ? 1.0e9f : speed), top);
+			speed = Q_min(speed, Q_max(v[j], v[j + 1]));
+			speed = Q_max(speed, 20.0f);
+			run += speed * dt;
+			t += dt;
+		}
+	}
+	return t;
+}
+
+static void LearnPath(char *path, int len)
+{
+	char gd[256];
+	GET_GAME_DIR(gd);
+	Q_snprintf(path, len, "%s/maps/%s.lsrl", gd, STRING(gpGlobals->mapname));
+}
+
+static void LearnSave()
+{
+	if (!s_learnDirty || !s_lineOk || cv_bot_ls_race_learn.value <= 0.0f)
+		return;
+	s_learnDirty = false;
+	char path[512];
+	LearnPath(path, sizeof(path));
+	FILE *f = fopen(path, "wt");
+	if (!f)
+		return;
+	fprintf(f, "// Loner-Strike race line (bot brain): what the racers learned of this map - signature, gates, then each gate's speed factor\n");
+	fprintf(f, "%u %d\n", s_lineSig, int(s_learn.size()));
+	for (float x : s_learn)
+		fprintf(f, "%.3f\n", x);
+	fclose(f);
+}
+
+static void LearnLoad()
+{
+	s_learn.assign(s_gates.size(), 1.0f);
+	if (cv_bot_ls_race_learn.value != 1.0f)
+		return;
+	char path[512];
+	LearnPath(path, sizeof(path));
+	FILE *f = fopen(path, "rt");
+	if (!f)
+		return;
+	char line[256];
+	unsigned int sig = 0;
+	int cnt = -1, i = 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		if (line[0] == '/' || line[0] == '\n')
+			continue;
+		if (cnt < 0)
+		{
+			if (sscanf(line, "%u %d", &sig, &cnt) != 2 || sig != s_lineSig || cnt != int(s_gates.size()))
+				break;
+			continue;
+		}
+		if (i < cnt)
+			s_learn[i++] = Q_max(0.5f, Q_min(1.5f, float(atof(line))));
+	}
+	fclose(f);
+	if (cnt == int(s_gates.size()))
+		CONSOLE_ECHO("ls_mode race: the line's learned speeds read (%d gates)\n", cnt);
+}
+
+static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<int> &way)
+{
+	s_gates.clear();
+	for (int t = 0; t < LINE_TIERS; t++)
+	{
+		s_line[t].clear();
+		s_lineLen[t] = 0.0f;
+	}
+	s_lineOk = false;
+	s_idealLap = 0.0f;
+	if (!s_vehicles || way.size() < 6)
+		return;
+	// the map's vehicles: the widest, the top speed and acceleration of the commonest
+	float width = 48.0f;
+	CBaseEntity *pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "func_vehicle")) != nullptr)
+	{
+		CFuncVehicle *v = static_cast<CFuncVehicle *>(pEnt);
+		width = Q_max(width, float(v->m_width));
+		s_lineTop = v->m_speed;
+		s_lineAccel = float(v->m_acceleration);
+	}
+	s_lineHalf = width * 0.5f;
+	float margin = s_lineHalf + 14.0f;
+	s_hurts.clear();
+	pEnt = nullptr;
+	while ((pEnt = UTIL_FindEntityByClassname(pEnt, "trigger_hurt")) != nullptr)
+		if (pEnt->pev->dmg > 20.0f)
+			s_hurts.push_back({ pEnt->pev->absmin, pEnt->pev->absmax });
+	// the gates
+	bool loop = s_loop;
+	size_t last = way.size();
+	if (loop && way.front() == way.back())
+		last--;	// (a circuit's way ends where it began)
+	for (size_t k = 1; k <= last; k++)
+	{
+		if (!loop && k == last)
+			break;
+		CNavArea *a = areas[way[k - 1]], *b = areas[way[k % way.size()]];
+		RGate g;
+		int dir = -1;
+		for (int d = 0; d < NUM_DIRECTIONS && dir < 0; d++)
+			if (a->IsConnected(b, NavDirType(d)))
+				dir = d;
+		Vector lip, land;
+		a->GetClosestPointOnArea(b->GetCenter(), &lip);
+		b->GetClosestPointOnArea(&lip, &land);
+		bool drop = lip.z - land.z > 150.0f && (lip - land).Make2D().IsLengthLessThan(64.0f);
+		if (dir < 0 || drop)
+		{
+			// (a jump: off the lip, down on the landing - both fixed)
+			RGate g1;
+			g1.c = lip;
+			g1.ax = Vector2D(1, 0);
+			g1.fixed = true;
+			g1.air = true;
+			s_gates.push_back(g1);
+			RGate g2;
+			g2.c = land;
+			g2.ax = Vector2D(1, 0);
+			g2.fixed = true;
+			s_gates.push_back(g2);
+			continue;
+		}
+		float hw = 0.0f;
+		Vector c;
+		a->ComputePortal(b, NavDirType(dir), &c, &hw);
+		c.z = 0.5f * (a->GetZ(&c) + b->GetZ(&c));
+		g.c = c;
+		g.ax = (dir == NORTH || dir == SOUTH) ? Vector2D(1, 0) : Vector2D(0, 1);
+		float l = RoadTo(c, g.ax, -1.0f, hw + 256.0f), r = RoadTo(c, g.ax, 1.0f, hw + 256.0f);
+		g.lo = -l + margin;
+		g.hi = r - margin;
+		if (g.lo > g.hi)
+			g.lo = g.hi = 0.5f * (g.lo + g.hi);
+		g.t = Q_max(g.lo, Q_min(g.hi, 0.0f));
+		s_gates.push_back(g);
+	}
+	int n = int(s_gates.size());
+	if (n < 6)
+	{
+		s_gates.clear();
+		return;
+	}
+	auto idx = [&](int i) -> int { return loop ? (i % n + n) % n : Q_max(0, Q_min(n - 1, i)); };
+	auto P = [&](int i) -> Vector2D { const RGate &g = s_gates[idx(i)]; return (g.c.Make2D() + g.ax * g.t); };
+	for (int round = 0; round < 3; round++)
+	{
+		// pulled tight: each gate where the line between its neighbours crosses it
+		for (int it = 0; it < 80; it++)
+			for (int i = 0; i < n; i++)
+			{
+				RGate &g = s_gates[i];
+				if (g.fixed || (!loop && (i == 0 || i == n - 1)))
+					continue;
+				float t;
+				if (CrossGate(g, P(i - 1), P(i + 1), &t))
+					g.t = Q_max(g.lo, Q_min(g.hi, t));
+			}
+		// then the least bending: each gate toward the cubic through its two neighbours each side (by distance along)
+		for (int it = 0; it < 160; it++)
+			for (int i = 0; i < n; i++)
+			{
+				RGate &g = s_gates[i];
+				if (g.fixed || (!loop && (i < 2 || i > n - 3)))
+					continue;
+				Vector2D p[5];
+				for (int k = -2; k <= 2; k++)
+					p[k + 2] = P(i + k);
+				float s0 = -(p[1] - p[0]).Length() - (p[2] - p[1]).Length(), s1 = -(p[2] - p[1]).Length();
+				float s3 = (p[3] - p[2]).Length(), s4 = s3 + (p[4] - p[3]).Length();
+				Vector2D want;
+				if (s1 - s0 < 4.0f || -s1 < 4.0f || s3 < 4.0f || s4 - s3 < 4.0f)
+					want = (p[1] + p[3]) * 0.5f;
+				else
+				{
+					// (Lagrange at 0 through s0, s1, s3, s4)
+					float l0 = (s1 * s3 * s4) / ((s0 - s1) * (s0 - s3) * (s0 - s4));
+					float l1 = (s0 * s3 * s4) / ((s1 - s0) * (s1 - s3) * (s1 - s4));
+					float l3 = (s0 * s1 * s4) / ((s3 - s0) * (s3 - s1) * (s3 - s4));
+					float l4 = (s0 * s1 * s3) / ((s4 - s0) * (s4 - s1) * (s4 - s3));
+					l0 = -l0; l1 = -l1; l3 = -l3; l4 = -l4;	// (the products above have one sign too many: (0 - sk))
+					want = p[0] * l0 + p[1] * l1 + p[3] * l3 + p[4] * l4;
+				}
+				float t = DotProduct(want - g.c.Make2D(), g.ax);
+				g.t = Q_max(g.lo, Q_min(g.hi, g.t + 0.4f * (t - g.t)));
+			}
+		// nothing in the way of the line at a kart's width: where there is, those gates nearer their portal's middle, again
+		bool clear = true;
+		for (int i = 0; i < (loop ? n : n - 1); i++)
+		{
+			if (s_gates[i].air)
+				continue;
+			const RGate &ga = s_gates[i], &gb = s_gates[idx(i + 1)];
+			Vector a = GatePt(ga, ga.t) + Vector(0, 0, 30.0f), b = GatePt(gb, gb.t) + Vector(0, 0, 30.0f);
+			Vector2D d = (b - a).Make2D();
+			if (d.IsLengthLessThan(1.0f))
+				continue;
+			d = d.Normalize();
+			Vector side(-d.y * s_lineHalf, d.x * s_lineHalf, 0.0f);
+			bool hit = false;
+			for (int sg = -1; sg <= 1 && !hit; sg++)
+			{
+				TraceResult tr;
+				UTIL_TraceLine(a + side * float(sg), b + side * float(sg), ignore_monsters, ignore_glass, nullptr, &tr);
+				hit = tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecPlaneNormal.z < 0.7f;
+			}
+			if (hit)
+			{
+				clear = false;
+				for (int k = 0; k <= 1; k++)
+				{
+					RGate &g = s_gates[idx(i + k)];
+					if (g.fixed)
+						continue;
+					float mid = 0.5f * (g.lo + g.hi);
+					g.lo = mid + (g.lo - mid) * 0.6f;
+					g.hi = mid + (g.hi - mid) * 0.6f;
+					g.t = Q_max(g.lo, Q_min(g.hi, g.t));
+				}
+			}
+		}
+		if (clear)
+			break;
+	}
+	// the signature: the gates (a nav or a map that changed gets a new one)
+	unsigned int sig = 2166136261u;
+	for (const RGate &g : s_gates)
+	{
+		int v[3] = { int(g.c.x), int(g.c.y), int(g.c.z) };
+		for (int k = 0; k < 3; k++)
+			sig = (sig ^ unsigned(v[k])) * 16777619u;
+	}
+	s_lineSig = sig;
+	for (int t = 0; t < LINE_TIERS; t++)
+		LineSample(t, loop);
+	LearnLoad();
+	s_lineOk = s_line[LINE_TIERS - 1].size() > 8;
+	s_idealLap = s_lineOk ? IdealLap(LINE_TIERS - 1) : 0.0f;
+	float minR = 1.0e9f;
+	for (const RPt &pt : s_line[LINE_TIERS - 1])
+		minR = Q_min(minR, pt.r);
+	CONSOLE_ECHO("ls_mode race: the line: %d gates, %.0f units (%.0f / %.0f / %.0f by tier), tightest radius %.0f, vehicles top %.0f accel %.0f, ideal lap %.1f s\n", n,
+		s_lineLen[LINE_TIERS - 1], s_lineLen[0], s_lineLen[1], s_lineLen[2], minR, s_lineTop, s_lineAccel, s_idealLap);
+}
+
+// Where it is on its line (nearest point near where it last was; anywhere if that's far): -1 off it
+static int LineFind(RaceBot &r, const Vector &at, float *off)
+{
+	const std::vector<RPt> &L = s_line[r.tier];
+	int m = int(L.size());
+	int best = -1;
+	float bestD = 1.0e18f;
+	auto look = [&](int j) {
+		const RPt &pt = L[j];
+		if (Q_fabs(pt.p.z - at.z) > 220.0f)
+			return;
+		float d = (pt.p - at).Make2D().LengthSquared();
+		if (d < bestD)
+		{
+			bestD = d;
+			best = j;
+		}
+	};
+	if (r.lineAt >= 0 && r.lineAt < m)
+		for (int k = -10; k <= 60; k++)
+		{
+			int j = r.lineAt + k;
+			if (s_loop)
+				j = (j + m) % m;
+			if (j >= 0 && j < m)
+				look(j);
+		}
+	if (best < 0 || bestD > 260.0f * 260.0f)
+	{
+		best = -1;
+		bestD = 1.0e18f;
+		for (int j = 0; j < m; j++)
+			look(j);
+	}
+	*off = best >= 0 ? sqrtf(bestD) : 1.0e9f;
+	return best;
+}
+
+static int LineNext(int j, int m)
+{
+	return s_loop ? (j + 1) % m : Q_min(m - 1, j + 1);
+}
+
+// The line's say at the wheel (cs_bot_ls_ride.cpp, LsRideDrive): where to steer (a point ahead on it) and the speed it
+// allows here. False: not racing on a line (off it by a way: back to it by the nav's way)
+bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *aim, float *allow, float *look)
+{
+	if (!LsRaceOn() || !s_lineOk || !LsRaceNew(bot))
+		return false;
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS)
+		return false;
+	RaceBot &r = s_rb[me];
+	if (r.done)
+		return false;
+	if (r.tier < 0)
+		r.tier = skill < 0.45f ? 0 : skill < 0.8f ? 1 : 2;
+	const std::vector<RPt> &L = s_line[r.tier];
+	int m = int(L.size());
+	float off;
+	Vector at = v->pev->origin;
+	int j = LineFind(r, at, &off);
+	if (j < 0 || off > 240.0f)
+		return false;
+	r.lineAt = j;
+	r.lineSeenAt = gpGlobals->time;
+	float speed = Q_max(0.0f, float(v->pev->speed));
+	// the point ahead it steers for: far enough for the wheel's lag, nearer when it's off the line (back onto it)
+	float ld = Q_max(100.0f, Q_min(330.0f, 80.0f + 0.42f * speed)) * (off > 80.0f ? 0.75f : 1.0f);
+	float run = 0.0f;
+	int k = j;
+	for (int guard = 0; guard < m && run < ld; guard++)
+	{
+		int nk = LineNext(k, m);
+		if (nk == k)
+			break;
+		run += (L[nk].p - L[k].p).Make2D().Length();
+		k = nk;
+	}
+	*aim = L[k].p.Make2D();
+	*look = Q_max(run, 40.0f);
+	// the speed it allows: each bend ahead's safe speed, less what it can brake by then (and its reaction)
+	float top = Q_max(100.0f, float(v->m_speed)) * 0.98f;
+	float cmd = Q_max(0.0095f, float(gpGlobals->frametime));
+	float brake = 0.0125f * float(v->m_speed) / Q_max(cmd, LsRaceNew(bot) ? 0.0095f : 1.0f / 30.0f) * (0.55f + 0.35f * skill);
+	float w = CornerRate(skill) * (0.85f + 0.15f * skill);
+	float react = speed * (0.06f + 0.14f * (1.0f - skill));
+	float horizon = speed * speed / (2.0f * brake) + react + 160.0f;
+	float best = top, dist = 0.0f;
+	int q = j;
+	for (int guard = 0; guard < m && dist < horizon; guard++)
+	{
+		const RPt &pt = L[q];
+		if (!pt.air)
+		{
+			float f = pt.g < int(s_learn.size()) ? s_learn[pt.g] : 1.0f;
+			float cap = Q_min(top, w * pt.r * f);
+			float d = Q_max(0.0f, dist - react);
+			best = Q_min(best, sqrtf(cap * cap + 2.0f * brake * d));
+		}
+		int nq = LineNext(q, m);
+		if (nq == q)
+			break;
+		dist += (L[nq].p - L[q].p).Make2D().Length();
+		q = nq;
+	}
+	*allow = Q_max(90.0f, best);
+	// (the learning window: where the line's speed held it back)
+	if (best < top * 0.97f && speed > best * 0.93f)
+	{
+		float s = L[j].s;
+		if (r.lineLimLo < 0.0f)
+			r.lineLimLo = s;
+		r.lineLimHi = s;
+	}
+	return true;
+}
+
+// Something went wrong at the wheel on the line: 1 hit something hard, 2 off the course (a fall, a pit)
+void LsRaceLineEvent(CBasePlayer *bot, int what)
+{
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS || !LsRaceOn())
+		return;
+	RaceBot &r = s_rb[me];
+	if (what == 1)
+		r.colls++;
+	else
+		r.offs++;
+	float now = gpGlobals->time;
+	r.lineEventAt = now;
+	r.lineLimLo = r.lineLimHi = -1.0f;
+	r.lineWinAt = now;
+	// (learned only from the new driver on the line, a moment ago)
+	if (!s_lineOk || cv_bot_ls_race_learn.value <= 0.0f || !LsRaceNew(bot) || r.tier < 0 || now - r.lineSeenAt > 1.0f || r.lineAt < 0)
+		return;
+	const std::vector<RPt> &L = s_line[r.tier];
+	int m = int(L.size());
+	if (r.lineAt >= m)
+		return;
+	// the bend before it: from about where it braked (a kart's braking from top speed) to here, a little slower
+	float back = s_lineTop * s_lineTop / (2.0f * 0.0125f * s_lineTop / 0.01f * 0.7f) + 120.0f;
+	float dist = 0.0f;
+	int j = r.lineAt, lastG = -1;
+	for (int guard = 0; guard < m && dist < back; guard++)
+	{
+		int g = L[j].g;
+		if (g != lastG && g < int(s_learn.size()))
+		{
+			s_learn[g] = Q_max(0.55f, s_learn[g] * (what == 1 ? 0.95f : 0.92f));
+			lastG = g;
+			s_learnDirty = true;
+		}
+		int pj = s_loop ? (j - 1 + m) % m : Q_max(0, j - 1);
+		if (pj == j)
+			break;
+		dist += (L[j].p - L[pj].p).Make2D().Length();
+		j = pj;
+	}
+}
+
+// Each think: a clean stretch where the line held it back is taken a little faster next time
+static void LineLearnTick(CCSBot *me, RaceBot &r)
+{
+	float now = gpGlobals->time;
+	if (now - r.lineWinAt < 1.5f)
+		return;
+	float lo = r.lineLimLo, hi = r.lineLimHi;
+	r.lineWinAt = now;
+	r.lineLimLo = r.lineLimHi = -1.0f;
+	if (!s_lineOk || cv_bot_ls_race_learn.value <= 0.0f || !LsRaceNew(me) || r.tier < 0 || lo < 0.0f || now - r.lineEventAt < 2.5f || now - r.lineSeenAt > 0.5f)
+		return;
+	const std::vector<RPt> &L = s_line[r.tier];
+	int lastG = -1;
+	for (const RPt &pt : L)
+	{
+		bool in = hi >= lo ? (pt.s >= lo && pt.s <= hi) : (pt.s >= lo || pt.s <= hi);
+		if (!in || pt.g == lastG || pt.g >= int(s_learn.size()))
+			continue;
+		lastG = pt.g;
+		s_learn[pt.g] = Q_min(1.45f, s_learn[pt.g] * 1.015f);
+		s_learnDirty = true;
+	}
+}
+
+// ---- fights while racing (gm_race_pvp 1; Death Race's crate grenades through the same throw) ------------------------
+//
+// A racer doesn't stop to fight: it keeps on its line and uses what it has when it's worth it - a grenade where a rival
+// will be when it goes off (ahead of it on the course, a narrow place better), one dropped on its own line for the one
+// right behind; a gun at a rival in reach. Never a grenade where it will be itself when it goes off; never a throw that
+// lands far from them. At the wheel the hands are free (the gas and the wheel are keys): a driver throws and shoots as
+// it drives, and a grenade leaves a driver's hand with none of the vehicle's speed (a driver's own velocity is nil,
+// PreThink) - a runner's carries its own.
+
+// Where someone will be in t seconds: along the line if they're racing on it, else along how they move (not through a wall)
+static Vector RivalAt(CBasePlayer *p, float t)
+{
+	CBaseEntity *g = p->pev->groundentity ? CBaseEntity::Instance(p->pev->groundentity) : nullptr;
+	bool driving = g && g->Classify() == CLASS_VEHICLE;
+	Vector vel = driving ? g->pev->velocity : p->pev->velocity;
+	Vector from = driving ? g->pev->origin : p->pev->origin;
+	float speed = vel.Make2D().Length();
+	int i = p->entindex();
+	if (driving && s_lineOk && i >= 1 && i <= MAX_CLIENTS)
+	{
+		// (the best line's nearest point to them, then on along it as far as they'll go)
+		const std::vector<RPt> &L = s_line[LINE_TIERS - 1];
+		int m = int(L.size()), best = -1;
+		float bestD = 250.0f * 250.0f;
+		for (int j = 0; j < m; j++)
+		{
+			float d = (L[j].p - from).Make2D().LengthSquared();
+			if (d < bestD && Q_fabs(L[j].p.z - from.z) < 200.0f)
+			{
+				bestD = d;
+				best = j;
+			}
+		}
+		if (best >= 0)
+		{
+			float go = speed * t, run = 0.0f;
+			int k = best;
+			for (int guard = 0; guard < m && run < go; guard++)
+			{
+				int nk = LineNext(k, m);
+				if (nk == k)
+					break;
+				run += (L[nk].p - L[k].p).Make2D().Length();
+				k = nk;
+			}
+			Vector at = L[k].p;
+			at.z += 4.0f;
+			return at;
+		}
+	}
+	Vector at = from + Vector(vel.x, vel.y, 0.0f) * t;
+	TraceResult tr;
+	UTIL_TraceLine(from + Vector(0, 0, 8), at + Vector(0, 0, 8), ignore_monsters, p->edict(), &tr);
+	if (tr.flFraction < 1.0f)
+		at = from + (at - from) * (0.85f * tr.flFraction);
+	UTIL_TraceLine(at + Vector(0, 0, 20.0f), at - Vector(0, 0, 200.0f), ignore_monsters, p->edict(), &tr);
+	return tr.flFraction < 1.0f ? tr.vecEndPos + Vector(0, 0, 4.0f) : from;
+}
+
+// Where it will be itself in t seconds (a driver along its vehicle's way; a runner along how it moves)
+static Vector SelfAt(CCSBot *me, float t)
+{
+	return RivalAt(me, t);
+}
+
+Vector LsNadeFlightFrom(CCSBot *me, int id, Vector pos, Vector vel, float t0);
+
+// The throw that puts the burst nearest the spot: from an eye that's moving (the release a moment off), with the
+// thrower's own velocity in the grenade. *aim: a point to look at; *err how far off the best lands
+static bool RacerPlan(CCSBot *me, int id, const Vector &spot, Vector *aim, Vector *burst, float *err)
+{
+	CBaseEntity *g = me->pev->groundentity ? CBaseEntity::Instance(me->pev->groundentity) : nullptr;
+	bool driving = (me->m_afPhysicsFlags & PFLAG_ONTRAIN) || (g && g->Classify() == CLASS_VEHICLE);
+	Vector carry = g && g->Classify() == CLASS_VEHICLE ? g->pev->velocity : Vector(0, 0, 0);
+	Vector own = driving ? Vector(0, 0, 0) : me->pev->velocity;
+	// (the release comes at the next think: on average 0.05 s from now)
+	Vector eye = me->EyePosition() + (driving ? carry : own) * 0.05f;
+	float yaw0 = float(atan2f(spot.y - eye.y, spot.x - eye.x) * (180.0f / M_PI));
+	static const float yaws[] = { 0.0f, -5.0f, 5.0f, -10.0f, 10.0f };
+	float best = 1.0e9f;
+	for (float dy : yaws)
+		for (float pitch = 20.0f; pitch >= -60.0f; pitch -= 4.0f)
+		{
+			float tp = pitch < 0.0f ? -10.0f + pitch * (80.0f / 90.0f) : -10.0f + pitch * (100.0f / 90.0f);
+			float sp = Q_min(750.0f, (90.0f - tp) * 6.0f);
+			UTIL_MakeVectors(Vector(tp, yaw0 + dy, 0.0f));
+			Vector fwd = gpGlobals->v_forward;
+			Vector end = LsNadeFlightFrom(me, id, eye + fwd * 16.0f, fwd * sp + own, 0.0f);
+			float d = (end - spot).Length();
+			if (d < best)
+			{
+				best = d;
+				*burst = end;
+				UTIL_MakeVectors(Vector(pitch, yaw0 + dy, 0.0f));
+				*aim = me->EyePosition() + gpGlobals->v_forward * 400.0f;
+			}
+		}
+	*err = best;
+	return best < 1.0e8f;
+}
+
+struct RFight
+{
+	float nextAt = 0.0f;
+	int target = 0;
+	int weapon = 0;
+	float until = 0.0f;
+	bool throwing = false;
+	float throwSince = 0.0f;
+	Vector aim, burst;
+	float err = 1.0e9f;
+	float aimErrAt = 0.0f;
+	Vector2D aimErr;
+	int nadeId = 0;
+};
+static RFight s_rf[MAX_CLIENTS + 1];
+
+static void RFightReset(int i)
+{
+	s_rf[i] = RFight();
+}
+
+static void LsRaceLineReset()
+{
+	s_gates.clear();
+	for (int t = 0; t < LINE_TIERS; t++)
+		s_line[t].clear();
+	s_lineOk = false;
+	s_learn.clear();
+	s_learnDirty = false;
+	s_idealLap = 0.0f;
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+		s_rf[i] = RFight();
+}
+
+// Racing with fights on, at its own wheel or on foot: true while this racer's fights are the racer's own (no stopping
+// to fight: the stock attack is off for it)
+bool LsRaceFightOwns(CCSBot *me)
+{
+	if (!LsRaceOn() || LsRaceLetsBe() || !LsRaceNew(me))
+		return false;
+	int i = me->entindex();
+	return i >= 1 && i <= MAX_CLIENTS && !s_rb[i].done;
+}
+
+// A grenade throw of a racer's is out: let go when the plan says (cs_bot_update.cpp's toss)
+bool LsRacerLetGo(CCSBot *me, bool *hold)
+{
+	int i = me->entindex();
+	*hold = false;
+	if (i < 1 || i > MAX_CLIENTS)
+		return false;
+	RFight &F = s_rf[i];
+	if (!F.throwing)
+		return false;
+	CBasePlayerWeapon *pNade = me->GetActiveWeapon();
+	float pin = (pNade && pNade->m_flStartThrow > 0.0f) ? gpGlobals->time - pNade->m_flStartThrow : -1.0f;
+	// (never before the pin's out: let go early, the button's down again before it leaves)
+	if (pin < 0.5f)
+	{
+		*hold = true;
+		return false;
+	}
+	float tol = 2.0f + 4.0f * (1.0f - me->LsUtility());
+	if (F.err < 150.0f + 100.0f * (1.0f - me->LsUtility()) && me->IsLookingAtPosition(&F.aim, tol))
+	{
+		F.throwing = false;
+		return true;
+	}
+	// (not good enough any more and held a while: put it off - a racer doesn't hold a grenade for ever)
+	if (gpGlobals->time - F.throwSince > 2.6f)
+	{
+		F.throwing = false;
+		return true;
+	}
+	*hold = true;
+	return false;
+}
+
+// A racer's grenade being thrown: the plan again from where it is now and where the rival will be, the look kept on it
+// (true while one is on its way out)
+bool CCSBot::LsRacerThrowTick()
+{
+	CCSBot *me = this;
+	int i = entindex();
+	if (i < 1 || i > MAX_CLIENTS)
+		return false;
+	RFight &F = s_rf[i];
+	float now = gpGlobals->time;
+	if (!F.throwing)
+		return false;
+	// (the plan again from where it is now, the look kept on it)
+	CBasePlayer *pT = F.target ? UTIL_PlayerByIndex(F.target) : nullptr;
+	if (!pT || !pT->IsAlive() || !me->IsUsingGrenade())
+	{
+		F.throwing = false;
+		m_isWaitingToTossGrenade = false;
+		me->EquipBestWeapon(MUST_EQUIP);
+		return false;
+	}
+	float t = 1.6f;
+	Vector spot = F.weapon == -1 ? F.burst : RivalAt(pT, t);
+	Vector aim, burst;
+	float err;
+	if (RacerPlan(me, F.nadeId, spot, &aim, &burst, &err) && (SelfAt(me, t) - burst).IsLengthGreaterThan(330.0f))
+	{
+		// (a weaker hand: a little off, the same way for a moment)
+		if (now >= F.aimErrAt)
+		{
+			F.aimErrAt = now + 0.6f;
+			float bad = 1.0f - me->LsUtility();
+			F.aimErr = Vector2D(RANDOM_FLOAT(-6.0f, 6.0f), RANDOM_FLOAT(-4.0f, 4.0f)) * bad;
+		}
+		Vector ang = UTIL_VecToAngles(aim - me->EyePosition());
+		ang.x = -ang.x + F.aimErr.y;
+		ang.y += F.aimErr.x;
+		UTIL_MakeVectors(ang);
+		F.aim = me->EyePosition() + gpGlobals->v_forward * 400.0f;
+		F.burst = burst;
+		F.err = err;
+	}
+	else
+		F.err = 1.0e9f;
+	me->SetLookAt("GrenadeThrow", &F.aim, PRIORITY_UNINTERRUPTABLE, 0.5f, false, 1.0f);
+	return true;
+}
+
+// A racer's grenade at a rival, started if a throw lands near enough where they'll be and not by itself (true: started)
+bool CCSBot::LsRacerThrowStart(int nade, CBasePlayer *target, float within)
+{
+	int i = entindex();
+	if (i < 1 || i > MAX_CLIENTS || !target)
+		return false;
+	RFight &F = s_rf[i];
+	if (F.throwing || m_isWaitingToTossGrenade)
+		return F.throwing;
+	Vector spot = RivalAt(target, 1.6f);
+	Vector aim, burst;
+	float err;
+	float radius = nade == WEAPON_HEGRENADE ? 330.0f : 230.0f;
+	if (!RacerPlan(this, nade, spot, &aim, &burst, &err) || err > within || (SelfAt(this, 1.6f) - burst).IsLengthLessThan(radius)
+		|| (nade == WEAPON_HEGRENADE && !LsDraceOn() && !LsHeSafe(this, burst)))
+		return false;
+	F.target = target->entindex();
+	F.weapon = nade;
+	F.nadeId = nade;
+	F.aim = aim;
+	F.burst = burst;
+	F.err = err;
+	F.throwing = true;
+	F.throwSince = gpGlobals->time;
+	F.aimErrAt = 0.0f;
+	SelectItem(nade == WEAPON_HEGRENADE ? "weapon_hegrenade" : "weapon_flashbang");
+	ThrowGrenade(&F.aim);
+	if (cv_bot_ls_trace.value > 0.0f)
+		CONSOLE_ECHO("ls_mode race: %.1f %s throws at %s, the plan %.0f off\n", gpGlobals->time, STRING(pev->netname), STRING(target->pev->netname), err);
+	return true;
+}
+
+// Each race think with fights on: what it has, at whom
+void CCSBot::LsRaceFight()
+{
+	CCSBot *me = this;
+	int i = me->entindex();
+	if (i < 1 || i > MAX_CLIENTS)
+		return;
+	RaceBot &r = s_rb[i];
+	RFight &F = s_rf[i];
+	float now = gpGlobals->time;
+	bool he = me->HasNamedPlayerItem("weapon_hegrenade"), fl = me->HasNamedPlayerItem("weapon_flashbang");
+	CBasePlayerWeapon *pAct = me->GetActiveWeapon();
+	// a throw on: the plan again from where it is now, the look kept on it
+	if (LsRacerThrowTick())
+		return;
+	int gun = 0;
+	for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT && !gun; slot++)
+		for (CBasePlayerItem *item = me->m_rgpPlayerItems[slot]; item && !gun; item = item->m_pNext)
+		{
+			CBasePlayerWeapon *w = static_cast<CBasePlayerWeapon *>(item);
+			int ammo = w->m_iPrimaryAmmoType >= 0 ? me->m_rgAmmo[w->m_iPrimaryAmmoType] : 0;
+			if (w->m_iClip > 0 || ammo > 0)
+				gun = w->m_iId;
+		}
+	if (!he && !fl && !gun)
+		return;
+	if (now < F.nextAt)
+	{
+		// (a gun fight on: the aim kept on them, a shot when it's on)
+		CBasePlayer *pT = F.target ? UTIL_PlayerByIndex(F.target) : nullptr;
+		if (F.weapon > 0 && pT && pT->IsAlive() && now < F.until && me->IsVisible(pT))
+		{
+			if (!pAct || pAct->m_iId != F.weapon)
+				return;
+			if (now >= F.aimErrAt)
+			{
+				F.aimErrAt = now + 0.3f;
+				float bad = (1.0f - me->LsSkill()) * LsVehAimMul(me);
+				F.aimErr = Vector2D(RANDOM_FLOAT(-1.0f, 1.0f), RANDOM_FLOAT(-1.0f, 1.0f)) * (6.0f + 22.0f * bad);
+			}
+			CBaseEntity *tg = pT->pev->groundentity ? CBaseEntity::Instance(pT->pev->groundentity) : nullptr;
+			Vector tv = tg && tg->Classify() == CLASS_VEHICLE ? tg->pev->velocity : pT->pev->velocity;
+			Vector at = pT->pev->origin + Vector(0, 0, 8.0f) + tv * 0.06f + Vector(F.aimErr.x, F.aimErr.y, 0.0f);
+			me->SetLookAt("Loner-Strike: race aim", &at, PRIORITY_HIGH, 0.4f, false, 2.0f);
+			float d = (at - me->EyePosition()).Length();
+			UTIL_MakeVectors(me->pev->v_angle + me->pev->punchangle);
+			Vector to = (at - me->EyePosition()).Normalize();
+			float tol = Q_max(1.2f, float(atanf(16.0f / Q_max(1.0f, d)) * (180.0f / M_PI)));
+			if (DotProduct(to, gpGlobals->v_forward) > cosf(tol * float(M_PI / 180.0)))
+			{
+				me->PrimaryAttack();
+				r.shots++;
+			}
+		}
+		return;
+	}
+	F.nextAt = now + RANDOM_FLOAT(0.25f, 0.45f);
+	F.weapon = 0;
+	F.target = 0;
+	float aggro = me->LsAggro(), skill = me->LsSkill();
+	float myS = -1.0f;
+	// (its place in the race: rivals ahead are worth more)
+	int myIdx = i;
+	auto progress = [&](int pi) -> float {
+		const RaceBot &o = s_rb[pi];
+		return float(o.lap) * 1.0e5f + float(o.next) * 1000.0f;
+	};
+	myS = progress(myIdx);
+	CBasePlayer *best = nullptr;
+	float bestScore = 1.0e9f;
+	for (int k = 1; k <= gpGlobals->maxClients; k++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(k);
+		if (!p || p == me || !p->IsAlive() || p->pev->takedamage == DAMAGE_NO || me->BotRelationship(p) == CCSBot::BOT_TEAMMATE)
+			continue;
+		float d = (p->pev->origin - me->pev->origin).Length();
+		if (d > 1500.0f || !me->IsVisible(p))
+			continue;
+		bool ahead = progress(k) > myS;
+		float score = d * (ahead ? 0.6f : 1.0f);
+		if (score < bestScore)
+		{
+			bestScore = score;
+			best = p;
+		}
+	}
+	if (!best)
+		return;
+	float d = (best->pev->origin - me->pev->origin).Length();
+	// (a grenade: at a rival where it'll be when it goes off - the throw has to land near, and not by itself)
+	int nade = he ? WEAPON_HEGRENADE : fl ? WEAPON_FLASHBANG : 0;
+	if (nade && d > 200.0f && d < 1400.0f && RANDOM_FLOAT(0.0f, 1.0f) < 0.35f + 0.5f * aggro + 0.3f * skill)
+	{
+		if (LsRacerThrowStart(nade, best, (nade == WEAPON_HEGRENADE ? 330.0f : 230.0f) * (0.45f + 0.25f * (1.0f - skill))))
+		{
+			r.nades++;
+			LsWhy("race: a grenade where a rival will be");
+			return;
+		}
+	}
+	// (a gun: a rival in reach, while it's in sight)
+	if (gun && d < 900.0f)
+	{
+		F.target = best->entindex();
+		F.weapon = gun;
+		F.until = now + RANDOM_FLOAT(1.0f, 2.0f) + skill;
+		F.nextAt = F.until;
+		if (!pAct || pAct->m_iId != gun)
+		{
+			for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
+				for (CBasePlayerItem *item = me->m_rgpPlayerItems[slot]; item; item = item->m_pNext)
+					if (item->m_iId == gun)
+						me->SelectItem(STRING(item->pev->classname));
+		}
+		me->LsWhy("race: shoots a rival");
+	}
+}
+
+// Race status: the line and the learning
+static void LineStatus()
+{
+	if (!s_lineOk)
+	{
+		CONSOLE_ECHO("  the line: none (%s)\n", s_vehicles ? "too short a way" : "on foot");
+		return;
+	}
+	float lo = 9.0f, hi = 0.0f, sum = 0.0f;
+	for (float f : s_learn)
+	{
+		lo = Q_min(lo, f);
+		hi = Q_max(hi, f);
+		sum += f;
+	}
+	CONSOLE_ECHO("  the line: %d gates, %.0f units, ideal lap %.1f s; learned speed %.2f-%.2f (mean %.3f)\n", int(s_gates.size()), s_lineLen[LINE_TIERS - 1], s_idealLap,
+		lo, hi, s_learn.empty() ? 1.0f : sum / float(s_learn.size()));
+}
+
+// The round's results, a line a racer in the log (tests: who was on which driver - bot_ls_race_ab)
+static void RaceStatsLog()
+{
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		CBasePlayer *p = UTIL_PlayerByIndex(i);
+		RaceBot &r = s_rb[i];
+		if (!p || !r.raced)
+			continue;
+		UTIL_LogPrintf("ls_race_stat \"%s\" bot %d team %d arm %s laps %d next %d done %d place %d time %.1f best_lap %.1f colls %d offs %d deaths %d nades %d shots %d ideal %.1f\n",
+			STRING(p->pev->netname), p->IsBot() ? 1 : 0, p->m_iTeam, LsRaceNew(p) ? "new" : "old", r.lap, r.next, r.done ? 1 : 0, r.place, r.done ? r.finishAt - s_raceRoundAt : 0.0f,
+			r.bestLap, r.colls, r.offs, r.deaths, r.nades, r.shots, s_idealLap);
+	}
+}
+
 void LsRaceCommand()
 {
 	const char *what = CMD_ARGV(2);
@@ -517,25 +1672,34 @@ void LsRaceCommand()
 	}
 	if (FStrEq(what, "off"))
 	{
+		LearnSave();
 		s_raceOn = false;
 		s_raceRead = false;
 		s_cps.clear();
+		return;
+	}
+	if (FStrEq(what, "save"))
+	{
+		s_learnDirty = true;
+		LearnSave();
 		return;
 	}
 	if (FStrEq(what, "status"))
 	{
 		CONSOLE_ECHO("ls_mode race: %s, %s course, %.0f units, %d checkpoints, %d laps, the finish %s, %d finished this round, %d started again from a pit (map)\n", s_raceOn ? "on" : "off",
 			s_loop ? "a circuit" : "a one-way", s_courseLen, int(s_cps.size()), RaceLaps(), s_finishWhy, s_finished, s_pitKills);
+		LineStatus();
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
 			if (!p || !p->IsBot())
 				continue;
 			const RaceBot &r = s_rb[i];
-			CONSOLE_ECHO("  %s: lap %d, checkpoint %d%s, %s at %.0f %.0f %.0f, ride phase %d, deaths %d\n", STRING(p->pev->netname), r.lap + 1, r.next, r.done ? " (finished)" : "",
-				p->IsAlive() ? "alive" : "dead", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, LsRidePhase(static_cast<CCSBot *>(p)), p->m_iDeaths);
+			CONSOLE_ECHO("  %s: lap %d, checkpoint %d%s, %s at %.0f %.0f %.0f, ride phase %d, deaths %d; %s driver, line %d at %d, hits %d, offs %d, best lap %.1f, grenades %d, shots %d\n", STRING(p->pev->netname), r.lap + 1, r.next, r.done ? " (finished)" : "",
+				p->IsAlive() ? "alive" : "dead", p->pev->origin.x, p->pev->origin.y, p->pev->origin.z, LsRidePhase(static_cast<CCSBot *>(p)), p->m_iDeaths,
+				LsRaceNew(p) ? "new" : "old", r.tier, r.lineAt, r.colls, r.offs, r.bestLap, r.nades, r.shots);
 		}
 		return;
 	}
-	CONSOLE_ECHO("ls_mode race on | off | status\n");
+	CONSOLE_ECHO("ls_mode race on | off | status | save\n");
 }
