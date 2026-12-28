@@ -1213,6 +1213,34 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 		g.fixed = true;
 		s_gates.push_back(g);
 	}
+	// (no long stretch without a gate - one every 96 or so between the portals of big areas: a rock in the road between two
+	// far portals had no gate beside it to move round it, and the line ran along its face)
+	{
+		std::vector<RGate> dense;
+		size_t ng = s_gates.size();
+		for (size_t i = 0; i < ng; i++)
+		{
+			dense.push_back(s_gates[i]);
+			if (s_gates[i].air || (!loop && i + 1 == ng))
+				continue;
+			const RGate &a = s_gates[i], &b = s_gates[(i + 1) % ng];
+			float len = (b.c - a.c).Make2D().Length();
+			int extra = int(len / 96.0f);
+			for (int k = 1; k <= extra; k++)
+			{
+				RGate m;
+				float u = float(k) / float(extra + 1);
+				m.c = a.c + (b.c - a.c) * u;
+				TraceResult tr;
+				UTIL_TraceLine(m.c + Vector(0, 0, 64.0f), m.c - Vector(0, 0, 64.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				if (!tr.fStartSolid && tr.flFraction < 1.0f)
+					m.c.z = tr.vecEndPos.z;
+				m.ax = a.ax;
+				dense.push_back(m);
+			}
+		}
+		s_gates.swap(dense);
+	}
 	int n = int(s_gates.size());
 	if (n < 6)
 	{
