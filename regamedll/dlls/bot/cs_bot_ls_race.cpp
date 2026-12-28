@@ -780,7 +780,7 @@ static std::vector<RHurt> s_hurts;
 // contents) or under a hurt that's on
 static bool Liquid(const Vector &floor)
 {
-	int c = UTIL_PointContents(floor + Vector(0, 0, 4.0f));
+	int c = UTIL_PointContents(floor + Vector(0, 0, 1.0f));	// (just over the floor: a pool 24 deep whose floor rises to 2 under its top still counts)
 	return c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA;
 }
 
