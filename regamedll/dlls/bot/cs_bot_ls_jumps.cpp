@@ -84,6 +84,9 @@ struct Link
 	float vmin;							// the least takeoff speed it lands at (from the takeoff and 4 either side)
 	int perch;							// (low gravity) how much its landing sees, of a sample of the map (-1 not worked out)
 	int planned[2];						// (tests) paths made over it, by T and by CT
+	int streak = 0;						// misses in a row, anyone's (a make resets it)
+	float streakAt = 0.0f;				// when the first of them was
+	bool dead = false;					// missed 3 in a row within 5 minutes: not taken again this map
 	bool checked, good, robust, found = false;	// (found: by the low-gravity finder, here)			// flown over this game's own hulls (Check): only a good one is taken; robust: it forgives a
 										// takeoff a little off (the weaker bots' only)
 };
@@ -118,7 +121,7 @@ static const char *const s_sitName[SIT_COUNT] = { "idle", "quiet", "normal", "ur
 // (the saving is worth this many times itself: a jump needs MIN_SAVE of worth, so idle 333+ of walk, quiet 571+, urgent 111+)
 static const float s_sitValue[SIT_COUNT] = { 0.6f, 0.35f, 1.0f, 1.8f, 1.8f, 2.2f };
 static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0, s_pre = 0, s_planned = 0, s_dropped = 0;
-static int s_airShots = 0, s_groundShots = 0, s_perches = 0, s_letGo = 0;
+static int s_airShots = 0, s_groundShots = 0, s_perches = 0, s_letGo = 0, s_deadLinks = 0;
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
 struct Track
 {
@@ -272,6 +275,15 @@ static bool Fly(const Link &k, float side, float dyaw, float dspeed, Vector *at 
 				float feet = o.z - (ducked ? 18.0f : 36.0f);
 				const Extent *x = k.b->GetExtent();
 				bool in = o.x > x->lo.x - 8.0f && o.x < x->hi.x + 8.0f && o.y > x->lo.y - 8.0f && o.y < x->hi.y + 8.0f && Q_fabs(feet - k.b->GetZ(&o)) < 24.0f;
+				// (in the margin, outside the box itself: only with nothing solid between it and the area - scoutzdeaglez's links 118
+				// and 214 "landed" 3 outside area 247's box against a wall, the area behind it; at 210 the bots came down 26-46 short)
+				if (in && (o.x < x->lo.x || o.x > x->hi.x || o.y < x->lo.y || o.y > x->hi.y))
+				{
+					Vector inside(Q_max(x->lo.x + 1.0f, Q_min(x->hi.x - 1.0f, o.x)), Q_max(x->lo.y + 1.0f, Q_min(x->hi.y - 1.0f, o.y)), o.z + 2.0f);
+					TraceResult tw;
+					UTIL_TraceHull(o + Vector(0.0f, 0.0f, 2.0f), inside, ignore_monsters, ducked ? head_hull : human_hull, nullptr, &tw);
+					in = !tw.fStartSolid && tw.flFraction >= 1.0f;
+				}
 				if (at)
 					*at = o;
 				// (on the far area - its box, 8 over: half a body still on its floor - and nowhere else: "within 48 of the landing"
@@ -627,7 +639,7 @@ static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 	// (let go of a moment ago - a fight, a new way: not again for a while)
 	if (s_bot[idx].coolLink == j && gpGlobals->time < s_bot[idx].coolUntil)
 		return -1.0f;
-	if (!k.good || k.kind > tier + 1)
+	if (!k.good || k.dead || k.kind > tier + 1)
 		return -1.0f;
 	// (tests, bot_ls_jumps_test 1: only the long and count jumps, at no cost while the legs can make them - so the best take them
 	// all the time and the prestrafe gets seen)
@@ -793,6 +805,7 @@ static void Finish(CBasePlayer *bot, int result)
 	{
 		if (result == R_MADE)
 		{
+			k.streak = 0;
 			k.ok++;
 			s_made[k.kind]++;
 			s_track[idx].settleUntil = gpGlobals->time + 0.3f;
@@ -801,6 +814,19 @@ static void Finish(CBasePlayer *bot, int result)
 		{
 			k.bad++;
 			s_missed[k.kind]++;
+			// (3 misses in a row - anyone's - within 5 minutes: as a player stops trying a jump he keeps missing, not this map)
+			if (k.streak == 0 || gpGlobals->time - k.streakAt > 300.0f)
+			{
+				k.streak = 0;
+				k.streakAt = gpGlobals->time;
+			}
+			if (++k.streak >= 3 && !k.dead)
+			{
+				k.dead = true;
+				s_deadLinks++;
+				if (LogOn(1))
+					UTIL_LogPrintf("[jumps] link %d (areas %d to %d) missed %d times in a row: not taken again this map\n", s.link, k.a->GetID(), k.b->GetID(), k.streak);
+			}
 			if (s_fails[idx][s.link] < 255)
 				s_fails[idx][s.link]++;
 			s_track[idx].missAt = gpGlobals->time;
@@ -877,8 +903,9 @@ static float YawTo(const Vector &from, float x, float y) { return atan2f(y - fro
 // Low gravity: a flight lasts seconds, and a takeoff a little faster than the link's (a bot runs at full speed, the link may
 // want 120) lands hundreds of units long - 15 of 15 logged Scoutz misses were long or wide. A player steers in the air: the
 // back key brakes (pm_shared's air accelerate takes the key's full speed against the way it's going) and a strafe key moves it
-// sideways up to 30. So, facing the landing: where this flight comes down at the landing's height, and the keys that take
-// away part of the difference this frame (a share of it, so it settles instead of swinging), nothing inside 6 units.
+// sideways up to 30. So, facing the landing: where this flight comes down at the landing's height, and - only when that's off
+// the far area - the keys that take away part of the difference to it this frame (a share of it, so it settles instead of
+// swinging), nothing inside 6 units.
 static void AirSteer(CBasePlayer *bot, const Link &k, float dt, float *forward, float *strafe, unsigned short *buttons)
 {
 	const Vector &o = bot->pev->origin, &vel = bot->pev->velocity;
@@ -891,10 +918,29 @@ static void AirSteer(CBasePlayer *bot, const Link &k, float dt, float *forward, 
 	float t = (-b + sqrtf(disc)) / (2.0f * a);
 	if (t < 0.1f)
 		return;
-	float ex = k.l.x - (o.x + vel.x * t), ey = k.l.y - (o.y + vel.y * t);
+	// (only coming down: on the way up a ceiling can still end the climb, and the free flight's landing is then far off -
+	// scoutzdeaglez's link 118 under a low ceiling was braked to a crawl for a landing 2.5 s out, hit the ceiling at 0.22 s and
+	// came down 26-46 short every time)
+	if (vel.z > 0.0f)
+		return;
+	// (where it comes down, and the nearest spot of the far area with a body's room to it - 16 in from its edges: no keys while it
+	// comes down in there anyway; aiming at the landing spot itself braked flights that would have made it, and a ceiling hit then
+	// left them short)
+	float px = o.x + vel.x * t, py = o.y + vel.y * t;
+	const Extent *x = k.b->GetExtent();
+	float mx = Q_min(16.0f, 0.5f * (x->hi.x - x->lo.x)), my = Q_min(16.0f, 0.5f * (x->hi.y - x->lo.y));
+	float tx = Q_max(x->lo.x + mx, Q_min(x->hi.x - mx, px)), ty = Q_max(x->lo.y + my, Q_min(x->hi.y - my, py));
+	float ex = tx - px, ey = ty - py;
 	float err = sqrtf(ex * ex + ey * ey);
 	if (err < 6.0f)
 		return;
+	// (and only with nothing in the way of where it comes down: a wall or a lip there takes the flight first)
+	{
+		TraceResult tw;
+		UTIL_TraceHull(o, Vector(px, py, Q_max(want + 37.0f, o.z - 1000.0f)), ignore_monsters, (bot->pev->flags & FL_DUCKING) ? head_hull : human_hull, nullptr, &tw);
+		if (tw.fStartSolid || tw.flFraction < 1.0f)
+			return;
+	}
 	// (the change of speed that lands it there, a third of it now; the key's speed that gives that this frame)
 	float accel = Q_max(1.0f, CVAR_GET_FLOAT("sv_airaccelerate"));
 	float top = Q_max(1.0f, bot->pev->maxspeed);
@@ -1721,7 +1767,7 @@ void LsJumpStep()
 			s_aborted = s_gaveUp = s_missDeaths = s_seenPeople = 0;
 			Q_memset(s_sitTook, 0, sizeof(s_sitTook));
 			s_switched = s_overSpeed = s_pre = s_planned = s_dropped = 0;
-			s_airShots = s_groundShots = s_perches = s_letGo = 0;
+			s_airShots = s_groundShots = s_perches = s_letGo = s_deadLinks = 0;
 			s_stuck[0] = s_stuck[1] = s_stuck[2] = 0.0f;
 			s_logAt = now + 30.0f;
 		}
@@ -1754,10 +1800,10 @@ void LsJumpStep()
 		if (now >= s_logAt)
 		{
 			s_logAt = now + 30.0f;
-			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d airshots %d groundshots %d perches %d found %d gravity %.0f letgo %d\n", on ? 1 : 0,
+			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d airshots %d groundshots %d perches %d found %d gravity %.0f letgo %d dropped_missed %d\n", on ? 1 : 0,
 				int(s_links.size()), s_took[1], s_took[2], s_took[3], s_took[4], s_made[1], s_made[2], s_made[3], s_made[4], s_missed[1], s_missed[2], s_missed[3], s_missed[4],
 				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT], s_sitTook[0], s_sitTook[1], s_sitTook[2], s_sitTook[3],
-				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped, s_airShots, s_groundShots, s_perches, s_found, Gravity(), s_letGo);
+				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped, s_airShots, s_groundShots, s_perches, s_found, Gravity(), s_letGo, s_deadLinks);
 			// (tests: the links paths go over most, each side's)
 			if (LogOn(2) && int(now) % 300 < 30)
 				for (int side = 0; side < 2; side++)
