@@ -2126,6 +2126,34 @@ void LsRaceCommand()
 		}
 		return;
 	}
+	if (FStrEq(what, "probe"))
+	{
+		// (tests: the floor over a box - ls_mode race probe x0 y0 x1 y1 step ztop: each spot's floor under ztop, 'L' a liquid,
+		// '-' none within 400; rows from y1 down)
+		float x0 = Q_atof(CMD_ARGV(3)), y0 = Q_atof(CMD_ARGV(4)), x1 = Q_atof(CMD_ARGV(5)), y1 = Q_atof(CMD_ARGV(6)), st = Q_max(8.0f, float(Q_atof(CMD_ARGV(7)))), zt = Q_atof(CMD_ARGV(8));
+		for (float y = y1; y >= y0; y -= st)
+		{
+			char line[1024];
+			Q_snprintf(line, sizeof(line), "y%6.0f ", y);
+			for (float x = x0; x <= x1 && Q_strlen(line) < 1000; x += st)
+			{
+				TraceResult tr;
+				UTIL_TraceLine(Vector(x, y, zt), Vector(x, y, zt - 400.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+				char c[16];
+				if (tr.fStartSolid)
+					Q_strlcpy(c, "    S");
+				else if (tr.flFraction >= 1.0f)
+					Q_strlcpy(c, "    -");
+				else if (Liquid(tr.vecEndPos))
+					Q_snprintf(c, sizeof(c), " L%3d", int(tr.vecEndPos.z) % 1000);
+				else
+					Q_snprintf(c, sizeof(c), " %4d", int(tr.vecEndPos.z));
+				Q_strlcat(line, c, sizeof(line));
+			}
+			CONSOLE_ECHO("%s\n", line);
+		}
+		return;
+	}
 	if (FStrEq(what, "save"))
 	{
 		s_learnDirty = true;
