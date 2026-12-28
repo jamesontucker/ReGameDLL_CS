@@ -73,6 +73,7 @@ struct RaceBot
 	float lifeAt = -100.0f, killAt = -100.0f;	// (this life began; its own last kill)
 	int cpFor = -1;				// (the checkpoint it's been getting no nearer to, the nearest it got, since when)
 	float cpBest = 1.0e9f, cpBestAt = 0.0f;
+	float sBest = -1.0f;		// (the furthest along the line it got toward that checkpoint)
 };
 static RaceBot s_rb[MAX_CLIENTS + 1];
 static int s_finished = 0;
@@ -517,10 +518,21 @@ bool CCSBot::LsRaceTick()
 	else if (!r.done && LsRaceNew(this) && !LsRaceOff(256))
 	{
 		float dcp = (s_cps[Q_min(r.next, int(s_cps.size()) - 1)].at - pev->origin).Length();
-		if (r.cpFor != r.next + 1000 * r.lap || dcp < r.cpBest - 300.0f)
+		// (and along the line: back from the start after a respawn, the course runs away from a checkpoint far round it for
+		// longer than that - stalled kills fired at the start on the live pack nav's 37-checkpoint course)
+		float sOn = r.tier >= 0 && r.lineAt >= 0 && r.lineAt < int(s_line[r.tier].size()) && now - r.lineSeenAt < 1.0f ? s_line[r.tier][r.lineAt].s : -1.0f;
+		int key = r.next + 1000 * r.lap;
+		if (r.cpFor != key)
 		{
-			r.cpFor = r.next + 1000 * r.lap;
+			r.cpFor = key;
 			r.cpBest = dcp;
+			r.sBest = sOn;
+			r.cpBestAt = now;
+		}
+		else if (dcp < r.cpBest - 300.0f || (sOn >= 0.0f && sOn > r.sBest + 300.0f))
+		{
+			r.cpBest = Q_min(r.cpBest, dcp);
+			r.sBest = Q_max(r.sBest, sOn);
 			r.cpBestAt = now;
 		}
 		else if (now - r.cpBestAt > 30.0f && (pev->flags & FL_ONGROUND) && mayKill)
