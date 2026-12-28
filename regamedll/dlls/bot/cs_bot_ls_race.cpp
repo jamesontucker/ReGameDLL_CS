@@ -283,7 +283,16 @@ static void RaceRead()
 				s_areaMul[i] = 6.0f;
 		}
 	}
+	// (the weighted way only picks the route; the finish, the far end and a circuit are judged by plain nav length, as before:
+	// weighted, the end pad behind its narrow doors looked further than it is and the course stopped short of it)
+	std::vector<float> distW;
+	std::vector<int> parentW;
+	if (!s_areaMul.empty())
+		Dijkstra(areas, si, blocked, distW, parentW);
+	std::vector<float> mulKeep;
+	mulKeep.swap(s_areaMul);
 	Dijkstra(areas, si, blocked, dist, parent);
+	mulKeep.swap(s_areaMul);
 	int far = si;
 	for (size_t i = 0; i < n; i++)
 		if (dist[i] < 1.0e29f && dist[i] > dist[far])
@@ -339,9 +348,10 @@ static void RaceRead()
 			}
 		}
 	}
-	// the way there
+	// the way there (where a kart fits, in a kart race)
 	std::vector<int> way;
-	for (int i = fin; i >= 0; i = parent[i])
+	const std::vector<int> &wayParent = parentW.size() == parent.size() && distW[fin] < 1.0e29f ? parentW : parent;
+	for (int i = fin; i >= 0; i = wayParent[i])
 		way.push_back(i);
 	std::reverse(way.begin(), way.end());
 	// a circuit: back from the far end to the start another way (the way out kept out of, bar its ends)
@@ -352,7 +362,10 @@ static void RaceRead()
 			block[way[k]] = 1;
 		std::vector<float> d2;
 		std::vector<int> p2;
+		std::vector<float> mulKeep2;
+		mulKeep2.swap(s_areaMul);
 		Dijkstra(areas, far, block, d2, p2);
+		mulKeep2.swap(s_areaMul);
 		float back = d2[si];
 		if (back < 1.0e29f && back > 0.5f * dist[far] && back < 2.5f * dist[far] && dist[far] > 1500.0f)
 		{
