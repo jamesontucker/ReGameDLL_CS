@@ -1213,6 +1213,33 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 		g.fixed = true;
 		s_gates.push_back(g);
 	}
+	// (a jump whose landing is in a liquid - the live nav's drop off the left ramp: the nav lands it in the lava pool below
+	// and drives it out through the lava to the pad beyond, where a person jumps the pool: the landing is the first gate past
+	// it on dry floor, the gates in the pool dropped, within a kart's flight)
+	{
+		auto dry = [&](const Vector &c) -> bool {
+			TraceResult tr;
+			UTIL_TraceLine(c + Vector(0, 0, 40.0f), c - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+			Vector f = tr.flFraction < 1.0f && !tr.fStartSolid ? tr.vecEndPos : c;
+			return !Liquid(f) && !Liquid(c) && !(tr.flFraction < 1.0f && Unsafe(tr));
+		};
+		for (size_t i = 0; i + 1 < s_gates.size(); i++)
+		{
+			if (!s_gates[i].air || dry(s_gates[i + 1].c))
+				continue;
+			size_t j = i + 2;
+			while (j < s_gates.size() && !dry(s_gates[j].c) && (s_gates[j].c - s_gates[i].c).Make2D().IsLengthLessThan(900.0f))
+				j++;
+			if (j >= s_gates.size() || (s_gates[j].c - s_gates[i].c).Make2D().IsLengthGreaterThan(900.0f))
+				continue;
+			RGate land = s_gates[j];
+			land.fixed = true;
+			land.c = GatePt(land, Q_max(land.lo, Q_min(land.hi, 0.0f)));
+			land.lo = land.hi = land.t = 0.0f;
+			s_gates.erase(s_gates.begin() + (i + 1), s_gates.begin() + (j + 1));
+			s_gates.insert(s_gates.begin() + (i + 1), land);
+		}
+	}
 	// (no long stretch without a gate - one every 96 or so between the portals of big areas: a rock in the road between two
 	// far portals had no gate beside it to move round it, and the line ran along its face)
 	{
