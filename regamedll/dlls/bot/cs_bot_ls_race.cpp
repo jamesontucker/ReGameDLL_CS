@@ -1485,7 +1485,13 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 		if (!pt.air)
 		{
 			float f = pt.g < int(s_learn.size()) ? s_learn[pt.g] : 1.0f;
-			float cap = Q_min(top, w * pt.r * f);
+			// (the bend's speed, and a narrow place's - threading a gap little wider than the kart wants it slow, whatever
+			// the line's radius: the live pack nav's lower lane squeezes between a rock and the lava to about 60 across)
+			float cap = Q_min(top, w * pt.r);
+			if (pt.room < 40.0f)
+				cap = Q_min(cap, 220.0f + 7.0f * pt.room);
+			// (what was learned: the bend's speed or the straight's, slower or faster)
+			cap = Q_min(top, cap * f);
 			float d = Q_max(0.0f, dist - react);
 			best = Q_min(best, sqrtf(cap * cap + 2.0f * brake * d));
 		}
