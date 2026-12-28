@@ -71,6 +71,7 @@ struct RaceBot
 	float byPlayerAt = -10.0f;	// last hurt by someone
 	float wheelAt = -1.0f;		// (first at the wheel this round: the run's driving time, for the yardstick)
 	float lifeAt = -100.0f, killAt = -100.0f;	// (this life began; its own last kill)
+	Vector aliveAt;
 	int cpFor = -1;				// (the checkpoint it's been getting no nearer to, the nearest it got, since when)
 	float cpBest = 1.0e9f, cpBestAt = 0.0f;
 	float sBest = -1.0f;		// (the furthest along the line it got toward that checkpoint)
@@ -455,6 +456,7 @@ bool CCSBot::LsRaceTick()
 				r.pitKilled = false;
 			else if (r.byPlayerAt < r.lineSeenAt - 2.0f)
 			{
+				UTIL_LogPrintf("ls_race_death \"%s\" at %.0f %.0f %.0f line %d\n", STRING(pev->netname), r.aliveAt.x, r.aliveAt.y, r.aliveAt.z, r.lineAt);
 				r.lineSeenAt = now;	// (the line where it was when it died: learned from)
 				LsRaceLineEvent(this, 2);
 			}
@@ -472,6 +474,7 @@ bool CCSBot::LsRaceTick()
 	bool mayKill = now - r.lifeAt > 12.0f && now - r.killAt > 20.0f;
 	if (GetAttacker() && GetTimeSinceAttacked() < 1.5f)
 		r.byPlayerAt = now;
+	r.aliveAt = pev->origin;	// (where it last was alive: a death's place, for the log)
 	if (now < r.goAt || IsOnLadder())
 		return true;
 	// (the clock from the end of the countdown on the line)
