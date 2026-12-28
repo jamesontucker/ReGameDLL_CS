@@ -4983,6 +4983,19 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					b.reverseUntil = now + RANDOM_FLOAT(0.5f, 0.8f);
 					b.reverseSteer = err;
 					s_count.reversals++;
+					// (counted as the going-nowhere check counts: three at one spot without getting 16 from it is hung - out and
+					// another kart; eight is wedged. Backing off at once each time kept that check from ever running: a kart
+					// half into an open trapdoor backed and went at it again for minutes)
+					if (b.stuckTimes == 0 || (v->pev->origin - b.stuckAt).Make2D().IsLengthGreaterThan(200.0f))
+					{
+						b.stuckTimes = 0;
+						b.jamTimes = 0;
+						b.stuckAt = v->pev->origin;
+						b.stuckRoam = 0.0f;
+					}
+					b.stuckTimes++;
+					if (b.stuckTimes >= 3 && b.stuckRoam < 16.0f && !LsRaceOff(4096))
+						b.hung = true;
 				}
 			}
 			else

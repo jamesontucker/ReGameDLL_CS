@@ -783,6 +783,17 @@ static bool Liquid(const Vector &floor)
 	return c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA;
 }
 
+// A floor that can go: a door, a breakable, a moving brush under it (the live nav's pool bend has a trapdoor over lava; he's
+// middle has glass) - no road, however solid it is now
+static bool Unsafe(const TraceResult &tr)
+{
+	if (!tr.pHit || tr.pHit == INDEXENT(0))
+		return false;
+	const char *c = STRING(tr.pHit->v.classname);
+	return !Q_strncmp(c, "func_door", 9) || !Q_strcmp(c, "func_breakable") || !Q_strcmp(c, "func_plat") || !Q_strncmp(c, "func_train", 10)
+		|| !Q_strcmp(c, "func_pendulum") || !Q_strcmp(c, "func_rotating") || !Q_strcmp(c, "func_pushable");
+}
+
 static bool InHurt(const Vector &p)
 {
 	for (const RHurt &h : s_hurts)
@@ -817,7 +828,7 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, 
 		Vector p = base + dir * r;
 		p.z = Q_max(base.z, prevZ + 30.0f);
 		UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tr);
-		if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecEndPos.z < prevZ - 18.0f || InHurt(tr.vecEndPos) || Liquid(tr.vecEndPos))
+		if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecEndPos.z < prevZ - 18.0f || InHurt(tr.vecEndPos) || Liquid(tr.vecEndPos) || Unsafe(tr))
 		{
 			if (drop)
 				*drop = true;
@@ -1319,7 +1330,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					TraceResult tf;
 					UTIL_TraceLine(q, q - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tf);
 					on = tf.flFraction < 1.0f && !tf.fStartSolid && tf.vecEndPos.z >= p.z - 30.0f - 40.0f && tf.vecEndPos.z <= p.z - 30.0f + 40.0f
-						&& !Liquid(tf.vecEndPos) && !InHurt(tf.vecEndPos);
+						&& !Liquid(tf.vecEndPos) && !InHurt(tf.vecEndPos) && !Unsafe(tf);
 				}
 				hit = !on;
 				if (hit)
