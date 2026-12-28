@@ -719,8 +719,10 @@ static bool InHurt(const Vector &p)
 }
 
 // How far the road goes from a gate's middle one way along it, at a kart's height: to a wall, an open edge or a hurt
-static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd)
+static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, bool *drop = nullptr)
 {
+	if (drop)
+		*drop = false;
 	Vector base = c + Vector(0, 0, 30.0f), dir(ax.x * sgn, ax.y * sgn, 0.0f);
 	TraceResult tr;
 	UTIL_TraceLine(base, base + dir * maxd, ignore_monsters, ignore_glass, nullptr, &tr);
@@ -738,7 +740,11 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd)
 		// (a road edge: no floor, a floor sloping away more than 24 under the gate's - the live pack nav's lower course has a
 		// bank stepping down into a lava pool beside the lane, and the line ran on it - a liquid, or a hurt)
 		if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecEndPos.z < c.z - 24.0f || InHurt(tr.vecEndPos) || Liquid(tr.vecEndPos))
+		{
+			if (drop)
+				*drop = true;
 			return Q_max(0.0f, r - 16.0f);
+		}
 	}
 	return free;
 }
@@ -1124,9 +1130,12 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 			continue;
 		d = d.Normalize();
 		g.ax = Vector2D(-d.y, d.x);
-		float l = RoadTo(g.c, g.ax, -1.0f, 384.0f), r = RoadTo(g.c, g.ax, 1.0f, 384.0f);
-		g.lo = -l + margin;
-		g.hi = r - margin;
+		// (a drop or a liquid off that side - the lava beside the lower lane - more room than a wall: a kart's tail swings out
+		// in a bend, and over an edge is a death, not a bump)
+		bool dl = false, dr = false;
+		float l = RoadTo(g.c, g.ax, -1.0f, 384.0f, &dl), r = RoadTo(g.c, g.ax, 1.0f, 384.0f, &dr);
+		g.lo = -l + margin + (dl ? 32.0f : 0.0f);
+		g.hi = r - margin - (dr ? 32.0f : 0.0f);
 		if (g.cpR > 0.0f)
 		{
 			g.lo = Q_max(g.lo, -g.cpR);
