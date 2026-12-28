@@ -745,6 +745,9 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, 
 				*drop = true;
 			return Q_max(0.0f, r - 16.0f);
 		}
+		// (and one rising more than 24 over it - the sloped foot of a pillar by the lower lane: karts ran up it and stuck)
+		if (tr.vecEndPos.z > c.z + 24.0f)
+			return Q_max(0.0f, r - 16.0f);
 	}
 	return free;
 }
@@ -1237,7 +1240,8 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					Vector q = p + side * float(sg);
 					TraceResult tf;
 					UTIL_TraceLine(q, q - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tf);
-					on = tf.flFraction < 1.0f && !tf.fStartSolid && tf.vecEndPos.z >= p.z - 30.0f - 24.0f && !Liquid(tf.vecEndPos) && !InHurt(tf.vecEndPos);
+					on = tf.flFraction < 1.0f && !tf.fStartSolid && tf.vecEndPos.z >= p.z - 30.0f - 24.0f && tf.vecEndPos.z <= p.z - 30.0f + 24.0f
+						&& !Liquid(tf.vecEndPos) && !InHurt(tf.vecEndPos);
 				}
 				hit = !on;
 				if (hit)
