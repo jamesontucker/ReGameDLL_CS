@@ -833,6 +833,9 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, 
 		{
 			if (drop)
 				*drop = true;
+			// (a floor that can open - the pool bend's trapdoor - a kart's width more: karts alongside shove each other onto it)
+			if (tr.flFraction < 1.0f && !tr.fStartSolid && Unsafe(tr))
+				return Q_max(0.0f, r - 16.0f - 40.0f);
 			return Q_max(0.0f, r - 16.0f);
 		}
 		if (tr.vecEndPos.z > prevZ + 18.0f)
@@ -1796,6 +1799,18 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 		r.lineLimHi = s;
 	}
 	return true;
+}
+
+// The line's room to spare where this racer is on it (1e9 when it isn't on one)
+float LsRaceLineRoom(CBasePlayer *bot)
+{
+	int me = bot->entindex();
+	if (me < 1 || me > MAX_CLIENTS || !s_lineOk)
+		return 1.0e9f;
+	const RaceBot &r = s_rb[me];
+	if (r.tier < 0 || r.lineAt < 0 || r.lineAt >= int(s_line[r.tier].size()) || gpGlobals->time - r.lineSeenAt > 0.5f)
+		return 1.0e9f;
+	return s_line[r.tier][r.lineAt].room;
 }
 
 // Something went wrong at the wheel on the line: 1 hit something hard, 2 off the course (a fall, a pit), 3 hit another vehicle

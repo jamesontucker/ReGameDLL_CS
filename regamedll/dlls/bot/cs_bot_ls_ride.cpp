@@ -1250,6 +1250,7 @@ struct RBot
 	float prevSpeed = 0.0f;		// (the vehicle's speed at the last command: a hit is a sudden loss of most of it)
 	float collAt = -10.0f;
 	float pinnedSince = -1.0f;	// (nose against something, on the gas and not moving, since)
+	float yieldUntil = 0.0f;	// (giving way out of a pile till then)
 	// (2.0.1: getting into a kart's seat by a planned hop - from where, how fast, which way; flown over the game's hulls first)
 	int hopState = 0;			// 0 none, 1 to the run-up, 2 the run-in, 3 in the air, 4 down
 	Vector hopO, hopS;			// takeoff, run-up start
@@ -4654,6 +4655,10 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				UTIL_TraceLine(by, by - Vector(0, 0, 24.0f - v->pev->mins.z + 40.0f), ignore_monsters, ignore_glass, v->edict(), &tf);
 				floored = tf.flFraction < 1.0f && Q_fabs(tf.vecEndPos.z - (v->pev->origin.z + v->pev->mins.z)) < 18.0f;
 			}
+			// (a narrow stretch - the line has little room either side here: follow, don't force it; the early-race pack swerved
+			// past each other off the live nav's upper lane onto the slope beside it and stuck)
+			if (fresh && lineOn && LsRaceLineRoom(bot) < 2.0f * half + 40.0f)
+				floored = false;
 			if (tr.flFraction >= 1.0f && floored)
 				target = target + side * (dir * half * 1.2f);
 			else
@@ -4945,6 +4950,9 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		}
 		// (on the line the brake holds the speed to it: a kart brakes 6 a command, coasts 2)
 		float margin = teamPace < 1.0e8f ? 30.0f : (lineOn ? 12.0f : 120.0f);
+		// (giving way out of a pile: held a moment after backing)
+		if (fresh && now < b.yieldUntil)
+			pace = Q_min(pace, 0.0f);
 		if (speed < pace)
 			*buttons |= IN_FORWARD;
 		else if (speed > pace + margin)
@@ -5033,6 +5041,20 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 					b.stuckAt = v->pev->origin;
 					b.stuckRoam = 0.0f;
 				}
+				// (2.0.1: a pile - another driven kart stuck against it too: the one with the higher slot gives way, backing a
+				// little longer and holding a moment, so the other gets out first instead of both going at it again together)
+				if (fresh)
+					for (size_t mi = 0; mi < s_movers.size(); mi++)
+					{
+						CFuncVehicle *pe = VehOf(s_movers[mi]);
+						CBasePlayer *pd = pe ? LsLivePlayer(pe->m_pDriver) : nullptr;
+						if (int(mi) == b.mover || !pd || (pe->pev->origin - v->pev->origin).Make2D().IsLengthGreaterThan(v->m_length + 60.0f)
+							|| Q_fabs(pe->pev->speed) > 60.0f || pd->entindex() > me)
+							continue;
+						b.reverseUntil += RANDOM_FLOAT(0.4f, 0.8f);
+						b.yieldUntil = b.reverseUntil + 1.0f;
+						break;
+					}
 				// (another driven vehicle against it: traffic - backed off all the same, but counted apart, and only a long jam of
 				// them (about a minute) gives the kart up)
 				bool against = false;
