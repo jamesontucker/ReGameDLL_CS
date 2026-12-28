@@ -756,6 +756,7 @@ struct RPt
 	int g = 0;			// the gate it's after
 	bool air = false;
 	float room = 0.0f;	// (the road's width here, the gate's usable span: a narrow place - a choke - for a grenade)
+	bool crest = false;	// (the top of a rise: fast over it, a kart flies and lands off its line)
 };
 static const int LINE_TIERS = 3;
 static const float s_tierW[LINE_TIERS] = { 0.5f, 0.78f, 1.0f };
@@ -921,6 +922,18 @@ static void LineSample(int tier, bool loop)
 		if (cross > 1.0e-2f)
 			r[j] = Q_min(1.0e5f, ab * bc * ca / (2.0f * cross));
 	}
+	// (crests: the line higher here than halfway between 64 back and 64 on - the hump beside the lower lane's rock threw
+	// karts off it into the lava; the real floor under the line, not the gates' straight interpolation)
+	std::vector<float> fz(m, 0.0f);
+	for (int j = 0; j < m; j++)
+	{
+		TraceResult tr;
+		UTIL_TraceLine(L[j].p + Vector(0, 0, 60.0f), L[j].p - Vector(0, 0, 60.0f), ignore_monsters, ignore_glass, nullptr, &tr);
+		fz[j] = tr.flFraction < 1.0f && !tr.fStartSolid ? tr.vecEndPos.z : L[j].p.z;
+	}
+	for (int j = 2; j + 2 < m; j++)
+		if (!L[j].air && fz[j] - 0.5f * (fz[j - 2] + fz[j + 2]) > 6.0f)
+			L[j].crest = true;
 	for (int j = 0; j < m; j++)
 	{
 		float best = r[j];
@@ -1619,6 +1632,8 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 			float cap = Q_min(top, w * pt.r);
 			if (pt.room < 40.0f)
 				cap = Q_min(cap, 220.0f + 7.0f * pt.room);
+			if (pt.crest)
+				cap = Q_min(cap, 230.0f);
 			// (what was learned: the bend's speed or the straight's, slower or faster)
 			cap = Q_min(top, cap * f);
 			float d = Q_max(0.0f, dist - react);
