@@ -5524,6 +5524,25 @@ void LsDriveStop(CCSBot *me)
 }
 
 // In a vehicle at the wheel (or on its way into one)
+// The drive's state for the race's logs: at the wheel, the vehicle's speed and where it is, backing up, the last hit
+bool LsDriveState(CBasePlayer *bot, float *speed, Vector *at, bool *reversing, float *hitAt)
+{
+	int idx = bot->entindex();
+	if (idx < 1 || idx > MAX_CLIENTS || !LsRideOn())
+		return false;
+	const RBot &b = s_bot[idx];
+	if (b.gen != s_moversGen || b.phase != P_DRIVE || b.mover < 0 || b.mover >= int(s_movers.size()))
+		return false;
+	CFuncVehicle *v = VehOf(s_movers[b.mover]);
+	if (!v)
+		return false;
+	*speed = v->pev->speed;
+	*at = v->pev->origin;
+	*reversing = gpGlobals->time < b.reverseUntil;
+	*hitAt = b.collAt;
+	return true;
+}
+
 bool LsDriving(CCSBot *me)
 {
 	int idx = me->entindex();

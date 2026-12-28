@@ -72,6 +72,11 @@ struct RaceBot
 	float wheelAt = -1.0f;		// (first at the wheel this round: the run's driving time, for the yardstick)
 	float lifeAt = -100.0f, killAt = -100.0f;	// (this life began; its own last kill)
 	Vector aliveAt;
+	// (tests: the drive's state a moment ago, for a death's cause; the wheel's going-nowhere watch)
+	float dSpeed = 0.0f, dRevAt = -10.0f, dHitAt = -10.0f, dKartAt = -10.0f, dOff = 0.0f, dAllow = 0.0f;
+	Vector stuckFrom;
+	float stuckSince = -1.0f;
+	bool stuckLogged = false;
 	int cpFor = -1;				// (the checkpoint it's been getting no nearer to, the nearest it got, since when)
 	float cpBest = 1.0e9f, cpBestAt = 0.0f;
 	float sBest = -1.0f;		// (the furthest along the line it got toward that checkpoint)
@@ -434,6 +439,7 @@ static float LineSOf(const RaceBot &r);
 bool LsRaceFightOwns(CCSBot *me);
 bool LsRaceNew(CBasePlayer *p);
 void LsRaceLineEvent(CBasePlayer *bot, int what);
+bool LsDriveState(CBasePlayer *bot, float *speed, Vector *at, bool *reversing, float *hitAt);
 struct RFight;
 static void RFightReset(int i);
 
@@ -491,7 +497,8 @@ bool CCSBot::LsRaceTick()
 				r.pitKilled = false;
 			else if (r.byPlayerAt < r.lineSeenAt - 2.0f)
 			{
-				UTIL_LogPrintf("ls_race_death \"%s\" at %.0f %.0f %.0f line %d\n", STRING(pev->netname), r.aliveAt.x, r.aliveAt.y, r.aliveAt.z, r.lineAt);
+				UTIL_LogPrintf("ls_race_death \"%s\" arm %s at %.0f %.0f %.0f line %d speed %.0f allow %.0f off %.0f rev %.1f hit %.1f kart %.1f online %.1f\n", STRING(pev->netname),
+					LsRaceNew(this) ? "new" : "old", r.aliveAt.x, r.aliveAt.y, r.aliveAt.z, r.lineAt, r.dSpeed, r.dAllow, r.dOff, now - r.dRevAt, now - r.dHitAt, now - r.dKartAt, now - r.lineSeenAt);
 				r.lineSeenAt = now;	// (the line where it was when it died: learned from)
 				LsRaceLineEvent(this, 2);
 			}
@@ -510,6 +517,34 @@ bool CCSBot::LsRaceTick()
 	if (GetAttacker() && GetTimeSinceAttacked() < 1.5f)
 		r.byPlayerAt = now;
 	r.aliveAt = pev->origin;	// (where it last was alive: a death's place, for the log)
+	// (tests: the wheel's state, and stuck at it - under 100 units in 10 s at the wheel, once an episode, in the log)
+	{
+		float sp;
+		Vector vat;
+		bool rev;
+		float hit;
+		if (LsDriveState(this, &sp, &vat, &rev, &hit))
+		{
+			r.dSpeed = sp;
+			if (rev)
+				r.dRevAt = now;
+			r.dHitAt = hit;
+			if (r.stuckSince < 0.0f || (vat - r.stuckFrom).Make2D().IsLengthGreaterThan(100.0f))
+			{
+				r.stuckFrom = vat;
+				r.stuckSince = now;
+				r.stuckLogged = false;
+			}
+			else if (now - r.stuckSince > 10.0f && !r.stuckLogged && !r.done)
+			{
+				r.stuckLogged = true;
+				UTIL_LogPrintf("ls_race_stuck \"%s\" arm %s at %.0f %.0f %.0f next %d line %d off %.0f speed %.0f rev %d hit %.1f\n", STRING(pev->netname), LsRaceNew(this) ? "new" : "old",
+					vat.x, vat.y, vat.z, r.next, r.lineAt, r.dOff, sp, rev ? 1 : 0, now - hit);
+			}
+		}
+		else
+			r.stuckSince = -1.0f;
+	}
 	if (now < r.goAt || IsOnLadder())
 		return true;
 	// (the clock from the end of the countdown on the line)
@@ -1495,6 +1530,7 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 	}
 	r.lineAt = j;
 	r.lineSeenAt = gpGlobals->time;
+	r.dOff = off;
 	if (r.wheelAt < 0.0f)
 		r.wheelAt = gpGlobals->time;
 	float speed = Q_max(0.0f, float(v->pev->speed));
@@ -1544,6 +1580,7 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 		q = nq;
 	}
 	*allow = Q_max(90.0f, best);
+	r.dAllow = *allow;
 	// (fights on and nothing to throw or shoot: through an item box just ahead and beside the line - a small swerve, slower
 	// for the swerve's own bend)
 	if (!s_picks.empty() && CVAR_GET_FLOAT("gm_race_pvp") > 0.0f && !bot->HasNamedPlayerItem("weapon_hegrenade") && !bot->HasNamedPlayerItem("weapon_flashbang"))
@@ -1612,7 +1649,10 @@ void LsRaceLineEvent(CBasePlayer *bot, int what)
 			what != 2 ? (kart ? "kart" : "wall") : "off", at.x, at.y, at.z, r.lineAt, r.tier, now - r.lineSeenAt);
 	}
 	if (what == 3)
+	{
+		r.dKartAt = now;
 		return;	// (traffic: nothing for the line to learn)
+	}
 	r.lineEventAt = now;
 	r.lineLimLo = r.lineLimHi = -1.0f;
 	r.lineWinAt = now;
