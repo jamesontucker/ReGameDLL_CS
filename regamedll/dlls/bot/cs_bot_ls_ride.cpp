@@ -4682,6 +4682,11 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			}
 			else
 				teamPace = Q_min(teamPace, ahead < v->m_length * 0.5f + 90.0f ? 0.0f : Q_max(0.0f, its - 40.0f));
+			// (a race: someone on foot on the course - a racer who lost a kart, walking - is a racer in the way, not a teammate
+			// to wait behind: a crawl past or into them, never a stop. On the live nav's narrow upper lane karts stood behind
+			// walkers for 10 s and more; a race's kart bump doesn't hurt - gm_race)
+			if (fresh && LsRaceOn() && teamPace < 120.0f)
+				teamPace = 120.0f;
 		}
 		Vector2D want = target - o;
 		float wantLen = want.Length();
@@ -4963,7 +4968,11 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		{
 			TraceResult tr;
 			Vector mid = v->pev->origin + Vector(0, 0, 24.0f), fwd(nose.x, nose.y, 0.0f);
-			UTIL_TraceLine(mid, mid + fwd * (v->m_length * 0.5f + 28.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+			// (the game's own wall, seen or not: a clip brush drawn invisible is as solid to the kart - two heights, its front
+			// feels at 16)
+			UTIL_TraceLine(mid, mid + fwd * (v->m_length * 0.5f + 28.0f), ignore_monsters, dont_ignore_glass, v->edict(), &tr);
+			if (tr.flFraction >= 1.0f)
+				UTIL_TraceLine(mid - Vector(0, 0, 10.0f), mid - Vector(0, 0, 10.0f) + fwd * (v->m_length * 0.5f + 28.0f), ignore_monsters, dont_ignore_glass, v->edict(), &tr);
 			if (tr.flFraction < 1.0f)
 			{
 				if (b.pinnedSince < 0.0f)

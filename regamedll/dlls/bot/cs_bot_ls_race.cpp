@@ -798,13 +798,14 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, 
 		*drop = false;
 	Vector base = c + Vector(0, 0, 30.0f), dir(ax.x * sgn, ax.y * sgn, 0.0f);
 	TraceResult tr;
-	UTIL_TraceLine(base, base + dir * maxd, ignore_monsters, ignore_glass, nullptr, &tr);
+	// (walls drawn invisible - a map's clip brushes, rendered see-through - are as solid to a kart: seen here)
+	UTIL_TraceLine(base, base + dir * maxd, ignore_monsters, dont_ignore_glass, nullptr, &tr);
 	if (tr.fStartSolid)
 		return 0.0f;
 	// (a wall stops it; a slope it runs into - a hump's rise - is for the floor steps below to judge)
 	float free = tr.vecPlaneNormal.z < 0.6f ? maxd * tr.flFraction : maxd;
 	// (and low down: a kerb or a block lower than a kart's middle stops it too - its own front feels at 16)
-	UTIL_TraceLine(c + Vector(0, 0, 14.0f), c + Vector(0, 0, 14.0f) + dir * free, ignore_monsters, ignore_glass, nullptr, &tr);
+	UTIL_TraceLine(c + Vector(0, 0, 14.0f), c + Vector(0, 0, 14.0f) + dir * free, ignore_monsters, dont_ignore_glass, nullptr, &tr);
 	if (!tr.fStartSolid && tr.vecPlaneNormal.z < 0.6f)
 		free *= tr.flFraction;
 	// (the floor each 16 along: a road edge is no floor, a liquid (the live pack nav's lower course runs between lava pools),
@@ -1290,7 +1291,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 				for (float hz = 0.0f; hz >= -16.0f && !hit; hz -= 16.0f)
 				{
 					TraceResult tr;
-					UTIL_TraceLine(a + side * float(sg) + Vector(0, 0, hz), b + side * float(sg) + Vector(0, 0, hz), ignore_monsters, ignore_glass, nullptr, &tr);
+					UTIL_TraceLine(a + side * float(sg) + Vector(0, 0, hz), b + side * float(sg) + Vector(0, 0, hz), ignore_monsters, dont_ignore_glass, nullptr, &tr);
 					hit = tr.flFraction < 1.0f && !tr.fStartSolid && tr.vecPlaneNormal.z < 0.7f;
 					if (hit)
 						why = tr.vecEndPos;
