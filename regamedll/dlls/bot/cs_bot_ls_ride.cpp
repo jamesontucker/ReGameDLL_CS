@@ -4644,8 +4644,17 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			TraceResult tr;
 			Vector eye = v->pev->origin + Vector(0, 0, 24.0f);
 			Vector by = eye + Vector(nose.x, nose.y, 0) * ahead + Vector(side.x, side.y, 0) * (dir * half * 1.3f);
-			UTIL_TraceLine(eye, by, ignore_monsters, ignore_glass, v->edict(), &tr);
-			if (tr.flFraction >= 1.0f)
+			UTIL_TraceLine(eye, by, ignore_monsters, dont_ignore_glass, v->edict(), &tr);
+			// (and a floor there at its own level: past on the side where the road falls away - the live nav's upper lane has a
+			// slope off its side down to the glass over the middle pool - karts went down it and stuck)
+			bool floored = true;
+			if (tr.flFraction >= 1.0f && fresh)
+			{
+				TraceResult tf;
+				UTIL_TraceLine(by, by - Vector(0, 0, 24.0f - v->pev->mins.z + 40.0f), ignore_monsters, ignore_glass, v->edict(), &tf);
+				floored = tf.flFraction < 1.0f && Q_fabs(tf.vecEndPos.z - (v->pev->origin.z + v->pev->mins.z)) < 18.0f;
+			}
+			if (tr.flFraction >= 1.0f && floored)
 				target = target + side * (dir * half * 1.2f);
 			else
 				// (at its pace, but never backwards after one backing up: in a start room's pile-up, karts behind a backing
