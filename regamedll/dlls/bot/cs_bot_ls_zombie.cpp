@@ -1853,6 +1853,8 @@ struct LsZpClimber
 	int lookFor = 0; float lookUntil = 0.0f;	// looking for a way up to that human till then (a moment before it goes)
 	float wayAt = -100.0f;			// the search the way it's on came from (a new one's steps aren't the old one's)
 	float footFailWay = -100.0f; int footFails = 0;	// a way whose foot it didn't get to (which search), how many times
+	float backUntil = 0.0f;			// stepping back from a step's face till then (a run-up, or off a lip it hangs on)
+	float wedgeSince = -1.0f;		// in the air and not moving since then (hung on a step's lip)
 };
 static LsZpClimber s_zpClimber[MAX_CLIENTS + 1];
 
@@ -2368,6 +2370,42 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	float d = to.Length();
 	Vector2D wish = d > 1.0f ? to * (1.0f / d) : Vector2D(0, 0);
 	*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+	// (hung on a step's lip - in the air, not falling, not moving: zm_deko2's holdout at -2111 1516 had humans "climbing" there
+	// 30 s and more, pressed into the face): back off it, as a player does, and come at it again
+	Vector2D vel2 = bot->pev->velocity.Make2D();
+	if (!ground && !onLadder && Q_fabs(bot->pev->velocity.z) < 8.0f && vel2.Length() < 30.0f)
+	{
+		if (c.wedgeSince < 0.0f)
+			c.wedgeSince = now;
+		else if (now - c.wedgeSince > 0.25f)
+		{
+			c.backUntil = now + 0.35f;
+			c.wedgeSince = -1.0f;
+		}
+	}
+	else
+		c.wedgeSince = -1.0f;
+	// (a step higher than a jump's 45 - a crouch-jump's, up to its 63: the duck in the air lifts the feet 18 - is made with a run
+	// at it, the jump when the face is as far off as the run carries it while the feet climb past the lip; from a standstill
+	// at the face the body only creeps over in the air and comes down on the lip's edge or short. Too close and slow: back up
+	// for the run first)
+	float faceD = 999.0f, tClear = -1.0f;
+	bool high = rise > 43.0f && w->low[c.i] != 2 && w->low[c.i] != 3 && d > 1.0f;
+	if (high)
+	{
+		float need = rise + 2.0f - 18.0f, disc = 268.3f * 268.3f - 4.0f * 400.0f * need;
+		if (disc >= 0.0f)
+			tClear = (268.3f - sqrtf(disc)) / 800.0f;
+		TraceResult tf;
+		Vector a(bot->pev->origin.x, bot->pev->origin.y, feet + HalfHumanHeight + StepHeight);
+		UTIL_TraceHull(a, a + Vector(wish.x, wish.y, 0.0f) * 96.0f, ignore_monsters, human_hull, bot->edict(), &tf);
+		faceD = tf.fStartSolid ? 0.0f : tf.flFraction < 1.0f ? tf.flFraction * 96.0f : 999.0f;
+		if (ground && now >= c.backUntil && faceD < 12.0f && DotProduct(vel2, wish) < 80.0f && now - c.jumpAt > 0.5f)
+			c.backUntil = now + 0.3f;
+	}
+	bool backing = now < c.backUntil;
+	if (backing)
+		wish = wish * -1.0f;
 	// (the jump: at the face of what it climbs, or close under the step - not from a way back, where it comes down short
 	// on a narrow beam or under a shelf)
 	bool atFace = false;
@@ -2381,7 +2419,10 @@ void LsZpClimbDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned sh
 	}
 	// (from standing: a crouched body's jump is a tuck short - a 60-unit ledge on deko2 wasn't got onto from a crouch)
 	bool standing = !(bot->pev->flags & FL_DUCKING) || rise <= 40.0f;
-	if (rise > StepHeight + 2.0f && ground && standing && (d < 30.0f || atFace) && now - c.jumpAt > 0.5f)
+	// (the high step's jump: running at it, when the face is about where the run gets to as the feet clear the lip)
+	bool timed = high && tClear > 0.0f ? DotProduct(vel2, wish) >= 100.0f && faceD <= DotProduct(vel2, wish) * tClear + 4.0f
+		: (d < 30.0f || atFace);
+	if (rise > StepHeight + 2.0f && ground && standing && !backing && timed && now - c.jumpAt > 0.5f)
 	{
 		*buttons |= IN_JUMP;
 		c.jumpAt = now;
