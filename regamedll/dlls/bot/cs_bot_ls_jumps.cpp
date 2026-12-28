@@ -43,7 +43,7 @@
 cvar_t cv_bot_ls_jumps = { "bot_ls_jumps", "0", 0, 0.0f, nullptr };	// 0 off, 1 real keys, 2 set velocity (fallback)
 cvar_t cv_bot_ls_jumps_log = { "bot_ls_jumps_log", "0", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_jumps_sides = { "bot_ls_jumps_sides", "3", 0, 3.0f, nullptr };	// (tests: which teams take them, 1 T, 2 CT, 3 both)
-cvar_t cv_bot_ls_jumps_test = { "bot_ls_jumps_test", "0", 0, 0.0f, nullptr };	// (tests: 1 = only long and count jumps, taken whenever they shorten the way - the prestrafe test)
+cvar_t cv_bot_ls_jumps_test = { "bot_ls_jumps_test", "0", 0, 0.0f, nullptr };	// (tests: 1 = only long and count jumps, taken whenever they shorten the way - the prestrafe test; 2 = every kind so)
 
 extern int g_lsNavLoads;
 extern cvar_t cv_ls_plan_mode;	// (cs_bot_ls_plans.cpp: the game mode's id)
@@ -634,7 +634,7 @@ static float Usable(CCSBot *bot, int idx, int j, const Ctx &c)
 	if (cv_bot_ls_jumps_test.value > 0.0f)
 	{
 		bool pre = PreOk(k, tier);
-		if (k.kind < 3 || s_fails[idx][j] >= 3 || k.vmin + SPEED_MARGIN > (pre ? c.reachPre : c.reach) || Deadly(k, bot->pev->health))
+		if ((k.kind < 3 && cv_bot_ls_jumps_test.value < 1.5f) || s_fails[idx][j] >= 3 || k.vmin + SPEED_MARGIN > (pre ? c.reachPre : c.reach) || Deadly(k, bot->pev->health))
 			return -1.0f;
 		return 0.0f;
 	}
