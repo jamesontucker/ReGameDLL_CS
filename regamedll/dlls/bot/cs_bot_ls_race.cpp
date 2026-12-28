@@ -1277,7 +1277,11 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 		// (squeezed - a rock in the road and the portal on its narrow side: the live nav's last stretch passes a pyramid with
 		// 75 to its west and the open road to its east, and karts piled into it - the road the other side of what squeezes
 		// it, if it's wider: the gate there)
-		if (g.hi - g.lo < 30.0f && g.cpR <= 0.0f)
+		bool nearCp = false;
+		for (const RaceCp &cp : s_cps)
+			nearCp = nearCp || ((cp.at - g.c).Make2D().IsLengthLessThan(cp.r + 150.0f) && Q_fabs(cp.at.z - g.c.z) < 200.0f);
+		// (not by a checkpoint: the line has to go through it on its side - moved, it zigzagged across the pool bend's trapdoor)
+		if (g.hi - g.lo < 30.0f && g.cpR <= 0.0f && !nearCp)
 		{
 			float bestW = g.hi - g.lo, bestOff = 0.0f;
 			for (int sg = -1; sg <= 1; sg += 2)
