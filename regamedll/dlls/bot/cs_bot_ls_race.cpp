@@ -1246,6 +1246,43 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 			g.lo = Q_max(g.lo, -g.cpR);
 			g.hi = Q_min(g.hi, g.cpR);
 		}
+		// (squeezed - a rock in the road and the portal on its narrow side: the live nav's last stretch passes a pyramid with
+		// 75 to its west and the open road to its east, and karts piled into it - the road the other side of what squeezes
+		// it, if it's wider: the gate there)
+		if (g.hi - g.lo < 30.0f && g.cpR <= 0.0f)
+		{
+			float bestW = g.hi - g.lo, bestOff = 0.0f;
+			for (int sg = -1; sg <= 1; sg += 2)
+			{
+				float from = (sg > 0 ? r : l) + 8.0f;
+				for (float u = from; u <= 400.0f; u += 16.0f)
+				{
+					Vector q = g.c + Vector(g.ax.x, g.ax.y, 0.0f) * (u * float(sg));
+					TraceResult tf;
+					UTIL_TraceLine(q + Vector(0, 0, 60.0f), q - Vector(0, 0, 40.0f), ignore_monsters, ignore_glass, nullptr, &tf);
+					if (tf.fStartSolid || tf.flFraction >= 1.0f || Q_fabs(tf.vecEndPos.z - g.c.z) > 18.0f || Liquid(tf.vecEndPos) || Unsafe(tf))
+						continue;
+					Vector qc(q.x, q.y, tf.vecEndPos.z);
+					bool d1 = false, d2 = false;
+					float l2 = RoadTo(qc, g.ax, -1.0f, 384.0f, &d1), r2 = RoadTo(qc, g.ax, 1.0f, 384.0f, &d2);
+					float w2 = (l2 + r2) - 2.0f * margin - (d1 ? 32.0f : 0.0f) - (d2 ? 32.0f : 0.0f);
+					if (w2 > bestW + 40.0f && w2 > 40.0f)
+					{
+						bestW = w2;
+						bestOff = u * float(sg) + 0.5f * (r2 - l2);
+					}
+					break;	// (the first floor past what squeezes it, this side)
+				}
+			}
+			if (bestOff != 0.0f)
+			{
+				g.c = g.c + Vector(g.ax.x, g.ax.y, 0.0f) * bestOff;
+				bool d1 = false, d2 = false;
+				float l2 = RoadTo(g.c, g.ax, -1.0f, 384.0f, &d1), r2 = RoadTo(g.c, g.ax, 1.0f, 384.0f, &d2);
+				g.lo = -l2 + margin + (d1 ? 32.0f : 0.0f);
+				g.hi = r2 - margin - (d2 ? 32.0f : 0.0f);
+			}
+		}
 		if (g.lo > g.hi)
 			g.lo = g.hi = 0.5f * (g.lo + g.hi);
 		g.t = Q_max(g.lo, Q_min(g.hi, 0.0f));
