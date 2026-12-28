@@ -1294,7 +1294,11 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					bool d1 = false, d2 = false;
 					float l2 = RoadTo(qc, g.ax, -1.0f, 384.0f, &d1), r2 = RoadTo(qc, g.ax, 1.0f, 384.0f, &d2);
 					float w2 = (l2 + r2) - 2.0f * margin - (d1 ? 32.0f : 0.0f) - (d2 ? 32.0f : 0.0f);
-					if (w2 > bestW + 40.0f && w2 > 40.0f)
+					// (and on the nav there: a road people use, not a trapdoor's top or a ledge the nav never reached)
+					Vector qn = qc + Vector(0, 0, 30.0f);
+					CNavArea *na = TheNavAreaGrid.GetNavArea(&qn, 120.0f);
+					bool onNav = na && Q_fabs(na->GetZ(&qc) - qc.z) < 24.0f;
+					if (w2 > bestW + 40.0f && w2 > 40.0f && onNav && u <= 250.0f)
 					{
 						bestW = w2;
 						bestOff = u * float(sg) + 0.5f * (r2 - l2);
