@@ -70,6 +70,7 @@ struct RaceBot
 	bool pitKilled = false;
 	float byPlayerAt = -10.0f;	// last hurt by someone
 	float wheelAt = -1.0f;		// (first at the wheel this round: the run's driving time, for the yardstick)
+	float lifeAt = -100.0f, killAt = -100.0f;	// (this life began; its own last kill)
 	int cpFor = -1;				// (the checkpoint it's been getting no nearer to, the nearest it got, since when)
 	float cpBest = 1.0e9f, cpBestAt = 0.0f;
 };
@@ -459,9 +460,14 @@ bool CCSBot::LsRaceTick()
 		// (a new life: the race from where it is - the checkpoints it got through stand; the clock on getting nearer the next
 		// starts again: it didn't, and each respawn was killed again at once, every three seconds)
 		r.cpFor = -1;
+		r.lostSince = -1.0f;
+		r.lifeAt = now;
 		r.life = m_iDeaths;
 		r.goAt = now + RANDOM_FLOAT(0.15f, 0.4f) + (1.0f - skill) * RANDOM_FLOAT(0.2f, 1.0f);
 	}
+	// (a racer's own kill - from a pit, or a checkpoint it can't get back to - never in a life's first 12 s and never twice in
+	// 20 s: a respawn is a fresh start, not another kill. The live pack navs had bots killed again 3 s after a respawn)
+	bool mayKill = now - r.lifeAt > 12.0f && now - r.killAt > 20.0f;
 	if (GetAttacker() && GetTimeSinceAttacked() < 1.5f)
 		r.byPlayerAt = now;
 	if (now < r.goAt || IsOnLadder())
@@ -486,9 +492,11 @@ bool CCSBot::LsRaceTick()
 			r.lostSince = now;
 			r.lostFor = RANDOM_FLOAT(4.0f, 9.0f);
 		}
-		else if (now - r.lostSince > r.lostFor && (pev->flags & FL_ONGROUND))
+		else if (now - r.lostSince > r.lostFor && (pev->flags & FL_ONGROUND) && mayKill)
 		{
 			r.lostSince = -1.0f;
+			r.killAt = now;
+			UTIL_LogPrintf("ls_race_kill \"%s\" why pit at %.0f %.0f %.0f next %d life %.0f\n", STRING(pev->netname), at.x, at.y, at.z, r.next, now - r.lifeAt);
 			s_pitKills++;
 			r.offs++;
 			r.pitKilled = true;
@@ -515,9 +523,11 @@ bool CCSBot::LsRaceTick()
 			r.cpBest = dcp;
 			r.cpBestAt = now;
 		}
-		else if (now - r.cpBestAt > 30.0f && (pev->flags & FL_ONGROUND))
+		else if (now - r.cpBestAt > 30.0f && (pev->flags & FL_ONGROUND) && mayKill)
 		{
 			r.cpBestAt = now;
+			r.killAt = now;
+			UTIL_LogPrintf("ls_race_kill \"%s\" why stalled at %.0f %.0f %.0f next %d life %.0f\n", STRING(pev->netname), pev->origin.x, pev->origin.y, pev->origin.z, r.next, now - r.lifeAt);
 			s_pitKills++;
 			r.offs++;
 			r.pitKilled = true;
@@ -678,6 +688,14 @@ static std::vector<RPick> s_picks;
 struct RHurt { Vector lo, hi; };
 static std::vector<RHurt> s_hurts;
 
+// A floor that's no road: in a liquid (he_kart-race's lower course runs beside lava pools - func_water, the engine's own
+// contents) or under a hurt that's on
+static bool Liquid(const Vector &floor)
+{
+	int c = UTIL_PointContents(floor + Vector(0, 0, 4.0f));
+	return c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA;
+}
+
 static bool InHurt(const Vector &p)
 {
 	for (const RHurt &h : s_hurts)
@@ -703,7 +721,9 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd)
 	{
 		Vector p = base + dir * r;
 		UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tr);
-		if (tr.flFraction >= 1.0f || tr.fStartSolid || InHurt(tr.vecEndPos))
+		// (a road edge: no floor, a floor sloping away more than 24 under the gate's - the live pack nav's lower course has a
+		// bank stepping down into a lava pool beside the lane, and the line ran on it - a liquid, or a hurt)
+		if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecEndPos.z < c.z - 24.0f || InHurt(tr.vecEndPos) || Liquid(tr.vecEndPos))
 			return Q_max(0.0f, r - 16.0f);
 	}
 	return free;
@@ -1158,6 +1178,14 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					Vector q = p + Vector(offs[k][0], offs[k][1], 0.0f);
 					CNavArea *area = TheNavAreaGrid.GetNavArea(&q, 120.0f);
 					on = area && Q_fabs(area->GetZ(&q) - (p.z - 30.0f)) < 60.0f;
+				}
+				// (and the kart's two sides there over a floor, not a liquid or a bank sloping away into one)
+				for (int sg = -1; sg <= 1 && on; sg += 2)
+				{
+					Vector q = p + side * float(sg);
+					TraceResult tf;
+					UTIL_TraceLine(q, q - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tf);
+					on = tf.flFraction < 1.0f && !tf.fStartSolid && tf.vecEndPos.z >= p.z - 30.0f - 24.0f && !Liquid(tf.vecEndPos) && !InHurt(tf.vecEndPos);
 				}
 				hit = !on;
 				if (hit)
