@@ -660,6 +660,7 @@ struct RGate
 	float t = 0.0f;		// where it does
 	bool fixed = false;	// (a jump's lip or its landing: the line goes through that point)
 	bool air = false;	// (from here to the next gate it's in the air)
+	float cpR = 0.0f;	// (a checkpoint's gate: no wider than this either way)
 };
 struct RPt
 {
@@ -1075,6 +1076,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 			if (gc.lo > gc.hi)
 				gc.lo = gc.hi = 0.5f * (gc.lo + gc.hi);
 			gc.t = Q_max(gc.lo, Q_min(gc.hi, 0.0f));
+			gc.cpR = rr;
 			s_gates.push_back(gc);
 		}
 	}
@@ -1092,6 +1094,34 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 	{
 		s_gates.clear();
 		return;
+	}
+	// (every gate across the way the course goes there, not along its portal: a nav of long thin strips laid along the road
+	// - the live pack nav's lower course, 25 wide and 400 long - put the portals along the road, so the gates set nothing
+	// across it and the line ran down the strips' edge by the lava. The direction: the gates two before to two after)
+	for (int i = 0; i < n; i++)
+	{
+		RGate &g = s_gates[i];
+		if (g.fixed)
+			continue;
+		auto at = [&](int k) -> Vector2D { k = loop ? (k % n + n) % n : Q_max(0, Q_min(n - 1, k)); return s_gates[k].c.Make2D(); };
+		Vector2D d = at(i + 2) - at(i - 2);
+		if (d.IsLengthLessThan(8.0f))
+			d = at(i + 1) - at(i - 1);
+		if (d.IsLengthLessThan(1.0f))
+			continue;
+		d = d.Normalize();
+		g.ax = Vector2D(-d.y, d.x);
+		float l = RoadTo(g.c, g.ax, -1.0f, 384.0f), r = RoadTo(g.c, g.ax, 1.0f, 384.0f);
+		g.lo = -l + margin;
+		g.hi = r - margin;
+		if (g.cpR > 0.0f)
+		{
+			g.lo = Q_max(g.lo, -g.cpR);
+			g.hi = Q_min(g.hi, g.cpR);
+		}
+		if (g.lo > g.hi)
+			g.lo = g.hi = 0.5f * (g.lo + g.hi);
+		g.t = Q_max(g.lo, Q_min(g.hi, 0.0f));
 	}
 	auto idx = [&](int i) -> int { return loop ? (i % n + n) % n : Q_max(0, Q_min(n - 1, i)); };
 	auto P = [&](int i) -> Vector2D { const RGate &g = s_gates[idx(i)]; return (g.c.Make2D() + g.ax * g.t); };
