@@ -394,6 +394,7 @@ static void RaceRead()
 static void RaceStatsLog();
 static void LearnSave();
 static void LineLearnTick(CCSBot *me, RaceBot &r);
+static float LineSOf(const RaceBot &r);
 bool LsRaceFightOwns(CCSBot *me);
 bool LsRaceNew(CBasePlayer *p);
 void LsRaceLineEvent(CBasePlayer *bot, int what);
@@ -520,7 +521,7 @@ bool CCSBot::LsRaceTick()
 		float dcp = (s_cps[Q_min(r.next, int(s_cps.size()) - 1)].at - pev->origin).Length();
 		// (and along the line: back from the start after a respawn, the course runs away from a checkpoint far round it for
 		// longer than that - stalled kills fired at the start on the live pack nav's 37-checkpoint course)
-		float sOn = r.tier >= 0 && r.lineAt >= 0 && r.lineAt < int(s_line[r.tier].size()) && now - r.lineSeenAt < 1.0f ? s_line[r.tier][r.lineAt].s : -1.0f;
+		float sOn = now - r.lineSeenAt < 1.0f ? LineSOf(r) : -1.0f;
 		int key = r.next + 1000 * r.lap;
 		if (r.cpFor != key)
 		{
@@ -1348,6 +1349,14 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 		minR = Q_min(minR, pt.r);
 	CONSOLE_ECHO("ls_mode race: the line: %d gates, %.0f units (%.0f / %.0f / %.0f by tier), tightest radius %.0f, vehicles top %.0f accel %.0f, ideal lap %.1f s, %d item boxes by it; %d rounds, clipped by a wall %d, off the nav %d\n", n,
 		s_lineLen[LINE_TIERS - 1], s_lineLen[0], s_lineLen[1], s_lineLen[2], minR, s_lineTop, s_lineAccel, s_idealLap, int(s_picks.size()), rounds, clipWall, clipNav);
+}
+
+// How far along its line it was when last on it (-1 none)
+static float LineSOf(const RaceBot &r)
+{
+	if (r.tier < 0 || r.tier >= LINE_TIERS || r.lineAt < 0 || r.lineAt >= int(s_line[r.tier].size()))
+		return -1.0f;
+	return s_line[r.tier][r.lineAt].s;
 }
 
 // Where it is on its line (nearest point near where it last was; anywhere if that's far): -1 off it
