@@ -95,7 +95,8 @@ extern cvar_t cv_bot_ls_ride;
 // 16384 a drive queued behind stopped karts backs off at once, and kart-against-kart counts toward giving the kart up like a wall,
 // 32768 getting in from beside a kart walks straight at its seat (no going round to its front or back, no ducking in),
 // 65536 a vehicle counts as under a player by its groundentity alone (stale for a moment after a respawn),
-// 131072 no planned hop into a kart's seat (2.0.1: the run-up, the takeoff and the speed flown over the game's hulls first)
+// 131072 no planned hop into a kart's seat (2.0.1: the run-up, the takeoff and the speed flown over the game's hulls first),
+// 262144 a kart race's course by nav length alone (2.0.1: where a kart barely fits costs more)
 cvar_t cv_bot_ls_race_off = { "bot_ls_race_off", "0", 0, 0.0f, nullptr };
 
 bool LsRaceOff(int bit)
@@ -161,6 +162,9 @@ static void RaceWrite()
 	fclose(f);
 }
 
+static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, bool *drop = nullptr);
+static std::vector<float> s_areaMul;	// (a kart race: each area's cost, dear where a kart barely fits)
+
 // Nav distances from one area over every walkable link (blocked areas skipped); parents for the way back
 static void Dijkstra(const std::vector<CNavArea *> &areas, int from, const std::vector<char> &blocked, std::vector<float> &dist, std::vector<int> &parent)
 {
@@ -197,7 +201,7 @@ static void Dijkstra(const std::vector<CNavArea *> &areas, int from, const std::
 				int j = b ? idx(b) : -1;
 				if (j < 0 || blocked[j])
 					continue;
-				float nd = e.first + (*b->GetCenter() - *a->GetCenter()).Length();
+				float nd = e.first + (*b->GetCenter() - *a->GetCenter()).Length() * (s_areaMul.size() == n ? s_areaMul[j] : 1.0f);
 				if (nd < dist[j])
 				{
 					dist[j] = nd;
@@ -261,6 +265,24 @@ static void RaceRead()
 	std::vector<char> blocked(n, 0);
 	std::vector<float> dist;
 	std::vector<int> parent;
+	// (a kart race: the course where a kart fits - an area whose road there is narrower than a kart and a hand either side,
+	// by the same floor and wall traces as the line's gates, costs six times its length. The live pack nav's lower lane has
+	// a 60-wide gap between a rock and the lava as its shortest way; the way over the hump beside the rock is the kart's)
+	s_areaMul.clear();
+	if (s_vehicles && !LsRaceOff(262144))
+	{
+		s_areaMul.assign(n, 1.0f);
+		static const Vector2D axes[4] = { Vector2D(1, 0), Vector2D(0, 1), Vector2D(0.7071f, 0.7071f), Vector2D(0.7071f, -0.7071f) };
+		for (size_t i = 0; i < n; i++)
+		{
+			Vector c = *areas[i]->GetCenter();
+			float narrow = 1.0e9f;
+			for (const Vector2D &ax : axes)
+				narrow = Q_min(narrow, RoadTo(c, ax, -1.0f, 96.0f) + RoadTo(c, ax, 1.0f, 96.0f));
+			if (narrow < 84.0f)
+				s_areaMul[i] = 6.0f;
+		}
+	}
 	Dijkstra(areas, si, blocked, dist, parent);
 	int far = si;
 	for (size_t i = 0; i < n; i++)
@@ -722,7 +744,7 @@ static bool InHurt(const Vector &p)
 }
 
 // How far the road goes from a gate's middle one way along it, at a kart's height: to a wall, an open edge or a hurt
-static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, bool *drop = nullptr)
+static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, bool *drop)
 {
 	if (drop)
 		*drop = false;
@@ -731,26 +753,30 @@ static float RoadTo(const Vector &c, const Vector2D &ax, float sgn, float maxd, 
 	UTIL_TraceLine(base, base + dir * maxd, ignore_monsters, ignore_glass, nullptr, &tr);
 	if (tr.fStartSolid)
 		return 0.0f;
-	float free = maxd * tr.flFraction;
+	// (a wall stops it; a slope it runs into - a hump's rise - is for the floor steps below to judge)
+	float free = tr.vecPlaneNormal.z < 0.6f ? maxd * tr.flFraction : maxd;
 	// (and low down: a kerb or a block lower than a kart's middle stops it too - its own front feels at 16)
 	UTIL_TraceLine(c + Vector(0, 0, 14.0f), c + Vector(0, 0, 14.0f) + dir * free, ignore_monsters, ignore_glass, nullptr, &tr);
-	if (!tr.fStartSolid)
+	if (!tr.fStartSolid && tr.vecPlaneNormal.z < 0.6f)
 		free *= tr.flFraction;
-	for (float r = 16.0f; r <= free; r += 16.0f)
+	// (the floor each 16 along: a road edge is no floor, a liquid (the live pack nav's lower course runs between lava pools),
+	// an active hurt, or a step down or up a kart can't take in 16 - more than 18, a slope steeper than about 45 degrees.
+	// A gentle hump is road: the way round the rock on the lower lane goes over one 30 high)
+	float prevZ = c.z;
+	for (float r = 16.0f; r <= free + 0.1f; r += 16.0f)
 	{
 		Vector p = base + dir * r;
+		p.z = Q_max(base.z, prevZ + 30.0f);
 		UTIL_TraceLine(p, p - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tr);
-		// (a road edge: no floor, a floor sloping away more than 24 under the gate's - the live pack nav's lower course has a
-		// bank stepping down into a lava pool beside the lane, and the line ran on it - a liquid, or a hurt)
-		if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecEndPos.z < c.z - 24.0f || InHurt(tr.vecEndPos) || Liquid(tr.vecEndPos))
+		if (tr.flFraction >= 1.0f || tr.fStartSolid || tr.vecEndPos.z < prevZ - 18.0f || InHurt(tr.vecEndPos) || Liquid(tr.vecEndPos))
 		{
 			if (drop)
 				*drop = true;
 			return Q_max(0.0f, r - 16.0f);
 		}
-		// (and one rising more than 24 over it - the sloped foot of a pillar by the lower lane: karts ran up it and stuck)
-		if (tr.vecEndPos.z > c.z + 24.0f)
+		if (tr.vecEndPos.z > prevZ + 18.0f)
 			return Q_max(0.0f, r - 16.0f);
+		prevZ = tr.vecEndPos.z;
 	}
 	return free;
 }
@@ -1243,7 +1269,7 @@ static void LineBuild(const std::vector<CNavArea *> &areas, const std::vector<in
 					Vector q = p + side * float(sg);
 					TraceResult tf;
 					UTIL_TraceLine(q, q - Vector(0, 0, 30.0f + 48.0f), ignore_monsters, ignore_glass, nullptr, &tf);
-					on = tf.flFraction < 1.0f && !tf.fStartSolid && tf.vecEndPos.z >= p.z - 30.0f - 24.0f && tf.vecEndPos.z <= p.z - 30.0f + 24.0f
+					on = tf.flFraction < 1.0f && !tf.fStartSolid && tf.vecEndPos.z >= p.z - 30.0f - 40.0f && tf.vecEndPos.z <= p.z - 30.0f + 40.0f
 						&& !Liquid(tf.vecEndPos) && !InHurt(tf.vecEndPos);
 				}
 				hit = !on;
