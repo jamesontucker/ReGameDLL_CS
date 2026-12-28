@@ -274,7 +274,10 @@ static bool Fly(const Link &k, float side, float dyaw, float dspeed, Vector *at 
 				bool in = o.x > x->lo.x - 8.0f && o.x < x->hi.x + 8.0f && o.y > x->lo.y - 8.0f && o.y < x->hi.y + 8.0f && Q_fabs(feet - k.b->GetZ(&o)) < 24.0f;
 				if (at)
 					*at = o;
-				return in || ((o - k.l).Make2D().IsLengthLessThan(48.0f) && Q_fabs(feet - k.b->GetZ(&k.l)) < 24.0f);
+				// (on the far area - its box, 8 over: half a body still on its floor - and nowhere else: "within 48 of the landing"
+				// also took a flight that came down short on a level floor, and the least speed came out under what the jump needs -
+				// zm_deko2's count jump 35 had 184 where it needs about 280)
+				return in;
 			}
 			float back = DotProduct(v, tr.vecPlaneNormal);
 			v = v - tr.vecPlaneNormal * back;
@@ -1147,12 +1150,12 @@ static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *stra
 		}
 		if (ground && now - s.airAt > 0.15f)
 		{
-			// (landed: on the far area - or level with it, inside its box - or by the landing on its level)
+			// (landed: on the far area - or level with it, inside its box, 16 over)
 			float feet = o.z - ((bot->pev->flags & FL_DUCKING) ? 18.0f : 36.0f);
 			const Extent *e = k.b->GetExtent();
+			// (not "within 80 of the landing on its level": short on a level floor isn't made - gm_botnav counts the same way)
 			bool ok = TheNavAreaGrid.GetNavArea(&o) == k.b
-				|| (o.x > e->lo.x - 16.0f && o.x < e->hi.x + 16.0f && o.y > e->lo.y - 16.0f && o.y < e->hi.y + 16.0f && Q_fabs(feet - k.b->GetZ(&o)) < 30.0f)
-				|| (Dist2D(o, k.l) < 80.0f && Q_fabs(feet - k.b->GetZ(&k.l)) < 30.0f);
+				|| (o.x > e->lo.x - 16.0f && o.x < e->hi.x + 16.0f && o.y > e->lo.y - 16.0f && o.y < e->hi.y + 16.0f && Q_fabs(feet - k.b->GetZ(&o)) < 30.0f);
 			Finish(bot, ok ? R_MADE : R_MISSED);
 			return;
 		}
