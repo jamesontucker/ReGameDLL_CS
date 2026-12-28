@@ -1512,7 +1512,46 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 	float off;
 	Vector at = v->pev->origin;
 	int j = LineFind(r, at, &off);
-	if (j < 0 || off > 240.0f)
+	// (well off it - a bounce, a spin, a shove - but near: back to it straight, slowly, if the way there is floor and clear:
+	// the nav's way back ran down the strips at the lava's edge on the live nav's lower course, and racers 200 off the line
+	// drove into the lava)
+	bool rejoin = false;
+	if (j >= 0 && off > 240.0f)
+	{
+		if (off > 640.0f)
+			return false;
+		int k = j;
+		for (int guard = 0; guard < 6; guard++)
+			k = LineNext(k, m);
+		Vector to = L[k].p;
+		Vector2D d = (to - at).Make2D();
+		float dl = d.Length();
+		if (dl < 1.0f)
+			return false;
+		d = d / dl;
+		bool ok = true;
+		TraceResult tr;
+		Vector side(-d.y * s_lineHalf, d.x * s_lineHalf, 0.0f);
+		for (int sg = -1; sg <= 1 && ok; sg++)
+		{
+			UTIL_TraceLine(at + Vector(0, 0, 24.0f) + side * float(sg), Vector(to.x, to.y, at.z + 24.0f) + side * float(sg), ignore_monsters, dont_ignore_glass, v->edict(), &tr);
+			ok = tr.flFraction >= 1.0f || tr.vecPlaneNormal.z >= 0.7f;
+		}
+		float prevZ = at.z + v->pev->mins.z;
+		for (float u = 24.0f; u < dl && ok; u += 24.0f)
+		{
+			Vector p = at + Vector(d.x, d.y, 0.0f) * u;
+			p.z = prevZ + 40.0f;
+			UTIL_TraceLine(p, p - Vector(0, 0, 80.0f), ignore_monsters, ignore_glass, v->edict(), &tr);
+			ok = tr.flFraction < 1.0f && !tr.fStartSolid && Q_fabs(tr.vecEndPos.z - prevZ) < 24.0f && !Liquid(tr.vecEndPos) && !InHurt(tr.vecEndPos);
+			prevZ = tr.vecEndPos.z;
+		}
+		if (!ok)
+			return false;
+		rejoin = true;
+		j = k;
+	}
+	if (j < 0)
 		return false;
 	// (its next checkpoint behind it on the line - passed wide, or a lap's wrong end: off the line, back for it by the nav)
 	if (r.next >= 0 && r.next < int(s_cpS[r.tier].size()))
@@ -1581,6 +1620,12 @@ bool LsRaceLineDrive(CBasePlayer *bot, CFuncVehicle *v, float skill, Vector2D *a
 		q = nq;
 	}
 	*allow = Q_max(90.0f, best);
+	if (rejoin)
+	{
+		*aim = L[j].p.Make2D();
+		*look = Q_max(40.0f, (L[j].p - at).Make2D().Length());
+		*allow = Q_min(*allow, 200.0f);
+	}
 	r.dAllow = *allow;
 	// (fights on and nothing to throw or shoot: through an item box just ahead and beside the line - a small swerve, slower
 	// for the swerve's own bend)
