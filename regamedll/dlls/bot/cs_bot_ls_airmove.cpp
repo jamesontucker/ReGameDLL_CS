@@ -1704,6 +1704,13 @@ void LsAirDrive(CBasePlayer *bot, float msec, float *forward, float *strafe, uns
 			*forward = *strafe = 0.0f, *buttons = 0;
 		return;
 	}
+	// (switched off since it started - the mode or the cvar: let go, none of its keys from this frame)
+	if (!test && cv_bot_ls_airmove.value <= 0.0f)
+	{
+		j.on = false;
+		s_try[idx].phase = 0;
+		return;
+	}
 	float now = gpGlobals->time, dt = Clamp(msec * 0.001f, 0.001f, 0.1f);
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	if (!j.yawSet)

@@ -118,7 +118,7 @@ static const char *const s_sitName[SIT_COUNT] = { "idle", "quiet", "normal", "ur
 // (the saving is worth this many times itself: a jump needs MIN_SAVE of worth, so idle 333+ of walk, quiet 571+, urgent 111+)
 static const float s_sitValue[SIT_COUNT] = { 0.6f, 0.35f, 1.0f, 1.8f, 1.8f, 2.2f };
 static int s_sitTook[SIT_COUNT], s_switched = 0, s_overSpeed = 0, s_pre = 0, s_planned = 0, s_dropped = 0;
-static int s_airShots = 0, s_groundShots = 0, s_perches = 0;
+static int s_airShots = 0, s_groundShots = 0, s_perches = 0, s_letGo = 0;
 // (each player: its own jumps - from where, when - and a bot's last miss, for the deaths after one)
 struct Track
 {
@@ -1126,6 +1126,18 @@ static void DriveInner(CBasePlayer *bot, float msec, float *forward, float *stra
 		Finish(bot, s.phase == AIR && bot->IsAlive() ? R_MISSED : R_ABORT);
 		return;
 	}
+	// (the brain's jumps off for this bot now - a human turned zombie in the run-up or the air, gm_zchase/gm_botnav route it from
+	// here; or the cvar or the mode switched them off): let go at once - none of its keys from this frame, no miss counted, the
+	// moves the other side's
+	if (cv_bot_ls_jumps.value <= 0.0f || (bot->IsBot() && !static_cast<CCSBot *>(bot)->LsJumpsOn()))
+	{
+		if (LogOn(2))
+			UTIL_LogPrintf("[jumps] %s let go of link %d (%s): jumps are off for it now\n", STRING(bot->pev->netname), s.link,
+				s.phase == AIR ? "in the air" : "before the takeoff");
+		s_letGo++;
+		Finish(bot, R_ABORT);
+		return;
+	}
 	Vector o = bot->pev->origin, vel = bot->pev->velocity;
 	bool ground = (bot->pev->flags & FL_ONGROUND) != 0;
 	// (1: real keys, as a person's - the default; 2: the run-up and flight set on the velocity, the fallback)
@@ -1709,7 +1721,7 @@ void LsJumpStep()
 			s_aborted = s_gaveUp = s_missDeaths = s_seenPeople = 0;
 			Q_memset(s_sitTook, 0, sizeof(s_sitTook));
 			s_switched = s_overSpeed = s_pre = s_planned = s_dropped = 0;
-			s_airShots = s_groundShots = s_perches = 0;
+			s_airShots = s_groundShots = s_perches = s_letGo = 0;
 			s_stuck[0] = s_stuck[1] = s_stuck[2] = 0.0f;
 			s_logAt = now + 30.0f;
 		}
@@ -1742,10 +1754,10 @@ void LsJumpStep()
 		if (now >= s_logAt)
 		{
 			s_logAt = now + 30.0f;
-			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d airshots %d groundshots %d perches %d found %d gravity %.0f\n", on ? 1 : 0,
+			UTIL_LogPrintf("[jumps] stats on %d links %d took %d %d %d %d made %d %d %d %d missed %d %d %d %d aborted %d gaveup %d missdeaths %d seenpeople %d stuck_t %.0f stuck_ct %.0f sit %d %d %d %d %d %d knife %d overspeed %d prestrafe %d planned %d dropped %d airshots %d groundshots %d perches %d found %d gravity %.0f letgo %d\n", on ? 1 : 0,
 				int(s_links.size()), s_took[1], s_took[2], s_took[3], s_took[4], s_made[1], s_made[2], s_made[3], s_made[4], s_missed[1], s_missed[2], s_missed[3], s_missed[4],
 				s_aborted, s_gaveUp, s_missDeaths, s_seenPeople, s_stuck[TERRORIST], s_stuck[CT], s_sitTook[0], s_sitTook[1], s_sitTook[2], s_sitTook[3],
-				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped, s_airShots, s_groundShots, s_perches, s_found, Gravity());
+				s_sitTook[4], s_sitTook[5], s_switched, s_overSpeed, s_pre, s_planned, s_dropped, s_airShots, s_groundShots, s_perches, s_found, Gravity(), s_letGo);
 			// (tests: the links paths go over most, each side's)
 			if (LogOn(2) && int(now) % 300 < 30)
 				for (int side = 0; side < 2; side++)
