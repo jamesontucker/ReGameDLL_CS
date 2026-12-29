@@ -94,7 +94,7 @@ struct Stop
 
 struct Mover
 {
-	float stillSince = -1.0f;	// (a vehicle: not moving since then - for the race's traffic, a kart stopped 2 s is an obstacle)
+	float vStillSince = -1.0f;	// (a vehicle: not moving since then - for the race's traffic, a kart stopped 2 s is an obstacle)
 	LiveEnt ent;
 	int kind = K_TRAIN;
 	char name[48] = "";
@@ -4659,7 +4659,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			// (2.0.1, a race: a kart ahead that hasn't moved for 2 s - stopped, wedged, left empty - is an obstacle, not traffic:
 			// passed on any floor that fits, the narrow-stretch rule aside, never waited behind for good. A whole pack stood still
 			// on the live nav's upper lane behind one that had stopped)
-			bool stillOne = fresh && LsRaceOn() && om.stillSince >= 0.0f && now - om.stillSince > 2.0f;
+			bool stillOne = fresh && LsRaceOn() && om.vStillSince >= 0.0f && now - om.vStillSince > 2.0f;
 			// (past it on the side away from it, if the way is clear there)
 			float dir = lat > 0.0f ? -1.0f : 1.0f;
 			TraceResult tr;
@@ -5409,11 +5409,11 @@ void LsRideStep()
 			continue;
 		if (Q_fabs(pv->pev->speed) < 20.0f && pv->pev->velocity.Make2D().IsLengthLessThan(20.0f))
 		{
-			if (m.stillSince < 0.0f)
-				m.stillSince = now;
+			if (m.vStillSince < 0.0f)
+				m.vStillSince = now;
 		}
 		else
-			m.stillSince = -1.0f;
+			m.vStillSince = -1.0f;
 	}
 	// (tests, a race: a pack jam - three or more karts at the wheel stood still 5 s within 300 of each other - logged once in
 	// 15 s with each one's state, so it shows when nobody's watching)
@@ -5429,7 +5429,7 @@ void LsRideStep()
 			RBot &rb = s_bot[i];
 			CBasePlayer *pp = UTIL_PlayerByIndex(i);
 			CFuncVehicle *pv = pp && pp->IsAlive() && rb.gen == s_moversGen && rb.phase == P_DRIVE && rb.mover >= 0 && rb.mover < int(s_movers.size()) ? VehOf(s_movers[rb.mover]) : nullptr;
-			if (pv && s_movers[rb.mover].stillSince >= 0.0f && now - s_movers[rb.mover].stillSince > 5.0f)
+			if (pv && s_movers[rb.mover].vStillSince >= 0.0f && now - s_movers[rb.mover].vStillSince > 5.0f)
 				idx[nk++] = i;
 		}
 		for (int a = 0; a < nk; a++)
@@ -5452,7 +5452,7 @@ void LsRideStep()
 				CBasePlayer *pc = UTIL_PlayerByIndex(idx[c]);
 				char one[200];
 				Q_snprintf(one, sizeof(one), " [%s at %.0f %.0f spd %.0f still %.0f rev %d queued %d stillblock %d behind %.0f team %.0f pace %.0f line %d stuck %d yield %d]",
-					STRING(pc->pev->netname), vc->pev->origin.x, vc->pev->origin.y, vc->pev->speed, now - s_movers[rc.mover].stillSince, now < rc.reverseUntil ? 1 : 0,
+					STRING(pc->pev->netname), vc->pev->origin.x, vc->pev->origin.y, vc->pev->speed, now - s_movers[rc.mover].vStillSince, now < rc.reverseUntil ? 1 : 0,
 					int(rc.dbgQueued), int(rc.dbgStillBlock), Q_min(rc.dbgBehind, 9999.0f), Q_min(rc.dbgTeam, 9999.0f), rc.dbgPace, int(rc.dbgLine), rc.stuckTimes, now < rc.yieldUntil ? 1 : 0);
 				Q_strlcat(line, one, sizeof(line));
 			}
