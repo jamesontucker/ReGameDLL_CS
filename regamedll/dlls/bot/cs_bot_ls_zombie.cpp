@@ -2568,12 +2568,26 @@ void CCSBot::LsZpZombieTick()
 				s_stillSince[me] = now;
 				CNavArea *from = m_lastKnownArea, *to = TheNavAreaGrid.GetNearestNavArea(&tp);
 				ShortestPathCost cost;
+				// (out of sight, the chase runs for where they were last seen: on the far side of a one-way teleport that's
+				// a place with no way back - the trail's gone; it thinks again from where they are now, as a player who
+				// comes out of a teleporter looks for them ahead, not behind the wall)
+				Vector last = GetLastKnownEnemyPosition();
+				CNavArea *lastA = (IsAttacking() && GetEnemy() == pT && !IsEnemyVisible()) ? TheNavAreaGrid.GetNearestNavArea(&last) : nullptr;
 				if (from && to && from != to && !NavAreaBuildPath(from, to, &tp, cost))
 				{
 					stalled = true;
 					DestroyPath();
 					if (cv_bot_ls_trace.value > 0.0f)
 						LsTraceNote("zp: no way to them from here");
+				}
+				else if (from && lastA && from != lastA && !NavAreaBuildPath(from, lastA, &last, cost))
+				{
+					StopAttacking();
+					DestroyPath();
+					m_lsZpThinkAt = now;
+					s_closestAt[me] = now;
+					if (cv_bot_ls_trace.value > 0.0f)
+						LsTraceNote("zp: no way back to where they were seen - thinks again");
 				}
 			}
 			if (stalled)
