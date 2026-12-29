@@ -4641,6 +4641,10 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			// (and falling: hung on a rock's edge with nothing under its middle, a kart isn't flying - it was held
 			// straight there for good in he_kart-race's pool)
 			airborne = tr.flFraction >= 1.0f && !tr.fStartSolid && b.vmode == VM_NONE && v->pev->velocity.z < -20.0f;
+			// (and going somewhere: one hung on an edge still has a falling speed and goes nowhere - karts in ka_kart-race sat
+			// "in the air" on the gas for half a minute, never backing off)
+			if (airborne && fresh && s_movers[b.mover].vStillSince >= 0.0f && now - s_movers[b.mover].vStillSince > 1.0f)
+				airborne = false;
 		}
 		Vector2D side(-nose.y, nose.x);	// (to the left)
 		// other vehicles ahead are moving obstacles: round the side of one there's room on, or behind
