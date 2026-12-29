@@ -591,7 +591,10 @@ bool CCSBot::UpdateLadderMovement()
 		Run();
 
 		// if our destination area requires us to crouch, do it
-		if (m_path[m_pathIndex].area->GetAttributes() & NAV_CROUCH)
+		// (Loner-Strike: not while still climbing - a crouched body climbs at a third of the speed and, at the top, doesn't carry
+		// over the lip: cs_assault's vent ladder tops out 8 under the vent's floor, and crouched climbers bobbed there for minutes.
+		// Climbed standing it pops over; the crouch comes at the dismount, LsDucksOff)
+		if ((m_path[m_pathIndex].area->GetAttributes() & NAV_CROUCH) && GetFeetZ() >= m_pathLadderEnd - 4.0f && !IsOnLadder())
 			Crouch();
 
 		// (Loner-Strike: as high as the ladder goes, short of its end - no climbing for a moment within 48 of it: the ladder's
