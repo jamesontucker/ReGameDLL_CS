@@ -78,6 +78,7 @@ struct Claim
 	float unSince = -1.0f;
 	float unHopAt = 0.0f;
 	float tpWaitSince = -1.0f;		// (waiting off a teleport whose landing spot someone's standing on, since)
+	float tpNoWaitUntil = 0.0f;		// (waited its 3 s at a teleport: goes through, no more waiting there till then)
 	Vector hide, home;
 	bool hideDuck = false;
 	float clockAt = 0.0f;
@@ -1314,16 +1315,20 @@ void CCSBot::LsUnstackPostUpdate()
 	float now = gpGlobals->time;
 	// (the cause, first: a teleport puts everyone on its one spot, and two put down on each other are stuck in each other - five
 	// in a pile on fun_allinone's arena pad. Walking into one whose landing spot someone's still on, it waits off it a moment)
-	if (LsTpPadWait())
+	// (3 s at most, then through - as a player steps through and the unstack walks them apart - and no more waiting at a
+	// teleport for 15 s after: ze_dustwood_lb's zombies waited at a landing their own pack stood on, 473 s once)
+	if ((now >= c.tpNoWaitUntil || c.tpNoWaitUntil - now > 20.0f) && LsTpPadWait())
 	{
 		if (c.tpWaitSince < 0.0f || c.tpWaitSince > now)
 			c.tpWaitSince = now;
-		if (now - c.tpWaitSince < 5.0f)
+		if (now - c.tpWaitSince < 3.0f)
 		{
 			ClearMovement();
 			LsWhy("waiting for a teleport's landing to clear");
 			return;
 		}
+		c.tpWaitSince = -1.0f;
+		c.tpNoWaitUntil = now + 15.0f;
 	}
 	else
 		c.tpWaitSince = -1.0f;
@@ -1418,14 +1423,23 @@ bool CCSBot::LsTpPadWait()
 			&& pev->absmax.z + 8.0f > lo.z && pev->absmin.z - 8.0f < hi.z;
 		if (!near)
 			continue;
+		// (at the landing itself - just put down there, or come round to it - it's the one in the way, not waiting for it)
+		Vector me = pev->origin - pad.dest;
+		if (me.Make2D().IsLengthLessThan(160.0f) && me.z > -80.0f && me.z < 110.0f)
+			continue;
 		for (int i = 1; i <= gpGlobals->maxClients; i++)
 		{
 			CBasePlayer *p = UTIL_PlayerByIndex(i);
 			if (!p || p == this || !p->IsAlive())
 				continue;
 			Vector d = p->pev->origin - pad.dest;
-			if (d.Make2D().IsLengthLessThan(40.0f) && d.z > -80.0f && d.z < 110.0f)
-				return true;
+			if (!(d.Make2D().IsLengthLessThan(40.0f) && d.z > -80.0f && d.z < 110.0f))
+				continue;
+			// (only one stepping off it is worth a moment: one standing there - or itself waiting on a teleport, a deadlock - isn't
+			// going to clear it)
+			if (p->pev->velocity.Make2D().IsLengthLessThan(40.0f) || (i <= MAX_CLIENTS && s_claim[i].tpWaitSince >= 0.0f))
+				continue;
+			return true;
 		}
 	}
 	return false;
