@@ -675,9 +675,11 @@ bool CCSBot::UpdateLadderMovement()
 					else if (gpGlobals->time - s_ladStuckSince[li] > 0.4f)
 					{
 						s_ladStuckSince[li] = 0.0f;
-						Jump(MUST_JUMP);
+						// (stood up first: crouched - the vent it came out of is a crouch area - the bot's own jump is refused)
+						StandUp();
+						CBot::Jump(MUST_JUMP);
 						if (cv_bot_ls_trace.value > 1.0f)
-							LsTraceNote("ladder: stuck on its top going down - a hop");
+							LsTraceNote("ladder: stuck on its top going down - stands, a hop");
 					}
 				}
 				else
