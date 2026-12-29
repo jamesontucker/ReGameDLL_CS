@@ -5441,8 +5441,8 @@ void LsRideStep()
 			if (near < 3)
 				continue;
 			s_jamLogAt = now;
-			char line[1536];
-			Q_snprintf(line, sizeof(line), "ls_race_jam %d at %.0f %.0f %.0f:", near, va->pev->origin.x, va->pev->origin.y, va->pev->origin.z);
+			// (a short head line, then one per kart: every line well under the log's 1024)
+			UTIL_LogPrintf("ls_race_jam %d at %.0f %.0f %.0f\n", near, va->pev->origin.x, va->pev->origin.y, va->pev->origin.z);
 			for (int c = 0; c < nk; c++)
 			{
 				RBot &rc = s_bot[idx[c]];
@@ -5450,13 +5450,10 @@ void LsRideStep()
 				if ((vc->pev->origin - va->pev->origin).Make2D().IsLengthGreaterThan(300.0f))
 					continue;
 				CBasePlayer *pc = UTIL_PlayerByIndex(idx[c]);
-				char one[200];
-				Q_snprintf(one, sizeof(one), " [%s at %.0f %.0f spd %.0f still %.0f rev %d queued %d stillblock %d behind %.0f team %.0f pace %.0f line %d stuck %d yield %d]",
+				UTIL_LogPrintf("ls_race_jam_kart \"%.32s\" at %.0f %.0f spd %.0f still %.0f rev %d queued %d stillblock %d behind %.0f team %.0f pace %.0f line %d stuck %d yield %d\n",
 					STRING(pc->pev->netname), vc->pev->origin.x, vc->pev->origin.y, vc->pev->speed, now - s_movers[rc.mover].vStillSince, now < rc.reverseUntil ? 1 : 0,
 					int(rc.dbgQueued), int(rc.dbgStillBlock), Q_min(rc.dbgBehind, 9999.0f), Q_min(rc.dbgTeam, 9999.0f), rc.dbgPace, int(rc.dbgLine), rc.stuckTimes, now < rc.yieldUntil ? 1 : 0);
-				Q_strlcat(line, one, sizeof(line));
 			}
-			UTIL_LogPrintf("%s\n", line);
 			break;
 		}
 	}

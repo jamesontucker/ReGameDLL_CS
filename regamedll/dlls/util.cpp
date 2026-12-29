@@ -1551,6 +1551,8 @@ void UTIL_LogPrintf(const char *fmt, ...)
 	va_start(argptr, fmt);
 	Q_vsnprintf(string, sizeof(string), fmt, argptr);
 	va_end(argptr);
+	// (Windows' _vsnprintf leaves a truncated line unterminated)
+	string[sizeof(string) - 1] = '\0';
 
 	ALERT(at_logged, "%s", string);
 }
