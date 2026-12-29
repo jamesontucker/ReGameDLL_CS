@@ -1021,21 +1021,17 @@ bool CCSBot::LsLadderQueue(bool log)
 void CCSBot::LsStuckTick()
 {
 	LS_PROF("LsStuckTick");
-	if (!IsAlive() || LsZeOn())
+	if (!IsAlive())
 		return;
 	int mi = entindex();
 	if (mi < 1 || mi > MAX_CLIENTS)
 		return;
-	LsStuckWatch(this, m_lastKnownArea);
-	if (LsSkillOn(cv_bot_ls_ladder_mend))
-		LsLadderMend();
-	if ((LsSkillOn(cv_bot_ls_soft_crouch) && LsSoftFloorsHere()) || s_softUntil[mi] > 0.0f)
-		LsSoftFloorTick(this, "ls");
-	// (stock Classic maps, where links aren't cut for everyone: a bot pressed at one spot 8 s on its path, getting nowhere and
+	// (stock Classic maps and Zombie Escape, where links aren't cut for everyone - ze_dustwood_lb's zombies, put down by its first
+	// teleport, walked back west and stood against the wall at x 336 for minutes, the brain planning nothing new: a bot pressed at one spot 8 s on its path, getting nowhere and
 	// not waiting or fighting, keeps off the area it's trying to get into a while and goes another way - its own detour, as a
 	// player who walks into a wall turns. as_oilrig's areas 1600/1599 meet across a 72-high block with a gap a body slips
 	// through only along one edge; CTs on their way to the VIP's zone stood there 37-112 s)
-	if (LsModeKind() == LSK_CLASSIC_STOCK && LsFight() && HasPath() && (pev->flags & FL_ONGROUND) && !IsOnLadder())
+	if ((LsModeKind() == LSK_CLASSIC_STOCK || LsZeOn()) && LsFight() && (pev->flags & FL_ONGROUND) && !IsOnLadder())
 	{
 		static Vector s_detAt[MAX_CLIENTS + 1];
 		static float s_detSince[MAX_CLIENTS + 1];
@@ -1045,7 +1041,15 @@ void CCSBot::LsStuckTick()
 			s_detAt[mi] = pev->origin;
 			s_detSince[mi] = tnow;
 		}
-		else if (tnow - s_detSince[mi] > 8.0f)
+		else if (tnow - s_detSince[mi] > 8.0f && !HasPath() && IsMovingTo())
+		{
+			// (on its way somewhere with no path at all, 8 s on one spot - put down by a teleport where its old way doesn't reach, and
+			// the new path never came: it thinks again from where it is)
+			Idle();
+			LsWhy("stood with no path: thinks again");
+			s_detSince[mi] = tnow;
+		}
+		else if (tnow - s_detSince[mi] > 8.0f && HasPath())
 		{
 			int i = LsPathIndex();
 			CNavArea *to = (i >= 1 && i < LsPathLength()) ? LsPathArea(i) : nullptr;
@@ -1063,6 +1067,13 @@ void CCSBot::LsStuckTick()
 			s_detSince[mi] = tnow;
 		}
 	}
+	if (LsZeOn())
+		return;
+	LsStuckWatch(this, m_lastKnownArea);
+	if (LsSkillOn(cv_bot_ls_ladder_mend))
+		LsLadderMend();
+	if ((LsSkillOn(cv_bot_ls_soft_crouch) && LsSoftFloorsHere()) || s_softUntil[mi] > 0.0f)
+		LsSoftFloorTick(this, "ls");
 	bool ladder = LsSkillOn(cv_bot_ls_ladder_queue) || m_lsLadQueued;
 	if (!LsSkillOn(cv_bot_ls_stuck_cut) && !ladder)
 		return;
