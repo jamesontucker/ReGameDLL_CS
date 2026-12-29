@@ -658,6 +658,32 @@ bool CCSBot::UpdateLadderMovement()
 
 		// Move down ladder
 		MoveForward();
+
+		// (Loner-Strike: stuck on the ladder's very top - in the game's ladder move the ladder's plane is found from the body toward
+		// the ladder's middle, and from right at its top that's the top face: the push down along it comes out nothing. cs_bot_ls
+		// trace 2 at cs_assault's vent ladder: DESCEND_LADDER, on it, forward and duck held, looking down 60, speed 0 for half a
+		// minute and more. No headway for 0.4 s: a hop off its top, as a player does, and it catches the ladder lower down)
+		{
+			int li = entindex();
+			static float s_ladStuckSince[MAX_CLIENTS + 1];
+			if (li >= 1 && li <= MAX_CLIENTS)
+			{
+				if (IsOnLadder() && pev->velocity.IsLengthLessThan(5.0f))
+				{
+					if (s_ladStuckSince[li] <= 0.0f || s_ladStuckSince[li] > gpGlobals->time)
+						s_ladStuckSince[li] = gpGlobals->time;
+					else if (gpGlobals->time - s_ladStuckSince[li] > 0.4f)
+					{
+						s_ladStuckSince[li] = 0.0f;
+						Jump(MUST_JUMP);
+						if (cv_bot_ls_trace.value > 1.0f)
+							LsTraceNote("ladder: stuck on its top going down - a hop");
+					}
+				}
+				else
+					s_ladStuckSince[li] = 0.0f;
+			}
+		}
 		break;
 	}
 	case DISMOUNT_ASCENDING_LADDER:
