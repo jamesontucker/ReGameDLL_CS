@@ -8517,6 +8517,7 @@ struct Runner
 	bool alive = false;
 	float lastNavAt = 0.0f;
 	float brakeUntil = 0.0f;		// down from a hop onto a small block: stopping on it
+	float edgeHoldUntil = 0.0f;		// a gap's jump refused at its lip with no room behind for a run-up: waiting there, not walking on
 	float hopTaken = 0.0f;			// the pace of the jump it's on (0: a full one)
 	float capPace = 0.0f, capUntil = 0.0f;	// (Death Race) a hop slowed to land short of death crates past its landing, for that landing
 	float hurdleRunAt = -9.0f, hurdleRunUntil = 0.0f;	// (Death Race) backing off for a run at a duck-jump, till
@@ -18179,6 +18180,13 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 	if (ground && r.wasAir)
 		r.slimeJump = false;
 	r.wasAir = !ground;
+	// (a gap's jump refused at the lip and no room for a run-up: stood at the edge - the keys off - not walked on over it)
+	if (ground && now < r.edgeHoldUntil && now >= r.brakeUntil && now >= r.backUntil && bot->m_iTeam == CT && !LsDraceOn())
+	{
+		*forward = *strafe = 0.0f;
+		*buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP);
+		return;
+	}
 	if (ground && now < r.brakeUntil && bot->m_iTeam == CT)
 	{
 		Vector2D v = bot->pev->velocity.Make2D();
@@ -18938,6 +18946,75 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 						r.edgeNoteAt = now;
 						me->LsTraceNote(UTIL_VarArgs("drace: duck-jump not taken (flight %d, down at %.0f %.0f %.0f), %.0f u/s along, %.0f to the takeoff", s_hurdleWhy,
 							s_hurdleAt.x, s_hurdleAt.y, s_hurdleAt.z, speed, toEdge));
+					}
+				}
+				// (Deathrun, a plain gap's jump: the flight it would make now - from where it is, at the pace it has along the jump's way -
+				// has to come down near the landing on its level, not short in the hole: temple's first gap, whose nav area ends 35 short
+				// of the floor's real lip, had runners jump from 25-30 short of the lip at 45-150 u/s, every one into the pit. Not that
+				// flight: stopped at the lip, back along the course for a run-up, and the run at it at full pace - as a player does)
+				if (paced && !LsDraceOn() && !LsZeOn() && !r.climb && !r.hurdle && !r.tele && !r.slimeJump && !Dr3Off(1 << 30))
+				{
+					float sp0 = Q_max(speed, 0.0f);
+					Vector fo = bot->pev->origin, fv(r.gapDir.x * sp0, r.gapDir.y * sp0, 268.3f);
+					bool tuck = r.duckJump, ducked = false, landed = false;
+					Vector at = fo;
+					for (float t = 0.0f; t < 2.0f; t += 0.02f)
+					{
+						if (tuck && !ducked && t >= 0.1f)
+							ducked = true;
+						fv.z -= 400.0f * 0.02f;
+						Vector e = fo + fv * 0.02f;
+						TraceResult ft;
+						UTIL_TraceHull(fo, e, ignore_monsters, ducked ? head_hull : human_hull, bot->edict(), &ft);
+						if (ft.fAllSolid)
+							break;
+						fo = ft.vecEndPos;
+						fv.z -= 400.0f * 0.02f;
+						if (ft.flFraction < 1.0f)
+						{
+							if (ft.vecPlaneNormal.z >= 0.7f && fv.z <= 0.0f)
+							{
+								landed = true;
+								at = fo;
+								break;
+							}
+							float back = DotProduct(fv, ft.vecPlaneNormal);
+							fv = fv - ft.vecPlaneNormal * back;
+						}
+					}
+					float feetAt = at.z - (ducked ? 18.0f : HalfHumanHeight);
+					float need = DotProduct((r.landing - bot->pev->origin).Make2D(), r.gapDir) - 48.0f;
+					bool makes = landed && DotProduct((at - bot->pev->origin).Make2D(), r.gapDir) >= need && feetAt > r.landing.z - 24.0f
+						&& !DeadlyAt(s_hurts, Vector(at.x, at.y, feetAt));
+					if (!makes)
+					{
+						paced = false;
+						// (refused at the lip: stopped there - never walked on over it unjumped, as the runners going for it did into the
+						// pit - and backed along the course for a run-up, 100-200 or what room there is (the back-up stops where the floor
+						// behind ends or nobody's moving), then the run at the lip at full pace; no room: it waits at the edge)
+						float sp2 = bot->pev->velocity.Make2D().Length();
+						float stopIn = 8.0f + sp2 * sp2 / 1600.0f;
+						if (toEdge < stopIn && now >= r.backUntil)
+						{
+							if (sp2 > 25.0f)
+								r.brakeUntil = Q_max(r.brakeUntil, now + 0.25f);
+							else if (!(now - r.backSetAt < 2.0f && DotProduct(r.backFrom - o, r.gapDir) < 24.0f && now - r.backSetAt > 0.9f))
+							{
+								r.backUntil = now + RANDOM_FLOAT(0.55f, 0.8f);
+								r.backFrom = o;
+								r.backSetAt = now;
+								if (goForIt)
+									r.goForItUntil = Q_max(r.goForItUntil, r.backUntil + 2.5f);
+							}
+							else
+								r.edgeHoldUntil = now + 0.3f;
+						}
+						if (cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
+						{
+							r.edgeNoteAt = now;
+							me->LsTraceNote(UTIL_VarArgs("deathrun: jump not taken (would come down at %.0f %.0f %.0f), %.0f u/s along, %.0f to the edge",
+								at.x, at.y, feetAt, sp0, toEdge));
+						}
 					}
 				}
 				// (not into a shut door: a jump whose way a door stands across - jigsaw2's door1, met by its walkway's first
