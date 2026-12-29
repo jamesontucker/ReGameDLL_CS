@@ -4669,7 +4669,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 				if (asks)
 				{
 					b.reverseUntil = now + RANDOM_FLOAT(0.7f, 1.0f);
-					b.reverseSteer = -err;
+					b.reverseSteer = lat;	// (an angle on it: room to come past after)
 				}
 			}
 			// (2.0.1, a race: a kart ahead that hasn't moved for 2 s - stopped, wedged, left empty - is an obstacle, not traffic:
