@@ -8458,6 +8458,7 @@ struct Runner
 	float gaveUpAt = -99.0f;		// after means there is no other way
 	Vector gaveUpPos;
 	float noWayLogAt = -99.0f;
+	float noWaySince = -1.0f; int noWayArea = -1;	// (waiting with no other way at that floor since then: capped)
 	float noWayTryAt = -99.0f;
 	float noWayJumpUntil = 0.0f;		// a no-other-way jump armed: kept armed till then
 	float noArmNoteAt = -9.0f;		// (trace: why the gap ahead isn't armed, now and then)
@@ -16478,6 +16479,23 @@ bool CCSBot::LsDrFloorGone(int i, const CNavArea *B)
 			return true;
 		}
 		r.noWayJumpUntil = 0.0f;
+	}
+	// (not for ever: 25 s at a floor that doesn't come - a lift that's somewhere else and only comes when someone rides or calls it,
+	// deathrun_death's 'upholo1' with runners waiting on area 169 for whole rounds - and it goes another way, as a person stops
+	// waiting; that floor is left a minute)
+	if (r.noWayArea != b || r.noWaySince < 0.0f || r.noWaySince > now || now - r.noWaySince > 120.0f)
+	{
+		r.noWayArea = b;
+		r.noWaySince = now;
+	}
+	else if (now - r.noWaySince > 25.0f && !LsDrFloorBroke(B))
+	{
+		r.noWaySince = -1.0f;
+		LsForceBadArea(B, 60.0f);
+		DestroyPath();
+		r.floorWaitSince = 0.0f;
+		LsWhy("deathrun: waited 25 s, the floor doesn't come: another way");
+		return true;
 	}
 	// (keep waiting: the floor's own cycle if it's been seen, else till it comes back)
 	if (now - r.noWayLogAt > 3.0f)

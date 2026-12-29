@@ -922,12 +922,48 @@ void CCSBot::LsTeleportCheck()
 	LsWhy("teleported");
 }
 
+// (the far side of a door that won't open - locked, or no button for it anywhere: every bot keeps off it for the rest of the round,
+// not each its own minute and back again - de_prodigy's door at 656 -740 kept pulling the bomb's fetchers back to it)
+static const CNavArea *s_lsShutArea[32];
+static float s_lsShutRound[32];
+void LsMarkShutForRound(const CNavArea *area)
+{
+	if (!area || !CSGameRules())
+		return;
+	float round = CSGameRules()->m_fRoundStartTime;
+	int slot = 0;
+	for (int i = 0; i < 32; i++)
+	{
+		if (s_lsShutArea[i] == area || s_lsShutRound[i] != round)
+		{
+			slot = i;
+			if (s_lsShutArea[i] == area)
+				break;
+		}
+	}
+	s_lsShutArea[slot] = area;
+	s_lsShutRound[slot] = round;
+}
+
+static bool LsShutThisRound(const CNavArea *area)
+{
+	if (!CSGameRules())
+		return false;
+	float round = CSGameRules()->m_fRoundStartTime;
+	for (int i = 0; i < 32; i++)
+		if (s_lsShutArea[i] == area && s_lsShutRound[i] == round)
+			return true;
+	return false;
+}
+
 // An area it couldn't get into (under a ledge, a bad link in the nav): gave up twice in a row
 // within half a minute and it's avoided for 30 s, so the next path goes another way
 bool CCSBot::LsBadArea(const CNavArea *area) const
 {
 	if (!LsFight() || !area)
 		return false;
+	if (LsShutThisRound(area))
+		return true;
 	for (int i = 0; i < 4; i++)
 	{
 		if (m_lsBadAreas[i] == area && gpGlobals->time < m_lsBadAreaUntil[i])

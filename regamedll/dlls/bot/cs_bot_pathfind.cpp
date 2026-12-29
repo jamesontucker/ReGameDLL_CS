@@ -428,6 +428,30 @@ bool CCSBot::UpdateLadderMovement()
 			StandUp();
 		}
 
+		// (Loner-Strike: close to the mount spot and held off it - a pole beside the ladder, no room for a body on the spot itself:
+		// de_cpl_fire's ladder *132 has a 4x4 func_wall pole by it, and Ts stood at its foot 81 s. No headway for half a second
+		// within 64 of it: lined up as near as it gets - face the ladder and go on to it)
+		if (!approached)
+		{
+			int li = entindex();
+			static float s_lsMountStall[MAX_CLIENTS + 1];
+			if (li >= 1 && li <= MAX_CLIENTS)
+			{
+				if (d.IsLengthLessThan(64.0f) && pev->velocity.Make2D().IsLengthLessThan(20.0f))
+				{
+					if (s_lsMountStall[li] <= 0.0f || s_lsMountStall[li] > gpGlobals->time)
+						s_lsMountStall[li] = gpGlobals->time;
+					else if (gpGlobals->time - s_lsMountStall[li] > 0.5f)
+					{
+						approached = true;
+						s_lsMountStall[li] = 0.0f;
+					}
+				}
+				else
+					s_lsMountStall[li] = 0.0f;
+			}
+		}
+
 		// TODO: Check that we are on the ladder we think we are
 		if (IsOnLadder())
 		{

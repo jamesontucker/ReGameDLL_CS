@@ -75,6 +75,7 @@ int g_lsNavLoads = 0;	// navs loaded so far (nav_file.cpp counts them)
 #include <chrono>
 #else
 #include <sys/time.h>
+void LsMarkShutForRound(const CNavArea *area);	// (cs_bot_ls_moves.cpp)
 #endif
 
 cvar_t cv_bot_ls_own_memory = { "bot_ls_own_memory", "1", 0, 0.0f, nullptr };
@@ -6282,6 +6283,7 @@ void CCSBot::LsDoorButton()
 	if (FStringNull(pHit->pev->targetname))
 	{
 		// (no button for it anywhere: locked, or opened by the map - another way round)
+		LsMarkShutForRound(m_lsButtonBehind);
 		giveUp();
 		LsWhy("door won't open: another way");
 		return;
@@ -6310,6 +6312,7 @@ void CCSBot::LsDoorButton()
 	if (!pBest)
 	{
 		// (locked for good, or opened from somewhere it can't get to: another way round)
+		LsMarkShutForRound(m_lsButtonBehind);
 		giveUp();
 		LsWhy("door won't open: another way");
 		return;
