@@ -75,8 +75,8 @@ int g_lsNavLoads = 0;	// navs loaded so far (nav_file.cpp counts them)
 #include <chrono>
 #else
 #include <sys/time.h>
-void LsMarkShutForRound(const CNavArea *area);	// (cs_bot_ls_moves.cpp)
 #endif
+void LsMarkShutForRound(const CNavArea *area);	// (cs_bot_ls_moves.cpp)
 
 cvar_t cv_bot_ls_own_memory = { "bot_ls_own_memory", "1", 0, 0.0f, nullptr };
 cvar_t cv_bot_ls_routes     = { "bot_ls_routes", "1.0", 0, 0.0f, nullptr };
