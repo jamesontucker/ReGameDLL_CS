@@ -295,6 +295,35 @@ bool CCSBot::LsCornerMoves(Vector *goal)
 	{
 		if (dist > 80.0f || now < m_lsNextJiggle || LsNarrowFooting())
 			return false;
+		// (not in a crouch-only stretch or under a low ceiling - no jump there, and no room to strafe out and back - and not a
+		// third peek at the same spot with no headway since: as_oilrig's crouch passage by the VIP's way had a CT jump-peeking
+		// round and round its corner for 112 s)
+		{
+			int ji = entindex();
+			static Vector s_jigAt[MAX_CLIENTS + 1];
+			static float s_jigTime[MAX_CLIENTS + 1];
+			static int s_jigN[MAX_CLIENTS + 1];
+			TraceResult tc;
+			Vector top = pev->origin + Vector(0.0f, 0.0f, 24.0f);
+			UTIL_TraceHull(pev->origin, top, ignore_monsters, (pev->flags & FL_DUCKING) ? head_hull : human_hull, ENT(pev), &tc);
+			bool low = (pev->flags & FL_DUCKING) || tc.fStartSolid || tc.flFraction < 1.0f
+				|| (m_lastKnownArea && (m_lastKnownArea->GetAttributes() & NAV_CROUCH));
+			if (ji >= 1 && ji <= MAX_CLIENTS)
+			{
+				if ((pev->origin - s_jigAt[ji]).Make2D().IsLengthLessThan(64.0f) && now - s_jigTime[ji] < 30.0f && now >= s_jigTime[ji])
+					s_jigN[ji]++;
+				else
+					s_jigN[ji] = 0;
+				if (low || s_jigN[ji] >= 2)
+				{
+					m_lsCornerPlan = LS_CORNER_DONE;
+					m_lsJumpPeek = false;
+					return false;
+				}
+				s_jigAt[ji] = pev->origin;
+				s_jigTime[ji] = now;
+			}
+		}
 		m_lsCornerPlan = LS_CORNER_DONE;
 		m_lsNextJiggle = now + RANDOM_FLOAT(3.0f, 8.0f);
 		m_lsJiggleOut = out;

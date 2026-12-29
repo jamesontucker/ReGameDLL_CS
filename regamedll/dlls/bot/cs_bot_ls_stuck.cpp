@@ -510,10 +510,21 @@ bool LsStuckCheck(CCSBot *me, const LsStuckRules &r)
 	}
 	Vector eyeLow(a.x, a.y, me->GetFeetZ() + 24.0f);
 	UTIL_TraceLine(eyeLow, eyeLow + dir * Q_min(dist, 64.0f), ignore_monsters, me->edict(), &tl);
+	// (a wall it can see is a clip only if a body could get over it: one higher than a crouch-jump that the link runs through
+	// is the nav's mistake all the same - as_oilrig's areas 1600/1599 meet across a 72-high block, and CTs pressed into it on
+	// their way to the VIP's zone for over a minute)
+	bool tallWall = false;
 	if (tl.flFraction < 1.0f)
-		return false;
+	{
+		Vector hi(0, 0, JumpCrouchHeight + 2.0f);
+		TraceResult tt;
+		UTIL_TraceHull(a + hi, b + hi, ignore_monsters, head_hull, me->edict(), &tt);
+		tallWall = tt.fStartSolid || (tt.flFraction < 1.0f && tt.vecPlaneNormal.z < 0.7f);
+		if (!tallWall)
+			return false;
+	}
 	s_stillSince[mi] = now;
-	s_cutWhy = "clip: link out, going round";
+	s_cutWhy = tallWall ? "wall: link out, going round" : "clip: link out, going round";
 	s_cutRefused = false;
 	r.cut(from, to);
 	if (s_cutRefused)
