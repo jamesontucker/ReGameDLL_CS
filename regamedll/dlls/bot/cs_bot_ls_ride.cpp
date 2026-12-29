@@ -94,7 +94,8 @@ struct Stop
 
 struct Mover
 {
-	float vStillSince = -1.0f;	// (a vehicle: not moving since then - for the race's traffic, a kart stopped 2 s is an obstacle)
+	float vStillSince = -1.0f;	// (a vehicle: not 32 from where it was since then - for the race's traffic, a kart stopped 2 s is an obstacle)
+	Vector vAnchor = Vector(0, 0, 0);
 	LiveEnt ent;
 	int kind = K_TRAIN;
 	char name[48] = "";
@@ -1256,6 +1257,8 @@ struct RBot
 	float dbgBehind = 0.0f, dbgTeam = 0.0f, dbgPace = 0.0f;
 	bool dbgQueued = false, dbgStillBlock = false, dbgLine = false;
 	float dbgAt = 0.0f;
+	float backAskAt = -10.0f;
+	float gasStillSince = -1.0f;	// (on the gas at a standstill since then)	// (wanting to back up with a kart right behind it: the one behind backs first)
 	float driveStillSince = -1.0f;
 	// (2.0.1: getting into a kart's seat by a planned hop - from where, how fast, which way; flown over the game's hulls first)
 	int hopState = 0;			// 0 none, 1 to the run-up, 2 the run-in, 3 in the air, 4 down
@@ -4657,6 +4660,18 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			if (ahead < 20.0f || ahead > reach || Q_fabs(lat) > half)
 				continue;
 			float its = DotProduct(pe->pev->velocity.Make2D(), nose);
+			// (2.0.1, a race: the kart right ahead wants to back out and this one is in its way - back up first, as the
+			// cars behind a stuck one do, if there's room behind; a chain of them unwinds from its back)
+			if (fresh && LsRaceOn() && !LsRaceOff(16384) && ahead < v->m_length * 0.5f + pe->m_length * 0.5f + 40.0f && now > b.reverseUntil)
+			{
+				CBasePlayer *pd = LsLivePlayer(pe->m_pDriver);
+				bool asks = pd && ((pd->IsBot() && now - s_bot[pd->entindex()].backAskAt < 0.5f) || (!pd->IsBot() && its < -40.0f));
+				if (asks)
+				{
+					b.reverseUntil = now + RANDOM_FLOAT(0.7f, 1.0f);
+					b.reverseSteer = -err;
+				}
+			}
 			// (2.0.1, a race: a kart ahead that hasn't moved for 2 s - stopped, wedged, left empty - is an obstacle, not traffic:
 			// passed on any floor that fits, the narrow-stretch rule aside, never waited behind for good. A whole pack stood still
 			// on the live nav's upper lane behind one that had stopped)
@@ -4955,6 +4970,22 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		}
 		// (stopped for them on purpose: not a drive going nowhere)
 		b.riderWaitSince = riderComing ? (b.riderWaitSince < 0.0f ? now : b.riderWaitSince) : -1.0f;
+		// (2.0.1, a race: backing up with a kart right behind - asks it to back first and waits, rather than shoving it)
+		if (reversing && fresh && LsRaceOn() && !LsRaceOff(16384))
+			for (size_t mi = 0; mi < s_movers.size(); mi++)
+			{
+				CFuncVehicle *pe = VehOf(s_movers[mi]);
+				if (int(mi) == b.mover || !pe)
+					continue;
+				Vector2D rel = pe->pev->origin.Make2D() - o;
+				float behind = -DotProduct(rel, nose), lat = DotProduct(rel, side);
+				if (behind > 0.0f && behind < v->m_length * 0.5f + pe->m_length * 0.5f + 30.0f
+					&& Q_fabs(lat) < Q_max(v->m_width, 48.0f) * 0.5f + Q_max(pe->m_width, 48.0f) * 0.5f)
+				{
+					b.backAskAt = now;
+					break;
+				}
+			}
 		// (backing up: never into its own people behind it)
 		if (reversing)
 			for (int pi = 1; pi <= gpGlobals->maxClients; pi++)
@@ -5019,7 +5050,8 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		}
 		// (2.0.1: nose against something on the gas and not moving: backed off now, not after a second and a half of it -
 		// the wheel toward the way on, as backing turns the nose the same way)
-		if (fresh && !queued && teamPace >= 60.0f && !riderComing && (*buttons & IN_FORWARD) && Q_fabs(speed) < 25.0f && now > b.reverseUntil + 0.5f)
+		if (fresh && !queued && teamPace >= 60.0f && !riderComing && (*buttons & IN_FORWARD)
+			&& (Q_fabs(speed) < 25.0f || (s_movers[b.mover].vStillSince >= 0.0f && now - s_movers[b.mover].vStillSince > 1.0f)) && now > b.reverseUntil + 0.5f)
 		{
 			TraceResult tr;
 			Vector mid = v->pev->origin + Vector(0, 0, 24.0f), fwd(nose.x, nose.y, 0.0f);
@@ -5028,13 +5060,19 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 			UTIL_TraceLine(mid, mid + fwd * (v->m_length * 0.5f + 28.0f), ignore_monsters, dont_ignore_glass, v->edict(), &tr);
 			if (tr.flFraction >= 1.0f)
 				UTIL_TraceLine(mid - Vector(0, 0, 10.0f), mid - Vector(0, 0, 10.0f) + fwd * (v->m_length * 0.5f + 28.0f), ignore_monsters, dont_ignore_glass, v->edict(), &tr);
-			if (tr.flFraction < 1.0f)
+			// (or the gas on a second at a standstill: whatever holds it - a corner against another kart's side, a lip below the
+			// traces - it backs off; the pack jam's last kart sat at 0 on the gas with nothing in front of its nose)
+			if (b.gasStillSince < 0.0f)
+				b.gasStillSince = now;
+			if (tr.flFraction < 1.0f || now - b.gasStillSince > 1.0f)
 			{
 				if (b.pinnedSince < 0.0f)
 					b.pinnedSince = now;
-				else if (now - b.pinnedSince > 0.35f)
+				else if (now - b.pinnedSince > 0.35f || now - b.gasStillSince > 1.0f)
 				{
+					bool gasStill = tr.flFraction >= 1.0f;
 					b.pinnedSince = -1.0f;
+					b.gasStillSince = -1.0f;
 					b.reverseUntil = now + RANDOM_FLOAT(0.5f, 0.8f);
 					b.reverseSteer = err;
 					s_count.reversals++;
@@ -5048,16 +5086,36 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 						b.stuckAt = v->pev->origin;
 						b.stuckRoam = 0.0f;
 					}
-					b.stuckTimes++;
-					if (b.stuckTimes >= 3 && b.stuckRoam < 16.0f && !LsRaceOff(4096))
-						b.hung = true;
+					// (held with nothing at its nose but another kart against it: traffic, counted as the going-nowhere check
+					// counts it - not a hang that gives the kart up)
+					bool kartBy = false;
+					if (gasStill)
+						for (size_t mi = 0; mi < s_movers.size() && !kartBy; mi++)
+						{
+							CFuncVehicle *pe = VehOf(s_movers[mi]);
+							kartBy = int(mi) != b.mover && pe && (pe->pev->origin - v->pev->origin).Make2D().IsLengthLessThan(v->m_length + 40.0f);
+						}
+					if (kartBy)
+					{
+						if (++b.jamTimes >= 20)
+							b.stuckTimes = 8;
+					}
+					else
+					{
+						b.stuckTimes++;
+						if (b.stuckTimes >= 3 && b.stuckRoam < 16.0f && !LsRaceOff(4096))
+							b.hung = true;
+					}
 				}
 			}
 			else
 				b.pinnedSince = -1.0f;
 		}
 		else
+		{
 			b.pinnedSince = -1.0f;
+			b.gasStillSince = -1.0f;
+		}
 		if (b.stuckTimes > 0)
 			b.stuckRoam = Q_max(b.stuckRoam, (v->pev->origin - b.stuckAt).Make2D().Length());
 		if (now >= b.progressCheck)
@@ -5409,13 +5467,13 @@ void LsRideStep()
 		CFuncVehicle *pv = VehOf(m);
 		if (!pv)
 			continue;
-		if (Q_fabs(pv->pev->speed) < 20.0f && pv->pev->velocity.Make2D().IsLengthLessThan(20.0f))
+		// (by where it is, not its speed: one on the gas or backing against another kart has a speed and goes nowhere - the
+		// front of a pack jam was a kart backing at -179 into the one behind it, so that one queued behind it for good)
+		if (m.vStillSince < 0.0f || (pv->pev->origin - m.vAnchor).Make2D().IsLengthGreaterThan(32.0f))
 		{
-			if (m.vStillSince < 0.0f)
-				m.vStillSince = now;
+			m.vAnchor = pv->pev->origin;
+			m.vStillSince = now;
 		}
-		else
-			m.vStillSince = -1.0f;
 	}
 	// (tests, a race: a pack jam - three or more karts at the wheel stood still 5 s within 300 of each other - logged once in
 	// 15 s with each one's state, so it shows when nobody's watching)
