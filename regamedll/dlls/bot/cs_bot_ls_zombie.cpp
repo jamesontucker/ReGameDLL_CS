@@ -2551,6 +2551,31 @@ void CCSBot::LsZpZombieTick()
 				s_closestAt[me] = now;
 				stalled = false;
 			}
+			// (pressed in one spot 8 s after them with no way there from where it stands: a one-way teleport's landing - ze_dustwood_lb's
+			// first teleport put zombies down past a wall from the humans it was after; the way it computed ended at that wall, x 336,
+			// and it stood there, the attack never over, 170 s at a time. A player knows the way back is gone: someone else, or the way on)
+			static Vector s_stillAt[MAX_CLIENTS + 1];
+			static float s_stillSince[MAX_CLIENTS + 1];
+			static int s_stillOf[MAX_CLIENTS + 1];
+			if (s_stillOf[me] != chasing || now < s_stillSince[me] || (pev->origin - s_stillAt[me]).Make2D().IsLengthGreaterThan(48.0f))
+			{
+				s_stillOf[me] = chasing;
+				s_stillAt[me] = pev->origin;
+				s_stillSince[me] = now;
+			}
+			else if (!stalled && now - s_stillSince[me] > 8.0f && d3 > 120.0f && (pev->flags & FL_ONGROUND) && !IsOnLadder())
+			{
+				s_stillSince[me] = now;
+				CNavArea *from = m_lastKnownArea, *to = TheNavAreaGrid.GetNearestNavArea(&tp);
+				ShortestPathCost cost;
+				if (from && to && from != to && !NavAreaBuildPath(from, to, &tp, cost))
+				{
+					stalled = true;
+					DestroyPath();
+					if (cv_bot_ls_trace.value > 0.0f)
+						LsTraceNote("zp: no way to them from here");
+				}
+			}
 			if (stalled)
 			{
 				s_zpUnreachUntil[me][chasing] = now + 25.0f;
