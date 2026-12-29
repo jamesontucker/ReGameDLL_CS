@@ -597,31 +597,8 @@ bool CCSBot::UpdateLadderMovement()
 		if ((m_path[m_pathIndex].area->GetAttributes() & NAV_CROUCH) && GetFeetZ() >= m_pathLadderEnd - 4.0f && !IsOnLadder())
 			Crouch();
 
-		// (Loner-Strike: as high as the ladder goes, short of its end - no climbing for a moment within 48 of it: the ladder's
-		// top is the end. cs_assault's vent ladder and cs_estate's stop 8-20 under the nav's top, and bots stood there pressing up
-		// till the ladder's 10 s ran out, then again)
-		bool lsTopped = false;
-		{
-			int li = entindex();
-			static float s_ladStall[MAX_CLIENTS + 1];
-			if (li >= 1 && li <= MAX_CLIENTS)
-			{
-				if (IsOnLadder() && Q_fabs(pev->velocity.z) < 8.0f && GetFeetZ() > m_pathLadderEnd - 48.0f)
-				{
-					if (s_ladStall[li] <= 0.0f || s_ladStall[li] > gpGlobals->time)
-						s_ladStall[li] = gpGlobals->time;
-					else if (gpGlobals->time - s_ladStall[li] > 0.3f)
-						lsTopped = true;
-				}
-				else
-					s_ladStall[li] = 0.0f;
-				if (lsTopped)
-					s_ladStall[li] = 0.0f;
-			}
-		}
-
 		// did we reach the top?
-		if (GetFeetZ() >= m_pathLadderEnd || lsTopped)
+		if (GetFeetZ() >= m_pathLadderEnd)
 		{
 			// we reached the top - dismount
 			m_pathLadderState = DISMOUNT_ASCENDING_LADDER;
@@ -707,29 +684,6 @@ bool CCSBot::UpdateLadderMovement()
 	{
 		if (LsDucksOff(m_path[m_pathIndex].area, m_goalPosition))
 			Crouch();
-
-		// (Loner-Strike: off the top onto a floor a little higher than its feet - a vent's lip over the ladder's last rung - it
-		// isn't on the ground to step up: no headway for half a second, a hop onto it, as a player does)
-		{
-			int li = entindex();
-			static float s_ladLipSince[MAX_CLIENTS + 1];
-			float up = m_path[m_pathIndex].area->GetZ(&m_goalPosition) - GetFeetZ();
-			if (li >= 1 && li <= MAX_CLIENTS)
-			{
-				if (pev->velocity.Make2D().IsLengthLessThan(20.0f) && up > 2.0f && up < JumpCrouchHeight)
-				{
-					if (s_ladLipSince[li] <= 0.0f || s_ladLipSince[li] > gpGlobals->time)
-						s_ladLipSince[li] = gpGlobals->time;
-					else if (gpGlobals->time - s_ladLipSince[li] > 0.5f)
-					{
-						s_ladLipSince[li] = 0.0f;
-						Jump(MUST_JUMP);
-					}
-				}
-				else
-					s_ladLipSince[li] = 0.0f;
-			}
-		}
 
 		if (m_path[m_pathIndex].area->Contains(&pev->origin))
 		{
