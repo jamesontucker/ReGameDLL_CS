@@ -2799,7 +2799,7 @@ void Bot_LsServerCommand();
 void Bot_LsModeCommand();				// ls_mode (cs_bot_ls_modes.cpp)
 // Loner-Strike: custom weapons (Weapon Studio, gm_customweapons; cs_bot_ls_weapons.cpp)
 const int LSW_IMPULSE = 47400;
-const int LSW_MAX = 32;
+const int LSW_MAX = 128;		// gm_customweapons' MAX_W: custom weapons on a server, all modes together
 enum { LSW_MODE_SEMI = 0, LSW_MODE_AUTO, LSW_MODE_BURST, LSW_MODE_PUMP, LSW_MODE_BOLT };
 enum { LSW_FX_NONE = 0, LSW_FX_TRACER, LSW_FX_EXPLODE, LSW_FX_FIRE, LSW_FX_FREEZE };
 struct LsCustomWeapon
