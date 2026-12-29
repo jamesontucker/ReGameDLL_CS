@@ -1351,18 +1351,31 @@ void CCSBot::LsUnstackPostUpdate()
 	}
 	if (!IsAlive() || now >= c.unUntil || now < c.unUntil - 3.0f || (IsAttacking() && IsEnemyVisible()))
 		return;
-	Run();
+	// (there: no more keys - running on past the spot it picked, hopping, took it off the course's edge: deathrun_temple's
+	// runners piled at its gaps ran and hopped on past the way out into the pits, on ls34 twice the trap deaths of ls32)
+	if ((pev->origin - c.unTo).Make2D().IsLengthLessThan(12.0f) && c.unKind != 3)
+	{
+		c.unUntil = now;
+		return;
+	}
+	// (Deathrun: a walk off, crouched - the game's own unstick nudges a crouched body out of another - not a run with hops, next
+	// to a trap's pit; out of a brush as before)
+	bool careful = LsDrOn() && c.unKind != 3;
+	if (careful)
+		Walk();
+	else
+		Run();
 	MoveTowardsPosition(&c.unTo);
 	if (c.unKind != 2)
 	{
 		Crouch();
-		if (now - c.unHopAt > 0.5f)
+		if (!careful && now - c.unHopAt > 0.5f)
 		{
 			c.unHopAt = now;
 			Jump(MUST_JUMP);
 		}
 	}
-	else if ((pev->flags & FL_ONGROUND) && now - c.unHopAt > 1.0f)
+	else if (!careful && (pev->flags & FL_ONGROUND) && now - c.unHopAt > 1.0f)
 	{
 		c.unHopAt = now;
 		Jump(MUST_JUMP);
