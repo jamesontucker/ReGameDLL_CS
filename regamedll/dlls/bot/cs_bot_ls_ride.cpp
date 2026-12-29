@@ -1255,6 +1255,7 @@ struct RBot
 	// (tests: the last full look's traffic state, for the pack-jam log)
 	float dbgBehind = 0.0f, dbgTeam = 0.0f, dbgPace = 0.0f;
 	bool dbgQueued = false, dbgStillBlock = false, dbgLine = false;
+	float dbgAt = 0.0f;
 	float driveStillSince = -1.0f;
 	// (2.0.1: getting into a kart's seat by a planned hop - from where, how fast, which way; flown over the game's hulls first)
 	int hopState = 0;			// 0 none, 1 to the run-up, 2 the run-in, 3 in the air, 4 down
@@ -5002,6 +5003,7 @@ bool LsRideDrive(CBasePlayer *bot, float *forward, float *strafe, unsigned short
 		b.dbgQueued = queued;
 		b.dbgStillBlock = blockedByStill;
 		b.dbgLine = lineOn;
+		b.dbgAt = now;
 		if (queued)
 		{
 			if (b.trafficSince < 0.0f)
@@ -5419,7 +5421,8 @@ void LsRideStep()
 	// 15 s with each one's state, so it shows when nobody's watching)
 	static float s_jamLogAt = -100.0f;
 	static float s_jamCheckAt = 0.0f;
-	if (LsRaceOn() && now >= s_jamCheckAt && now - s_jamLogAt > 15.0f)
+	// (not a round's first 12 s: the start holds the grid still)
+	if (LsRaceOn() && now >= s_jamCheckAt && now - s_jamLogAt > 15.0f && CSGameRules() && now - CSGameRules()->m_fRoundStartTime > 12.0f)
 	{
 		s_jamCheckAt = now + 1.0f;
 		int idx[MAX_CLIENTS + 1];
@@ -5450,9 +5453,9 @@ void LsRideStep()
 				if ((vc->pev->origin - va->pev->origin).Make2D().IsLengthGreaterThan(300.0f))
 					continue;
 				CBasePlayer *pc = UTIL_PlayerByIndex(idx[c]);
-				UTIL_LogPrintf("ls_race_jam_kart \"%.32s\" at %.0f %.0f spd %.0f still %.0f rev %d queued %d stillblock %d behind %.0f team %.0f pace %.0f line %d stuck %d yield %d\n",
+				UTIL_LogPrintf("ls_race_jam_kart \"%.32s\" at %.0f %.0f spd %.0f still %.0f rev %d queued %d stillblock %d behind %.0f team %.0f pace %.0f line %d stuck %d yield %d (as of %.1f s ago)\n",
 					STRING(pc->pev->netname), vc->pev->origin.x, vc->pev->origin.y, vc->pev->speed, now - s_movers[rc.mover].vStillSince, now < rc.reverseUntil ? 1 : 0,
-					int(rc.dbgQueued), int(rc.dbgStillBlock), Q_min(rc.dbgBehind, 9999.0f), Q_min(rc.dbgTeam, 9999.0f), rc.dbgPace, int(rc.dbgLine), rc.stuckTimes, now < rc.yieldUntil ? 1 : 0);
+					int(rc.dbgQueued), int(rc.dbgStillBlock), Q_min(rc.dbgBehind, 9999.0f), Q_min(rc.dbgTeam, 9999.0f), rc.dbgPace, int(rc.dbgLine), rc.stuckTimes, now < rc.yieldUntil ? 1 : 0, now - rc.dbgAt);
 			}
 			break;
 		}
