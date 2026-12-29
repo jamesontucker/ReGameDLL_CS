@@ -1031,6 +1031,38 @@ void CCSBot::LsStuckTick()
 		LsLadderMend();
 	if ((LsSkillOn(cv_bot_ls_soft_crouch) && LsSoftFloorsHere()) || s_softUntil[mi] > 0.0f)
 		LsSoftFloorTick(this, "ls");
+	// (stock Classic maps, where links aren't cut for everyone: a bot pressed at one spot 8 s on its path, getting nowhere and
+	// not waiting or fighting, keeps off the area it's trying to get into a while and goes another way - its own detour, as a
+	// player who walks into a wall turns. as_oilrig's areas 1600/1599 meet across a 72-high block with a gap a body slips
+	// through only along one edge; CTs on their way to the VIP's zone stood there 37-112 s)
+	if (LsModeKind() == LSK_CLASSIC_STOCK && LsFight() && HasPath() && (pev->flags & FL_ONGROUND) && !IsOnLadder())
+	{
+		static Vector s_detAt[MAX_CLIENTS + 1];
+		static float s_detSince[MAX_CLIENTS + 1];
+		float tnow = gpGlobals->time;
+		if ((pev->origin - s_detAt[mi]).Make2D().IsLengthGreaterThan(48.0f) || tnow < s_detSince[mi] || IsAttacking() || LsStuckWaiting())
+		{
+			s_detAt[mi] = pev->origin;
+			s_detSince[mi] = tnow;
+		}
+		else if (tnow - s_detSince[mi] > 8.0f)
+		{
+			int i = LsPathIndex();
+			CNavArea *to = (i >= 1 && i < LsPathLength()) ? LsPathArea(i) : nullptr;
+			if (to && to != m_lastKnownArea && (LsPathPos(i) - pev->origin).Make2D().IsLengthLessThan(300.0f))
+			{
+				LsForceBadArea(to, 20.0f);
+				DestroyPath();
+				if (cv_bot_ls_trace.value > 0.0f)
+				{
+					char note[96];
+					Q_snprintf(note, sizeof(note), "stuck 8 s getting into area %d: another way", to->GetID());
+					LsTraceNote(note);
+				}
+			}
+			s_detSince[mi] = tnow;
+		}
+	}
 	bool ladder = LsSkillOn(cv_bot_ls_ladder_queue) || m_lsLadQueued;
 	if (!LsSkillOn(cv_bot_ls_stuck_cut) && !ladder)
 		return;
