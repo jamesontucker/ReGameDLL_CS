@@ -18940,6 +18940,61 @@ static void LsDrDriveKeys(CBasePlayer *bot, float *forward, float *strafe, unsig
 							s_hurdleAt.x, s_hurdleAt.y, s_hurdleAt.z, speed, toEdge));
 					}
 				}
+				// (Deathrun, a plain gap's jump: the flight it would make now - from where it is, at the pace it has along the jump's way -
+				// has to come down near the landing on its level, not short in the hole: temple's first gap, whose nav area ends 35 short
+				// of the floor's real lip, had runners jump from 25-30 short of the lip at 45-150 u/s, every one into the pit. Not that
+				// flight: on to the lip if it isn't there yet, and from the lip, too slow, back for a run at it - as a player does)
+				if (paced && !LsDraceOn() && !LsZeOn() && !r.climb && !r.hurdle && !r.tele && !r.slimeJump && !Dr3Off(1 << 30))
+				{
+					float sp0 = Q_max(speed, 0.0f);
+					Vector fo = bot->pev->origin, fv(r.gapDir.x * sp0, r.gapDir.y * sp0, 268.3f);
+					bool tuck = r.duckJump, ducked = false, landed = false;
+					Vector at = fo;
+					for (float t = 0.0f; t < 2.0f; t += 0.02f)
+					{
+						if (tuck && !ducked && t >= 0.1f)
+							ducked = true;
+						fv.z -= 400.0f * 0.02f;
+						Vector e = fo + fv * 0.02f;
+						TraceResult ft;
+						UTIL_TraceHull(fo, e, ignore_monsters, ducked ? head_hull : human_hull, bot->edict(), &ft);
+						if (ft.fAllSolid)
+							break;
+						fo = ft.vecEndPos;
+						fv.z -= 400.0f * 0.02f;
+						if (ft.flFraction < 1.0f)
+						{
+							if (ft.vecPlaneNormal.z >= 0.7f && fv.z <= 0.0f)
+							{
+								landed = true;
+								at = fo;
+								break;
+							}
+							float back = DotProduct(fv, ft.vecPlaneNormal);
+							fv = fv - ft.vecPlaneNormal * back;
+						}
+					}
+					float feetAt = at.z - (ducked ? 18.0f : HalfHumanHeight);
+					float need = DotProduct((r.landing - bot->pev->origin).Make2D(), r.gapDir) - 48.0f;
+					bool makes = landed && DotProduct((at - bot->pev->origin).Make2D(), r.gapDir) >= need && feetAt > r.landing.z - 24.0f
+						&& !DeadlyAt(s_hurts, Vector(at.x, at.y, feetAt));
+					if (!makes)
+					{
+						paced = false;
+						if (toEdge < 6.0f && sp0 < 200.0f && now >= r.backUntil)
+						{
+							r.backUntil = now + 0.4f;
+							r.backFrom = o;
+							r.backSetAt = now;
+						}
+						if (cv_bot_ls_trace.value > 0.0f && now - r.edgeNoteAt > 1.0f)
+						{
+							r.edgeNoteAt = now;
+							me->LsTraceNote(UTIL_VarArgs("deathrun: jump not taken (would come down at %.0f %.0f %.0f), %.0f u/s along, %.0f to the edge",
+								at.x, at.y, feetAt, sp0, toEdge));
+						}
+					}
+				}
 				// (not into a shut door: a jump whose way a door stands across - jigsaw2's door1, met by its walkway's first
 				// gap from the start side - waits for the door instead)
 				if (paced)

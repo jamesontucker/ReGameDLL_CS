@@ -323,6 +323,23 @@ bool CCSBot::UpdateLadderMovement()
 	if (!m_pathLadder)
 		return false;
 
+	// (Loner-Strike tests, bot_ls_trace 2: a ladder going on 1.5 s and more, twice a second - its state, where it is against the
+	// ladder, on it or not, how it moves and the keys - to see why bots stand at a ladder's top)
+	if (cv_bot_ls_trace.value > 1.0f && gpGlobals->time - m_pathLadderTimestamp > 1.5f)
+	{
+		static float s_ladNoteAt[MAX_CLIENTS + 1];
+		int li = entindex();
+		if (li >= 1 && li <= MAX_CLIENTS && gpGlobals->time - s_ladNoteAt[li] > 0.5f)
+		{
+			s_ladNoteAt[li] = gpGlobals->time;
+			LsTraceNote(UTIL_VarArgs("ladder: state %d facein %d on %d mt %d at %.0f %.0f %.0f vel %.0f %.0f %.0f top %.0f %.0f %.0f bottom %.0f end %.0f dir %d btn %d fwd %.0f duck %d yaw %.0f pitch %.0f path %d/%d",
+				int(m_pathLadderState), int(m_pathLadderFaceIn), int(IsOnLadder()), int(pev->movetype), pev->origin.x, pev->origin.y, pev->origin.z,
+				pev->velocity.x, pev->velocity.y, pev->velocity.z, m_pathLadder->m_top.x, m_pathLadder->m_top.y, m_pathLadder->m_top.z, m_pathLadder->m_bottom.z,
+				m_pathLadderEnd, int(m_pathLadder->m_dir), int(m_buttonFlags), m_forwardSpeed, int((pev->flags & FL_DUCKING) != 0), pev->v_angle.y, pev->v_angle.x,
+				m_pathIndex, m_pathLength));
+		}
+	}
+
 	bool giveUp = false;
 
 	// check for timeout
