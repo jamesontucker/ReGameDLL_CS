@@ -1031,6 +1031,31 @@ void CCSBot::LsStuckTick()
 	// not waiting or fighting, keeps off the area it's trying to get into a while and goes another way - its own detour, as a
 	// player who walks into a wall turns. as_oilrig's areas 1600/1599 meet across a 72-high block with a gap a body slips
 	// through only along one edge; CTs on their way to the VIP's zone stood there 37-112 s)
+	// (trace 2, Zombie Escape: what a bot standing 8 s in one spot is doing - the path, the area ahead, what counts as a wait)
+	if (LsZeOn() && cv_bot_ls_trace.value > 1.0f)
+	{
+		static Vector s_zdAt[MAX_CLIENTS + 1];
+		static float s_zdSince[MAX_CLIENTS + 1];
+		float tnow = gpGlobals->time;
+		if ((pev->origin - s_zdAt[mi]).Make2D().IsLengthGreaterThan(48.0f) || tnow < s_zdSince[mi])
+		{
+			s_zdAt[mi] = pev->origin;
+			s_zdSince[mi] = tnow;
+		}
+		else if (tnow - s_zdSince[mi] > 8.0f)
+		{
+			s_zdSince[mi] = tnow;
+			int i = LsPathIndex(), n = LsPathLength();
+			CNavArea *to = (i >= 1 && i < n) ? LsPathArea(i) : nullptr;
+			Vector tp = to ? LsPathPos(i) : Vector(0, 0, 0);
+			char note[240];
+			Q_snprintf(note, sizeof(note), "ze still 8 s: fight %d ground %d ladder %d path %d %d/%d next %d at %.0f %.0f %.0f here %d wait %d att %d zp %d zehold %d goal %d onpurpose %d puppet %d order %d mt %d",
+				LsFight() ? 1 : 0, (pev->flags & FL_ONGROUND) ? 1 : 0, IsOnLadder() ? 1 : 0, HasPath() ? 1 : 0, i, n, to ? to->GetID() : -1, tp.x, tp.y, tp.z,
+				m_lastKnownArea ? m_lastKnownArea->GetID() : -1, LsStuckWaiting() ? 1 : 0, IsAttacking() ? 1 : 0, LsZpHolds() ? 1 : 0, m_lsZeHoldFor,
+				LsModeGoalNow(), tnow - m_lsStillOnPurposeAt < 1.5f ? 1 : 0, LsPuppetActive() ? 1 : 0, LsOrderActive() ? 1 : 0, IsMovingTo() ? 1 : 0);
+			LsTraceNote(note);
+		}
+	}
 	if ((LsModeKind() == LSK_CLASSIC_STOCK || LsZeOn()) && LsFight() && (pev->flags & FL_ONGROUND) && !IsOnLadder())
 	{
 		static Vector s_detAt[MAX_CLIENTS + 1];
