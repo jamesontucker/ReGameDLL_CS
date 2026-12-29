@@ -512,44 +512,6 @@ bool CCSBot::LsAtDrop() const
 void CCSBot::LsLipJump()
 {
 	float now = gpGlobals->time;
-	// (Zombie Escape: a step up too high to walk onto, on the path - a stair's side the nav enters from the floor beside it.
-	// ze_dustwood_lb's stair at x -499..-462 has 36-wide steps, each linked from the floor beside it (area 53, z 65): the
-	// path went in at the step 28 up and zombies "going for them" pressed at its side for minutes. Hopped up, as a player does)
-	if (LsZeOn() && LsFight() && (pev->flags & FL_ONGROUND) && !IsUsingLadder() && !IsJumping())
-	{
-		int mi = entindex();
-		static float s_stepAt[MAX_CLIENTS + 1];
-		int i = m_pathIndex;
-		if (mi >= 1 && mi <= MAX_CLIENTS && (now >= s_stepAt[mi] || s_stepAt[mi] > now + 1.0f) && i >= 1 && i < m_pathLength && !m_path[i].ladder
-			&& pev->velocity.Make2D().IsLengthLessThan(40.0f))
-		{
-			s_stepAt[mi] = now + 0.25f;
-			float feet = GetFeetZ();
-			Vector np = m_path[i].pos;
-			float rise = np.z - feet;
-			Vector dir = np - pev->origin;
-			dir.z = 0.0f;
-			float far2 = dir.NormalizeInPlace();
-			if (rise > StepHeight + 2.0f && rise < 44.0f && far2 < 64.0f)
-			{
-				Vector at(pev->origin.x, pev->origin.y, feet);
-				TraceResult low, high;
-				UTIL_TraceLine(at + Vector(0, 0, StepHeight - 2.0f), at + Vector(0, 0, StepHeight - 2.0f) + dir * 40.0f, ignore_monsters, edict(), &low);
-				UTIL_TraceLine(at + Vector(0, 0, JumpCrouchHeight + 4.0f), at + Vector(0, 0, JumpCrouchHeight + 4.0f) + dir * 40.0f, ignore_monsters, edict(), &high);
-				if (low.flFraction < 1.0f && high.flFraction >= 1.0f)
-				{
-					s_stepAt[mi] = now + 0.9f;
-					StandUp();
-					if (Jump(MUST_JUMP) && cv_bot_ls_trace.value > 0.0f)
-					{
-						char note[96];
-						Q_snprintf(note, sizeof(note), "a hop up a step %.0f high onto area %d", rise, m_path[i].area ? m_path[i].area->GetID() : -1);
-						LsTraceNote(note);
-					}
-				}
-			}
-		}
-	}
 	if ((now >= m_lsLipAt || m_lsLipAt > now + 1.0f) && LsFight() && !LsZeOn() && !LsDrRunner() && (pev->flags & FL_ONGROUND) && !IsUsingLadder())
 	{
 		m_lsLipAt = now + 0.2f;
